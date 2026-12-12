@@ -58,6 +58,19 @@ static u16 g_ephemeral_port = 32768;
 
 /* ---- Helpers ---- */
 
+/* Bytes free in the receive ring (one slot is kept empty so head == tail keeps
+ * meaning "empty"). Advertised as the window: a fixed 8192 window let the peer
+ * keep a full window in flight no matter how far behind we were, and anything
+ * that arrived while the ring was full was dropped *and* ACKed — which is how a
+ * 27 KB package download could end after 10 KB with a SHA-256 mismatch. */
+static u16 tcp_recv_window(const tcp_sock_t *s) {
+    usize used = s->recv_head >= s->recv_tail
+                     ? s->recv_head - s->recv_tail
+                     : TCP_RECV_BUF - s->recv_tail + s->recv_head;
+    usize free_bytes = TCP_RECV_BUF - 1 - used;
+    return (u16)(free_bytes > 0xFFFFu ? 0xFFFFu : free_bytes);
+}
+
 static void tcp_send_segment(tcp_sock_t *s, u8 flags,
                               const void *data, usize data_len) {
     usize tcp_len = sizeof(tcp_hdr_t) + data_len;
@@ -71,7 +84,7 @@ static void tcp_send_segment(tcp_sock_t *s, u8 flags,
     h->ack        = (flags & TCP_ACK) ? htonl(s->rcv_nxt) : 0;
     h->data_offset = (sizeof(tcp_hdr_t) / 4) << 4;
     h->flags      = flags;
-    h->window     = htons(TCP_WINDOW_SIZE);
+    h->window     = htons(tcp_recv_window(s));
     h->checksum   = 0;
     h->urgent     = 0;
 
@@ -255,6 +268,13 @@ int tcp_recv(int fd, void *buf, usize max_len) {
         memcpy((u8 *)buf + linear, s->recv_buf, copy - linear);
     }
     s->recv_tail = (s->recv_tail + copy) % TCP_RECV_BUF;
+
+    /* Window update: the peer sized its next burst against the window we
+     * advertised while the ring was still full. Without this ACK it sits
+     * waiting for a window that never opens. */
+    if (s->state == SOCK_STATE_ESTABLISHED)
+        tcp_send_segment(s, TCP_ACK, NULL, 0);
+
     return (int)copy;
 }
 
@@ -385,13 +405,20 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
         if (seq == s->rcv_nxt) {
             /* In-order data — copy to receive buffer */
             const u8 *src = (const u8 *)data;
-            for (usize i = 0; i < data_len; i++) {
+            usize copied = 0;
+            for (; copied < data_len; copied++) {
                 usize next_head = (s->recv_head + 1) % TCP_RECV_BUF;
                 if (next_head == s->recv_tail) break; /* Buffer full */
-                s->recv_buf[s->recv_head] = src[i];
+                s->recv_buf[s->recv_head] = src[copied];
                 s->recv_head = next_head;
             }
-            s->rcv_nxt += (u32)data_len;
+            /* Only claim what we actually stored. Advancing rcv_nxt by the
+             * full segment length while the ring was full silently discarded
+             * the tail of the segment and ACKed it, so the peer never resent
+             * it — the receive stream was quietly truncated. Leaving rcv_nxt
+             * short makes the ACK below a duplicate ACK, and the peer resends
+             * from the first byte we did not take. */
+            s->rcv_nxt += (u32)copied;
         }
         /* Send ACK */
         tcp_send_segment(s, TCP_ACK, NULL, 0);

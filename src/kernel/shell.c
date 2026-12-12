@@ -1670,7 +1670,11 @@ static void cmd_mounts(void) {
         if (mi[i].block_backed) {
             kprintf_color(C_OK, "persistent");
             if (mi[i].root_dir[0])
-                kprintf_color(C_DIM, " (%s/%s)", mi[i].device, mi[i].root_dir);
+                /* root_dir already carries its leading slash ("/var"), so a
+                 * plain "%s/%s" printed "vd0//var". */
+                kprintf_color(C_DIM, " (%s%s%s)", mi[i].device,
+                              mi[i].root_dir[0] == '/' ? "" : "/",
+                              mi[i].root_dir);
             persistent++;
         } else {
             kprintf_color(C_WARN, "volatile");
@@ -1880,6 +1884,56 @@ static void cmd_install_package(const char *package) {
 }
 
 /* ============================================================================
+ * Run an installed program (PATH-resolved), foreground, like a POSIX shell.
+ *
+ * Without this, `ypkg install` only ever meant "write a file": nothing could
+ * launch what it installed. Resolution uses the ELF loader's own search path
+ * (/bin, /usr/local/bin, /opt/yamos/{apps,packages}, /home/root/bin), so a
+ * package that lands in /usr/local/bin is runnable by name, and by absolute
+ * path as well. The child is waited for, so the prompt returns only after the
+ * program exits.
+ * ============================================================================ */
+static bool sh_run_program(char *line) {
+    const char *argv[17];
+    int argc = 0;
+
+    char *p = line;
+    while (*p && argc < 16) {
+        while (*p == ' ' || *p == '\t') *p++ = 0;
+        if (!*p) break;
+        argv[argc++] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+    }
+    argv[argc] = NULL;
+    if (argc == 0) return false;
+
+    char home_env[96];
+    if (g_sh_logged_in)
+        ksnprintf(home_env, sizeof(home_env), "HOME=%s/%s", YAM_HOME_DIR, g_sh_user);
+    else
+        ksnprintf(home_env, sizeof(home_env), "HOME=/");
+
+    const char *envp[] = {
+        "PATH=/bin:/usr/local/bin:/opt/yamos/apps:/opt/yamos/packages",
+        home_env,
+        NULL,
+    };
+
+    i64 pid = elf_spawn_resolved_argv_envp(argv[0], argc, argv, envp);
+    if (pid < 0) {
+        kprintf_color(C_ERROR, "  ✗ command not found: ");
+        kprintf_color(C_VALUE, "%s\n", argv[0]);
+        kprintf_color(C_DIM, "  searched /bin, /usr/local/bin, "
+                             "/opt/yamos/apps, /opt/yamos/packages\n");
+        return true;
+    }
+
+    i32 status = 0;
+    sched_waitpid(pid, &status, 0);
+    return true;
+}
+
+/* ============================================================================
  * Command Parser
  * ============================================================================ */
 static void parse_command_inner(char *cmd) {
@@ -2040,11 +2094,8 @@ static void parse_command_inner(char *cmd) {
     } else if (strncmp(cmd, "service ", 8) == 0) {
         cmd_service(cmd + 8);
     } else {
-        kprintf_color(C_ERROR, "  ✗ Unknown command: ");
-        kprintf_color(C_VALUE, "'%s'", cmd);
-        kprintf_color(C_DIM, " — type ");
-        kprintf_color(C_OK, "help");
-        kprintf_color(C_DIM, " for commands\n");
+        /* Not a builtin: treat it as a program to run (ypkg packages, /bin). */
+        sh_run_program(cmd);
     }
 }
 

@@ -5,10 +5,19 @@
 
 #include "string.h"
 
+/* `rep stosb` walks RDI forward, and "+D" makes the operand an output, so the
+ * function must return the *original* pointer, not the advanced one. Returning
+ * the advanced pointer silently broke every caller that chains off the result:
+ * mbedTLS's mbedtls_mpi_core_mul() does `X = memset(X, 0, len)` and then
+ * multiplies into X, so every multiply wrote past its buffer, corrupting the
+ * heap and the caller's stack. That is what made the TLS 1.3 ClientHello hang
+ * inside ecp_modp() (a corrupted modulus makes the reduction loop never
+ * terminate). */
 void *memset(void *dest, int val, usize count) {
+    void *d = dest;
     __asm__ volatile (
         "rep stosb"
-        : "+D"(dest), "+c"(count)
+        : "+D"(d), "+c"(count)
         : "a"(val)
         : "memory"
     );

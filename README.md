@@ -168,11 +168,22 @@ into the kernel — an unsigned or tampered package cannot install. Build and si
 your own with `tools/ypkg/make-package.sh`; `packages/` holds the `yamtool`
 reference package.
 
-> **Open item (Phase 6).** The HTTPS transfer itself is not finished: the
-> handshake stalls inside the first `mbedtls_ssl_handshake` call, so `ypkg
-> update` and `ypkg install` cannot complete a download yet. The CLI, index
-> cache, manifest parser and signature gate are in place and exercised offline.
-> Per project rule, no package is faked to hide this.
+> **Status.** `ypkg update` and `ypkg install` complete a real TLS 1.3 transfer
+> over the kernel's own TCP stack — the ClientHello, the certificate chain
+> (ISRG Root X1, compiled into the kernel), the encrypted response and the
+> signature gate are all exercised on every install. Verified end-to-end against
+> `raw.githubusercontent.com`: 28 242 bytes fetched, SHA-256 matched, ECDSA
+> signature verified, binary written to `/usr/local/bin`, still there and still
+> runnable after a reboot.
+
+Anything that is not a builtin is resolved against the ELF loader's search path
+(`/bin`, `/usr/local/bin`, `/opt/yamos/apps`, `/opt/yamos/packages`,
+`/home/root/bin`) and run in the foreground, so an installed package is started
+by name:
+
+```bash
+yamtool                            # -> /usr/local/bin/yamtool
+```
 
 ## Repository Map
 
@@ -199,9 +210,9 @@ The server pivot runs in eight phases, tracked with their gates in `plan.html`:
 
 - [x] **0–5** — console-first boot, compositor and GUI driver removal, server
       init with users and config, networking CLI
-- [ ] **6 — Packages, logging & persistence** *(in progress, 5 of 6 items)*:
-      `ypkg` CLI, `dmesg`, `syslog` + rotation, `cron`-lite, `mounts` and the
-      persistence audit have landed; the HTTPS transfer gate is open
+- [x] **6 — Packages, logging & persistence**: `ypkg` update/install/remove over
+      HTTPS with mandatory SHA-256 + ECDSA gating, `dmesg`, `syslog` + rotation,
+      `cron`-lite, `mounts` and the persistence audit
 - [ ] **7 — Remote access**: TCP shell listener, `/status` HTTP server, TLS
       upgrade of the listener
 - [ ] **8 — Docs, version & final verification**: one version constant, honest

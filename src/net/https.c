@@ -38,10 +38,6 @@ static int yssl_state(const mbedtls_ssl_context *ssl) {
 
 static int ssl_send_cb(void *ctx, const unsigned char *buf, size_t len) {
     int fd = (int)(intptr_t)ctx;
-    static u32 send_cb_n = 0;
-    if (send_cb_n < 4)
-        kprintf("[HTTPS] trace: send_cb len=%lu\n", (unsigned long)len);
-    send_cb_n++;
     int r = tcp_send(fd, buf, (usize)len);
     if (r < 0)
         return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
@@ -56,10 +52,6 @@ static int ssl_send_cb(void *ctx, const unsigned char *buf, size_t len) {
  * handshake progress on each WANT_READ instead. */
 static int ssl_recv_cb(void *ctx, unsigned char *buf, size_t len) {
     int fd = (int)(intptr_t)ctx;
-    static u32 recv_cb_n = 0;
-    if (recv_cb_n < 4)
-        kprintf("[HTTPS] trace: recv_cb avail=%d\n", tcp_available(fd));
-    recv_cb_n++;
     if (tcp_available(fd) <= 0) {
         if (tcp_peer_closed(fd))
             return 0; /* genuine EOF: let mbedTLS finish the record layer */
@@ -115,6 +107,11 @@ static int https_read_body(mbedtls_ssl_context *ssl, char *out, usize out_cap,
             continue;
         }
         if (ret == 0)
+            break;
+        /* A close_notify after the body is how an HTTP/1.0 "Connection: close"
+         * response ends. Treating it as a hard error threw away everything we
+         * had already read, so a complete response looked like a failed fetch. */
+        if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
             break;
         if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) {
             net_poll();
@@ -213,7 +210,6 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
     mbedtls_ctr_drbg_init(&ctr_drbg);
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&conf);
-    kprintf("[HTTPS] trace: ca ok, seeding drbg\n");
 
     static const unsigned char pers[] = "yamkernel_https_get";
     int drbg_rc = mbedtls_ctr_drbg_seed(&ctr_drbg, mbedtls_entropy_func, &entropy,
@@ -222,7 +218,6 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
         kprintf("[HTTPS] ctr_drbg_seed failed: %d\n", drbg_rc);
         goto cleanup;
     }
-    kprintf("[HTTPS] trace: drbg seeded\n");
 
     int cfg_rc =
         mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT,
@@ -232,20 +227,12 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
         kprintf("[HTTPS] ssl_config_defaults failed: %d\n", cfg_rc);
         goto cleanup;
     }
-    kprintf("[HTTPS] trace: config defaults ok\n");
-
-    {
-        void *probe = kcalloc(1, 17000);
-        kprintf("[HTTPS] trace: heap probe 17000 -> %p\n", probe);
-        kfree(probe);
-    }
 
     mbedtls_ssl_conf_ca_chain(&conf, &cacert, NULL);
     mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &ctr_drbg);
 
     int setup_rc = mbedtls_ssl_setup(&ssl, &conf);
-    kprintf("[HTTPS] trace: ssl_setup rc=%d\n", setup_rc);
     if (setup_rc != 0) {
         kprintf("[HTTPS] ssl_setup failed: %d\n", setup_rc);
         goto cleanup;
@@ -257,14 +244,10 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
     yssl_timer_t tm;
     memset(&tm, 0, sizeof(tm));
     mbedtls_ssl_set_timer_cb(&ssl, &tm, yssl_set_timer, yssl_get_timer);
-    kprintf("[HTTPS] trace: bio wired\n");
 
     int hs = mbedtls_ssl_handshake(&ssl);
-    kprintf("[HTTPS] trace: first handshake returned\n");
     u32 hs_spin = 0;
     u64 hs_deadline = pit_uptime_ms() + 120000; /* never wedge the console */
-    kprintf("[HTTPS] hs#0 rc=-0x%04x state=%d t=%lu\n", -hs, yssl_state(&ssl),
-            (unsigned long)pit_uptime_ms());
     while (hs != 0) {
         if (hs != MBEDTLS_ERR_SSL_WANT_READ && hs != MBEDTLS_ERR_SSL_WANT_WRITE) {
             char errbuf[96];
@@ -282,14 +265,8 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
         }
         net_poll();
         net_coop_yield(hs_spin++);
-        u64 t0 = pit_uptime_ms();
         hs = mbedtls_ssl_handshake(&ssl);
-        if (hs_spin <= 12 || (hs_spin & 0xFFFu) == 0)
-            kprintf("[HTTPS] hs#%lu rc=-0x%04x state=%d dt=%lu avail=%d\n",
-                    (unsigned long)hs_spin, -hs, yssl_state(&ssl),
-                    (unsigned long)(pit_uptime_ms() - t0), tcp_available(fd));
     }
-    kprintf("[HTTPS] handshake done spins=%lu\n", (unsigned long)hs_spin);
 
     char req[384];
     usize rn = (usize)ksnprintf(req, sizeof(req),

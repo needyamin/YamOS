@@ -42,7 +42,19 @@ Current capability (summary - detail drifts; verify in tree)
 ------------------------------------------------------------
 - QEMU path: PCI inventory, FAT32 block-backed mounts under /mnt, VFS promotion
   of persistent dirs when vd0 present, e1000 + DHCP/DNS/TCP/HTTP.
-- TLS: store bootstrap + ClientHello probe; full HTTPS handshake not done.
+- TLS: full HTTPS GET works over the kernel TCP stack (TLS 1.3, ISRG Root X1
+  compiled in, VERIFY_REQUIRED). `ypkg update` / `ypkg install` complete real
+  downloads. Two kernel bugs had to be fixed first, both worth remembering:
+  (1) kernel memset() returned dest+count (the "+D" operand is in/out), which
+      broke mbedtls_mpi_core_mul() and made every bignum multiply write past
+      its buffer -> corrupted heap -> P-256 reduction looped forever inside the
+      ClientHello. Return the original pointer, never the advanced one.
+  (2) tcp.c advanced rcv_nxt by the full segment length even when the receive
+      ring was full, ACKing bytes it had dropped, and advertised a constant
+      8192 window. Downloads truncated silently (27 KB -> 10 KB, SHA mismatch).
+      Advance by what was actually stored and advertise the real free space.
+- Anything the shell does not recognise as a builtin is run as a program,
+  PATH-resolved via the ELF loader (/bin, /usr/local/bin, /opt/yamos/...).
 - execve foundation in progress: SYS_EXECVE routes to elf_exec_resolved_argv_envp,
   static ELF exec works in source and now has an init-time /bin/exec-test probe
   for failed exec, same-PID replacement, cwd preservation, fd inheritance, and
