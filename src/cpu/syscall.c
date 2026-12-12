@@ -12,8 +12,6 @@
 #include "mem/pmm.h"
 #include "mem/vmm.h"
 #include "ipc/pipe.h"
-#include "os/services/compositor/compositor.h"
-#include "drivers/drm/drm.h"
 #include "drivers/bus/pci.h"
 #include "drivers/ai/ai_accel.h"
 #include "nexus/channel.h"
@@ -799,138 +797,6 @@ static i64 sys_select_user(int nfds, u64 readfds_u, u64 writefds_u, i64 timeout_
     return ready;
 }
 
-/* ---- Wayland / GUI Syscall Handlers ---- */
-
-static i64 sys_wl_create_surface(u64 utitle, i32 x, i32 y, u32 w, u32 h) {
-    task_t *t = this_cpu()->current;
-    char ktitle[WL_TITLE_MAX];
-    ktitle[0] = '\0';
-    ktitle[WL_TITLE_MAX - 1] = '\0';
-    if (utitle) {
-        bool smap = (read_cr4() & CR4_SMAP) != 0;
-        if (smap) __asm__ volatile ("stac");
-        strncpy(ktitle, (const char *)utitle, WL_TITLE_MAX - 1);
-        if (smap) __asm__ volatile ("clac");
-    } else {
-        strncpy(ktitle, "(untitled)", WL_TITLE_MAX - 1);
-    }
-    wl_surface_t *s = wl_surface_create(ktitle, x, y, w, h, t->id);
-    if (!s) return -1;
-    return (i64)s->id;
-}
-
-static i64 sys_wl_map_buffer(u32 surface_id, u64 uvaddr) {
-    task_t *t = this_cpu()->current;
-    u64 *task_pml4 = syscall_current_pml4();
-    if (!task_pml4) return -2;
-    wl_compositor_t *comp = wl_get_compositor();
-    wl_surface_t *s = NULL;
-    for (int i = 0; i < WL_MAX_SURFACES; i++) {
-        if (comp->surfaces[i].state != WL_SURFACE_FREE && comp->surfaces[i].id == surface_id) {
-            s = &comp->surfaces[i]; break;
-        }
-    }
-    if (!s) {
-        for (int i = WL_MAX_SURFACES - 1; i >= 0; i--) {
-            if (comp->surfaces[i].state != WL_SURFACE_FREE &&
-                comp->surfaces[i].owner_task_id == t->id) {
-                s = &comp->surfaces[i];
-                kprintf("[WL_MAP] task '%s' id=%lu surface %u not found; using owned surface %u\n",
-                        t->name, t->id, surface_id, s->id);
-                break;
-            }
-        }
-        if (!s) {
-            kprintf("[WL_MAP] task '%s' id=%lu surface %u not found\n", t->name, t->id, surface_id);
-            return -3;
-        }
-    }
-    if (s->owner_task_id != t->id) {
-        kprintf("[WL_MAP] task '%s' id=%lu surface %u owner=%lu mismatch\n",
-                t->name, t->id, surface_id, s->owner_task_id);
-        return -4;
-    }
-    if (!s->buffer || !s->buffer->pixels) {
-        kprintf("[WL_MAP] task '%s' id=%lu surface %u missing buffer\n", t->name, t->id, surface_id);
-        return -5;
-    }
-
-    u64 phys_base = vmm_virt_hhdm_to_phys(s->buffer->pixels);
-    u64 size = s->buffer->size;
-    u64 pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    for (u64 i = 0; i < pages; i++) {
-        if (!vmm_map_page(task_pml4, uvaddr + i * PAGE_SIZE, phys_base + i * PAGE_SIZE,
-                          VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE | VMM_FLAG_NX | VMM_FLAG_DONT_FREE)) {
-            kprintf("[WL_MAP] task '%s' id=%lu map failed page=%lu/%lu va=0x%lx phys=0x%lx\n",
-                    t->name, t->id, i, pages, uvaddr + i * PAGE_SIZE, phys_base + i * PAGE_SIZE);
-            return -6;
-        }
-    }
-    kprintf("[WL_DBG] map-ok task='%s' tid=%lu surface=%u va=0x%lx phys=0x%lx pages=%lu bytes=%lu\n",
-            t->name, t->id, surface_id, uvaddr, phys_base, pages, size);
-    return 0;
-}
-
-static i64 sys_wl_commit(u32 surface_id) {
-    task_t *t = this_cpu()->current;
-    static u32 last_missing_surface = 0;
-    static u32 missing_repeat = 0;
-    wl_compositor_t *comp = wl_get_compositor();
-    wl_surface_t *owned_fallback = NULL;
-    for (int i = 0; i < WL_MAX_SURFACES; i++) {
-        if (comp->surfaces[i].state != WL_SURFACE_FREE && comp->surfaces[i].id == surface_id) {
-            if (comp->surfaces[i].owner_task_id != t->id) {
-                kprintf("[WL_DBG] commit-deny task='%s' tid=%lu surface=%u owner=%lu\n",
-                        t->name, t->id, surface_id, comp->surfaces[i].owner_task_id);
-                return -2;
-            }
-            wl_surface_commit(&comp->surfaces[i]);
-            return 0;
-        }
-        if (comp->surfaces[i].state != WL_SURFACE_FREE &&
-            comp->surfaces[i].owner_task_id == t->id) {
-            owned_fallback = &comp->surfaces[i];
-        }
-    }
-    if (owned_fallback) {
-        kprintf("[WL_DBG] commit surface %u not found for task='%s'; using owned surface %u\n",
-                surface_id, t->name, owned_fallback->id);
-        wl_surface_commit(owned_fallback);
-        return 0;
-    }
-    if (last_missing_surface != surface_id) {
-        last_missing_surface = surface_id;
-        missing_repeat = 0;
-    }
-    missing_repeat++;
-    if (missing_repeat <= 3 || (missing_repeat % 128) == 0) {
-        kprintf("[WL_DBG] commit-missing task='%s' tid=%lu surface=%u repeat=%u\n",
-                t->name, t->id, surface_id, missing_repeat);
-    }
-    return -1;
-}
-
-static i64 sys_wl_poll_event(u32 surface_id, u64 uev_ptr) {
-    task_t *t = this_cpu()->current;
-    wl_compositor_t *comp = wl_get_compositor();
-    wl_surface_t *s = NULL;
-    for (int i = 0; i < WL_MAX_SURFACES; i++) {
-        if (comp->surfaces[i].state != WL_SURFACE_FREE && comp->surfaces[i].id == surface_id) {
-            s = &comp->surfaces[i]; break;
-        }
-    }
-    if (!s || s->owner_task_id != t->id) return -1;
-
-    input_event_t ev;
-    if (wl_surface_pop_event(s, &ev)) {
-        bool smap = (read_cr4() & CR4_SMAP) != 0;
-        if (smap) __asm__ volatile ("stac");
-        memcpy((void *)uev_ptr, &ev, sizeof(input_event_t));
-        if (smap) __asm__ volatile ("clac");
-        return 1;
-    }
-    return 0;
-}
 
 /* ---- Privileged Driver Syscalls ---- */
 static i64 sys_ioport_read(u16 port, u8 width) {
@@ -1253,10 +1119,6 @@ i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
     case SYS_FCNTL:             SYSCALL_RETURN(sys_fcntl_user((int)a1, (int)a2, a3));
 
     /* Wayland */
-    case SYS_WL_CREATE_SURFACE: SYSCALL_RETURN(sys_wl_create_surface(a1, (i32)a2, (i32)a3, (u32)a4, (u32)a5));
-    case SYS_WL_MAP_BUFFER:     SYSCALL_RETURN(sys_wl_map_buffer((u32)a1, a2));
-    case SYS_WL_COMMIT:         SYSCALL_RETURN(sys_wl_commit((u32)a1));
-    case SYS_WL_POLL_EVENT:     SYSCALL_RETURN(sys_wl_poll_event((u32)a1, a2));
     case SYS_LSEEK:             SYSCALL_RETURN(sys_lseek((int)a1, (isize)a2, (int)a3));
     case SYS_MKDIR:             SYSCALL_RETURN(sys_mkdir_user(a1, (u32)a2));
     case SYS_UNLINK:            SYSCALL_RETURN(sys_unlink_user(a1));

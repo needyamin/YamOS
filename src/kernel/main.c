@@ -42,7 +42,6 @@
 #include "lib/kdebug.h"
 #include "nexus/graph.h"
 #include "nexus/capability.h"
-#include "os/services/compositor/compositor.h"
 #include "nexus/channel.h"
 #include "drivers/bus/pci.h"
 #include "drivers/core/driver_manager.h"
@@ -52,7 +51,6 @@
 #include "drivers/input/keyboard.h"
 #include "drivers/input/mouse.h"
 #include "drivers/input/evdev.h"
-#include "drivers/drm/drm.h"
 #include "sched/wait.h"
 #include "sched/cgroup.h"
 #include "kernel/shell.h"
@@ -68,7 +66,6 @@
 
 #define YAM_DEMO_TASKS 0
 #define YAM_PREEMPTIVE 1
-#define YAM_WAYLAND    1
 
 /* ============================================================================
  * Limine Requests — the bootloader fills these in before calling us
@@ -390,12 +387,8 @@ void kernel_main(void) {
         sched_enable();
     }
 
-    /* ---- Splash Screen Spinner Animation ---- */
+    /* No splash spinner: the headless build boots straight to the text console. */
     __asm__ volatile ("sti");
-    for (int i = 0; i < 30; i++) {
-        fb_draw_spinner(i);
-        for (int t = 0; t < 5; t++) __asm__ volatile ("hlt");
-    }
 
     fb_clear(FB_COLOR_DARK_BG);
     fb_enable_text(true);
@@ -404,13 +397,6 @@ void kernel_main(void) {
     KINFO("BOOT", "Spawning PID 1...");
     extern void init_task(void *);
     sched_spawn("init", init_task, NULL, 0);
-
-    /* ---- Phase 12: Wayland Graphical Shell ---- */
-    if (YAM_WAYLAND) {
-        drm_init();
-        wl_compositor_init();
-        sched_spawn("wayland", wl_compositor_task, NULL, 0);
-    }
 
     /* Task 0 becomes the Idle Task */
     for (;;) {

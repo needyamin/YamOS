@@ -14,7 +14,7 @@ src/os/dev/        devfs devices and virtual terminal endpoints
 src/os/proc/       procfs runtime information endpoints
 src/os/lib/libc/   POSIX-style C compatibility headers and wrappers
 src/os/lib/libyam/ Native YamOS SDK wrappers and app/service manifest API
-src/os/services/   Long-running OS services such as compositor and installer
+src/os/services/   Long-running OS services (installer, ypkg, app_registry)
 ```
 
 ## Developer Contract

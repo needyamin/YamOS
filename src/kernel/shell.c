@@ -621,7 +621,7 @@ static bool g_sh_admin        = false;
 #define SH_O_CREAT  0x0040u
 #define SH_O_TRUNC  0x0200u
 
-/* ---- Profile store (same format the compositor wrote; CLI replaces GUI) ---- */
+/* ---- Profile store (same format the old GUI setup wrote) ---- */
 static bool profile_lookup(const char *want_user, char *pass_out, usize pass_cap,
                            bool *admin_out) {
     int fd = sys_open(YAM_PROFILE_PATH, SH_O_RDONLY);
@@ -712,7 +712,7 @@ static void console_read_line(char *buf, usize cap, bool echo_off) {
         if (c < 0) {
             /* Give the other services a turn before halting: a plain hlt
              * here would let this task re-occupy the CPU on every timer
-             * tick and starve the compositor / boot probes. */
+             * tick and starve the other services / boot probes. */
             sched_yield();
             __asm__ volatile ("sti; hlt");
             continue;

@@ -296,19 +296,6 @@ void fb_draw_splash(void *wallpaper_data, void *logo_data) {
     fb_fill_round_rect_i(g_progress_x, g_progress_y, 2, g_progress_h, 3, 0xFFE8ECF4);
 }
 
-void fb_draw_spinner(int frame) {
-    if (!g_pixels) return;
-    if (frame < 0) frame = 0;
-    if (frame > 29) frame = 29;
-    int fill = (g_progress_w * (frame + 1)) / 30;
-    fb_fill_round_rect_i(g_progress_x, g_progress_y, g_progress_w, g_progress_h, 3, 0xFF2B3038);
-    fb_fill_round_rect_i(g_progress_x, g_progress_y, fill, g_progress_h, 3, 0xFFE8ECF4);
-    /* Add a moving accent pulse for a cooler boot feel */
-    int pulse = g_progress_x + fill - 10;
-    if (pulse < g_progress_x) pulse = g_progress_x;
-    if (pulse > g_progress_x + g_progress_w - 6) pulse = g_progress_x + g_progress_w - 6;
-    fb_fill_round_rect_i(pulse, g_progress_y, 6, g_progress_h, 3, 0xFF38BDF8);
-}
 
 u32 *fb_get_pixels(void) { return g_pixels; }
 u32  fb_get_width(void)  { return g_fb ? (u32)g_fb->width  : 0; }

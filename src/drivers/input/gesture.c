@@ -69,7 +69,7 @@ static void push_gesture(gesture_type_t type, i32 x, i32 y, i32 dx, i32 dy,
     }
     spin_unlock_irqrestore(&gesture_lock, f);
 
-    /* Also push to evdev for compositor */
+    /* Also push to evdev for the input device interface */
     evdev_push_event(EV_GESTURE, (u16)type, (i32)fingers_n);
 }
 

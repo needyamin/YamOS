@@ -29,7 +29,8 @@ int main() {
 
     printf("[AUTHD] Authentication Daemon started in Ring 3!\n");
     
-    // Wait for the compositor to create the "auth_channel"
+    // Wait for a peer to create the "auth_channel". With the GUI gone the
+    // console login reads the profile directly, so authd stays opt-in.
     u32 chan_id = -1;
     while (1) {
         chan_id = yam_channel_lookup("auth_channel");

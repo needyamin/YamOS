@@ -457,3 +457,67 @@ Known issues NOT in Phase 1 scope (recorded, not hidden):
   - CLI login reads system.pro directly instead of talking to authd over
     YamGraph IPC, because authd auto-run is still disabled at boot
     ("userspace stability mode"). Same store, same accounts, no IPC.
+
+===============================================================================
+SERVER PIVOT — PHASE 2 (REMOVE THE COMPOSITOR) COMPLETE (recorded 2026-12-12)
+===============================================================================
+
+Deleted (~8,400 lines of GUI):
+  src/os/services/compositor/  whole tree (compositor.c/h, compositor_input.c,
+    compositor_render.c, compositor_internal.h, wl_browser.c, wl_calculator.c,
+    wl_file_manager.c, wl_terminal.c, wl_draw.c/h, wl_display_settings.c,
+    wl_radio_settings.c, wl_system_settings.c)
+  src/drivers/drm/             drm.c, drm.h
+  src/drivers/video/virtio_gpu.c|h  (unused, and the last consumer of drm.h)
+  fb_draw_spinner()            splash animation, no longer called
+
+Reference cleanup:
+  - src/kernel/main.c: dropped the compositor include, YAM_WAYLAND, the splash
+    spinner loop and the drm_init/wl_compositor_init/sched_spawn("wayland")
+    block. The boot path now goes straight from scheduler bring-up to PID 1.
+  - src/cpu/syscall.c: removed the four Wayland handlers (sys_wl_create_surface,
+    sys_wl_map_buffer, sys_wl_commit, sys_wl_poll_event), their dispatch cases
+    and the drm/compositor includes. SYS_WL_* (20-23) are marked retired in
+    both src/kernel/api/syscall.h and src/os/lib/libyam/syscall.h.
+  - src/os/bin/init.c needed no change: it had no compositor/profile logic left;
+    the PID 1 sequence is already register modules -> boot-probes -> services.
+  - Comments/docs updated: evdev.h, gesture.c, vtty.c, authd.c, framebuffer.h,
+    src/os/README.md, Makefile source-filter comment + the [WAYLAND] grep token.
+
+Gate blocker fixed — `run /bin/hello` was failing with a PMM allocation error
+even with hundreds of MB reported free. Root cause (found by dumping the cell
+tree on failure, the dump is now permanent and only prints on failure):
+
+  [PMM] dump: req=1 cells=16384 free=0 used=590 split=190 res=15604
+              root_free=0 largest_free=0KB free_mem=0KB
+
+  The cell pool (CELL_POOL_SIZE=16384) was a pure bump allocator:
+  cell_alloc_node() only ever did cell_count++, so the 15,604 nodes released by
+  merges were stranded as CELL_RESERVED and never reused. Once the bump pointer
+  hit the end, no split could ever happen again and no FREE cell existed — the
+  allocator was dead while the byte counters still looked healthy. The zone
+  counters had also underflowed (DMA32 free_pages = 2^64-49152).
+
+  Fixes in src/mem/pmm.c:
+    - cell_release_node() + cell_free_list: merged nodes go on a free list and
+      are reused by the next split (single-linked through children[0]).
+    - cell_split() rolls back already-allocated children if the pool runs dry,
+      instead of leaving orphans under a parent that still looks FREE.
+    - zone free_pages is clamped at 0 so the counters can never wrap.
+
+Verification (docker yamos-build, make verify-log + scripted COM1 session):
+  [INIT] Process ABI probe PASS pid=5 status=0x0 forked+6 created+7 reaped+7
+  [INIT] Orphan cleanup probe PASS pid=12 status=0x0
+         orphans_detached+1 detached_reaped+1
+  zero compositor/WAYLAND lines in build/verify.log; console banner present
+  `run /bin/hello` from the text shell: three consecutive spawns each reached
+    "[HELLO] userspace bootstrap alive" and exited 0 (pids 14/15/16)
+  memory after 5 spawns: used 64 MB -> 64 MB, free 372 MB -> 372 MB (no leak)
+  artifacts: yamkernel.iso 16,691,200 B (was 17,287,168), ELF 1,989,024 B
+             (was ~2.5 MB)
+
+Still open (not Phase 2):
+  - `ls <mount-point>` can duplicate entries (mount_child_at double counting).
+  - CLI login reads system.pro directly; authd auto-run stays disabled.
+  - Zone accounting: DMA zone reports 49152 free pages against 16459 total
+    (alloc_pages is summed per cell, not per zone page) — cosmetic, clamped.

@@ -53,17 +53,41 @@ static mem_zone_type_t phys_to_zone(u64 phys) {
     return ZONE_NORMAL;
 }
 
-/* ---- Cell pool management (preserved) ---- */
+/* ---- Cell pool management ---- */
+
+/* Nodes released by a merge are pushed here and reused by the next split.
+ * Without this the pool was a pure bump allocator: split/merge churn burned
+ * all 16384 nodes, after which no allocation could ever find a cell again
+ * ("no cell for 1 pages" with hundreds of MB reported free). */
+static u16 cell_free_list = 0xFFFF;
+
+static void cell_release_node(u16 idx) {
+    cells[idx].state = CELL_RESERVED;
+    cells[idx].children[0] = cell_free_list;   /* link reused as 'next' */
+    cells[idx].children[1] = 0xFFFF;
+    cells[idx].children[2] = 0xFFFF;
+    cells[idx].children[3] = 0xFFFF;
+    cells[idx].parent = 0xFFFF;
+    cells[idx].owner = 0;
+    cell_free_list = idx;
+}
 
 static u16 cell_alloc_node(void) {
-    if (cell_count >= CELL_POOL_SIZE) return 0xFFFF;
-    u16 idx = cell_count++;
+    u16 idx;
+    if (cell_free_list != 0xFFFF) {
+        idx = cell_free_list;
+        cell_free_list = cells[idx].children[0];
+    } else {
+        if (cell_count >= CELL_POOL_SIZE) return 0xFFFF;
+        idx = cell_count++;
+    }
     cells[idx].children[0] = 0xFFFF;
     cells[idx].children[1] = 0xFFFF;
     cells[idx].children[2] = 0xFFFF;
     cells[idx].children[3] = 0xFFFF;
     cells[idx].parent = 0xFFFF;
     cells[idx].owner = 0;
+    cells[idx].state = CELL_FREE;
     return idx;
 }
 
@@ -78,7 +102,15 @@ static bool cell_split(u16 idx) {
 
     for (int i = 0; i < 4; i++) {
         u16 child = cell_alloc_node();
-        if (child == 0xFFFF) return false;
+        if (child == 0xFFFF) {
+            /* Roll back: a half-built split would leave orphan children
+             * reachable from nowhere while the parent still looks FREE. */
+            for (int j = 0; j < i; j++) {
+                cell_release_node(c->children[j]);
+                c->children[j] = 0xFFFF;
+            }
+            return false;
+        }
 
         cells[child].base   = c->base + (i * child_size);
         cells[child].size   = child_size;
@@ -106,7 +138,8 @@ static void cell_try_merge(u16 idx) {
     }
 
     for (int i = 0; i < 4; i++) {
-        cells[parent->children[i]].state = CELL_RESERVED;
+        u16 ch = parent->children[i];
+        cell_release_node(ch);
         parent->children[i] = 0xFFFF;
     }
     parent->state = CELL_FREE;
@@ -306,6 +339,35 @@ void pmm_init(void *memmap_response, u64 hhdm_offset) {
     kprintf_color(0xFF00FF88, "[PMM] Page descriptors: max PFN = %lu\n", max_pfn);
 }
 
+/* ---- Diagnostics: dump the cell tree state on allocation failure ---- */
+
+static void pmm_debug_dump_cells(u64 req_size) {
+    u32 n_free = 0, n_used = 0, n_split = 0, n_res = 0, n_root_free = 0;
+    u64 largest_free = 0;
+    for (u16 i = 0; i < cell_count; i++) {
+        switch (cells[i].state) {
+            case CELL_FREE:
+                n_free++;
+                if (cells[i].size > largest_free) largest_free = cells[i].size;
+                if (cells[i].parent == 0xFFFF) n_root_free++;
+                break;
+            case CELL_USED:    n_used++;  break;
+            case CELL_SPLIT:   n_split++; break;
+            default:           n_res++;   break;
+        }
+    }
+    kprintf_color(0xFFFF3333,
+                  "[PMM] dump: req=%lu cells=%u free=%u used=%u split=%u res=%u "
+                  "root_free=%u largest_free=%luKB free_mem=%luKB\n",
+                  req_size / PAGE_SIZE, cell_count, n_free, n_used, n_split, n_res,
+                  n_root_free, largest_free / 1024, free_mem / 1024);
+    const char *zn[] = { "DMA", "DMA32", "Normal" };
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        kprintf_color(0xFFFF3333, "[PMM] dump zone %s: free_pages=%lu allocs=%lu\n",
+                      zn[z], zones[z].free_pages, zones[z].alloc_count);
+    }
+}
+
 /* ---- Core allocation (zone-aware internal) ---- */
 
 static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, bool zone_strict) {
@@ -334,7 +396,10 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
         /* Update zone and page descriptors */
         mem_zone_type_t z = phys_to_zone(result);
         u64 alloc_pages = cells[found].size / PAGE_SIZE;
-        zones[z].free_pages -= alloc_pages;
+        /* Clamp: the zone counters drifted negative (2^64-49152 pages) once
+         * cells were exhausted, which made `mem` report impossible values. */
+        zones[z].free_pages = (zones[z].free_pages >= alloc_pages)
+                            ? zones[z].free_pages - alloc_pages : 0;
         zones[z].alloc_count++;
 
         /* Set page descriptors */
@@ -355,6 +420,7 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
         if (zone_strict) {
             return pmm_alloc_pages_internal(count, preferred_zone, false);
         }
+        pmm_debug_dump_cells(req_size);
         kprintf_color(0xFFFF3333, "[PMM] ALLOC FAILED: no cell for %lu pages\n", count);
     } else {
         /* Check memory pressure after allocation */

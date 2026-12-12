@@ -23,10 +23,7 @@
 #define SYS_CLOCK_GETTIME     18
 #define SYS_GETRUSAGE         19
 
-#define SYS_WL_CREATE_SURFACE 20
-#define SYS_WL_MAP_BUFFER     21
-#define SYS_WL_COMMIT         22
-#define SYS_WL_POLL_EVENT     23
+/* 20-23 retired: Wayland surface syscalls removed with the compositor (Phase 2) */
 #define SYS_LSEEK             24
 #define SYS_MKDIR             25
 #define SYS_UNLINK            26

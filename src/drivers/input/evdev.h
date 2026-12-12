@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamKernel — Evdev Input Subsystem
  * Translates raw PS/2 keyboard and mouse interrupts into Linux-compatible
- * struct input_event packets for the Wayland compositor.
+ * struct input_event packets for the userspace input device interface.
  * ============================================================================ */
 #ifndef _DRIVERS_INPUT_EVDEV_H
 #define _DRIVERS_INPUT_EVDEV_H

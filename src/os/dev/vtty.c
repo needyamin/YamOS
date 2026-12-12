@@ -128,7 +128,7 @@ void vtty_init(void) {
 void vtty_switch(int id) {
     if (id < 0 || id >= VTTY_COUNT) return;
     g_active_vtty = id;
-    /* Signal compositor to suspend GUI and show VTY */
+    /* Repaint the framebuffer with this console (no GUI to suspend). */
     kprintf_color(0xFF8BE9FD, "[VTTY] Switched to tty%d\n", id);
     vtty_render();
 }

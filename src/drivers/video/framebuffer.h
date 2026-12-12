@@ -31,14 +31,13 @@ void fb_set_cursor(u32 col, u32 row);
 void fb_scroll(void);
 void fb_put_pixel(u32 x, u32 y, u32 color);
 void fb_draw_splash(void *wallpaper_data, void *logo_data);
-void fb_draw_spinner(int frame);
 void fb_enable_text(bool enable);
 
 /* Current framebuffer dimensions in characters */
 u32  fb_get_cols(void);
 u32  fb_get_rows(void);
 
-/* Raw pixel buffer access (used by DRM/Wayland compositor) */
+/* Raw pixel buffer access (text console + direct framebuffer blits) */
 u32 *fb_get_pixels(void);
 u32  fb_get_width(void);
 u32  fb_get_height(void);
