@@ -49,6 +49,11 @@ bool fatfs_lookup(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *info);
 bool fatfs_mkdir(fatfs_vol_t *vol, const char *path);
 bool fatfs_unlink(fatfs_vol_t *vol, const char *path);
 
+/* Moves the directory entry in place (f_rename): no file data is copied, the
+ * timestamps survive, and the move either fully happens or not at all. Fails
+ * with false if newpath already exists, matching what the VFS used to enforce. */
+bool fatfs_rename(fatfs_vol_t *vol, const char *oldpath, const char *newpath);
+
 /* Read at most max_entries directory entries from path into out[] */
 int  fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out, int max_entries);
 

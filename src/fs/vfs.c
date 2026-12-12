@@ -1207,22 +1207,15 @@ int sys_rename(const char *oldpath, const char *newpath) {
     if (g_mounts[old_midx].type == FS_FAT32) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[old_midx].priv;
         fatfs_fileinfo_t info;
-        if (!vol || !fatfs_lookup(vol, old_rel, &info) || info.is_dir) return -1;
-        if (fatfs_lookup(vol, new_rel, &info)) return -1;
-        usize cap = info.file_size ? info.file_size : 1;
-        u8 *tmp = (u8 *)kmalloc(cap);
-        if (!tmp) return -1;
-        isize n = fatfs_read_file(vol, old_rel, tmp, cap);
-        if (n < 0) {
-            kfree(tmp);
-            return -1;
-        }
-        if (fatfs_write_file(vol, new_rel, tmp, (usize)n) < 0) {
-            kfree(tmp);
-            return -1;
-        }
-        kfree(tmp);
-        if (!fatfs_unlink(vol, old_rel)) return -1;
+        if (!vol || !fatfs_lookup(vol, old_rel, &info)) return -1;
+        /* Files only. f_rename would happily move a directory, but /home, /var
+         * and friends are mount aliases whose root_dir points at a directory on
+         * this volume; renaming one would leave the mount table pointing at a
+         * path that no longer exists. Nothing in-tree needs directory renames. */
+        if (info.is_dir) return -1;
+        /* A pre-existing newpath is rejected by f_rename itself (FR_EXIST), so
+         * the old explicit "destination must not exist" check is redundant. */
+        if (!fatfs_rename(vol, old_rel, new_rel)) return -1;
         if (g_mounts[old_midx].block_backed && vfs_flush_block_mount(&g_mounts[old_midx]) < 0) return -1;
         return 0;
     }

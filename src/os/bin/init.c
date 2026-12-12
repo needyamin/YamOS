@@ -27,6 +27,8 @@ extern int  g_active_vtty;
 
 extern void *g_orphan_test_module;
 extern usize g_orphan_test_module_size;
+extern void *g_rename_test_module;
+extern usize g_rename_test_module_size;
 extern void *g_hello_module;
 extern usize g_hello_module_size;
 
@@ -51,6 +53,7 @@ static void init_cron_task(void *arg);
 static void init_shell_task(void *arg);
 static void init_process_abi_probe_task(void *arg);
 static void init_orphan_cleanup_probe_task(void *arg);
+static void init_rename_probe_task(void *arg);
 static void init_boot_probes_task(void *arg);
 
 static service_t g_services[] = {
@@ -478,6 +481,54 @@ static void init_boot_probes_task(void *arg) {
     init_process_abi_probe_task(arg);
     sched_drain_deferred_reaps();
     init_orphan_cleanup_probe_task(arg);
+    init_rename_probe_task(arg);
+}
+
+/* SYS_RENAME had no in-tree caller, so the FAT32 branch kept a heap copy that
+ * nothing ever exercised. This probe runs it against /home (the persistent
+ * volume) and asserts the bytes survive the move. */
+static void init_rename_probe_task(void *arg) {
+    (void)arg;
+
+    if (!g_rename_test_module) {
+        kprintf_color(0xFFFFAA44,
+                      "[INIT] Rename probe SKIP (no rename-test boot module)\n");
+        return;
+    }
+
+    initrd_register("/bin/rename-test", g_rename_test_module,
+                    g_rename_test_module_size, false);
+    kprintf_color(0xFF00FF88,
+                  "[INIT] Registered /bin/rename-test from boot module (%lu bytes)\n",
+                  (u64)g_rename_test_module_size);
+
+    const char *argv[] = { "/bin/rename-test", NULL };
+    const char *envp[] = {
+        "PATH=/bin:/usr/local/bin:/opt/yamos/packages:/home/root/bin",
+        NULL,
+    };
+
+    kprintf_color(0xFF00DDFF, "[INIT] Running rename probe: /bin/rename-test\n");
+    i64 pid = elf_spawn_resolved_argv_envp("/bin/rename-test", 1, argv, envp);
+    if (pid < 0) {
+        kprintf_color(0xFFFF3333,
+                      "[INIT] Rename probe spawn failed: /bin/rename-test\n");
+        return;
+    }
+
+    i32 status = 0;
+    i64 reaped = sched_waitpid(pid, &status, 0);
+    int exit_code = (status >> 8) & 0xFF;
+
+    if (reaped == pid && exit_code == 0) {
+        kprintf_color(0xFF00FF88,
+                      "[INIT] Rename probe PASS pid=%ld status=0x%x\n",
+                      pid, status);
+    } else {
+        kprintf_color(0xFFFF3333,
+                      "[INIT] Rename probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d\n",
+                      pid, reaped, status, exit_code);
+    }
 }
 
 static void init_orphan_cleanup_probe_task(void *arg) {

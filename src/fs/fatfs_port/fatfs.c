@@ -249,3 +249,18 @@ bool fatfs_unlink(fatfs_vol_t *vol, const char *path) {
     if (!build_path(vol, path, fpath, sizeof(fpath))) return false;
     return f_unlink(fpath) == FR_OK;
 }
+
+bool fatfs_rename(fatfs_vol_t *vol, const char *oldpath, const char *newpath) {
+    char fold[300];
+    char fnew[300];
+
+    if (!build_path(vol, oldpath, fold, sizeof(fold))) return false;
+    if (!build_path(vol, newpath, fnew, sizeof(fnew))) return false;
+
+    /* f_rename rewrites the directory entry; it does not touch the cluster
+     * chain. That is why it is the right primitive here and why the old VFS
+     * read-the-whole-file-into-the-heap-and-write-it-back was not: the copy
+     * needed file_size bytes of kernel heap, reset the timestamps, and left a
+     * duplicate behind if the unlink half failed. */
+    return f_rename(fold, fnew) == FR_OK;
+}

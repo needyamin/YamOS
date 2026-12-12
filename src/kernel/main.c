@@ -120,6 +120,7 @@ void *g_authd_module = NULL;  usize g_authd_module_size = 0;
 void *g_hello_module = NULL;  usize g_hello_module_size = 0;
 void *g_exec_test_module = NULL; usize g_exec_test_module_size = 0;
 void *g_orphan_test_module = NULL; usize g_orphan_test_module_size = 0;
+void *g_rename_test_module = NULL; usize g_rename_test_module_size = 0;
 
 /* ============================================================================
  * Boot Banner
@@ -212,6 +213,10 @@ void kernel_main(void) {
                 g_orphan_test_module = mod->address;
                 g_orphan_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched ORPHAN TEST APP @ %p", g_orphan_test_module);
+            } else if (strstr(mod->path, "rename-test.elf")) {
+                g_rename_test_module = mod->address;
+                g_rename_test_module_size = mod->size;
+                KINFO("MODULE", "    -> matched RENAME TEST APP @ %p", g_rename_test_module);
             }
         }
     } else {
