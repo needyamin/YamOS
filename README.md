@@ -32,7 +32,10 @@ access is a channel, and `graph` dumps the live topology from the shell.
   tells the truth.
 - **Accounts that persist.** `/etc/yamos/passwd` lives on the FAT32 volume:
   salted SHA-256 stretched over 4096 rounds, constant-time comparison,
-  per-user home directories, `useradd` / `passwd` / `userdel` / `su`.
+  per-user home directories, `useradd` / `passwd` / `userdel` / `su`. The
+  volume is a real 40 MiB FAT32 formatted by `mkfs.fat`/`mformat`, written
+  through [FatFs](https://elm-chan.org/fsw/ff/) R0.16 with long filenames
+  enabled, and it stays readable by `mtools` and any other FAT implementation.
 - **Networks like a server.** Intel e1000, ARP/IP/ICMP/UDP/TCP, DHCP as a
   managed service, `ip link/addr/route`, `netstat`, `ping`, and static
   addresses that survive a reboot in `/etc/yamos/net.conf`.
@@ -48,17 +51,18 @@ access is a channel, and `graph` dumps the live topology from the shell.
   `syslog` service into `/var/log/messages`, rotated at 32 KB with the previous
   file kept as `.1`.
 
-A complete build is a **6.7 MB ISO**, and the boot log ends with
+A complete build is a **6.9 MB ISO**, and the boot log ends with
 `[INIT] System ready - 8/8 services started`.
 
 ## Quick Start
 
 **Requirements:** Linux (or WSL2) with `git`, `make`, `gcc`, `nasm`, `xorriso`,
-`mtools`, `qemu-system-x86`, `ovmf`, `xxd` and `python3`. `make setup` installs
-them on Debian/Ubuntu and clones the Limine bootloader.
+`mtools`, `qemu-system-x86`, `ovmf`, `xxd`, `curl` and `python3`. `make setup`
+installs them on Debian/Ubuntu, clones the Limine bootloader, and fetches the
+pinned FatFs source.
 
 ```bash
-# 1. Toolchain + Limine
+# 1. Toolchain + Limine + FatFs
 make setup
 
 # 2. mbed TLS 3.6.2 — the kernel links its static libraries
@@ -69,18 +73,26 @@ make PYTHON=python3 \
      -C third_party/mbedtls/library -j4
 
 # 3. Build and run
-make iso          # build/yamkernel.iso (~6.7 MB)
+make iso          # build/yamkernel.iso (~6.9 MB)
 make run          # boot it in QEMU (window)
 make run-serial   # headless, console on COM1
-make verify-log   # bounded boot -> build/verify.log
+make verify-log   # bounded boot -> build/verify.log, exits non-zero on failure
 ```
 
 `third_party/` is gitignored, so every clone has to bring its own mbed TLS.
 Skipping step 2 fails at the kernel link, not at compile time.
 
-`make verify-log` **always exits 0** by design — the recipe ends with `|| true`.
-The verdict is in `build/verify.log`: look for `Process ABI probe PASS` and
-`Orphan cleanup probe PASS`.
+FatFs is fetched by `make setup` from a **pinned commit**
+(`abbrev/fatfs@ab992fc`, which is ChaN's R0.16 + patch 2 byte for byte) rather
+than from "latest", so the filesystem cannot change underneath a build. The
+vendor `ffconf.h` and `diskio.c` are deliberately not fetched: `src/fs/fatfs_port/`
+supplies both.
+
+`make verify-log` **asserts**: it exits non-zero unless the log contains the
+probe passes, all 8 services, `httpd: serving /status`, `telnetd: listening on`,
+`dhcpd: leased` and a TLS line, and contains no `PANIC`, `Kernel EXCEPTION` or
+`[ FAIL ]`. The verdict is also summarised at the end of `build/verify.log` as
+`[VERIFY] PASS`.
 
 ## Using the Console
 
@@ -103,7 +115,10 @@ Boot lands on the kernel REPL (VTTY 0, mirrored to COM1):
 The shell lives in `src/kernel/shell.c`. Alongside the server commands below it
 speaks `ls`, `cat`, `mkdir`, `touch`, `rm`, `write`, `cd`, `pwd`, `run`,
 `sched`, `graph`, `pci`/`lspci`, `mem`, `cpu`, `uptime`, `reboot` and
-`shutdown`.
+`shutdown`. `shutdown` is a real power-off: it walks the ACPI tables to the FADT,
+writes `SLP_TYPa | SLP_EN` to `PM1a_CNT_BLK` and the machine stops — QEMU's
+process exits, it does not merely halt. `scripts/shutdown_probe.py` checks
+exactly that.
 
 ### Services
 
@@ -227,7 +242,8 @@ returned.
 | `src/kernel/` | Syscall dispatch, the REPL shell, panic handling, syscall ABI |
 | `src/sched/` | Weight-based CFS scheduler (nice-to-weight, load tracking) |
 | `src/mem/` | Zone-aware PMM with the cell allocator, VMM, heap, slab |
-| `src/fs/` | VFS (with subtree aliases), FAT32, bcache, ELF loader, poll |
+| `src/fs/` | VFS (with subtree aliases), FatFs port, bcache, ELF loader, poll |
+| `src/cpu/` | GDT/IDT, LAPIC + IO-APIC, SMP, syscalls, ACPI tables and S5 poweroff |
 | `src/net/` | ARP/IP/ICMP/UDP/TCP/DHCP/DNS, mbed TLS port, HTTPS client |
 | `src/nexus/` | **YamGraph** — resource graph, channels, capabilities |
 | `src/drivers/` | e1000, PS/2 keyboard, PIT, PCI, virtio-blk, AHCI, serial |
@@ -238,6 +254,8 @@ returned.
 | `tools/ypkg/` | `make-package.sh` and the development signing key |
 | `scripts/console_probe.py` | Drives the console over COM1 for automated gates |
 | `scripts/remote_probe.py` | Boots with host forwards and drives HTTP + the remote console, cross-checking reported uptime against wall clock |
+| `scripts/shutdown_probe.py` | Boots without `-no-shutdown` and asserts QEMU's process exits after `shutdown` |
+| `scripts/verify_fat32.py` | Rejects a disk image whose cluster count disagrees with its own FAT32 BPB |
 | `plan.html` | Server-pivot roadmap, phase by phase, with gates |
 
 ## Roadmap

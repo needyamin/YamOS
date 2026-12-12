@@ -1,0 +1,251 @@
+/* ============================================================================
+ * YamOS — FatFs volume adapter
+ *
+ * Every entry point takes the VFS's absolute path ("/etc/yamos/passwd") and
+ * prefixes it with the FatFs drive the volume was registered as ("0:"), so the
+ * rest of the kernel never has to know about drive letters.
+ * ============================================================================ */
+#include <nexus/types.h>
+#include <lib/string.h>
+#include <lib/kprintf.h>
+
+#include "fatfs.h"
+#include "diskio.h"
+#include "../../drivers/block/block.h"
+
+/* Declared in diskio.c */
+int  fatfs_disk_register(struct block_device *dev, u64 start_lba);
+void fatfs_disk_unregister(int pdrv);
+
+/* Build "N:/path". FatFs rejects paths without a drive when FF_VOLUMES > 1. */
+static bool build_path(fatfs_vol_t *vol, const char *path, char *out, usize cap) {
+    char drive[4];
+    usize dl, pl;
+
+    if (!vol || !vol->mounted || !path) return false;
+
+    drive[0] = (char)('0' + (vol->pdrv % 10));
+    drive[1] = ':';
+    drive[2] = 0;
+    dl = 2;
+
+    pl = strlen(path);
+    if (dl + pl + 1 > cap) return false;
+
+    memcpy(out, drive, dl);
+    memcpy(out + dl, path, pl + 1);
+    return true;
+}
+
+/* Copy the final component of an absolute path into name. */
+static void base_name(const char *path, char *out, usize cap) {
+    const char *last = path;
+    usize n = 0;
+
+    for (const char *p = path; *p; p++) if (*p == '/') last = p + 1;
+    while (last[n] && n + 1 < cap) { out[n] = last[n]; n++; }
+    out[n] = 0;
+}
+
+/* FatFs R0.16 no longer exposes the start cluster in FILINFO, so stat's inode
+ * is an FNV-1a hash of the absolute path instead of the on-disk cluster. It is
+ * stable for a given path and distinct between paths, which is what the VFS
+ * uses it for; it is deliberately NOT a cluster number. */
+static u32 inode_from_path(const char *path) {
+    u32 h = 2166136261u;
+    if (!path) return 1;
+    while (*path) { h ^= (u8)*path++; h *= 16777619u; }
+    return h ? h : 1;
+}
+
+/* ---- Mount / unmount --------------------------------------------------- */
+
+bool fatfs_mount(struct block_device *dev, u64 start_lba, fatfs_vol_t *vol) {
+    FRESULT fr;
+    int pdrv;
+    char root[8];
+
+    if (!dev || !vol) return false;
+
+    memset(vol, 0, sizeof(*vol));
+
+    pdrv = fatfs_disk_register(dev, start_lba);
+    if (pdrv < 0) {
+        kprintf("[FATFS] no free drive slot\n");
+        return false;
+    }
+    vol->pdrv = pdrv;
+
+    root[0] = (char)('0' + (pdrv % 10));
+    root[1] = ':';
+    root[2] = '/';
+    root[3] = 0;
+
+    /* f_mount with opt=1 mounts immediately, so a bad BPB is reported here
+     * instead of on the first file operation. */
+    fr = f_mount(&vol->fs, root, 1);
+    if (fr != FR_OK) {
+        kprintf("[FATFS] mount %s failed: fr=%d\n", root, (int)fr);
+        fatfs_disk_unregister(pdrv);
+        vol->pdrv = -1;
+        return false;
+    }
+
+    vol->mounted = true;
+    return true;
+}
+
+void fatfs_unmount(fatfs_vol_t *vol) {
+    char root[8];
+
+    if (!vol || !vol->mounted) return;
+
+    root[0] = (char)('0' + (vol->pdrv % 10));
+    root[1] = ':';
+    root[2] = '/';
+    root[3] = 0;
+
+    f_mount(NULL, root, 0);
+    fatfs_disk_unregister(vol->pdrv);
+    vol->mounted = false;
+    vol->pdrv = -1;
+}
+
+/* ---- Metadata ---------------------------------------------------------- */
+
+bool fatfs_lookup(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *info) {
+    char fpath[300];
+    FILINFO fno;
+    FRESULT fr;
+
+    if (!info || !build_path(vol, path, fpath, sizeof(fpath))) return false;
+
+    fr = f_stat(fpath, &fno);
+    if (fr != FR_OK) return false;
+
+    info->first_cluster = inode_from_path(path);
+    info->file_size = (u32)fno.fsize;
+    info->is_dir = (fno.fattrib & AM_DIR) != 0;
+    base_name(path, info->name, sizeof(info->name));
+    return true;
+}
+
+int fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out,
+                  int max_entries) {
+    char fpath[300];
+    DIR dir;
+    FILINFO fno;
+    FRESULT fr;
+    int n = 0;
+
+    if (!out || max_entries <= 0 || !build_path(vol, path, fpath, sizeof(fpath)))
+        return 0;
+
+    fr = f_opendir(&dir, fpath);
+    if (fr != FR_OK) return 0;
+
+    while (n < max_entries) {
+        char child[300];
+        usize i = 0;
+
+        fr = f_readdir(&dir, &fno);
+        if (fr != FR_OK || fno.fname[0] == 0) break;
+
+        while (fno.fname[i] && i + 1 < sizeof(out[n].name)) {
+            out[n].name[i] = fno.fname[i];
+            i++;
+        }
+        out[n].name[i] = 0;
+
+        /* Hash the full child path so an entry's inode matches what
+         * fatfs_lookup() reports for the same file. */
+        if (strcmp(path, "/") == 0) ksnprintf(child, sizeof(child), "/%s", out[n].name);
+        else                        ksnprintf(child, sizeof(child), "%s/%s", path, out[n].name);
+
+        out[n].first_cluster = inode_from_path(child);
+        out[n].file_size = (u32)fno.fsize;
+        out[n].is_dir = (fno.fattrib & AM_DIR) != 0;
+        n++;
+    }
+
+    f_closedir(&dir);
+    return n;
+}
+
+/* ---- Data -------------------------------------------------------------- */
+
+isize fatfs_read_file(fatfs_vol_t *vol, const char *path, void *buf, usize buf_size) {
+    char fpath[300];
+    FIL fil;
+    FRESULT fr;
+    UINT got = 0;
+    isize total = 0;
+
+    if (!buf || !build_path(vol, path, fpath, sizeof(fpath))) return -1;
+
+    fr = f_open(&fil, fpath, FA_READ);
+    if (fr != FR_OK) return -1;
+
+    while (total < (isize)buf_size) {
+        UINT want = (UINT)((buf_size - (usize)total) > 0xFFFFFFFFu
+                           ? 0xFFFFFFFFu : (buf_size - (usize)total));
+        fr = f_read(&fil, (u8 *)buf + total, want, &got);
+        if (fr != FR_OK) { f_close(&fil); return -1; }
+        if (got == 0) break;
+        total += (isize)got;
+    }
+
+    f_close(&fil);
+    return total;
+}
+
+isize fatfs_write_file(fatfs_vol_t *vol, const char *path, const void *data,
+                       usize size) {
+    char fpath[300];
+    FIL fil;
+    FRESULT fr;
+    UINT put = 0;
+    isize total = 0;
+
+    if (!data && size) return -1;
+    if (!build_path(vol, path, fpath, sizeof(fpath))) return -1;
+
+    /* FA_CREATE_ALWAYS truncates, which matches the old fat32_write_file
+     * contract (it freed the whole chain and rewrote). */
+    fr = f_open(&fil, fpath, FA_WRITE | FA_CREATE_ALWAYS);
+    if (fr != FR_OK) {
+        kprintf("[FATFS] open for write failed: fr=%d path=%s\n", (int)fr, fpath);
+        return -1;
+    }
+
+    while (total < (isize)size) {
+        UINT want = (UINT)((size - (usize)total) > 0xFFFFFFFFu
+                           ? 0xFFFFFFFFu : (size - (usize)total));
+        fr = f_write(&fil, (const u8 *)data + total, want, &put);
+        if (fr != FR_OK || put == 0) { f_close(&fil); return -1; }
+        total += (isize)put;
+    }
+
+    fr = f_close(&fil);
+    if (fr != FR_OK) return -1;
+    return total;
+}
+
+/* ---- Namespace --------------------------------------------------------- */
+
+bool fatfs_mkdir(fatfs_vol_t *vol, const char *path) {
+    char fpath[300];
+    FRESULT fr;
+
+    if (!build_path(vol, path, fpath, sizeof(fpath))) return false;
+
+    fr = f_mkdir(fpath);
+    /* FR_EXIST is success from the VFS's point of view: the directory is there. */
+    return fr == FR_OK || fr == FR_EXIST;
+}
+
+bool fatfs_unlink(fatfs_vol_t *vol, const char *path) {
+    char fpath[300];
+    if (!build_path(vol, path, fpath, sizeof(fpath))) return false;
+    return f_unlink(fpath) == FR_OK;
+}

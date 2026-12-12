@@ -28,7 +28,8 @@ CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
           -Isrc/include -Isrc
 
 KERNEL_CFLAGS := $(CFLAGS) -DYAM_KERNEL \
-                 -Ithird_party/mbedtls/include
+                 -Ithird_party/mbedtls/include \
+                 -Ithird_party/fatfs/source -Isrc/fs/fatfs_port
 
 LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
@@ -61,10 +62,43 @@ C_OBJS   := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 ASM_OBJS := $(patsubst $(SRC_DIR)/%.asm,$(BUILD_DIR)/%.asm.o,$(ASM_SRCS))
 OBJS     := $(C_OBJS) $(ASM_OBJS)
 
+# ---- FatFs (FAT32/exFAT backend) ------------------------------------------
+# Vendored under third_party (gitignored, like mbedtls); `make setup` fetches it.
+# The vendor ffconf.h is deliberately not used: ff.h does #include "ffconf.h"
+# with quotes, so the config must NOT sit next to ff.h or it would win over
+# ours. src/fs/fatfs_port/ffconf.h is the authoritative one, and the same goes
+# for diskio.c -- the port supplies its own. `make setup` therefore fetches
+# only the six files below and never the vendor config or glue.
+#
+# Pinned to an immutable commit rather than "latest": abbrev/fatfs mirrors
+# ChaN's release, and this tree is byte-for-byte the R0.16 + patch 2 source
+# the port was verified against. elm-chan.org/fsw/ff/arc/ff16.zip is the
+# canonical download but currently ships plain R0.16 (patch 2 lives on the
+# separate "Latest Patch" page), so it would silently change ff.c under us.
+FATFS_SRC_DIR := third_party/fatfs/source
+FATFS_PIN     := ab992fcf2926b8a1ee3f0a8f9cefb6584174100d
+FATFS_BASE    := https://raw.githubusercontent.com/abbrev/fatfs/$(FATFS_PIN)/source
+FATFS_FILES   := ff.c ff.h ffunicode.c diskio.h 00readme.txt 00history.txt
+
+FATFS_DIR  := $(FATFS_SRC_DIR)
+FATFS_SRCS := $(FATFS_DIR)/ff.c $(FATFS_DIR)/ffunicode.c
+FATFS_OBJS := $(patsubst $(FATFS_DIR)/%.c,$(BUILD_DIR)/fatfs/%.o,$(FATFS_SRCS))
+
+FATFS_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
+                -fno-pie -fno-pic -m64 -march=x86-64 -mno-80387 -mno-mmx \
+                -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g \
+                -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
+                -I$(FATFS_DIR) -Isrc/fs/fatfs_port -Isrc/include -Isrc
+
+OBJS     += $(FATFS_OBJS)
+
 # Final targets
 KERNEL_ELF := $(BUILD_DIR)/$(KERNEL_NAME).elf
 KERNEL_ISO := $(BUILD_DIR)/$(KERNEL_NAME).iso
 DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
+
+# Geometry check for the persistent volume; no-op when python3 is unavailable.
+VERIFY_FAT32 := $(if $(shell command -v python3 2>/dev/null),python3 scripts/verify_fat32.py,true)
 
 # User-space OS services
 AUTHD_ELF   := $(BUILD_DIR)/authd.elf
@@ -119,6 +153,12 @@ $(BUILD_DIR)/%.asm.o: $(SRC_DIR)/%.asm
 	$(AS) $(ASFLAGS) $< -o $@
 	@echo "[ASM]  $<"
 
+# Compile vendored FatFs with its own flags (no -Werror) and our ffconf.h.
+$(BUILD_DIR)/fatfs/%.o: $(FATFS_DIR)/%.c src/fs/fatfs_port/ffconf.h
+	@mkdir -p $(dir $@)
+	$(CC) $(FATFS_CFLAGS) -c $< -o $@
+	@echo "[CC]   $<"
+
 # Compile user-space libc with userland ABI flags, not kernel no-FPU flags.
 $(BUILD_DIR)/os/lib/libc/%.o: $(SRC_DIR)/os/lib/libc/%.c
 	@mkdir -p $(dir $@)
@@ -154,13 +194,26 @@ $(YAMTOOL_ELF): src/os/apps/yamtool.c src/os/apps/user.ld $(LIBC_OBJS)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamtool.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
+# The persistent volume is a real FAT32 filesystem, and FatFs identifies the
+# sub-type from the *cluster count*, not from BS_FilSysType32.  FAT32 needs
+# more than 65525 clusters; with 1-sector (512-byte) clusters that means the
+# volume must be larger than ~34 MiB.  A 32 MiB volume formatted with
+# `-F 32` gets a FAT32-looking BPB but only 64496 clusters, which FatFs
+# classifies as FAT16 and then rejects because BPB_RootEntCnt is 0 --
+# f_mount failed with FR_NO_FILESYSTEM (13) and the whole filesystem vanished.
+# 40 MiB leaves a comfortable margin, and `-c 1` / `-s 1` pin the cluster size
+# so the geometry cannot drift between mtools and dosfstools versions.
+DISK_SIZE := 40M
+
 $(DISK_IMG):
 	@mkdir -p $(dir $@)
-	truncate -s 32M $@
+	truncate -s $(DISK_SIZE) $@
 	@if command -v mkfs.fat >/dev/null 2>&1; then \
-		mkfs.fat -F 32 -n YAMOS $@ >/dev/null; \
+		mkfs.fat -F 32 -s 1 -n YAMOS $@ >/dev/null; \
+		$(VERIFY_FAT32) $@; \
 	elif command -v mformat >/dev/null 2>&1; then \
-		mformat -i $@ -F -v YAMOS ::; \
+		mformat -i $@ -F -c 1 -v YAMOS ::; \
+		$(VERIFY_FAT32) $@; \
 	else \
 		echo "[DISK] warning: mkfs.fat/mformat not found; disk will remain unformatted"; \
 	fi
@@ -339,11 +392,23 @@ verify-log: $(KERNEL_ISO) $(DISK_IMG)
 setup:
 	@echo "[SETUP] Installing build dependencies..."
 	sudo apt update
-	sudo apt install -y nasm gcc make xorriso mtools qemu-system-x86 ovmf git xxd python3
+	sudo apt install -y nasm gcc make xorriso mtools qemu-system-x86 ovmf git xxd python3 curl
 	@if [ ! -d "limine-git" ]; then \
 		echo "[SETUP] Cloning and building Limine bootloader..."; \
 		git clone https://github.com/limine-bootloader/limine.git limine-git --branch=v8.x-binary --depth=1; \
 		make -C limine-git; \
+	fi
+	@if [ ! -f "$(FATFS_SRC_DIR)/ff.c" ]; then \
+		echo "[SETUP] Fetching FatFs R0.16 w/patch 2 (pinned)..."; \
+		mkdir -p $(FATFS_SRC_DIR); \
+		for f in $(FATFS_FILES); do \
+			curl -sSL --fail "$(FATFS_BASE)/$$f" -o "$(FATFS_SRC_DIR)/$$f" \
+				|| { echo "[SETUP] failed to fetch FatFs $$f"; rm -f "$(FATFS_SRC_DIR)/$$f"; exit 1; }; \
+		done; \
+		echo "[SETUP] FatFs ready in $(FATFS_SRC_DIR) (vendor ffconf.h/diskio.c intentionally absent)"; \
+	fi
+	@if [ ! -d "third_party/mbedtls/library" ]; then \
+		echo "[SETUP] third_party/mbedtls is missing - see README 'Building' for the mbedTLS v3.6.2 checkout + build commands"; \
 	fi
 	@echo "[SETUP] Done! Run 'make iso' to build."
 

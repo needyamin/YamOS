@@ -31,6 +31,7 @@
 #include "lib/klog.h"
 #include "os/services/config/yamos_config.h"
 #include "os/bin/service_manager.h"
+#include "cpu/acpi.h"
 #include <nexus/types.h>
 
 #define MAX_CMD_LEN 256
@@ -396,7 +397,25 @@ static void cmd_reboot(void) {
  * COMMAND: shutdown
  * ============================================================================ */
 static void cmd_shutdown(void) {
-    kprintf_color(C_ERROR, "\n  ⏻ Shutting down YamKernel...\n");
+    const acpi_info_t *ac = acpi_get();
+
+    kprintf_color(C_ERROR, "\n  Shutting down YamOS...\n");
+
+    /* Primary path: the FADT names the real PM1 control register, so this works
+     * on bare metal and on any emulator instead of guessing fixed ports. */
+    if (ac->has_fadt && ac->pm1a_cnt_blk) {
+        kprintf_color(C_DIM, "  [ACPI] S5 via PM1a_CNT_BLK=0x%x (len=%u)\n",
+                      ac->pm1a_cnt_blk, (u32)ac->pm1_cnt_len);
+        cli();
+        acpi_poweroff();          /* returns only if the platform ignored it */
+        sti();
+        kprintf_color(C_WARN, "  [ACPI] PM1 control did not power off\n");
+    } else {
+        kprintf_color(C_WARN, "  [ACPI] no FADT: falling back to fixed emulator ports\n");
+    }
+
+    /* Last resort for machines with no usable FADT. These are emulator-specific
+     * and documented as such; they are no longer the primary path. */
     cli();
 
     outw(0x604, 0x2000);   /* QEMU (new) */
@@ -411,7 +430,7 @@ static void cmd_shutdown(void) {
     for (volatile int i = 0; i < 100000; i++);
 
     sti();
-    kprintf_color(C_ERROR, "  ACPI shutdown failed (bare metal?). System halted.\n");
+    kprintf_color(C_ERROR, "  shutdown failed (no ACPI power management?). System halted.\n");
     for (;;) __asm__ volatile ("cli; hlt");
 }
 

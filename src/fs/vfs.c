@@ -4,7 +4,7 @@
  * ============================================================================ */
 #include "vfs.h"
 #include "initrd.h"
-#include "fat32.h"
+#include "fatfs.h"
 #include "bcache.h"
 #include "../drivers/block/block.h"
 #include "../lib/kprintf.h"
@@ -48,7 +48,7 @@ typedef struct {
      * share one persistent FAT32 volume without sharing one directory. */
     char        root_dir[64];
     fs_type_e   type;
-    void       *priv;    /* fs-specific data (fat32_vol_t*, etc.) */
+    void       *priv;    /* fs-specific data (fatfs_vol_t*, etc.) */
     block_device_t *block_dev;
     u8         *block_image;
     u64         block_start_lba;
@@ -404,11 +404,11 @@ static bool vfs_mount_fat32_block(block_device_t *dev, u64 start_lba,
     if (!dev || !mount_point || g_mount_count >= VFS_MAX_MOUNTS) return false;
     if (dev->sector_size == 0 || sector_count == 0) return false;
 
-    fat32_vol_t *vol = (fat32_vol_t *)kmalloc(sizeof(fat32_vol_t));
+    fatfs_vol_t *vol = (fatfs_vol_t *)kmalloc(sizeof(fatfs_vol_t));
     if (!vol) return false;
 
     memset(vol, 0, sizeof(*vol));
-    if (!fat32_mount(dev, start_lba, vol)) {
+    if (!fatfs_mount(dev, start_lba, vol)) {
         kfree(vol);
         return false;
     }
@@ -431,14 +431,14 @@ static bool vfs_mount_fat32_block(block_device_t *dev, u64 start_lba,
     return true;
 }
 
-static bool fat32_ensure_dir(fat32_vol_t *vol, const char *path) {
-    fat32_fileinfo_t info;
+static bool fatfs_ensure_dir(fatfs_vol_t *vol, const char *path) {
+    fatfs_fileinfo_t info;
     if (!vol || !path) return false;
-    if (fat32_lookup(vol, path, &info)) return info.is_dir;
-    return fat32_mkdir(vol, path);
+    if (fatfs_lookup(vol, path, &info)) return info.is_dir;
+    return fatfs_mkdir(vol, path);
 }
 
-static bool fat32_ensure_dir_path(fat32_vol_t *vol, const char *path) {
+static bool fatfs_ensure_dir_path(fatfs_vol_t *vol, const char *path) {
     if (!vol || !path || path[0] != '/') return false;
     if (strcmp(path, "/") == 0) return true;
 
@@ -454,7 +454,7 @@ static bool fat32_ensure_dir_path(fat32_vol_t *vol, const char *path) {
             cur[n++] = *p++;
             cur[n] = 0;
         }
-        if (strlen(cur) > 1 && !fat32_ensure_dir(vol, cur)) ok = false;
+        if (strlen(cur) > 1 && !fatfs_ensure_dir(vol, cur)) ok = false;
         if (*p == '/' && n + 1 < sizeof(cur)) {
             cur[n++] = '/';
             cur[n] = 0;
@@ -496,11 +496,11 @@ static vfs_mount_t *vfs_replace_mount_with_block_alias(const char *mount_point,
 static void vfs_promote_home_to_block(vfs_mount_t *source) {
     if (!source || source->type != FS_FAT32 || !source->priv) return;
 
-    fat32_vol_t *vol = (fat32_vol_t *)source->priv;
+    fatfs_vol_t *vol = (fatfs_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/home/root");
-    changed |= fat32_ensure_dir_path(vol, "/home/guest");
-    changed |= fat32_ensure_dir_path(vol, "/home/yamuser");
+    changed |= fatfs_ensure_dir_path(vol, "/home/root");
+    changed |= fatfs_ensure_dir_path(vol, "/home/guest");
+    changed |= fatfs_ensure_dir_path(vol, "/home/yamuser");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
     if (!vfs_replace_mount_with_block_alias("/home", source, "/home")) return;
@@ -512,12 +512,12 @@ static void vfs_promote_home_to_block(vfs_mount_t *source) {
 static void vfs_promote_var_to_block(vfs_mount_t *source) {
     if (!source || source->type != FS_FAT32 || !source->priv) return;
 
-    fat32_vol_t *vol = (fat32_vol_t *)source->priv;
+    fatfs_vol_t *vol = (fatfs_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/var/cache/yamos/downloads");
-    changed |= fat32_ensure_dir_path(vol, "/var/cache/yamos/ypkg");
-    changed |= fat32_ensure_dir_path(vol, "/var/lib/yamos/packages");
-    changed |= fat32_ensure_dir_path(vol, "/var/log");
+    changed |= fatfs_ensure_dir_path(vol, "/var/cache/yamos/downloads");
+    changed |= fatfs_ensure_dir_path(vol, "/var/cache/yamos/ypkg");
+    changed |= fatfs_ensure_dir_path(vol, "/var/lib/yamos/packages");
+    changed |= fatfs_ensure_dir_path(vol, "/var/log");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
     if (!vfs_replace_mount_with_block_alias("/var", source, "/var")) return;
@@ -529,11 +529,11 @@ static void vfs_promote_var_to_block(vfs_mount_t *source) {
 static void vfs_promote_usr_local_to_block(vfs_mount_t *source) {
     if (!source || source->type != FS_FAT32 || !source->priv) return;
 
-    fat32_vol_t *vol = (fat32_vol_t *)source->priv;
+    fatfs_vol_t *vol = (fatfs_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/usr/local/bin");
-    changed |= fat32_ensure_dir_path(vol, "/usr/local/lib");
-    changed |= fat32_ensure_dir_path(vol, "/usr/local/share");
+    changed |= fatfs_ensure_dir_path(vol, "/usr/local/bin");
+    changed |= fatfs_ensure_dir_path(vol, "/usr/local/lib");
+    changed |= fatfs_ensure_dir_path(vol, "/usr/local/share");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
     if (!vfs_replace_mount_with_block_alias("/usr/local", source, "/usr/local")) return;
@@ -549,9 +549,9 @@ static void vfs_promote_usr_local_to_block(vfs_mount_t *source) {
 static void vfs_promote_etc_yamos_to_block(vfs_mount_t *source) {
     if (!source || source->type != FS_FAT32 || !source->priv) return;
 
-    fat32_vol_t *vol = (fat32_vol_t *)source->priv;
+    fatfs_vol_t *vol = (fatfs_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/etc/yamos");
+    changed |= fatfs_ensure_dir_path(vol, "/etc/yamos");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
     if (!vfs_replace_mount_with_block_alias("/etc/yamos", source, "/etc/yamos")) return;
@@ -645,7 +645,7 @@ void vfs_mount(const char *device, const char *mount_point, const char *fs_type)
         kprintf_color(0xFF00FF88, "[VFS] Mounted ramfs at '%s'\n", mount_point);
     } else if (strcmp(fs_type, "fat32") == 0) {
         /* device is treated as a pointer to disk data (for ramdisk scenario) */
-        fat32_vol_t *vol = (fat32_vol_t *)kmalloc(sizeof(fat32_vol_t));
+        fatfs_vol_t *vol = (fatfs_vol_t *)kmalloc(sizeof(fatfs_vol_t));
         if (vol && device) {
             /* device points to disk image address (uintptr cast) */
             /* For now, mark as available but not yet backed */
@@ -894,12 +894,12 @@ static isize vfs_do_read(int mount_idx, const char *rel_path, void *buf, usize c
             return (isize)avail;
         }
         case FS_FAT32: {
-            fat32_vol_t *vol = (fat32_vol_t *)m->priv;
+            fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
             if (!vol || !vol->mounted) return -1;
             /* Read entire file into buf; offset handling */
             u8 *tmp = (u8 *)kmalloc(count + offset + 4096);
             if (!tmp) return -1;
-            isize total = fat32_read_file(vol, rel_path, tmp, count + offset);
+            isize total = fatfs_read_file(vol, rel_path, tmp, count + offset);
             if (total < 0) { kfree(tmp); return -1; }
             if ((usize)total <= offset) { kfree(tmp); return 0; }
             usize avail = (usize)total - offset;
@@ -924,9 +924,9 @@ static isize vfs_do_write(int mount_idx, const char *rel_path, const void *buf, 
     isize n;
     switch (m->type) {
         case FS_FAT32: {
-            fat32_vol_t *vol = (fat32_vol_t *)m->priv;
+            fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
             if (!vol || !vol->mounted) return -1;
-            n = fat32_write_file(vol, rel_path, buf, count);
+            n = fatfs_write_file(vol, rel_path, buf, count);
             if (n >= 0 && m->block_backed && vfs_flush_block_mount(m) < 0) return -1;
             return n;
         }
@@ -960,11 +960,11 @@ static bool vfs_path_exists_for_open(int mount_idx, const char *rel_path) {
             return initrd_lookup(rel_path, &size) != NULL || initrd_is_dir(rel_path);
         }
         case FS_FAT32: {
-            fat32_vol_t *vol = (fat32_vol_t *)m->priv;
-            fat32_fileinfo_t info;
+            fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
+            fatfs_fileinfo_t info;
             if (!vol || !vol->mounted) return false;
             if (!rel_path || rel_path[0] == 0 || strcmp(rel_path, "/") == 0) return true;
-            return fat32_lookup(vol, rel_path, &info);
+            return fatfs_lookup(vol, rel_path, &info);
         }
         case FS_DEVFS:
             return devfs_exists(rel_path);
@@ -1139,11 +1139,11 @@ int sys_open(const char *pathname, u32 flags) {
         if (!ramfs_truncate((ramfs_t *)g_mounts[midx].priv, rel)) return -1;
     }
     if (g_mounts[midx].type == FS_FAT32 && (create || trunc)) {
-        fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
         char empty = 0;
         if (!vol || !vol->mounted) return -1;
         if (!exists || trunc) {
-            if (fat32_write_file(vol, rel, &empty, 0) < 0) return -1;
+            if (fatfs_write_file(vol, rel, &empty, 0) < 0) return -1;
             if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
         }
     } else if (!exists && create) {
@@ -1177,8 +1177,8 @@ int sys_unlink(const char *pathname) {
         return ramfs_unlink((ramfs_t *)g_mounts[midx].priv, rel);
     }
     if (g_mounts[midx].type == FS_FAT32) {
-        fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;
-        if (!vol || !fat32_unlink(vol, rel)) return -1;
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
+        if (!vol || !fatfs_unlink(vol, rel)) return -1;
         if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
         return 0;
     }
@@ -1205,24 +1205,24 @@ int sys_rename(const char *oldpath, const char *newpath) {
         return ramfs_rename((ramfs_t *)g_mounts[old_midx].priv, old_rel, new_rel);
     }
     if (g_mounts[old_midx].type == FS_FAT32) {
-        fat32_vol_t *vol = (fat32_vol_t *)g_mounts[old_midx].priv;
-        fat32_fileinfo_t info;
-        if (!vol || !fat32_lookup(vol, old_rel, &info) || info.is_dir) return -1;
-        if (fat32_lookup(vol, new_rel, &info)) return -1;
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[old_midx].priv;
+        fatfs_fileinfo_t info;
+        if (!vol || !fatfs_lookup(vol, old_rel, &info) || info.is_dir) return -1;
+        if (fatfs_lookup(vol, new_rel, &info)) return -1;
         usize cap = info.file_size ? info.file_size : 1;
         u8 *tmp = (u8 *)kmalloc(cap);
         if (!tmp) return -1;
-        isize n = fat32_read_file(vol, old_rel, tmp, cap);
+        isize n = fatfs_read_file(vol, old_rel, tmp, cap);
         if (n < 0) {
             kfree(tmp);
             return -1;
         }
-        if (fat32_write_file(vol, new_rel, tmp, (usize)n) < 0) {
+        if (fatfs_write_file(vol, new_rel, tmp, (usize)n) < 0) {
             kfree(tmp);
             return -1;
         }
         kfree(tmp);
-        if (!fat32_unlink(vol, old_rel)) return -1;
+        if (!fatfs_unlink(vol, old_rel)) return -1;
         if (g_mounts[old_midx].block_backed && vfs_flush_block_mount(&g_mounts[old_midx]) < 0) return -1;
         return 0;
     }
@@ -1287,9 +1287,9 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
         return 0;
     }
     if (g_mounts[midx].type == FS_FAT32) {
-        fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;
-        fat32_fileinfo_t entries[16];
-        int n = fat32_readdir(vol, rel, entries, 16);
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
+        fatfs_fileinfo_t entries[16];
+        int n = fatfs_readdir(vol, rel, entries, 16);
         if (n < 0) return -1;
         if (index >= (u32)n) {
             if (mount_child_at(abs, index - (u32)n, out)) return 0;
@@ -1332,9 +1332,9 @@ int sys_stat(const char *pathname, yam_stat_t *out) {
         return 0;
     }
     if (m->type == FS_FAT32) {
-        fat32_vol_t *vol = (fat32_vol_t *)m->priv;
-        fat32_fileinfo_t info;
-        if (!vol || !fat32_lookup(vol, rel, &info)) return -1;
+        fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
+        fatfs_fileinfo_t info;
+        if (!vol || !fatfs_lookup(vol, rel, &info)) return -1;
         u32 kind = info.is_dir ? YAM_S_IFDIR | YAM_S_IXUSR : YAM_S_IFREG;
         vfs_fill_stat(out, kind | YAM_S_IRUSR | YAM_S_IWUSR, (i64)info.file_size, info.first_cluster);
         return 0;
@@ -1446,13 +1446,13 @@ int sys_mkdir(const char *pathname, u32 mode) {
         return n ? 0 : -1;
     }
     if (g_mounts[midx].type == FS_FAT32) {
-        fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
         if (!vol || !vol->mounted) {
             kprintf("[VFS] mkdir '%s': FAT32 volume not mounted\n", abs);
             return -1;
         }
-        if (!fat32_mkdir(vol, rel)) {
-            kprintf("[VFS] mkdir '%s': fat32_mkdir('%s') failed\n", abs, rel);
+        if (!fatfs_mkdir(vol, rel)) {
+            kprintf("[VFS] mkdir '%s': fatfs_mkdir('%s') failed\n", abs, rel);
             return -1;
         }
         if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
@@ -1483,9 +1483,9 @@ static bool vfs_path_is_dir(const char *pathname) {
         return strcmp(rel, "/") == 0;
     }
     if (g_mounts[midx].type == FS_FAT32) {
-        fat32_fileinfo_t info;
-        fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;
-        return vol && fat32_lookup(vol, rel, &info) && info.is_dir;
+        fatfs_fileinfo_t info;
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
+        return vol && fatfs_lookup(vol, rel, &info) && info.is_dir;
     }
     return false;
 }

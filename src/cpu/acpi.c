@@ -86,6 +86,29 @@ static void parse_hpet(hpet_t *h) {
     g_info.hpet_addr = h->address;
 }
 
+/* FADT ("FACP"). Read the fields by offset rather than through a struct: the
+ * table grew across ACPI revisions and a mis-packed struct would silently read
+ * the wrong register. Layout from the ACPI 1.0 base table (fixed ever since):
+ *   44 INT_MODEL(1) 45 reserved(1) 46 SCI_INT(2) 48 SMI_CMD(4)
+ *   52 ACPI_ENABLE(1) 53 ACPI_DISABLE(1) 54 S4BIOS_REQ(1) 55 PSTATE_CNT(1)
+ *   56 PM1a_EVT_BLK 60 PM1b_EVT_BLK 64 PM1a_CNT_BLK 68 PM1b_CNT_BLK
+ *   72 PM2_CNT_BLK 76 PM_TMR_BLK 80 GPE0_BLK 84 GPE1_BLK
+ *   88 PM1_EVT_LEN(1) 89 PM1_CNT_LEN(1)
+ * Getting this wrong is not subtle at runtime: reading 56 instead of 64 yields
+ * PM1a_EVT_BLK, and reading the length at 81 yields garbage. */
+#define FADT_OFF_PM1A_CNT_BLK 64
+#define FADT_OFF_PM1B_CNT_BLK 68
+#define FADT_OFF_PM1_CNT_LEN  89
+
+static void parse_fadt(sdt_hdr_t *t) {
+    const u8 *b = (const u8 *)t;
+    if (t->length < 90) return;
+    g_info.pm1a_cnt_blk = *(const u32 *)(const void *)(b + FADT_OFF_PM1A_CNT_BLK);
+    g_info.pm1b_cnt_blk = *(const u32 *)(const void *)(b + FADT_OFF_PM1B_CNT_BLK);
+    g_info.pm1_cnt_len  = b[FADT_OFF_PM1_CNT_LEN];
+    g_info.has_fadt     = true;
+}
+
 void acpi_init(void *rsdp_addr, u64 hhdm_offset) {
     g_hhdm = hhdm_offset;
     if (!rsdp_addr) { kprintf_color(0xFFFF3333, "[ACPI] No RSDP\n"); return; }
@@ -110,12 +133,54 @@ void acpi_init(void *rsdp_addr, u64 hhdm_offset) {
         map_range(phys, t->length);
         if (memcmp(t->sig, "APIC", 4) == 0) parse_madt((madt_t *)t);
         if (memcmp(t->sig, "HPET", 4) == 0) parse_hpet((hpet_t *)t);
+        if (memcmp(t->sig, "FACP", 4) == 0) parse_fadt(t);
     }
 
     kprintf_color(0xFF00FF88,
         "[ACPI] %s rev=%u  CPUs=%u  IOAPICs=%u  LAPIC=0x%lx HPET=0x%lx\n",
         xsdt ? "XSDT" : "RSDT", r->rev,
         g_info.cpu_count, g_info.ioapic_count, g_info.lapic_addr, g_info.hpet_addr);
+    if (g_info.has_fadt) {
+        kprintf_color(0xFF00FF88,
+            "[ACPI] FADT PM1a_CNT=0x%x PM1b_CNT=0x%x len=%u (S5 via PM1 control)\n",
+            g_info.pm1a_cnt_blk, g_info.pm1b_cnt_blk, (u32)g_info.pm1_cnt_len);
+    } else {
+        kprintf_color(0xFFFFAA33, "[ACPI] no FADT: poweroff must fall back to fixed ports\n");
+    }
 }
 
 const acpi_info_t *acpi_get(void) { return &g_info; }
+
+/* ---- S5 (soft off) ------------------------------------------------------ */
+
+/* The sleep type for S5 lives in the DSDT's _S5 object, which needs an AML
+ * interpreter to read. Without one, try the two values actually in use:
+ * 0 on QEMU/Bochs/VMware, 5 on VirtualBox and most real firmware. Writing
+ * SLP_EN with a type the platform does not implement is ignored by the
+ * hardware, so the wrong guess costs one no-op write, not a bad state. */
+bool acpi_poweroff(void) {
+    static const u16 slp_typa[] = { 0, 5 };
+    u8 len;
+    u32 i;
+
+    if (!g_info.has_fadt || !g_info.pm1a_cnt_blk) return false;
+
+    len = g_info.pm1_cnt_len ? g_info.pm1_cnt_len : 2;
+
+    for (i = 0; i < sizeof(slp_typa) / sizeof(slp_typa[0]); i++) {
+        u32 v = ((u32)slp_typa[i] << 10) | (1u << 13);   /* SLP_TYPa | SLP_EN */
+
+        if (len == 4) outl((u16)g_info.pm1a_cnt_blk, v);
+        else          outw((u16)g_info.pm1a_cnt_blk, (u16)v);
+
+        if (g_info.pm1b_cnt_blk) {
+            if (len == 4) outl((u16)g_info.pm1b_cnt_blk, v);
+            else          outw((u16)g_info.pm1b_cnt_blk, (u16)v);
+        }
+
+        /* Still executing after a settle delay means the platform ignored it. */
+        for (volatile u32 d = 0; d < 4000000; d++) __asm__ volatile ("pause");
+    }
+
+    return false;
+}

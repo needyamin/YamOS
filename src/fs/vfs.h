@@ -106,7 +106,6 @@ isize  sys_lseek(int fd, isize offset, int whence);
 void fb_puts_user(const char *s, usize len);
 
 /* Filesystem skeletons */
-void fat32_init(void);
 void ext4_init(void);
 void ntfs_init(void);
 
