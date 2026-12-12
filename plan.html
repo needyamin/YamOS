@@ -141,10 +141,10 @@
   </div>
   <div class="phase-body">
     <div class="goal"><b>Goal:</b> never break the boot path. Everything is reversible until Phase&nbsp;0 is green.</div>
-    <div class="task"><input type="checkbox" data-key="p0a"><span class="label">Restore/verify <code>third_party/mbedtls</code> static libs so the kernel links (see <code>readme2.md</code> &sect;1.1)</span></div>
-    <div class="task"><input type="checkbox" data-key="p0b"><span class="label">Run <code>make verify-log</code> &rarr; confirm <code>[INIT] Process ABI probe PASS</code> + <code>[INIT] Orphan cleanup probe PASS</code></span></div>
-    <div class="task"><input type="checkbox" data-key="p0c"><span class="label">Tag git: <code>gui-freeze-v0.5</code> so the desktop line can be revived later</span></div>
-    <div class="task"><input type="checkbox" data-key="p0d"><span class="label">Record current <code>build/verify.log</code> evidence lines into <code>plan.txt</code> as the comparison baseline</span></div>
+    <div class="task"><input type="checkbox" data-key="p0a" checked><span class="label">Restore/verify <code>third_party/mbedtls</code> static libs so the kernel links (see <code>readme2.md</code> &sect;1.1)</span></div>
+    <div class="task"><input type="checkbox" data-key="p0b" checked><span class="label">Run <code>make verify-log</code> &rarr; confirm <code>[INIT] Process ABI probe PASS</code> + <code>[INIT] Orphan cleanup probe PASS</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p0c" checked><span class="label">Tag git: <code>gui-freeze-v0.5</code> so the desktop line can be revived later</span></div>
+    <div class="task"><input type="checkbox" data-key="p0d" checked><span class="label">Record current <code>build/verify.log</code> evidence lines into <code>plan.txt</code> as the comparison baseline</span></div>
     <div class="phase-meta"><span class="tag small">~1 session</span><span class="tag small">no code changes</span></div>
     <div class="verify"><b>Gate:</b> build green, both probes PASS, tag pushed.</div>
   </div>
