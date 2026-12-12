@@ -18,7 +18,6 @@ typedef struct {
     int          slot;
     u8           protocol; /* HID_BOOT_KEYBOARD or HID_BOOT_MOUSE */
     u8           last_kbd_report[8];
-    u8           last_mouse_report[4];
 } hid_device_t;
 
 static hid_device_t g_hid_devs[HID_MAX_DEVICES];
@@ -86,32 +85,6 @@ static void hid_process_keyboard(hid_device_t *dev, u8 *report) {
     memcpy(dev->last_kbd_report, report, 8);
 }
 
-static void hid_process_mouse(hid_device_t *dev, u8 *report) {
-    /* HID boot mouse report: [buttons, X, Y, wheel] */
-    u8  buttons = report[0];
-    i8  dx      = (i8)report[1];
-    i8  dy      = (i8)report[2];
-    (void)dev;
-
-    if (dx) {
-        evdev_push_event(EV_REL, REL_X, dx);
-    }
-    if (dy) {
-        evdev_push_event(EV_REL, REL_Y, dy);
-    }
-    if (buttons & 1) {
-        evdev_push_event(EV_KEY, BTN_LEFT, KEY_PRESSED);
-    } else if (dev->last_mouse_report[0] & 1) {
-        evdev_push_event(EV_KEY, BTN_LEFT, KEY_RELEASED);
-    }
-    if (buttons & 2) {
-        evdev_push_event(EV_KEY, BTN_RIGHT, KEY_PRESSED);
-    } else if (dev->last_mouse_report[0] & 2) {
-        evdev_push_event(EV_KEY, BTN_RIGHT, KEY_RELEASED);
-    }
-    
-    dev->last_mouse_report[0] = buttons;
-}
 
 void hid_probe(xhci_ctrl_t *ctrl, int slot, u8 protocol) {
     if (g_hid_count >= HID_MAX_DEVICES) return;
@@ -121,6 +94,14 @@ void hid_probe(xhci_ctrl_t *ctrl, int slot, u8 protocol) {
     dev->ctrl     = ctrl;
     dev->slot     = slot;
     dev->protocol = protocol;
+
+    if (protocol != HID_BOOT_KEYBOARD) {
+        /* Headless server console: pointer/touch HID devices are ignored. */
+        kprintf_color(0xFF8E96A3, "[HID] Ignoring non-keyboard device (slot %d)\n", slot);
+        dev->active = false;
+        g_hid_count--;
+        return;
+    }
 
     /* Set HID boot protocol */
     xhci_control_transfer(ctrl, slot,
@@ -145,6 +126,5 @@ void hid_poll_all(void) {
         if (!ok) continue;
 
         if (dev->protocol == HID_BOOT_KEYBOARD) hid_process_keyboard(dev, report);
-        else                                    hid_process_mouse(dev, report);
     }
 }

@@ -220,13 +220,13 @@
     <div class="goal"><b>Goal:</b> drivers and assets that exist only for the desktop experience are deleted; input = keyboard only; boot = clean text console, no splash.</div>
 
     <h3 class="remove">Remove</h3>
-    <div class="task"><input type="checkbox" data-key="p3a"><span class="label">Pointer/touch input: <code>src/drivers/input/mouse.c</code>, <code>touch.c</code>, <code>gesture.c</code> (keyboard.c + evdev.c stay)</span></div>
-    <div class="task"><input type="checkbox" data-key="p3b"><span class="label">Display extras: <code>src/drivers/video/virtio_gpu.c</code> (356 ln, unused by server console)</span></div>
-    <div class="task"><input type="checkbox" data-key="p3c"><span class="label">Audio stub: <code>src/drivers/audio/audio.c</code> (47 ln — mixer status bar is gone)</span></div>
-    <div class="task"><input type="checkbox" data-key="p3d"><span class="label">Bluetooth stub: <code>src/drivers/bluetooth/hci_usb.c</code> + settings glue</span></div>
-    <div class="task"><input type="checkbox" data-key="p3e"><span class="label">Wi-Fi stub: <code>src/drivers/net/iwlwifi.c</code> (server = wired e1000; keeps networking honest)</span></div>
-    <div class="task"><input type="checkbox" data-key="p3f"><span class="label">Boot splash assets &amp; pipeline: <code>assets/logo.png</code>, <code>assets/owl_wallpaper.jpg</code>, <code>assets/wallpaper.png</code>, <code>build/logo.bin</code> / <code>wallpaper.bin</code> targets, <code>tools/img2raw.c</code> + <code>tools/stb_image.h</code>, module lines in <code>limine.conf</code></span></div>
-    <div class="task"><input type="checkbox" data-key="p3g"><span class="label">Makefile cleanup: drop <code>IMG2RAW/LOGO_BIN/WALLPAPER_BIN</code> targets and ISO copy lines; drop deleted <code>.c</code> files from the source scan (automatic via <code>find</code>, but verify)</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3a" checked><span class="label">Pointer/touch input: <code>src/drivers/input/mouse.c</code>, <code>touch.c</code>, <code>gesture.c</code> (keyboard.c + evdev.c stay)</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3b" checked><span class="label">Display extras: <code>src/drivers/video/virtio_gpu.c</code> (356 ln, unused by server console) — deleted during Phase&nbsp;2, where it blocked the build as the last <code>drm.h</code> consumer</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3c" checked><span class="label">Audio stub: <code>src/drivers/audio/audio.c</code> (47 ln — mixer status bar is gone)</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3d" checked><span class="label">Bluetooth stub: <code>src/drivers/bluetooth/hci_usb.c</code> + settings glue — gone, together with the Wi-Fi <code>iwlwifi</code> driver record in <code>driver_manager.c</code> and the <code>wlan0</code>/<code>hci0</code> blocks in <code>cmd_net</code> / <code>cmd_top</code></span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3e" checked><span class="label">Wi-Fi stub: <code>src/drivers/net/iwlwifi.c</code> (server = wired e1000; keeps networking honest)</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3f" checked><span class="label">Boot splash assets &amp; pipeline: <code>assets/logo.png</code>, <code>assets/owl_wallpaper.jpg</code>, <code>assets/wallpaper.png</code>, <code>build/logo.bin</code> / <code>wallpaper.bin</code> targets, <code>tools/img2raw.c</code> + <code>tools/stb_image.h</code>, module lines in <code>limine.conf</code></span></div>
+    <div class="task checked"><input type="checkbox" data-key="p3g" checked><span class="label">Makefile cleanup: drop <code>IMG2RAW/LOGO_BIN/WALLPAPER_BIN</code> targets and ISO copy lines; drop deleted <code>.c</code> files from the source scan (automatic via <code>find</code>, but verify)</span></div>
 
     <h3 class="keep">Keep</h3>
     <ul class="keepl">

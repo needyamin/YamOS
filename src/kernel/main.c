@@ -49,7 +49,6 @@
 #include "drivers/block/virtio_blk.h"
 #include "drivers/block/ahci.h"
 #include "drivers/input/keyboard.h"
-#include "drivers/input/mouse.h"
 #include "drivers/input/evdev.h"
 #include "sched/wait.h"
 #include "sched/cgroup.h"
@@ -58,9 +57,6 @@
 #include "mem/oom.h"
 #include "cpu/power.h"
 #include "drivers/ai/ai_accel.h"
-#include "drivers/input/touch.h"
-#include "drivers/input/gesture.h"
-#include "drivers/audio/audio.h"
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
 
@@ -123,7 +119,6 @@ void *g_authd_module = NULL;  usize g_authd_module_size = 0;
 void *g_hello_module = NULL;  usize g_hello_module_size = 0;
 void *g_exec_test_module = NULL; usize g_exec_test_module_size = 0;
 void *g_orphan_test_module = NULL; usize g_orphan_test_module_size = 0;
-void *g_wallpaper_module = NULL;
 
 /* ============================================================================
  * Boot Banner
@@ -190,67 +185,37 @@ void kernel_main(void) {
     }
     KINFO("BOOT", "User chose boot mode %d (safe=%d)", (int)choice, g_yamboot_safe);
 
-    /* ---- Draw Windows-Style Splash Screen AFTER YamBoot ---- */
-    KINFO("SPLASH", "--- Splash Screen Init ---");
-    if (fb_request.response && fb_request.response->framebuffer_count > 0) {
-        void *wallpaper_data = NULL;
-        void *logo_data = NULL;
+    /* ---- Boot modules: userspace app images only (no splash assets) ---- */
+    KINFO("SPLASH", "--- Boot Module Init (headless: no splash) ---");
+    if (module_request.response) {
+        KINFO("MODULE", "Bootloader provided %lu module(s)",
+              module_request.response->module_count);
+        for (u64 i = 0; i < module_request.response->module_count; i++) {
+            struct limine_file *mod = module_request.response->modules[i];
+            KINFO("MODULE", "  [%lu] path='%s' addr=%p size=%lu",
+                  (u64)i, mod->path ? mod->path : "(null)",
+                  mod->address, mod->size);
 
-        if (module_request.response) {
-            KINFO("MODULE", "Bootloader provided %lu module(s)",
-                  module_request.response->module_count);
-            for (u64 i = 0; i < module_request.response->module_count; i++) {
-                struct limine_file *mod = module_request.response->modules[i];
-                KINFO("MODULE", "  [%lu] path='%s' addr=%p size=%lu",
-                      (u64)i, mod->path ? mod->path : "(null)",
-                      mod->address, mod->size);
-
-                if (strstr(mod->path, "wallpaper.bin")) {
-                    wallpaper_data = mod->address;
-                    g_wallpaper_module = mod->address;
-                    KINFO("MODULE", "    -> matched WALLPAPER");
-                } else if (strstr(mod->path, "logo.bin")) {
-                    logo_data = mod->address;
-                    KINFO("MODULE", "    -> matched LOGO");
-                } else if (strstr(mod->path, "authd.elf")) {
-                    g_authd_module = mod->address;
-                    g_authd_module_size = mod->size;
-                    KINFO("MODULE", "    -> matched AUTHD APP @ %p", g_authd_module);
-                } else if (strstr(mod->path, "hello.elf")) {
-                    g_hello_module = mod->address;
-                    g_hello_module_size = mod->size;
-                    KINFO("MODULE", "    -> matched HELLO APP @ %p", g_hello_module);
-                } else if (strstr(mod->path, "exec-test.elf")) {
-                    g_exec_test_module = mod->address;
-                    g_exec_test_module_size = mod->size;
-                    KINFO("MODULE", "    -> matched EXEC TEST APP @ %p", g_exec_test_module);
-                } else if (strstr(mod->path, "orphan-test.elf")) {
-                    g_orphan_test_module = mod->address;
-                    g_orphan_test_module_size = mod->size;
-                    KINFO("MODULE", "    -> matched ORPHAN TEST APP @ %p", g_orphan_test_module);
-                }
+            if (strstr(mod->path, "authd.elf")) {
+                g_authd_module = mod->address;
+                g_authd_module_size = mod->size;
+                KINFO("MODULE", "    -> matched AUTHD APP @ %p", g_authd_module);
+            } else if (strstr(mod->path, "hello.elf")) {
+                g_hello_module = mod->address;
+                g_hello_module_size = mod->size;
+                KINFO("MODULE", "    -> matched HELLO APP @ %p", g_hello_module);
+            } else if (strstr(mod->path, "exec-test.elf")) {
+                g_exec_test_module = mod->address;
+                g_exec_test_module_size = mod->size;
+                KINFO("MODULE", "    -> matched EXEC TEST APP @ %p", g_exec_test_module);
+            } else if (strstr(mod->path, "orphan-test.elf")) {
+                g_orphan_test_module = mod->address;
+                g_orphan_test_module_size = mod->size;
+                KINFO("MODULE", "    -> matched ORPHAN TEST APP @ %p", g_orphan_test_module);
             }
-        } else {
-            KWARN("MODULE", "module_request.response is NULL — bootloader loaded no modules!");
         }
-
-        KINFO("SPLASH", "wallpaper=%p  logo=%p", wallpaper_data, logo_data);
-
-        if (wallpaper_data) {
-            u32 *wp = (u32 *)wallpaper_data;
-            KINFO("SPLASH", "wallpaper dimensions: %ux%u", wp[0], wp[1]);
-        }
-        if (logo_data) {
-            u32 *lp = (u32 *)logo_data;
-            KINFO("SPLASH", "logo dimensions: %ux%u", lp[0], lp[1]);
-        }
-
-        fb_enable_text(false);
-        KINFO("SPLASH", "Drawing splash...");
-        fb_draw_splash(wallpaper_data, logo_data);
-        KINFO("SPLASH", "Splash drawn OK");
     } else {
-        KWARN("SPLASH", "No framebuffer, skipping splash");
+        KWARN("MODULE", "module_request.response is NULL — bootloader loaded no modules!");
     }
 
     /* ---- Print boot banner (goes to serial since fb text is off) ---- */
@@ -367,10 +332,8 @@ void kernel_main(void) {
         vfs_init();
         ipc_init();
         net_init();
-        audio_init();
         installer_init();
         evdev_init();
-        mouse_init();
     }
 
     /* ---- Phase 10: Multitasking & Services ---- */

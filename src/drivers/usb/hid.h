@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — USB HID Class Driver
- * Handles keyboard, mouse, and touchscreen via HID boot protocol.
+ * Handles HID boot keyboards (the headless console input device).
  * ============================================================================ */
 #pragma once
 #include <nexus/types.h>

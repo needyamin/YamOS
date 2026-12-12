@@ -2,8 +2,6 @@
  * YamKernel — Networking Stack Framework
  * ============================================================================ */
 #include "net.h"
-#include "../drivers/bluetooth/hci_usb.h"
-#include "../drivers/net/iwlwifi.h"
 #include "../lib/kprintf.h"
 #include "../nexus/graph.h"
 #include "../sched/sched.h"
@@ -28,8 +26,6 @@ void net_init(void) {
 
     /* Initialize Hardware Drivers */
     e1000_init();
-    iwlwifi_init();
-    hci_init();
 
     /* Setup loopback interface mock */
     loopback_if.ip_addr = 0x7F000001; /* 127.0.0.1 */

@@ -521,3 +521,50 @@ Still open (not Phase 2):
   - CLI login reads system.pro directly; authd auto-run stays disabled.
   - Zone accounting: DMA zone reports 49152 free pages against 16459 total
     (alloc_pages is summed per cell, not per zone page) — cosmetic, clamped.
+
+===============================================================================
+SERVER PIVOT — PHASE 3 (GUI-ONLY DRIVERS & ASSETS) COMPLETE (2026-12-12)
+===============================================================================
+
+Deleted:
+  src/drivers/input/mouse.c|h, touch.c|h, gesture.c|h   (keyboard.c + evdev.c stay)
+  src/drivers/audio/audio.c|h                            (empty dir removed)
+  src/drivers/bluetooth/hci_usb.c|h                      (empty dir removed)
+  src/drivers/net/iwlwifi.c|h                            (server is wired e1000 only)
+  tools/img2raw.c, tools/stb_image.h                     (splash pipeline host tool)
+  assets/logo.png, assets/owl_wallpaper.jpg, assets/wallpaper.png
+  src/drivers/video/virtio_gpu.c|h                       (already gone in Phase 2)
+
+Code cleanup:
+  - main.c: dropped the mouse/touch/gesture/audio includes and their init calls,
+    plus the whole splash block. The boot-module loop now matches only the four
+    userspace app images (authd/hello/exec-test/orphan-test); the wallpaper/logo
+    matching and g_wallpaper_module are gone.
+  - framebuffer.c: removed fb_draw_splash(), fb_draw_boot_background() and the
+    helpers that only the splash used (fb_mix, fb_dim_pixel, fb_fill_rect_i,
+    fb_fill_round_rect_i, fb_draw_text_px, fb_draw_text_center, the g_logo_*
+    and g_progress_* statics). fb_draw_spinner() went in Phase 2.
+  - net.c: no iwlwifi_init()/hci_init(), no stub includes.
+  - shell.c: no iwlwifi/hci includes; `net` and `top` no longer print wlan0/hci0
+    interfaces (they were stubs that always reported BLOCKED).
+  - driver_manager.c: dropped the iwlwifi PCI record (it would have "bound" a
+    wireless device to a driver that no longer exists).
+  - hid.c: keyboard-only HID. hid_process_mouse() and last_mouse_report are
+    gone; non-keyboard HID devices are logged and ignored.
+  - Makefile: IMG2RAW/LOGO_BIN/WALLPAPER_BIN variables, rules and ISO deps/copy
+    lines removed. limine.conf: wallpaper.bin/logo.bin module lines removed.
+
+Verification (docker yamos-build):
+  clean build, zero references to any deleted symbol/file (grep over src/,
+  Makefile, limine.conf, scripts/)
+  make verify-log: both init probes PASS, console banner on serial, no
+  iwlwifi/bluetooth/splash lines
+  keyboard on VTTY: typed "help" through QEMU's emulated PS/2 keyboard
+    (monitor sendkey -> IRQ1 -> keyboard.c) and got the full help output
+  serial mirror: `pwd` and `uname` over the COM1 socket in the same session
+  ISO: 16,691,200 B -> 6,531,072 B (6.2 MB; the raw 1920px wallpaper alone was
+       most of the difference). ELF: 1,989,024 B -> 1,925,480 B.
+
+Note: src/boot/yamboot.c (the graphical boot menu) is untouched — it was not in
+this phase's task list. It is the last GUI-ish component in the tree and a
+candidate for Phase 4/8 if the boot should become a plain text prompt.

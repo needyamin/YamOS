@@ -66,11 +66,6 @@ KERNEL_ELF := $(BUILD_DIR)/$(KERNEL_NAME).elf
 KERNEL_ISO := $(BUILD_DIR)/$(KERNEL_NAME).iso
 DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
 
-# Splash screen images
-IMG2RAW       := $(BUILD_DIR)/img2raw
-LOGO_BIN      := $(BUILD_DIR)/logo.bin
-WALLPAPER_BIN := $(BUILD_DIR)/wallpaper.bin
-
 # User-space OS services
 AUTHD_ELF   := $(BUILD_DIR)/authd.elf
 HELLO_ELF   := $(BUILD_DIR)/hello.elf
@@ -133,18 +128,6 @@ $(BUILD_DIR)/os/lib/libc/%.o: $(SRC_DIR)/os/lib/libc/%.c
 #  Host Tools & Resources
 # ============================================================================
 
-$(IMG2RAW): tools/img2raw.c
-	@mkdir -p $(dir $@)
-	$(HOST_CC) -O2 -g -Itools $< -lm -o $@
-
-$(LOGO_BIN): assets/logo.png $(IMG2RAW)
-	@mkdir -p $(dir $@)
-	$(IMG2RAW) $< $@ 256
-
-$(WALLPAPER_BIN): assets/owl_wallpaper.jpg $(IMG2RAW)
-	@mkdir -p $(dir $@)
-	$(IMG2RAW) $< $@ 1920
-
 $(AUTHD_ELF): src/os/apps/authd.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/authd.c $(LIBC_OBJS)
@@ -181,7 +164,7 @@ $(DISK_IMG):
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(LOGO_BIN) $(WALLPAPER_BIN) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF)
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF)
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -190,8 +173,6 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(LOGO_BIN) $(WALLPAPER_BIN) $(AUTHD_ELF) $(HELLO_E
 	
 	# Copy kernel and modules
 	cp $(KERNEL_ELF) $(ISO_DIR)/boot/$(KERNEL_NAME).elf
-	cp $(LOGO_BIN) $(ISO_DIR)/boot/logo.bin
-	cp $(WALLPAPER_BIN) $(ISO_DIR)/boot/wallpaper.bin
 	cp $(AUTHD_ELF) $(ISO_DIR)/boot/authd.elf
 	cp $(HELLO_ELF) $(ISO_DIR)/boot/hello.elf
 	cp $(EXEC_TEST_ELF) $(ISO_DIR)/boot/exec-test.elf
