@@ -47,6 +47,12 @@ src/os/services/   Long-running OS services (installer, ypkg, app_registry)
 ## Current Gaps
 
 The shape is suitable for a serious OS project, but the compatibility contract
-is not complete yet. The next big developer-platform gaps are `execve`, dynamic
-linking, threads, signals, UID/GID and permissions, nonblocking sockets,
-TLS/certificates, package transactions, and broader hardware drivers.
+is not complete yet.
+
+Landed since this note was first written: uid/gid accounts in
+`/etc/yamos/passwd`, non-blocking sockets with `select()`, a TLS 1.2/1.3 client
+(`src/net/https.c`), and signed package manifests in `ypkg`.
+
+Still missing: `execve` with argument and environment passing, dynamic linking,
+threads, signals, permission enforcement on VFS paths, and drivers beyond the
+QEMU-friendly set (e1000, virtio-blk, AHCI, PS/2).

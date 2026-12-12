@@ -141,7 +141,7 @@
   </div>
   <div class="phase-body">
     <div class="goal"><b>Goal:</b> never break the boot path. Everything is reversible until Phase&nbsp;0 is green.</div>
-    <div class="task"><input type="checkbox" data-key="p0a" checked><span class="label">Restore/verify <code>third_party/mbedtls</code> static libs so the kernel links (see <code>readme2.md</code> &sect;1.1)</span></div>
+    <div class="task"><input type="checkbox" data-key="p0a" checked><span class="label">Restore/verify <code>third_party/mbedtls</code> static libs so the kernel links (see the Phase 0 audit in commit <code>968a684</code>)</span></div>
     <div class="task"><input type="checkbox" data-key="p0b" checked><span class="label">Run <code>make verify-log</code> &rarr; confirm <code>[INIT] Process ABI probe PASS</code> + <code>[INIT] Orphan cleanup probe PASS</code></span></div>
     <div class="task"><input type="checkbox" data-key="p0c" checked><span class="label">Tag git: <code>gui-freeze-v0.5</code> so the desktop line can be revived later</span></div>
     <div class="task"><input type="checkbox" data-key="p0d" checked><span class="label">Record current <code>build/verify.log</code> evidence lines into <code>plan.txt</code> as the comparison baseline</span></div>
@@ -352,7 +352,7 @@
     <span class="phase-pct" data-phase="ph8">0%</span><span class="arrow">&#9662;</span>
   </div>
   <div class="phase-body">
-    <div class="goal"><b>Goal:</b> documentation tells the truth (per <code>readme2.md</code> findings) and version strings stop lying.</div>
+    <div class="goal"><b>Goal:</b> documentation tells the truth (per the Phase 0 audit) and version strings stop lying.</div>
 
     <h3 class="remove">Remove</h3>
     <div class="task"><input type="checkbox" data-key="p8a"><span class="label">Stale banners: <code>v0.3.0</code> (<code>main.c:151</code>), <code>v0.4.0</code> (<code>main.c:349</code>), <code>v0.2.0</code> (<code>shell.c:72,659</code>)</span></div>
@@ -370,7 +370,7 @@
 </div>
 
 <footer>
-  YamOS Server Pivot Plan &middot; checkboxes persist in this browser (localStorage) &middot; based on code audit of commit df90450 &middot; see readme2.md for audit details
+  YamOS Server Pivot Plan &middot; checkboxes persist in this browser (localStorage) &middot; based on the code audit of commit df90450
 </footer>
 
 <script>

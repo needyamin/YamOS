@@ -321,7 +321,7 @@ verify-log: $(KERNEL_ISO) $(DISK_IMG)
 setup:
 	@echo "[SETUP] Installing build dependencies..."
 	sudo apt update
-	sudo apt install -y nasm gcc make xorriso mtools qemu-system-x86 ovmf git
+	sudo apt install -y nasm gcc make xorriso mtools qemu-system-x86 ovmf git xxd python3
 	@if [ ! -d "limine-git" ]; then \
 		echo "[SETUP] Cloning and building Limine bootloader..."; \
 		git clone https://github.com/limine-bootloader/limine.git limine-git --branch=v8.x-binary --depth=1; \
