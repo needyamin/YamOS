@@ -41,6 +41,25 @@ static u32 e1000_read(u16 offset) {
     return *(volatile u32 *)((u64)e1000_mmio_base + offset);
 }
 
+/* ---- Introspection for the console (`ip link`) ---- */
+
+bool e1000_is_ready(void) { return e1000_ready; }
+
+bool e1000_tx_is_enabled(void) { return e1000_tx_enabled; }
+
+/* STATUS.LU is set by the hardware once the PHY has link. It is the only
+ * honest answer to "is the cable in" - reading it live means `ip link` never
+ * lies about a link that dropped after boot. */
+bool e1000_link_up(void) {
+    if (!e1000_ready || !e1000_mmio_base) return false;
+    return (e1000_read(E1000_REG_STATUS) & E1000_STATUS_LU) != 0;
+}
+
+u32 e1000_status_reg(void) {
+    if (!e1000_ready || !e1000_mmio_base) return 0;
+    return e1000_read(E1000_REG_STATUS);
+}
+
 static void e1000_send_packet(const void *buf, usize len) {
     e1000_stats.tx_attempts++;
     if (!e1000_ready || !buf || len == 0) return;

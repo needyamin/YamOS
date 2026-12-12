@@ -16,6 +16,7 @@
 #include "drivers/timer/pit.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
+#include "drivers/net/e1000.h"
 #include "ipc/ipc.h"
 #include "fs/vfs.h"
 #include "sched/wait.h"
@@ -85,9 +86,16 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    uptime    "); kprintf_color(C_TEXT, "System running time\n");
     kprintf_color(C_OK,      "    date      "); kprintf_color(C_TEXT, "Current RTC date and time\n\n");
     kprintf_color(C_HEADER,  "  SUBSYSTEMS\n");
-    kprintf_color(C_OK,      "    net       "); kprintf_color(C_TEXT, "Networking stack status\n");
     kprintf_color(C_OK,      "    ipc       "); kprintf_color(C_TEXT, "Inter-Process Comm status\n");
     kprintf_color(C_OK,      "    fs        "); kprintf_color(C_TEXT, "Virtual Filesystem (VFS)\n\n");
+    kprintf_color(C_HEADER,  "  NETWORK\n");
+    kprintf_color(C_OK,      "    ip link   "); kprintf_color(C_TEXT, "eth0 link state, MAC, carrier\n");
+    kprintf_color(C_OK,      "    ip addr   "); kprintf_color(C_TEXT, "Addresses (alias: ifconfig, net)\n");
+    kprintf_color(C_OK,      "    ip addr set "); kprintf_color(C_TEXT, "ip addr set 10.0.2.15/24  (static, persisted)\n");
+    kprintf_color(C_OK,      "    ip addr dhcp "); kprintf_color(C_TEXT, "Switch eth0 back to DHCP\n");
+    kprintf_color(C_OK,      "    ip route  "); kprintf_color(C_TEXT, "ip route [set default via <gw>]\n");
+    kprintf_color(C_OK,      "    ping HOST "); kprintf_color(C_TEXT, "ICMP echo: ping <host|ip> [count]\n");
+    kprintf_color(C_OK,      "    netstat   "); kprintf_color(C_TEXT, "Live TCP/UDP sockets and listeners\n\n");
     kprintf_color(C_HEADER,  "  SESSION (server console)\n");
     kprintf_color(C_OK,      "    login     "); kprintf_color(C_TEXT, "Log in: login [user] (prompts for password)\n");
     kprintf_color(C_OK,      "    logout    "); kprintf_color(C_TEXT, "End the current console session (also: exit)\n");
@@ -503,26 +511,466 @@ static void cmd_cpu(void) {
 }
 
 /* ============================================================================
- * COMMAND: net
+ * Server console — networking (Phase 5)
+ *
+ * Everything here reports real state: link status comes from the e1000 STATUS
+ * register, addresses from net_interface_t, sockets from the TCP/UDP tables.
+ * Nothing is hardcoded, so a static-IP boot and a DHCP boot both print the
+ * truth.
+ * ============================================================================ */
+
+extern bool e1000_is_ready(void);
+extern bool e1000_link_up(void);
+extern bool e1000_tx_is_enabled(void);
+extern u32  e1000_status_reg(void);
+/* Right-pad by hand: kprintf's width handling is not dependable for %s. */
+static void sh_pad(usize len, usize width) {
+    for (usize i = len; i < width; i++) kprintf(" ");
+}
+
+static void net_ip_str(char *out, usize cap, u32 ip) {
+    ksnprintf(out, cap, "%u.%u.%u.%u",
+              (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+}
+
+/* Parses "a.b.c.d" (no prefix). Returns false for anything else, so callers
+ * can fall back to a DNS lookup. */
+static bool net_parse_ip(const char *s, u32 *out) {
+    if (!s || !*s) return false;
+    u32 addr = 0;
+    int part = 0;
+    const char *p = s;
+    while (part < 4) {
+        if (*p < '0' || *p > '9') return false;
+        u32 v = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (u32)(*p - '0');
+            p++;
+            if (++digits > 3) return false;
+        }
+        if (v > 255) return false;
+        addr = (addr << 8) | v;
+        part++;
+        if (part < 4) {
+            if (*p != '.') return false;
+            p++;
+        }
+    }
+    if (*p != '\0' && *p != '/' && *p != ' ') return false;
+    *out = addr;
+    return true;
+}
+
+/* Parses "a.b.c.d/prefix" or "a.b.c.d" (default /24). */
+static bool net_parse_cidr(const char *s, u32 *ip_out, u8 *prefix_out) {
+    u32 ip = 0;
+    if (!net_parse_ip(s, &ip)) return false;
+    u8 prefix = 24;
+    const char *slash = s;
+    while (*slash && *slash != '/') slash++;
+    if (*slash == '/') {
+        const char *q = slash + 1;
+        u32 v = 0;
+        int digits = 0;
+        while (*q >= '0' && *q <= '9') {
+            v = v * 10 + (u32)(*q - '0');
+            q++;
+            if (++digits > 2) return false;
+        }
+        if (digits == 0 || v > 32) return false;
+        prefix = (u8)v;
+    }
+    *ip_out = ip;
+    *prefix_out = prefix;
+    return true;
+}
+
+static void net_apply_static(u32 ip, u8 prefix, u32 gateway, u32 dns) {
+    g_net_iface.ip_addr    = ip;
+    g_net_iface.netmask    = net_mask_from_prefix(prefix);
+    g_net_iface.gateway    = gateway;
+    g_net_iface.dns_server = dns;
+    g_net_iface.is_up      = true;
+    g_net_iface.dhcp_done  = false;   /* static, not leased */
+}
+
+static void cmd_ip_link(void) {
+    char ip_s[20], mask_s[20], mac[20];
+    net_ip_str(ip_s, sizeof(ip_s), g_net_iface.ip_addr);
+    net_ip_str(mask_s, sizeof(mask_s), g_net_iface.netmask);
+    ksnprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+              g_net_iface.mac_addr[0], g_net_iface.mac_addr[1],
+              g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
+              g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);
+
+    bool up = e1000_link_up();
+    kprintf_color(C_HEADER, "1: ");
+    kprintf_color(C_VALUE, "eth0");
+    kprintf_color(C_DIM, ": <BROADCAST,MULTICAST,");
+    kprintf_color(up ? C_OK : C_ERROR, up ? "UP" : "DOWN");
+    kprintf_color(C_DIM, ",LOWER_UP> mtu 1500\n");
+    kprintf_color(C_DIM, "    link/ether ");
+    kprintf_color(C_TEXT, "%s", mac);
+    kprintf_color(C_DIM, " brd ff:ff:ff:ff:ff:ff\n");
+    kprintf_color(C_DIM, "    driver  ");
+    kprintf_color(C_TEXT, "Intel e1000");
+    kprintf_color(C_DIM, "  tx=%s\n", e1000_tx_is_enabled() ? "enabled" : "disabled");
+    kprintf_color(C_DIM, "    status  ");
+    if (!e1000_is_ready()) {
+        kprintf_color(C_ERROR, "driver not ready\n");
+    } else {
+        kprintf_color(up ? C_OK : C_WARN, "%s", up ? "link up" : "no carrier");
+        kprintf_color(C_DIM, "  STATUS=0x%x  ip=%s/%u\n", e1000_status_reg(), ip_s,
+                      (unsigned)net_prefix_from_mask(g_net_iface.netmask));
+    }
+
+    kprintf_color(C_HEADER, "2: ");
+    kprintf_color(C_VALUE, "lo");
+    kprintf_color(C_DIM, ": <LOOPBACK,UP,LOWER_UP> mtu 65536\n");
+    kprintf_color(C_DIM, "    link/loopback 00:00:00:00:00:00\n");
+    kprintf_color(C_DIM, "    inet 127.0.0.1/8 scope host lo\n");
+    (void)mask_s;
+}
+
+static void cmd_ip_addr(void) {
+    char ip_s[20], mask_s[20], mac[20], brd_s[20];
+    net_ip_str(ip_s, sizeof(ip_s), g_net_iface.ip_addr);
+    net_ip_str(mask_s, sizeof(mask_s), g_net_iface.netmask);
+    net_ip_str(brd_s, sizeof(brd_s), g_net_iface.ip_addr | ~g_net_iface.netmask);
+    ksnprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+              g_net_iface.mac_addr[0], g_net_iface.mac_addr[1],
+              g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
+              g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);
+
+    kprintf_color(C_HEADER, "1: ");
+    kprintf_color(C_VALUE, "eth0");
+    kprintf_color(C_DIM, ": <BROADCAST,MULTICAST,UP> mtu 1500\n");
+    if (g_net_iface.ip_addr) {
+        kprintf_color(C_DIM, "    inet ");
+        kprintf_color(C_OK, "%s/%u", ip_s,
+                      (unsigned)net_prefix_from_mask(g_net_iface.netmask));
+        kprintf_color(C_DIM, " brd %s scope global eth0\n", brd_s);
+        kprintf_color(C_DIM, "       valid_lft forever  preferred_lft forever  (%s)\n",
+                      g_net_iface.dhcp_done ? "dhcp" : "static");
+    } else {
+        kprintf_color(C_DIM, "    inet ");
+        kprintf_color(C_WARN, "0.0.0.0");
+        kprintf_color(C_DIM, "  (no address: run `ip addr set <ip>/<pfx>` or `service restart dhcpd`)\n");
+    }
+    kprintf_color(C_DIM, "    link/ether %s\n", mac);
+
+    kprintf_color(C_HEADER, "2: ");
+    kprintf_color(C_VALUE, "lo");
+    kprintf_color(C_DIM, ": <LOOPBACK,UP,LOWER_UP> mtu 65536\n");
+    kprintf_color(C_DIM, "    inet 127.0.0.1/8 scope host lo\n");
+    (void)mask_s;
+}
+
+static void cmd_ip_route(void) {
+    char gw[20];
+    net_ip_str(gw, sizeof(gw), g_net_iface.gateway);
+    if (g_net_iface.gateway) {
+        kprintf_color(C_DIM, "default via ");
+        kprintf_color(C_TEXT, "%s", gw);
+        kprintf_color(C_DIM, " dev eth0\n");
+    } else {
+        kprintf_color(C_WARN, "default route: none");
+        kprintf_color(C_DIM, "  (set with `ip route set default via <gw>`)\n");
+    }
+    if (g_net_iface.ip_addr) {
+        char net_s[20];
+        u8 pfx = net_prefix_from_mask(g_net_iface.netmask);
+        net_ip_str(net_s, sizeof(net_s), g_net_iface.ip_addr & g_net_iface.netmask);
+        kprintf_color(C_DIM, "%s/%u dev eth0 scope link src ", net_s, (unsigned)pfx);
+        char ip_s[20];
+        net_ip_str(ip_s, sizeof(ip_s), g_net_iface.ip_addr);
+        kprintf_color(C_TEXT, "%s\n", ip_s);
+    }
+}
+
+static void ip_usage(void) {
+    kprintf_color(C_DIM, "  usage:\n");
+    kprintf_color(C_TEXT, "    ip link\n");
+    kprintf_color(C_TEXT, "    ip addr\n");
+    kprintf_color(C_TEXT, "    ip addr set <ip>/<prefix>\n");
+    kprintf_color(C_TEXT, "    ip addr dhcp\n");
+    kprintf_color(C_TEXT, "    ip route\n");
+    kprintf_color(C_TEXT, "    ip route set default via <gateway>\n");
+}
+
+static void cmd_ip(const char *args) {
+    if (!args || !*args) { cmd_ip_addr(); return; }
+
+    if (strcmp(args, "link") == 0) { cmd_ip_link(); return; }
+    if (strcmp(args, "addr") == 0 || strcmp(args, "a") == 0) { cmd_ip_addr(); return; }
+    if (strcmp(args, "route") == 0 || strcmp(args, "r") == 0) { cmd_ip_route(); return; }
+
+    if (strncmp(args, "addr set ", 9) == 0) {
+        u32 ip = 0;
+        u8 prefix = 24;
+        if (!net_parse_cidr(args + 9, &ip, &prefix)) {
+            kprintf_color(C_ERROR, "  ip: bad address '%s' (want a.b.c.d/prefix)\n", args + 9);
+            return;
+        }
+        yam_net_cfg_t cfg;
+        if (!yam_net_cfg_load(&cfg)) {
+            cfg.mode = YAM_NET_STATIC; cfg.ip = 0; cfg.prefix = 24;
+            cfg.gateway = 0; cfg.dns = 0;
+        }
+        cfg.mode   = YAM_NET_STATIC;
+        cfg.ip     = ip;
+        cfg.prefix = prefix;
+        /* Keep an existing gateway/DNS: setting an address should not silently
+         * drop the default route. */
+        if (!cfg.gateway) cfg.gateway = g_net_iface.gateway;
+        if (!cfg.dns)     cfg.dns     = g_net_iface.dns_server;
+
+        net_apply_static(cfg.ip, cfg.prefix, cfg.gateway, cfg.dns);
+        if (yam_net_cfg_save(&cfg)) {
+            char s[20];
+            net_ip_str(s, sizeof(s), ip);
+            kprintf_color(C_OK, "  eth0: inet %s/%u (static, persisted to %s)\n",
+                          s, (unsigned)prefix, YAM_CFG_NET);
+        } else {
+            kprintf_color(C_WARN, "  eth0: applied but %s could not be written\n",
+                          YAM_CFG_NET);
+        }
+        return;
+    }
+
+    if (strcmp(args, "addr dhcp") == 0) {
+        yam_net_cfg_t cfg;
+        if (!yam_net_cfg_load(&cfg)) {
+            cfg.ip = 0; cfg.prefix = 24; cfg.gateway = 0; cfg.dns = 0;
+        }
+        cfg.mode = YAM_NET_DHCP;
+        if (yam_net_cfg_save(&cfg))
+            kprintf_color(C_OK, "  eth0: mode=dhcp persisted - `service restart dhcpd` renews\n");
+        else
+            kprintf_color(C_ERROR, "  ip: cannot write %s\n", YAM_CFG_NET);
+        return;
+    }
+
+    if (strncmp(args, "route set default via ", 22) == 0) {
+        u32 gw = 0;
+        if (!net_parse_ip(args + 22, &gw)) {
+            kprintf_color(C_ERROR, "  ip: bad gateway '%s'\n", args + 22);
+            return;
+        }
+        yam_net_cfg_t cfg;
+        if (!yam_net_cfg_load(&cfg)) {
+            cfg.mode = g_net_iface.dhcp_done ? YAM_NET_DHCP : YAM_NET_STATIC;
+            cfg.ip = g_net_iface.ip_addr;
+            cfg.prefix = net_prefix_from_mask(g_net_iface.netmask);
+            cfg.dns = 0;
+        }
+        cfg.gateway = gw;
+        g_net_iface.gateway = gw;
+        if (yam_net_cfg_save(&cfg)) {
+            char s[20];
+            net_ip_str(s, sizeof(s), gw);
+            kprintf_color(C_OK, "  default via %s (persisted to %s)\n", s, YAM_CFG_NET);
+        } else {
+            kprintf_color(C_WARN, "  applied but %s could not be written\n", YAM_CFG_NET);
+        }
+        return;
+    }
+
+    kprintf_color(C_ERROR, "  ip: unknown subcommand\n");
+    ip_usage();
+}
+
+static void cmd_netstat(void) {
+    net_sock_info_t socks[40];
+    int n = net_tcp_snapshot(socks, 40);
+    n += net_udp_snapshot(socks + n, 40 - n);
+
+    kprintf("\n");
+    kprintf_color(C_TITLE, "  Active Internet connections\n");
+    kprintf_color(C_DIM, "  Proto  ");
+    kprintf_color(C_DIM, "Local Address");
+    sh_pad(13, 22);
+    kprintf_color(C_DIM, "Foreign Address");
+    sh_pad(15, 22);
+    kprintf_color(C_DIM, "State\n");
+    kprintf_color(C_DIM, "  -----------------------------------------------------------------\n");
+
+    if (n == 0) {
+        kprintf_color(C_DIM, "  (no sockets open)\n\n");
+        return;
+    }
+
+    for (int i = 0; i < n; i++) {
+        char local[32], remote[32];
+        char lip[20], rip[20];
+        net_ip_str(lip, sizeof(lip), socks[i].local_ip);
+        net_ip_str(rip, sizeof(rip), socks[i].remote_ip);
+        ksnprintf(local, sizeof(local), "%s:%u", lip, (unsigned)socks[i].local_port);
+        if (socks[i].proto == IP_PROTO_TCP)
+            ksnprintf(remote, sizeof(remote), "%s:%u", rip, (unsigned)socks[i].remote_port);
+        else
+            ksnprintf(remote, sizeof(remote), "*:*");
+
+        kprintf_color(C_TEXT, "  %s", net_proto_name(socks[i].proto));
+        sh_pad(strlen(net_proto_name(socks[i].proto)), 7);
+        kprintf_color(C_VALUE, "%s", local);
+        sh_pad(strlen(local), 22);
+        kprintf_color(C_TEXT, "%s", remote);
+        sh_pad(strlen(remote), 22);
+        const char *state = socks[i].proto == IP_PROTO_TCP
+                            ? net_sock_state_name(socks[i].state)
+                            : (socks[i].listening ? "LISTEN" : "UNCONN");
+        bool live = socks[i].listening || socks[i].state == SOCK_STATE_ESTABLISHED;
+        kprintf_color(live ? C_OK : C_TEXT, "%s", state);
+        if (socks[i].rx_queued) {
+            kprintf_color(C_DIM, "  (rx %lu)", (unsigned long)socks[i].rx_queued);
+        }
+        kprintf("\n");
+    }
+    kprintf("\n");
+}
+
+static void cmd_ping(char *args) {
+    if (!args || !*args) {
+        kprintf_color(C_ERROR, "  ping: usage ping <host|ip> [count]\n");
+        return;
+    }
+    char target[64];
+    char count_s[8];
+    target[0] = 0; count_s[0] = 0;
+    {
+        const char *p = args;
+        usize n = 0;
+        while (*p == ' ') p++;
+        while (*p && *p != ' ' && n + 1 < sizeof(target)) target[n++] = *p++;
+        target[n] = 0;
+        while (*p == ' ') p++;
+        n = 0;
+        while (*p && *p != ' ' && n + 1 < sizeof(count_s)) count_s[n++] = *p++;
+        count_s[n] = 0;
+    }
+    if (!target[0]) {
+        kprintf_color(C_ERROR, "  ping: missing host\n");
+        return;
+    }
+
+    int count = 4;
+    if (count_s[0]) {
+        count = 0;
+        for (const char *c = count_s; *c >= '0' && *c <= '9'; c++) count = count * 10 + (*c - '0');
+        if (count <= 0) count = 4;
+        if (count > 20) count = 20;
+    }
+
+    u32 ip = 0;
+    if (!net_parse_ip(target, &ip)) {
+        kprintf_color(C_DIM, "  resolving %s ... ", target);
+        if (dns_resolve(target, &ip) != 0 || !ip) {
+            kprintf_color(C_ERROR, "cannot resolve\n");
+            return;
+        }
+        char s[20];
+        net_ip_str(s, sizeof(s), ip);
+        kprintf_color(C_OK, "%s\n", s);
+    }
+    if (!g_net_iface.ip_addr) {
+        kprintf_color(C_ERROR, "  ping: eth0 has no address (run `service restart dhcpd`)\n");
+        return;
+    }
+
+    char ip_s[20];
+    net_ip_str(ip_s, sizeof(ip_s), ip);
+    kprintf_color(C_DIM, "  PING %s (%s): 32 data bytes\n", target, ip_s);
+
+    int sent = 0, received = 0;
+    u64 best = 0, total = 0;
+    for (int i = 1; i <= count; i++) {
+        sent++;
+        u64 t0 = pit_uptime_ms();
+        int rc = icmp_ping(ip, (u16)i, 1000);
+        u64 dt = pit_uptime_ms() - t0;
+        if (rc == 0) {
+            received++;
+            total += dt;
+            if (best == 0 || dt < best) best = dt;
+            kprintf_color(C_OK, "  32 bytes from %s", ip_s);
+            kprintf_color(C_DIM, ": icmp_seq=%d ", i);
+            /* pit_uptime_ms() ticks coarser than the slirp round trip, so a
+             * literal "0ms" reads like a bug. Say what it means. */
+            if (dt == 0) kprintf_color(C_DIM, "time<1ms\n");
+            else         kprintf_color(C_DIM, "time=%lums\n", (unsigned long)dt);
+        } else {
+            kprintf_color(C_ERROR, "  Request timeout for icmp_seq %d\n", i);
+        }
+    }
+    kprintf_color(C_DIM, "  --- %s ping statistics ---\n", target);
+    kprintf_color(C_TEXT, "  %d packets transmitted, %d received, %d%% packet loss\n",
+                  sent, received, sent ? ((sent - received) * 100) / sent : 0);
+    if (received) {
+        u64 avg = total / (u64)received;
+        if (best == 0) {
+            kprintf_color(C_TEXT, "  rtt min/avg = <1/<1 ms\n");
+        } else {
+            kprintf_color(C_TEXT, "  rtt min/avg = %lu/%lu ms\n",
+                          (unsigned long)best, (unsigned long)avg);
+        }
+    }
+}
+
+/* ============================================================================
+ * COMMAND: ifconfig / net  (kept as an alias of `ip addr`)
  * ============================================================================ */
 static void cmd_net(void) {
+    e1000_stats_t st;
+    e1000_get_stats(&st);
+    char ip_s[20], mask_s[20], bc_s[20], mac[20];
+    net_ip_str(ip_s, sizeof(ip_s), g_net_iface.ip_addr);
+    net_ip_str(mask_s, sizeof(mask_s), g_net_iface.netmask);
+    net_ip_str(bc_s, sizeof(bc_s), g_net_iface.ip_addr | ~g_net_iface.netmask);
+    ksnprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+              g_net_iface.mac_addr[0], g_net_iface.mac_addr[1],
+              g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
+              g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);
+
     kprintf("\n");
-    kprintf_color(C_TITLE,   "   Network Interfaces & Stack\n");
-    kprintf_color(C_DIM,     "  --------------------------------------------------\n");
-    kprintf_color(C_HEADER,  "  Interface: "); kprintf_color(C_VALUE, "lo0 ");
-    kprintf_color(C_DIM, "(Loopback)  "); kprintf_color(C_OK, "[UP]\n");
-    kprintf_color(C_DIM,     "    ├─ MAC: "); kprintf_color(C_TEXT, "00:00:00:00:00:00\n");
-    kprintf_color(C_DIM,     "    └─ IP:  "); kprintf_color(C_TEXT, "127.0.0.1\n\n");
+    kprintf_color(C_VALUE, "eth0");
+    kprintf_color(C_DIM, ": flags=4163<UP,BROADCAST,");
+    kprintf_color(e1000_link_up() ? C_OK : C_ERROR, "%s", e1000_link_up() ? "RUNNING" : "NO-CARRIER");
+    kprintf_color(C_DIM, ",MULTICAST>  mtu 1500\n");
+    if (g_net_iface.ip_addr) {
+        kprintf_color(C_DIM, "        inet ");
+        kprintf_color(C_TEXT, "%s", ip_s);
+        kprintf_color(C_DIM, "  netmask ");
+        kprintf_color(C_TEXT, "%s", mask_s);
+        kprintf_color(C_DIM, "  broadcast ");
+        kprintf_color(C_TEXT, "%s", bc_s);
+        kprintf_color(C_DIM, "  (%s)\n", g_net_iface.dhcp_done ? "dhcp" : "static");
+    } else {
+        kprintf_color(C_DIM, "        inet ");
+        kprintf_color(C_WARN, "0.0.0.0");
+        kprintf_color(C_DIM, "  (no lease: run `service restart dhcpd`)\n");
+    }
+    kprintf_color(C_DIM, "        ether ");
+    kprintf_color(C_TEXT, "%s", mac);
+    kprintf_color(C_DIM, "  txqueuelen %lu\n", (unsigned long)64);
+    kprintf_color(C_DIM, "        RX packets %lu  bytes %lu  dropped %lu\n",
+                  (unsigned long)st.rx_packets, (unsigned long)st.rx_bytes,
+                  (unsigned long)st.rx_drops);
+    kprintf_color(C_DIM, "        TX packets %lu  bytes-attempts %lu  dropped %lu\n",
+                  (unsigned long)st.tx_ok, (unsigned long)st.tx_attempts,
+                  (unsigned long)st.tx_ring_full_drop);
 
-    kprintf_color(C_HEADER,  "  Interface: "); kprintf_color(C_VALUE, "eth0 ");
-    kprintf_color(C_DIM, "(Intel e1000) "); kprintf_color(C_OK, "[UP]\n");
-    kprintf_color(C_DIM,     "    ├─ MAC: "); kprintf_color(C_TEXT, "Read via DMA MMIO registers\n");
-    kprintf_color(C_DIM,     "    └─ IP:  "); kprintf_color(C_TEXT, "0.0.0.0 (DHCP Pending)\n\n");
-
-    kprintf_color(C_HEADER,  "  Protocols: ");
-    kprintf_color(C_TEXT,    "TCP, UDP, ICMP, ARP, DHCP, DNS (Layer Skeletons Active)\n");
-    kprintf_color(C_DIM,     "  --------------------------------------------------\n\n");
+    kprintf("\n");
+    kprintf_color(C_VALUE, "lo");
+    kprintf_color(C_DIM, ": flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n");
+    kprintf_color(C_DIM, "        inet ");
+    kprintf_color(C_TEXT, "127.0.0.1");
+    kprintf_color(C_DIM, "  netmask ");
+    kprintf_color(C_TEXT, "255.0.0.0");
+    kprintf_color(C_DIM, "\n\n");
 }
+
 
 /* ============================================================================
  * COMMAND: ipc
@@ -1240,6 +1688,16 @@ static void parse_command(char *cmd) {
         cmd_pci();
     } else if (strcmp(cmd, "ifconfig") == 0) {
         cmd_net();
+    } else if (strcmp(cmd, "ip") == 0) {
+        cmd_ip(NULL);
+    } else if (strncmp(cmd, "ip ", 3) == 0) {
+        cmd_ip(cmd + 3);
+    } else if (strcmp(cmd, "netstat") == 0) {
+        cmd_netstat();
+    } else if (strcmp(cmd, "ping") == 0) {
+        cmd_ping(NULL);
+    } else if (strncmp(cmd, "ping ", 5) == 0) {
+        cmd_ping(cmd + 5);
     } else if (strcmp(cmd, "whoami") == 0) {
         if (g_sh_logged_in) {
             kprintf_color(C_OK, "  %s@%s", g_sh_user, g_sh_hostname);

@@ -8,6 +8,7 @@
  *   /etc/yamos/hostname       single line, the machine name
  *   /etc/yamos/passwd         name:salt:hash:uid:gid:home:admin
  *   /etc/yamos/services.conf  name=0|1   (autostart on next boot)
+ *   /etc/yamos/net.conf       mode/address/gateway/dns for eth0
  *
  * Passwords are never stored in clear text: each record keeps an 8-byte random
  * salt and SHA-256(salt||password) stretched over YAM_PASS_ITER rounds.
@@ -20,6 +21,7 @@
 #define YAM_CFG_HOSTNAME  "/etc/yamos/hostname"
 #define YAM_CFG_PASSWD    "/etc/yamos/passwd"
 #define YAM_CFG_SERVICES  "/etc/yamos/services.conf"
+#define YAM_CFG_NET       "/etc/yamos/net.conf"
 
 #define YAM_PASS_SALT_LEN 8
 #define YAM_PASS_HASH_LEN 32
@@ -53,3 +55,23 @@ u32  yam_account_next_uid(void);
 /* ---- Service autostart policy ---- */
 bool yam_service_cfg_enabled(const char *name, bool fallback);
 bool yam_service_cfg_set(const char *name, bool enabled);
+
+/* ---- Network configuration (eth0) ----
+ * Addresses are stored in host byte order, exactly like net_interface_t, so
+ * callers never have to convert. `mode` decides who owns the address at boot:
+ * YAM_NET_DHCP lets the dhcpd service lease one, YAM_NET_STATIC applies the
+ * stored address/gateway/dns directly. */
+typedef enum { YAM_NET_DHCP = 0, YAM_NET_STATIC = 1 } yam_net_mode_t;
+
+typedef struct {
+    yam_net_mode_t mode;
+    u32 ip;          /* host byte order */
+    u8  prefix;      /* 0..32 */
+    u32 gateway;
+    u32 dns;
+} yam_net_cfg_t;
+
+/* Loads net.conf. Returns false when the file is absent or unparsable, in
+ * which case the caller should fall back to DHCP. */
+bool yam_net_cfg_load(yam_net_cfg_t *out);
+bool yam_net_cfg_save(const yam_net_cfg_t *cfg);

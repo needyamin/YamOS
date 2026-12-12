@@ -684,3 +684,119 @@ Known deviations / open items:
     over-reports.
   - src/boot/yamboot.c (graphical boot menu) is still the last GUI-ish
     component; still a candidate for Phase 8.
+
+SERVER PIVOT — PHASE 5 (SERVER NETWORKING CLI) COMPLETE (2026-12-12)
+===============================================================================
+
+Added:
+  src/os/services/config/yamos_config.{c,h}: net.conf support
+      /etc/yamos/net.conf, one key=value per line:
+        mode=dhcp|static
+        address=10.0.2.15/24
+        gateway=10.0.2.2
+        dns=10.0.2.3
+      yam_net_cfg_load()/yam_net_cfg_save() + yam_net_mode_t/yam_net_cfg_t.
+      Addresses are kept in host byte order, exactly like net_interface_t.
+  src/drivers/net/e1000.{c,h}: e1000_is_ready(), e1000_tx_is_enabled(),
+      e1000_link_up() (reads STATUS.LU live), e1000_status_reg().
+  src/net/tcp.c: net_tcp_snapshot(), net_sock_state_name(), net_proto_name(),
+      net_prefix_from_mask(), net_mask_from_prefix().
+  src/net/udp.c: net_udp_snapshot() — UDP callbacks plus bound sockets,
+      deduplicated by port.
+  init.c: a `dhcpd` service (see below).
+  shell.c: `ip link`, `ip addr`, `ip addr set <ip>/<pfx>`, `ip addr dhcp`,
+      `ip route`, `ip route set default via <gw>`, `netstat`,
+      `ping <host|ip> [count]`; `ifconfig`/`net` rewritten on real data.
+
+Service split (p5d):
+  net-init  brings the link up and reports MAC/carrier. No address work.
+  dhcpd     owns address acquisition. Reads net.conf first: mode=static applies
+            the stored address/gateway/dns and returns; mode=dhcp (or a missing
+            file, which it then writes as mode=dhcp) runs dhcp_start().
+            The task exits after configuring, so `service status dhcpd` reports
+            `stopped` while the lease/static address stays applied - the state
+            line does not lie. `service restart dhcpd` is therefore a real renew.
+  Consequence: services are now 4/4 (net-init, dhcpd, shell, boot-probes).
+
+Removed:
+  - the hardcoded `net` banner. It claimed eth0 had IP "0.0.0.0 (DHCP Pending)"
+    and MAC "Read via DMA MMIO registers" regardless of reality, and listed
+    "Layer Skeletons Active" for every protocol.
+
+FIXED DURING THE PHASE (all found by running it):
+  1. `ip addr` printed "brd " with an empty value (a %s handed an empty string).
+     The broadcast address is now computed as ip|~mask.
+  2. `netstat` columns did not line up: the header was padded from a hardcoded
+     length instead of the string's own length. Padding is now derived from
+     strlen() on both sides.
+  3. dhcp_send() called udp_socket() on every message and never released it, so
+     DISCOVER + REQUEST leaked a socket bound to port 68 each time. netstat
+     showed three identical `udp :68` rows. One socket is now reused for the
+     client's lifetime, and the snapshot deduplicates by port.
+  4. ping printed "time=0ms" for sub-millisecond replies, which reads like a
+     bug. It now prints "time<1ms" (same for the rtt min/avg summary).
+
+Verification (docker yamos-build, scripted COM1 console):
+  make verify-log: [INIT] System ready - 4/4 services started
+    Process ABI probe PASS ... forked+6 created+7 reaped+7
+    Orphan cleanup probe PASS ... orphans_detached+1 detached_reaped+1
+    [  OK  ] Started net-init / dhcpd / shell / boot-probes
+
+  GATE, boot 1 (DHCP, fresh disk):
+    [  OK  ] Started dhcpd
+    [ INFO ] dhcpd: wrote default /etc/yamos/net.conf (mode=dhcp)
+    [dhcpd] Requesting a lease...
+    [DHCP] OFFER: 10.0.2.15 from server 10.0.2.2
+    [DHCP] ACK! IP=10.0.2.15 GW=10.0.2.2 DNS=10.0.2.3
+    [  OK  ] dhcpd: leased 10.0.2.15/24 gw=10.0.2.2
+    ip link    -> eth0 <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+                  link/ether 52:54:00:12:34:56, driver Intel e1000, tx=enabled
+                  status link up  STATUS=0x80080783  ip=10.0.2.15/24
+    ip addr    -> inet 10.0.2.15/24 brd 10.0.2.255 scope global eth0 (dhcp)
+    ip route   -> default via 10.0.2.2 dev eth0
+                  10.0.2.0/24 dev eth0 scope link src 10.0.2.15
+    netstat    -> udp 10.0.2.15:68    *:*  LISTEN   (DHCP client)
+                  udp 10.0.2.15:1053  *:*  LISTEN   (DNS resolver)
+    ping 10.0.2.2 2 -> 2 packets transmitted, 2 received, 0% packet loss
+    cat /etc/yamos/net.conf -> mode=dhcp
+
+  GATE, boot 2 (same disk, switch to static):
+    ip addr set 10.0.2.77/24            -> persisted to /etc/yamos/net.conf
+    ip route set default via 10.0.2.2   -> persisted
+    ip addr   -> inet 10.0.2.77/24 brd 10.0.2.255 (static)
+    ping 10.0.2.2 1 -> 1/1 received, 0% loss
+    net.conf  -> mode=static / address=10.0.2.77/24 / gateway=10.0.2.2 / dns=10.0.2.3
+
+  GATE, boot 3 (same disk, static survives reboot):
+    [  OK  ] dhcpd: static 10.0.2.77/24 gw=10.0.2.2 (/etc/yamos/net.conf)
+    ip addr  -> 10.0.2.77/24 (static); ip route -> default via 10.0.2.2
+    ping 10.0.2.2 1 -> 1/1 received; netstat -> udp 10.0.2.77:68 LISTEN
+
+  Renew path:
+    ip addr dhcp          -> mode=dhcp persisted
+    service restart dhcpd -> [DHCP] ACK! IP=10.0.2.15 ...
+                             [  OK  ] dhcpd: leased 10.0.2.15/24 gw=10.0.2.2
+    ip addr               -> 10.0.2.15/24 (dhcp)
+
+  Radio language (p5a): grep -riE 'wi-?fi|wlan|bluetooth|hci|radio|wireless'
+    over src/, Makefile, limine.conf matches exactly one line:
+    pci.c:184 `case 0x0D: return "Wireless Controller";` - a generic PCI class
+    name table entry that lspci needs, not radio-state reporting.
+
+  ISO 6,588,416 B -> 6,631,424 B (+43 KB). ELF 1,982,792 B -> 2,025,712 B.
+
+Known deviations / open items:
+  - No TCP listener exists at boot, so `netstat` proves listening with the UDP
+    ports (68 DHCP, 1053 DNS). A TCP LISTEN row appears as soon as a userspace
+    socket calls listen; nothing does that yet.
+  - Service start order is still scheduler-driven: net-init and dhcpd are
+    spawned together, so "[  OK  ] eth0: link up" can be logged after dhcpd has
+    already sent DISCOVER. Harmless (dhcpd does not depend on that line) but it
+    is the same missing dependency ordering noted in Phase 4.
+  - ping RTT resolution is pit_uptime_ms(); a slirp round trip is below one
+    tick, so every reply reports "<1ms". Fine for reachability, useless as a
+    latency measurement.
+  - dhcp_start() still busy-waits up to ~5s inside the service task. It no
+    longer blocks boot (the shell is a separate task), but a lease that never
+    arrives delays nothing except dhcpd itself.
+  - No lease renewal timer, no `ip link set up/down`, no ARP cache view.

@@ -402,3 +402,67 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
         s->active = false;
     }
 }
+
+/* ============================================================================
+ * Introspection for `netstat`
+ * ============================================================================ */
+
+const char *net_sock_state_name(u8 state) {
+    switch (state) {
+    case SOCK_STATE_CLOSED:      return "CLOSED";
+    case SOCK_STATE_LISTEN:      return "LISTEN";
+    case SOCK_STATE_SYN_SENT:    return "SYN_SENT";
+    case SOCK_STATE_SYN_RCVD:    return "SYN_RCVD";
+    case SOCK_STATE_ESTABLISHED: return "ESTABLISHED";
+    case SOCK_STATE_FIN_WAIT1:   return "FIN_WAIT1";
+    case SOCK_STATE_FIN_WAIT2:   return "FIN_WAIT2";
+    case SOCK_STATE_CLOSE_WAIT:  return "CLOSE_WAIT";
+    case SOCK_STATE_CLOSING:     return "CLOSING";
+    case SOCK_STATE_LAST_ACK:    return "LAST_ACK";
+    case SOCK_STATE_TIME_WAIT:   return "TIME_WAIT";
+    default:                     return "UNKNOWN";
+    }
+}
+
+const char *net_proto_name(u8 proto) {
+    if (proto == IP_PROTO_TCP) return "tcp";
+    if (proto == IP_PROTO_UDP) return "udp";
+    if (proto == IP_PROTO_ICMP) return "icmp";
+    return "?";
+}
+
+u8 net_prefix_from_mask(u32 mask) {
+    u8 n = 0;
+    for (int i = 31; i >= 0; i--) {
+        if (mask & (1u << i)) n++;
+        else break;
+    }
+    return n;
+}
+
+u32 net_mask_from_prefix(u8 prefix) {
+    if (prefix == 0) return 0;
+    if (prefix >= 32) return 0xFFFFFFFFu;
+    return 0xFFFFFFFFu << (32 - prefix);
+}
+
+int net_tcp_snapshot(net_sock_info_t *out, int max) {
+    if (!out || max <= 0) return 0;
+    int n = 0;
+    for (int i = 0; i < TCP_MAX_SOCKETS && n < max; i++) {
+        tcp_sock_t *s = &g_tcp_socks[i];
+        if (!s->active) continue;
+        out[n].proto       = IP_PROTO_TCP;
+        out[n].state       = (u8)s->state;
+        out[n].local_ip    = s->local_ip ? s->local_ip : g_net_iface.ip_addr;
+        out[n].local_port  = s->local_port;
+        out[n].remote_ip   = s->remote_ip;
+        out[n].remote_port = s->remote_port;
+        out[n].listening   = s->listening;
+        out[n].rx_queued   = s->recv_tail >= s->recv_head
+                             ? s->recv_tail - s->recv_head
+                             : TCP_RECV_BUF - s->recv_head + s->recv_tail;
+        n++;
+    }
+    return n;
+}

@@ -77,4 +77,10 @@ void e1000_init(void);
 void e1000_poll(void);
 void e1000_get_stats(e1000_stats_t *out);
 
+/* Introspection for the console: real link state from STATUS.LU, not a guess. */
+bool e1000_is_ready(void);
+bool e1000_tx_is_enabled(void);
+bool e1000_link_up(void);
+u32  e1000_status_reg(void);
+
 #endif

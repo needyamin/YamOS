@@ -477,3 +477,129 @@ bool yam_service_cfg_set(const char *name, bool enabled) {
 
     return cfg_write(YAM_CFG_SERVICES, out, pos);
 }
+
+/* ============================================================================
+ * Network configuration (/etc/yamos/net.conf)
+ *
+ * Format, one key=value per line:
+ *   mode=dhcp|static
+ *   address=10.0.2.15/24
+ *   gateway=10.0.2.2
+ *   dns=10.0.2.3
+ *
+ * `mode=dhcp` is the default and the only thing a fresh disk needs to write.
+ * ============================================================================ */
+
+static bool cfg_parse_ipv4(const char *s, u32 *out, const char **end_out) {
+    u32 addr = 0;
+    int part = 0;
+    const char *p = s;
+    while (part < 4) {
+        if (*p < '0' || *p > '9') return false;
+        u32 v = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (u32)(*p - '0');
+            p++;
+            if (++digits > 3) return false;
+        }
+        if (v > 255) return false;
+        addr = (addr << 8) | v;
+        part++;
+        if (part < 4) {
+            if (*p != '.') return false;
+            p++;
+        }
+    }
+    *out = addr;
+    if (end_out) *end_out = p;
+    return true;
+}
+
+bool yam_net_cfg_load(yam_net_cfg_t *out) {
+    if (!out) return false;
+    out->mode    = YAM_NET_DHCP;
+    out->ip      = 0;
+    out->prefix  = 24;
+    out->gateway = 0;
+    out->dns     = 0;
+
+    char buf[512];
+    usize len = 0;
+    if (!cfg_read(YAM_CFG_NET, buf, sizeof(buf), &len)) return false;
+
+    bool saw_mode = false;
+    char line[128];
+    usize lpos = 0;
+    for (usize i = 0; i <= len; i++) {
+        char c = (i < len) ? buf[i] : '\n';
+        if (c == '\n' || c == 0) {
+            line[lpos] = 0;
+            if (lpos > 0) {
+                char *eq = line;
+                while (*eq && *eq != '=') eq++;
+                if (*eq == '=') {
+                    *eq = 0;
+                    const char *key = line;
+                    const char *val = eq + 1;
+                    if (strcmp(key, "mode") == 0) {
+                        if (strcmp(val, "static") == 0) out->mode = YAM_NET_STATIC;
+                        else if (strcmp(val, "dhcp") == 0) out->mode = YAM_NET_DHCP;
+                        saw_mode = true;
+                    } else if (strcmp(key, "address") == 0) {
+                        u32 ip = 0;
+                        const char *end = NULL;
+                        if (cfg_parse_ipv4(val, &ip, &end)) {
+                            out->ip = ip;
+                            if (end && *end == '/') {
+                                u32 pfx = 0;
+                                const char *q = end + 1;
+                                while (*q >= '0' && *q <= '9') {
+                                    pfx = pfx * 10 + (u32)(*q - '0');
+                                    q++;
+                                }
+                                if (pfx <= 32) out->prefix = (u8)pfx;
+                            }
+                        }
+                    } else if (strcmp(key, "gateway") == 0) {
+                        u32 gw = 0;
+                        if (cfg_parse_ipv4(val, &gw, NULL)) out->gateway = gw;
+                    } else if (strcmp(key, "dns") == 0) {
+                        u32 dns = 0;
+                        if (cfg_parse_ipv4(val, &dns, NULL)) out->dns = dns;
+                    }
+                }
+            }
+            lpos = 0;
+        } else if (c != '\r' && lpos + 1 < sizeof(line)) {
+            line[lpos++] = c;
+        }
+    }
+    return saw_mode || out->ip != 0;
+}
+
+bool yam_net_cfg_save(const yam_net_cfg_t *cfg) {
+    if (!cfg) return false;
+    char out[256];
+    usize pos = 0;
+    pos += (usize)ksnprintf(out + pos, sizeof(out) - pos, "mode=%s\n",
+                            cfg->mode == YAM_NET_STATIC ? "static" : "dhcp");
+    if (cfg->mode == YAM_NET_STATIC) {
+        pos += (usize)ksnprintf(out + pos, sizeof(out) - pos,
+                                "address=%u.%u.%u.%u/%u\n",
+                                (cfg->ip >> 24) & 0xFF, (cfg->ip >> 16) & 0xFF,
+                                (cfg->ip >> 8) & 0xFF, cfg->ip & 0xFF,
+                                (unsigned)cfg->prefix);
+        if (cfg->gateway)
+            pos += (usize)ksnprintf(out + pos, sizeof(out) - pos,
+                                    "gateway=%u.%u.%u.%u\n",
+                                    (cfg->gateway >> 24) & 0xFF, (cfg->gateway >> 16) & 0xFF,
+                                    (cfg->gateway >> 8) & 0xFF, cfg->gateway & 0xFF);
+        if (cfg->dns)
+            pos += (usize)ksnprintf(out + pos, sizeof(out) - pos,
+                                    "dns=%u.%u.%u.%u\n",
+                                    (cfg->dns >> 24) & 0xFF, (cfg->dns >> 16) & 0xFF,
+                                    (cfg->dns >> 8) & 0xFF, cfg->dns & 0xFF);
+    }
+    return cfg_write(YAM_CFG_NET, out, pos);
+}

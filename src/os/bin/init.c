@@ -38,14 +38,16 @@ typedef struct {
 
 /* Forward declarations for services */
 static void init_net_task(void *arg);
+static void init_dhcpd_task(void *arg);
 static void init_shell_task(void *arg);
 static void init_process_abi_probe_task(void *arg);
 static void init_orphan_cleanup_probe_task(void *arg);
 static void init_boot_probes_task(void *arg);
 
 static service_t g_services[] = {
-    { "net-init", init_net_task,   true, false },
-    { "shell",    init_shell_task, true, false },
+    { "net-init",    init_net_task,         true, false },
+    { "dhcpd",       init_dhcpd_task,       true, false },
+    { "shell",       init_shell_task,       true, false },
     { "boot-probes", init_boot_probes_task, true, false },
 };
 
@@ -132,14 +134,83 @@ int yam_service_restart(const char *name) {
 
 /* ---- Service implementations ---- */
 
+extern bool e1000_link_up(void);
+extern bool e1000_is_ready(void);
+
+/* Brings the interface up and reports it. Address acquisition belongs to the
+ * dhcpd service so that `service restart dhcpd` is a real renew. */
 static void init_net_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00DDFF, "[INIT] Starting network...\n");
-    dhcp_start();
-    kprintf_color(0xFF00FF88, "[INIT] Network ready\n");
+
+    if (!e1000_is_ready()) {
+        kprintf_color(0xFFFF3333, "[ FAIL ] eth0: driver not ready\n");
+        return;
+    }
+    g_net_iface.is_up = true;
+    kprintf_color(0xFF00FF88, "[  OK  ] eth0: %s, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+                  e1000_link_up() ? "link up" : "no carrier",
+                  g_net_iface.mac_addr[0], g_net_iface.mac_addr[1],
+                  g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
+                  g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);
     kprintf_color(0xFF888888,
                   "[INIT] Skipping installer auto-probe during boot (responsiveness mode)\n");
     /* Task exits after setup */
+}
+
+/* DHCP client as a managed service. A static net.conf short-circuits it, which
+ * is what makes `ip addr set` survive a reboot. */
+static void init_dhcpd_task(void *arg) {
+    (void)arg;
+    yam_net_cfg_t cfg;
+    bool have_cfg = yam_net_cfg_load(&cfg);
+
+    if (have_cfg && cfg.mode == YAM_NET_STATIC) {
+        g_net_iface.ip_addr    = cfg.ip;
+        g_net_iface.netmask    = net_mask_from_prefix(cfg.prefix);
+        g_net_iface.gateway    = cfg.gateway;
+        g_net_iface.dns_server = cfg.dns;
+        g_net_iface.dhcp_done  = false;
+        kprintf_color(0xFF00FF88,
+                      "[  OK  ] dhcpd: static %u.%u.%u.%u/%u gw=%u.%u.%u.%u (%s)\n",
+                      (cfg.ip >> 24) & 0xFF, (cfg.ip >> 16) & 0xFF,
+                      (cfg.ip >> 8) & 0xFF, cfg.ip & 0xFF, (unsigned)cfg.prefix,
+                      (cfg.gateway >> 24) & 0xFF, (cfg.gateway >> 16) & 0xFF,
+                      (cfg.gateway >> 8) & 0xFF, cfg.gateway & 0xFF,
+                      YAM_CFG_NET);
+        return;
+    }
+
+    if (!have_cfg) {
+        /* First boot: write a DHCP config so `ip addr`/net.conf agree. */
+        yam_net_cfg_t def;
+        def.mode = YAM_NET_DHCP;
+        def.ip = 0;
+        def.prefix = 24;
+        def.gateway = 0;
+        def.dns = 0;
+        if (yam_net_cfg_save(&def))
+            kprintf_color(0xFF888888, "[ INFO ] dhcpd: wrote default %s (mode=dhcp)\n",
+                          YAM_CFG_NET);
+    }
+
+    kprintf_color(0xFF00DDFF, "[dhcpd] Requesting a lease...\n");
+    dhcp_start();
+    if (g_net_iface.dhcp_done) {
+        kprintf_color(0xFF00FF88, "[  OK  ] dhcpd: leased %u.%u.%u.%u/%u gw=%u.%u.%u.%u\n",
+                      (g_net_iface.ip_addr >> 24) & 0xFF,
+                      (g_net_iface.ip_addr >> 16) & 0xFF,
+                      (g_net_iface.ip_addr >> 8) & 0xFF,
+                      g_net_iface.ip_addr & 0xFF,
+                      (unsigned)net_prefix_from_mask(g_net_iface.netmask),
+                      (g_net_iface.gateway >> 24) & 0xFF,
+                      (g_net_iface.gateway >> 16) & 0xFF,
+                      (g_net_iface.gateway >> 8) & 0xFF,
+                      g_net_iface.gateway & 0xFF);
+    } else {
+        kprintf_color(0xFFFF3333, "[ FAIL ] dhcpd: no lease (check the link or use a static address)\n");
+    }
+    /* Task exits; the lease stays in g_net_iface. */
 }
 
 static void init_shell_task(void *arg) {

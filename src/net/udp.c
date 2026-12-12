@@ -106,3 +106,50 @@ void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usi
         }
     }
 }
+
+/* ============================================================================
+ * Introspection for `netstat`
+ *
+ * The DHCP client and the DNS resolver register receive callbacks rather than
+ * opening sockets, so the callback table is what actually listens on a port.
+ * Both sources are reported; a bound socket wins if a port appears in both.
+ * ============================================================================ */
+
+int net_udp_snapshot(net_sock_info_t *out, int max) {
+    if (!out || max <= 0) return 0;
+    int n = 0;
+
+    for (int i = 0; i < g_udp_cb_count && n < max; i++) {
+        out[n].proto       = IP_PROTO_UDP;
+        out[n].state       = 0;
+        out[n].local_ip    = g_net_iface.ip_addr;
+        out[n].local_port  = g_udp_cbs[i].port;
+        out[n].remote_ip   = 0;
+        out[n].remote_port = 0;
+        out[n].listening   = true;
+        out[n].rx_queued   = 0;
+        n++;
+    }
+
+    for (int i = 0; i < UDP_MAX_SOCKETS && n < max; i++) {
+        if (!g_udp_socks[i].active) continue;
+        /* A port already reported through a callback is the same logical
+         * listener; listing it twice would just be noise. */
+        bool dup = false;
+        for (int k = 0; k < n; k++) {
+            if (out[k].proto == IP_PROTO_UDP &&
+                out[k].local_port == g_udp_socks[i].local_port) { dup = true; break; }
+        }
+        if (dup) continue;
+        out[n].proto       = IP_PROTO_UDP;
+        out[n].state       = 0;
+        out[n].local_ip    = g_net_iface.ip_addr;
+        out[n].local_port  = g_udp_socks[i].local_port;
+        out[n].remote_ip   = g_udp_socks[i].has_data ? g_udp_socks[i].recv_src_ip : 0;
+        out[n].remote_port = g_udp_socks[i].has_data ? g_udp_socks[i].recv_src_port : 0;
+        out[n].listening   = true;
+        out[n].rx_queued   = g_udp_socks[i].has_data ? g_udp_socks[i].recv_len : 0;
+        n++;
+    }
+    return n;
+}

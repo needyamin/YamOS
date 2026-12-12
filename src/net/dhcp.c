@@ -39,6 +39,9 @@ static u32  g_dhcp_offered = 0;
 static u32  g_dhcp_server  = 0;
 static bool g_dhcp_done    = false;
 static bool g_dhcp_request_sent = false;
+/* One sending socket for the whole client. Creating a fresh one per message
+ * (DISCOVER, REQUEST, renew) leaked a socket bound to port 68 every time. */
+static int  g_dhcp_sock    = -1;
 
 static void dhcp_build_options(u8 *opts, u8 msg_type, u32 requested_ip, u32 server_ip) {
     int i = 0;
@@ -86,7 +89,15 @@ static void dhcp_send(u8 msg_type, u32 requested_ip, u32 server_ip) {
     pkt.magic = htonl(DHCP_MAGIC);
     dhcp_build_options(pkt.options, msg_type, requested_ip, server_ip);
 
-    int sock = udp_socket();
+    int sock = g_dhcp_sock;
+    if (sock < 0) {
+        sock = udp_socket();
+        if (sock < 0) {
+            kprintf_color(0xFFFF3333, "[DHCP] No UDP socket available\n");
+            return;
+        }
+        g_dhcp_sock = sock;
+    }
     udp_bind(sock, DHCP_CLIENT_PORT);
     udp_sendto(sock, &pkt, sizeof(pkt), 0xFFFFFFFF, DHCP_SERVER_PORT);
     kprintf("[DHCP] TX message type=%u xid=0x%x\n", msg_type, g_dhcp_xid);

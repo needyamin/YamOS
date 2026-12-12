@@ -184,4 +184,26 @@ u32  cert_store_anchor_count(void);
 bool tls_service_ready(void);
 int  tls_probe_host(const char *host);
 
+/* ---- Socket introspection (netstat) ----
+ * Snapshots the live TCP socket table and the UDP listener set. Both fill at
+ * most `max` entries and return how many were written. */
+typedef struct {
+    u8   proto;        /* IP_PROTO_TCP / IP_PROTO_UDP */
+    u8   state;        /* sock_state_t for TCP, 0 for UDP */
+    u32  local_ip;
+    u16  local_port;
+    u32  remote_ip;
+    u16  remote_port;
+    bool listening;
+    usize rx_queued;   /* bytes waiting in the receive buffer */
+} net_sock_info_t;
+
+int net_tcp_snapshot(net_sock_info_t *out, int max);
+int net_udp_snapshot(net_sock_info_t *out, int max);
+const char *net_sock_state_name(u8 state);
+/* Interface helpers shared by the console commands. */
+u8   net_prefix_from_mask(u32 mask);
+u32  net_mask_from_prefix(u8 prefix);
+const char *net_proto_name(u8 proto);
+
 #endif
