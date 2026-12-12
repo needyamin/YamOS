@@ -1,33 +1,26 @@
-<p align="center">
-  <h1 align="center">YamOS</h1>
-  <p align="center"><strong>The hobby OS that grew up to be a server.</strong></p>
-</p>
+# YamOS
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License"></a>
-  <img src="https://img.shields.io/badge/platform-x86__64-blue.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/ISO-6.7%20MB-orange.svg" alt="ISO size">
-  <img src="https://img.shields.io/badge/server%20pivot-phase%206%20of%208-amber.svg" alt="Roadmap">
-  <a href="https://github.com/needyamin/YamOS/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs welcome"></a>
-</p>
+A hobby x86_64 kernel that boots into a server console.
 
 ## About YamOS
 
-YamOS is an operating system written from scratch for x86_64 — its own boot path,
-scheduler, memory manager, VFS, network stack, TLS client, package manager and
-shell. There is no Linux kernel underneath, no BusyBox, and no borrowed
-userland: every line between the reset vector and the prompt belongs to this
-tree.
+YamOS is not Linux and not a Unix clone. The scheduler, the cell-based physical
+memory manager, the VFS with FAT32, the TCP/IP stack, the service manager, the
+package manager and the shell are all written here.
+
+Three pieces are not: [Limine](https://github.com/limine-bootloader/limine)
+boots the kernel, [mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.2 supplies
+the TLS client, and `libgcc` provides compiler runtime helpers. Everything else
+between the boot handoff and the prompt is in this tree.
 
 The project began as a desktop OS and, with the **server pivot**, is becoming an
 Ubuntu-Server-style headless system. The graphical line is frozen at
 [`gui-freeze-v0.5`](https://github.com/needyamin/YamOS/tree/gui-freeze-v0.5);
 what you are reading now boots into a console, supervises services, keeps
-accounts on a real disk and installs signed packages.
+accounts on a real disk and gates package installs on signatures.
 
-Everything the kernel owns is tracked in **YamGraph** (`src/nexus`), a
-capability-graph object model: resources are nodes, access is a channel, and
-`graph` dumps the live topology from the shell.
+Kernel objects are tracked in **YamGraph** (`src/nexus`): resources are nodes,
+access is a channel, and `graph` dumps the live topology from the shell.
 
 ### What it does today
 
@@ -42,9 +35,10 @@ capability-graph object model: resources are nodes, access is a channel, and
 - **Networks like a server.** Intel e1000, ARP/IP/ICMP/UDP/TCP, DHCP as a
   managed service, `ip link/addr/route`, `netstat`, `ping`, and static
   addresses that survive a reboot in `/etc/yamos/net.conf`.
-- **TLS inside the kernel.** mbed TLS 3.6.2 (TLS 1.2/1.3) over the kernel TCP
-  stack, with the ISRG Root X1 anchor compiled in — `https_get` verifies the
-  chain instead of trusting it.
+- **TLS inside the kernel.** mbed TLS 3.6.2 (TLS 1.2/1.3) is linked into the
+  kernel and drives `https_get` over the kernel TCP stack, with the ISRG Root X1
+  anchor compiled in. The client is wired end to end; the handshake itself is
+  the one Phase 6 item still open.
 - **Logs you can read.** A 256-line kernel ring behind `dmesg`, drained by the
   `syslog` service into `/var/log/messages`, rotated at 32 KB with the previous
   file kept as `.1`.
