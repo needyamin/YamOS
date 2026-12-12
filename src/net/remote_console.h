@@ -17,6 +17,17 @@
 
 #include <nexus/types.h>
 
+/* What the console rings are drained into. Stage A only ever had a raw socket;
+ * stage C puts a TLS session behind the same four calls, so the ring logic,
+ * the IAC stripping and the idle accounting stay in one place. A transport is
+ * supplied by the listener and must live as long as the session. */
+typedef struct {
+    int  (*available)(void *ctx);            /* > 0 when a read would return bytes */
+    int  (*recv)(void *ctx, char *buf, usize cap);  /* bytes, or <= 0 */
+    int  (*send)(void *ctx, const char *buf, usize len); /* bytes accepted, or <= 0 */
+    bool (*peer_closed)(void *ctx);
+} rc_transport_t;
+
 void rc_init(void);
 
 /* Is a client attached right now? */
@@ -25,6 +36,7 @@ bool rc_active(void);
 /* Attach/detach the active connection. detach() drops queued bytes so the next
  * client starts from a clean state. */
 void rc_attach(int fd);
+void rc_attach_ex(const rc_transport_t *tr, void *ctx);
 void rc_detach(void);
 
 /* kprintf sink: queue text for the active session (no-op when none). */

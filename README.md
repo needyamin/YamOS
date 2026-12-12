@@ -102,7 +102,8 @@ Everything is in [`docs/`](docs/README.md), one page per subsystem.
 Read [known-issues.md](docs/known-issues.md) before trusting anything else. The
 short version: IO-APIC delivery is broken so the console is COM1-only, I2C/SPI
 print "ready" without existing, the AI accelerator reports success for
-unimplemented ops, and port 2323 is an unauthenticated plaintext console.
+unimplemented ops, and port 2323 serves a TLS console that still does not
+authenticate the client.
 
 ## Repository Map
 
@@ -143,7 +144,8 @@ public issue. Accepted trade-offs are documented where they are made — see
 matter most:
 
 - Password stretching is SHA-256 based with 4096 rounds, not a modern KDF.
-- `telnetd` on port 2323 hands out an unauthenticated console in plaintext.
+- `telnetd` on port 2323 is TLS, but hands out a console to any client that
+  completes a handshake — the server is authenticated, the client is not.
 - YamGraph exists and is inspectable, but does not gate syscalls.
 
 ## License

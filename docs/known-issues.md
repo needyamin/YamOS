@@ -64,11 +64,16 @@ It should set `JOB_ERROR` instead of `JOB_DONE`. Not yet fixed.
 
 ## Security-relevant
 
-### Port 2323 is an unauthenticated console
+### Port 2323 is TLS, but still unauthenticated
 
-`telnetd` bridges the connection straight to the console session. Anyone who can
-reach the port gets a shell. There is no TLS on either listener (Phase 7 Stage C
-is open) and no login requirement before the bridge. Lab-only; do not expose it.
+`telnetd` bridges the connection straight to the console session. Since Phase 7
+Stage C the transport is TLS (see [tls.md](tls.md)) and a plaintext client is
+refused, so the console is no longer readable on the wire and the server is
+authenticated by certificate. **What TLS does not do is authenticate the
+client**: there is no client certificate and no login requirement before the
+bridge, so anyone who can reach the port and complete a handshake still gets a
+shell. Lab-only; do not expose it. Port 80 (`httpd`) remains plaintext by
+design — it serves a read-only status page.
 
 ### Password stretching is weak
 
@@ -126,8 +131,9 @@ HTTPS client in `https.c`. Nothing in `ypkg` uses it.
 
 ## Not implemented at all
 
-- **TLS server / Stage C.** No certificate provisioning under `/etc/yamos`, no
-  `altcp_tls` glue on `main`.
+- **Client certificates.** The TLS console authenticates the *server* only;
+  `MBEDTLS_SSL_VERIFY_NONE` means any client that completes a handshake gets the
+  console. Console login is still the only thing between a client and a shell.
 - **Demand paging, swap, journaling.** Mappings are backed at map time; there is
   no page replacement.
 - **SMP load balancing.** Scheduling decisions are per-CPU.

@@ -53,6 +53,17 @@ ISO_DIR   := $(BUILD_DIR)/iso_root
 CA_EMBED_SRC := $(BUILD_DIR)/net/isrgrootx1_pem.c
 CA_EMBED_OBJ := $(BUILD_DIR)/net/isrgrootx1_pem.o
 
+# Server certificate for the TLS console (Phase 7 stage C). Generated per build
+# tree instead of committed: a private key does not belong in the repository,
+# and `make clean` regenerating it keeps the image self-contained. init seeds
+# /etc/yamos from these on first boot so an operator can replace them.
+SERVER_CERT        := $(BUILD_DIR)/net/yamos-server.crt
+SERVER_KEY         := $(BUILD_DIR)/net/yamos-server.key
+TLS_CERT_EMBED_SRC := $(BUILD_DIR)/net/yamos_cert_pem.c
+TLS_CERT_EMBED_OBJ := $(BUILD_DIR)/net/yamos_cert_pem.o
+TLS_KEY_EMBED_SRC  := $(BUILD_DIR)/net/yamos_key_pem.c
+TLS_KEY_EMBED_OBJ  := $(BUILD_DIR)/net/yamos_key_pem.o
+
 # Source files (Exclude OS-level apps, drivers, and userspace libs from kernel build; services are kept)
 C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*')
 ASM_SRCS := $(shell find $(SRC_DIR) -name '*.asm' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*')
@@ -128,7 +139,7 @@ all: $(KERNEL_ELF)
 iso: $(KERNEL_ISO)
 
 # Link kernel
-$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ)
+$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $^ -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[LINK] $@"
@@ -138,6 +149,35 @@ $(BUILD_DIR)/net/isrgrootx1_pem.c: src/net/certs/isrgrootx1.pem
 	xxd -i $< | sed 's/src_net_certs_isrgrootx1_pem/isrgrootx1_pem/g' > $@
 
 $(BUILD_DIR)/net/isrgrootx1_pem.o: $(BUILD_DIR)/net/isrgrootx1_pem.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+# Self-signed server certificate. RSA-2048 because it is the one key type every
+# mbedTLS server build is guaranteed to accept; the subject is a placeholder,
+# not a hostname any resolver will ever agree with.
+$(SERVER_CERT):
+	@mkdir -p $(dir $@)
+	@echo "[CERT] Generating self-signed TLS server certificate..."
+	@openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+		-subj "/CN=yamos.local/O=YamOS lab console" \
+		-keyout $(SERVER_KEY) -out $@ 2>/dev/null
+	@echo "[CERT] $(notdir $@) + $(notdir $(SERVER_KEY))"
+
+$(TLS_CERT_EMBED_SRC): $(SERVER_CERT)
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/build_net_yamos_server_crt/yamos_cert_pem/g' > $@
+
+$(TLS_KEY_EMBED_SRC): $(SERVER_KEY)
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/build_net_yamos_server_key/yamos_key_pem/g' > $@
+
+$(TLS_CERT_EMBED_OBJ): $(TLS_CERT_EMBED_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+$(TLS_KEY_EMBED_OBJ): $(TLS_KEY_EMBED_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 	@echo "[EMBED] $<"
@@ -352,6 +392,11 @@ run-serial-only: $(KERNEL_ISO) $(DISK_IMG)
 		-boot d \
 		-no-reboot \
 		-no-shutdown
+
+# Phase 7 stage C. Needs host forwarding, so it cannot share verify-log's boot.
+verify-tls: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Driving a real TLS handshake against port 2323"
+	@bash scripts/tls_probe.sh
 
 # Bounded serial-log verification for development/CI. Prefer this over ad-hoc
 # QEMU commands when checking boot regressions.

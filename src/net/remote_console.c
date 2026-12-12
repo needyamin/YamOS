@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — remote console transport (Phase 7, stage A)
+ * YamOS — remote console transport (Phase 7, stage A/C)
  * See remote_console.h for the design note.
  * ============================================================================ */
 #include "remote_console.h"
@@ -19,17 +19,23 @@ static char rx_ring[RC_RX_RING];
 static u32  rx_head, rx_tail;
 static spinlock_t rx_lock = SPINLOCK_INIT;
 
-/* -1 when no client is attached. Written by the telnetd task only. */
-static volatile int g_rc_fd = -1;
+/* Exactly one of these describes the live session. g_rc_fd is the stage A
+ * plaintext socket; g_tr is the stage C transport (TLS). Both are written by
+ * the telnetd task only, which is why the rings need locks but these do not. */
+static volatile int  g_rc_fd = -1;
+static const rc_transport_t *g_tr;
+static void *g_tr_ctx;
 
 void rc_init(void) {
     tx_head = tx_tail = 0;
     rx_head = rx_tail = 0;
     g_rc_fd = -1;
+    g_tr = NULL;
+    g_tr_ctx = NULL;
 }
 
 bool rc_active(void) {
-    return g_rc_fd >= 0;
+    return g_tr != NULL || g_rc_fd >= 0;
 }
 
 static void rc_reset_rings(void) {
@@ -41,14 +47,11 @@ static void rc_reset_rings(void) {
     spin_unlock_irqrestore(&rx_lock, f);
 }
 
-void rc_attach(int fd) {
-    rc_reset_rings();
-    g_rc_fd = fd;
-
-    /* The prompt the shell is currently blocked on was printed before this
-     * connection existed, so it only reached the framebuffer and COM1. Pushing
-     * a newline makes the shell finish that read and print a fresh prompt,
-     * which now mirrors to the client. An empty command is harmless. */
+/* The prompt the shell is currently blocked on was printed before this
+ * connection existed, so it only reached the framebuffer and COM1. Pushing a
+ * newline makes the shell finish that read and print a fresh prompt, which now
+ * mirrors to the client. An empty command is harmless. */
+static void rc_seed_prompt(void) {
     char nl = '\n';
     u64 f = spin_lock_irqsave(&rx_lock);
     rx_ring[rx_head] = nl;
@@ -56,13 +59,58 @@ void rc_attach(int fd) {
     spin_unlock_irqrestore(&rx_lock, f);
 }
 
+void rc_attach(int fd) {
+    rc_reset_rings();
+    g_tr = NULL;
+    g_tr_ctx = NULL;
+    g_rc_fd = fd;
+    rc_seed_prompt();
+}
+
+void rc_attach_ex(const rc_transport_t *tr, void *ctx) {
+    if (!tr) return;
+    rc_reset_rings();
+    g_rc_fd = -1;
+    g_tr = tr;
+    g_tr_ctx = ctx;
+    rc_seed_prompt();
+}
+
 void rc_detach(void) {
     g_rc_fd = -1;
+    g_tr = NULL;
+    g_tr_ctx = NULL;
     rc_reset_rings();
 }
 
+/* ---- Transport indirection ---------------------------------------------- */
+
+static int rc_tr_avail(void) {
+    if (g_tr) return g_tr->available(g_tr_ctx);
+    if (g_rc_fd < 0) return 0;
+    return tcp_available(g_rc_fd);
+}
+
+static int rc_tr_recv(char *buf, usize cap) {
+    if (g_tr) return g_tr->recv(g_tr_ctx, buf, cap);
+    if (g_rc_fd < 0) return -1;
+    return tcp_recv(g_rc_fd, buf, cap);
+}
+
+static int rc_tr_send(const char *buf, usize len) {
+    if (g_tr) return g_tr->send(g_tr_ctx, buf, len);
+    if (g_rc_fd < 0) return -1;
+    return tcp_send(g_rc_fd, buf, len);
+}
+
+static bool rc_tr_closed(void) {
+    if (g_tr) return g_tr->peer_closed(g_tr_ctx);
+    if (g_rc_fd < 0) return true;
+    return tcp_peer_closed(g_rc_fd);
+}
+
 void rc_sink_write(const char *s) {
-    if (g_rc_fd < 0 || !s)
+    if (!rc_active() || !s)
         return;
 
     u64 f = spin_lock_irqsave(&tx_lock);
@@ -77,7 +125,7 @@ void rc_sink_write(const char *s) {
 }
 
 int rc_input_pop(void) {
-    if (g_rc_fd < 0)
+    if (!rc_active())
         return -1;
 
     u64 f = spin_lock_irqsave(&rx_lock);
@@ -102,14 +150,13 @@ static void rc_rx_push(int c) {
 }
 
 bool rc_peer_gone(void) {
-    if (g_rc_fd < 0)
+    if (!rc_active())
         return true;
-    return tcp_peer_closed(g_rc_fd);
+    return rc_tr_closed();
 }
 
 void rc_pump(void) {
-    int fd = g_rc_fd;
-    if (fd < 0)
+    if (!rc_active())
         return;
 
     /* Client -> kernel. Telnet clients open with IAC negotiations
@@ -120,9 +167,9 @@ void rc_pump(void) {
     static int  iac_left = 0;
 
     char buf[256];
-    int avail = tcp_available(fd);
+    int avail = rc_tr_avail();
     while (avail > 0) {
-        int n = tcp_recv(fd, buf, (usize)(avail > (int)sizeof(buf) ? (int)sizeof(buf) : avail));
+        int n = rc_tr_recv(buf, (usize)(avail > (int)sizeof(buf) ? (int)sizeof(buf) : avail));
         if (n <= 0)
             break;
         for (int i = 0; i < n; i++) {
@@ -149,7 +196,7 @@ void rc_pump(void) {
             }
             rc_rx_push(c);
         }
-        avail = tcp_available(fd);
+        avail = rc_tr_avail();
     }
 
     /* Kernel -> client. Peek first, consume only what the send accepted: the
@@ -168,7 +215,7 @@ void rc_pump(void) {
     spin_unlock_irqrestore(&tx_lock, f);
 
     if (n_out > 0) {
-        int sent = tcp_send(fd, out, n_out);
+        int sent = rc_tr_send(out, n_out);
         if (sent > 0) {
             f = spin_lock_irqsave(&tx_lock);
             tx_tail = (tx_tail + (u32)sent) % RC_TX_RING;

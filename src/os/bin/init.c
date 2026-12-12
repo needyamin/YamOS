@@ -600,6 +600,42 @@ static bool init_write_file(const char *path, const void *data, usize size) {
     return n == (isize)size;
 }
 
+static bool init_file_exists(const char *path) {
+    int fd = sys_open(path, 0);
+    if (fd < 0) return false;
+    sys_close(fd);
+    return true;
+}
+
+/* ---- TLS console credentials (Phase 7 stage C) ---- */
+
+/* The build embeds a self-signed pair (see the xxd rules in the Makefile); this
+ * is what puts it under /etc/yamos so the path documented for operators is the
+ * one actually in use. Written only when absent: a certificate an admin
+ * installed themselves must survive the next boot. */
+extern unsigned char yamos_cert_pem[];
+extern unsigned int  yamos_cert_pem_len;
+extern unsigned char yamos_key_pem[];
+extern unsigned int  yamos_key_pem_len;
+
+static void init_seed_tls_credentials(void) {
+    if (!init_file_exists("/etc/yamos/server.crt")) {
+        if (init_write_file("/etc/yamos/server.crt", yamos_cert_pem, yamos_cert_pem_len))
+            kprintf_color(0xFF00FF88, "[  OK  ] tls: seeded /etc/yamos/server.crt (%u bytes)\n",
+                          yamos_cert_pem_len);
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] tls: cannot write /etc/yamos/server.crt\n");
+    }
+
+    if (!init_file_exists("/etc/yamos/server.key")) {
+        if (init_write_file("/etc/yamos/server.key", yamos_key_pem, yamos_key_pem_len))
+            kprintf_color(0xFF00FF88, "[  OK  ] tls: seeded /etc/yamos/server.key (%u bytes)\n",
+                          yamos_key_pem_len);
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] tls: cannot write /etc/yamos/server.key\n");
+    }
+}
+
 void init_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00FF88, "[INIT] PID 1 starting...\n");
@@ -652,6 +688,8 @@ void init_task(void *arg) {
     } else {
         kprintf_color(0xFFFF3333, "[ FAIL ] hostname: cannot write %s\n", YAM_CFG_HOSTNAME);
     }
+
+    init_seed_tls_credentials();
 
     if (!yam_accounts_exist()) {
         /* First boot: seed root so the console is reachable at all. */

@@ -27,7 +27,7 @@ Declared in a static table in `init.c`:
 | `syslog` | Drains the kernel log ring into `/var/log/messages` |
 | `cron` | Runs `/etc/yamos/crontab` entries |
 | `httpd` | Serves `GET /status` on port 80 |
-| `telnetd` | Bridges port 2323 to the console |
+| `telnetd` | TLS console on port 2323 (plaintext clients refused) |
 | `shell` | The console REPL (runs forever) |
 | `boot-probes` | Runs the process-ABI and orphan-cleanup probes |
 

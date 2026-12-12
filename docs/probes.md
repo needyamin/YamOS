@@ -106,6 +106,31 @@ It runs automatically as part of the `$(DISK_IMG)` make rule, so a bad image
 fails the build rather than the boot. Full background in
 [filesystem.md](filesystem.md#why-the-volume-is-40-mib).
 
+## `tls_probe.sh`
+
+The one probe that cannot live inside `verify-log`, because `verify-log` boots
+without host forwarding and nothing would ever reach port 2323.
+
+```bash
+make verify-tls          # inside the build container
+```
+
+It boots with `hostfwd=tcp::2323-:2323`, deletes any certificate already sitting
+on the disk image so the guest re-seeds from the one this build generated, then
+drives `openssl s_client` against it and asserts:
+
+| Assertion | Why it matters |
+| --- | --- |
+| `Verify return code: 0 (ok)` | the served certificate is the one we built |
+| `depth=0 CN = yamos.local` | the subject actually came from the guest |
+| `New, TLSv1.3, Cipher is ...` | a real handshake, not a truncated one |
+| console answered `ver` | the rings bridge correctly through TLS |
+| plaintext client got no console | no silent fallback reopened the hole |
+
+`s_client` writes the session summary to **stdout** and only the certificate
+chain trace to stderr — grepping the wrong stream is why the first version of
+this probe reported a failure while the handshake was fine.
+
 ## Adding a probe
 
 Follow the shape of `shutdown_probe.py`:
@@ -125,6 +150,7 @@ Follow the shape of `shutdown_probe.py`:
 | --- | --- |
 | `console_probe.py` | Boot + arbitrary console commands |
 | `remote_probe.py` | HTTP endpoints, telnet console, uptime sanity |
+| `tls_probe.sh` | Port 2323 completes a verified TLS handshake and refuses plaintext |
 | `shutdown_probe.py` | ACPI S5 actually powers off |
 | `verify_fat32.py` | Disk image is a real FAT32 |
 | `test.sh`, `test.ps1` | Assorted local helpers |

@@ -48,23 +48,70 @@ is absent on QEMU's default `qemu64` model — the guard is a CPUID check
 (`cfg_cpu_has_rdrand`). Removing that guard produces an Invalid Opcode (#6)
 panic, not a graceful failure.
 
-## What is not real
+## The TLS server (Phase 7 stage C)
 
-`src/net/tls.c` is an earlier scaffold — `cert_store_ready()`,
-`tls_service_ready()`, `tls_probe_host()`. It is superseded by `https.c` and is
-not the path `ypkg` uses. Treat it as legacy.
+`src/net/tls_server.c` puts TLS in front of the console listener on port 2323.
+It is the same mbed TLS build and the same poll-driven BIO as `https.c` — the
+only differences are `MBEDTLS_SSL_IS_SERVER`, an own certificate instead of a
+trust anchor, and `MBEDTLS_SSL_VERIFY_NONE` because a console client has no
+certificate to present.
 
-**There is no TLS server.** Phase 7 Stage C — putting TLS on the `telnetd`
-listener on port 2323 — is not implemented. It needs certificate provisioning
-under `/etc/yamos` (key plus self-signed cert) and the `altcp_tls` glue that the
-`lwip-port` branch would supply. Until then port 2323 is plaintext and
-unauthenticated; see [remote-access.md](remote-access.md).
+It does **not** use lwIP's `altcp_tls`. That was the original plan, but the
+native stack is still the one that serves traffic (`lwip-port` is stage 1 only),
+and mbed TLS can be driven over any socket: `mbedtls_ssl_set_bio()` points at
+`tcp_send`/`tcp_recv`, and the BIO returns `WANT_READ` instead of blocking so the
+handshake progresses as the caller pumps `net_poll()`. Reaching for lwIP here
+would have meant merging a half-finished stack migration just to use it.
+
+### Certificate provisioning
+
+| Step | Where |
+| --- | --- |
+| Generate a self-signed RSA-2048 pair with `openssl` | `Makefile`, `$(SERVER_CERT)` |
+| Embed it in the kernel with `xxd -i` | `yamos_cert_pem[]` / `yamos_key_pem[]` |
+| Seed `/etc/yamos/server.{crt,key}` on first boot | `init_seed_tls_credentials()` |
+
+The pair is generated per build tree rather than committed, because a private
+key does not belong in the repository. `make clean` regenerates it.
+
+`/etc/yamos` is what the server actually reads; the embedded pair is only a
+seed. Seeding happens **only when the files are absent**, so a certificate an
+operator installs themselves survives the next boot. `tls_server_init()` falls
+back to the embedded pair if `/etc/yamos` is unreadable and reports which one it
+used: `telnetd: TLS ready (credentials: ...)`.
+
+### TLS-only, no silent fallback
+
+Once a certificate loads, a client that speaks plaintext is rejected at the
+handshake and its socket is closed — a plaintext fallback would reopen exactly
+the hole this stage closes. If **no** certificate can be loaded the listener
+still runs (the machine must stay reachable) but logs
+`telnetd: no TLS certificate (...) - port 2323 stays PLAINTEXT` every boot.
+
+### Proving it
+
+```bash
+make verify-tls          # inside the build container
+```
+
+`scripts/tls_probe.sh` boots with `hostfwd=tcp::2323-:2323`, drives a real
+`openssl s_client` handshake against the built certificate, and asserts five
+things: the peer verifies, the subject is the expected one, a TLS 1.3 suite is
+negotiated, the console answers `ver` through the tunnel, and a plaintext client
+gets no console. `verify-log` cannot cover this — it boots without host
+forwarding, so nothing ever reaches the port.
+
+## `src/net/tls.c` is a legacy scaffold
+
+`cert_store_ready()`, `tls_service_ready()`, `tls_probe_host()` predate the real
+HTTPS client in `https.c` and are not the path `ypkg` uses. Treat it as legacy.
 
 ## Files
 
 | File | Role |
 | --- | --- |
 | `src/net/https.c` | HTTPS GET over mbed TLS + kernel TCP |
+| `src/net/tls_server.c` | TLS **server** for the console listener on 2323 |
 | `src/net/tls.c` | Legacy scaffold (not used by `ypkg`) |
 | `src/net/mbedtls_port.c` | libc/OS shims for a glibc-built library |
 | `src/net/certs/isrgrootx1.pem` | Trust anchor, embedded via `xxd` |

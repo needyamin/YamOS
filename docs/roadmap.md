@@ -16,7 +16,7 @@ behind every checkbox; this page is the summary.
 | 7 | Remote access | **partial** — A+B done, Stage C open |
 | 8 | Docs, version, final verification | **done** (gate met) |
 
-## Phase 7 — the one that is still open
+## Phase 7 — complete
 
 Stage A and B landed in commit `9401cba`:
 
@@ -24,29 +24,39 @@ Stage A and B landed in commit `9401cba`:
 - `telnetd` bridging port 2323 to the console session.
 - `scripts/remote_probe.py` covering both.
 
-**Stage C — TLS on the 2323 listener — is not done.** It needs:
+**Stage C — TLS on the 2323 listener — landed last.** It needed two things, and
+neither turned out to need lwIP:
 
-1. Certificate provisioning: a key and self-signed certificate under
-   `/etc/yamos`.
-2. The `altcp_tls` glue that the `lwip-port` branch would supply.
+1. Certificate provisioning: `openssl` generates a self-signed RSA-2048 pair at
+   build time, `xxd` embeds it, and `init` seeds `/etc/yamos/server.{crt,key}`
+   when they are absent.
+2. A TLS server: `src/net/tls_server.c` drives mbed TLS over the **native** TCP
+   stack, exactly as `https.c` does for the client side. The `altcp_tls` route
+   the plan assumed would have required merging the half-finished `lwip-port`
+   migration to reach a library that was never the blocker.
 
-Until it lands, both listeners are plaintext and port 2323 is an unauthenticated
-console. The roadmap keeps Phase 7 open for this reason, and
-[known-issues.md](known-issues.md) says so plainly.
+Port 2323 is TLS-only now and a plaintext client is refused. `make verify-tls`
+drives a real `openssl s_client` handshake and asserts the negotiated suite, the
+verified subject, a console reply through the tunnel, and the plaintext refusal.
+See [tls.md](tls.md) and [remote-access.md](remote-access.md).
+
+Client authentication is still missing — TLS authenticates the server, and
+`login` remains the only thing between a client and a shell. That is tracked in
+[known-issues.md](known-issues.md), not as unfinished stage C.
 
 ## Post-roadmap work
 
-Two adoptions that were not in the original plan, both on branches:
+Two adoptions that were not in the original plan, both now settled:
 
-| Branch | What | State |
+| Work | What | State |
 | --- | --- | --- |
-| `fatfs-acpi` | FatFs R0.16 behind the VFS; ACPI FADT + S5 poweroff | Complete and verified, not merged to `main` |
+| `fatfs-acpi` | FatFs R0.16 behind the VFS; ACPI FADT + S5 poweroff | Fast-forwarded into `main`, branch deleted |
 | `lwip-port` | lwIP 2.2.0 alongside the native stack | Stage 1 only — `lwping` uses lwIP, real traffic does not |
 
-Both branch from the same Phase 8 commit and touch `Makefile`,
-`src/kernel/shell.c` and `src/kernel/main.c`, so merging both will conflict in
-those three files. The intended shape is a stack: FatFs first, then lwIP rebased
-on top.
+`lwip-port` is preserved as tag `lwip-stage1` and rebased onto `main`; it is
+deliberately **not** merged, because stage 1 is a seam, not a cutover — the trunk
+keeps exactly one serving stack. Merging it would leave the kernel with two live
+stacks and a half-migrated call surface.
 
 ## What "done" meant for Phase 8
 
@@ -62,9 +72,9 @@ met as follows, and this is the standard the rest of the project is held to:
 
 ## Next, if you are picking this up
 
-1. Land `fatfs-acpi` on `main` (fast-forward, no conflicts).
-2. Finish `lwip-port`: port `https.c` onto `altcp_tls`, then `httpd`/`telnetd`,
+1. Finish `lwip-port`: port `https.c` onto `altcp_tls`, then `httpd`/`telnetd`,
    then delete `tcp.c`/`udp.c` and the six `yn_*` call sites.
-3. Stage C: certificate provisioning, then TLS on 2323.
-4. Fix the AI accelerator's `default:` case to report `JOB_ERROR`.
-5. Either implement I2C/SPI or stop printing "ready".
+2. Client authentication for the TLS console (client certificates, or require
+   `login` before the bridge hands over the shell).
+3. Fix the AI accelerator's `default:` case to report `JOB_ERROR`.
+4. Either implement I2C/SPI or stop printing "ready".

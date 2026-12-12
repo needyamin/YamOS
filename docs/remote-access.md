@@ -1,12 +1,15 @@
 # Remote Access
 
-Two services make the machine reachable over TCP. Both are **plain text** and
-lab-only — there is no TLS on either listener.
+Two services make the machine reachable over TCP.
 
-| Service | Port | What it does |
-| --- | --- | --- |
-| `httpd` | 80 | Serves `GET /status` and `GET /`, 404 otherwise |
-| `telnetd` | 2323 | Bridges a TCP connection to the console session |
+| Service | Port | Transport | What it does |
+| --- | --- | --- | --- |
+| `httpd` | 80 | plaintext | Serves `GET /status` and `GET /`, 404 otherwise |
+| `telnetd` | 2323 | **TLS** | Bridges a TLS connection to the console session |
+
+`httpd` stays plaintext because it only serves a read-only status page.
+`telnetd` was plaintext through stage A and is now TLS-only; see
+[tls.md](tls.md) for the certificate path.
 
 ## `httpd`
 
@@ -51,18 +54,26 @@ page is not lying.
 
 ## `telnetd`
 
-`src/os/services/telnetd/telnetd.c` listens on 2323 and bridges the socket to
-the **existing** console session rather than opening a second one. The local
-keyboard and the remote client drive the same shell; when the client disconnects
-the console is handed back to the local console.
+`src/os/services/telnetd/telnetd.c` listens on 2323, completes a TLS handshake,
+and bridges the session to the **existing** console rather than opening a second
+one. The local keyboard and the remote client drive the same shell; when the
+client disconnects the console is handed back to the local console.
 
+- Transport: TLS 1.2 minimum, server certificate from `/etc/yamos/server.crt`.
+- A client that speaks plaintext is rejected at the handshake. There is no
+  plaintext fallback; the boot log says `stays PLAINTEXT` only when no
+  certificate could be loaded at all.
 - Idle limit: **10 minutes** (`TELNETD_IDLE_LIMIT_MS`).
 - Telnet IAC negotiation bytes are stripped from input; nothing is negotiated
   back.
 - `rc_attach()` injects a newline on attach so the shell reprints its prompt —
   without it the remote client sees a blank line and no prompt.
 
-The transport is `src/net/remote_console.c`:
+The console rings live in `src/net/remote_console.c` and no longer know what
+they are writing to. They drain through a small transport vtable
+(`available`/`recv`/`send`/`peer_closed`) supplied by the listener, so the
+plaintext path from stage A and the TLS path share the same ring logic and the
+same IAC stripping:
 
 - A transmit ring and a receive ring, each guarded by its own spinlock.
 - `kprintf_emit()` mirrors every kernel console write into the transmit ring, so
@@ -73,9 +84,11 @@ The transport is `src/net/remote_console.c`:
 
 ### The security reality
 
-Port 2323 hands out an **unauthenticated console**. Anyone who can reach the port
-gets a root shell unless an account is configured and `login` is used. Do not
-expose it to a network you do not control. This is documented as an accepted
+TLS gives you **confidentiality and a server you can authenticate**. It does not
+authenticate the client: there is no client certificate and no login requirement
+before the bridge, so anyone who can reach the port and complete a handshake
+still gets a root shell unless an account is configured and `login` is used. Do
+not expose it to a network you do not control. This is documented as an accepted
 trade-off, not an oversight — see [known-issues.md](known-issues.md).
 
 ## Trying it
@@ -92,19 +105,26 @@ Then, from the host:
 
 ```bash
 curl http://localhost:8080/status
-nc localhost 2323
+openssl s_client -connect localhost:2323 \
+  -servername yamos.local -CAfile build/net/yamos-server.crt
 ```
 
-`scripts/remote_probe.py` automates exactly this and reports what each endpoint
-returned, including a cross-check of the guest's reported uptime against wall
-clock. See [probes.md](probes.md).
+The certificate is generated per build tree, so `-CAfile` points at the one this
+image actually serves; `make clean` replaces it. `nc localhost 2323` will now
+fail on purpose — the listener wants a handshake.
+
+`scripts/tls_probe.sh` (via `make verify-tls`) automates exactly this and asserts
+the negotiated protocol, the verified subject, a console reply, and that a
+plaintext client is refused. `scripts/remote_probe.py` covers the HTTP side and
+the guest's reported uptime against wall clock. See [probes.md](probes.md).
 
 **`remote_probe.py` must drain the serial port continuously.** Only one CPU is
 scheduled at a time, so a guest blocked writing to an unread COM1 stalls
 `httpd`/`telnetd` — which looks exactly like a network bug and is not one.
 
-## Not done
+## Stage C is done, client auth is not
 
-Phase 7 Stage C: TLS on the 2323 listener. It needs certificate provisioning
-under `/etc/yamos` and the `altcp_tls` glue from the `lwip-port` branch. Until
-then both listeners stay plaintext, and the roadmap keeps Phase 7 open.
+Phase 7 stage C landed: port 2323 speaks TLS and a plaintext client is refused.
+What remains open is **client** authentication — the listener will hand a console
+to any peer that completes a handshake, so `login` is still the only barrier.
+That is tracked in [known-issues.md](known-issues.md), not as unfinished stage C.
