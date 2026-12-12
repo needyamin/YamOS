@@ -42,6 +42,7 @@ verify.log
 .cursor/
 .cursorignore
 .gemini/
+.workbuddy-ai/
 agent-transcripts/
 terminals/
 agent-tools/
