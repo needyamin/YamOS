@@ -35,10 +35,10 @@ int http_get(const char *host, const char *path, char *out, usize out_cap, usize
 
     int fd = tcp_socket();
     if (fd < 0) return -4;
-    if (tcp_connect(fd, ip, HTTP_PORT) != 0) {
+    if (yn_tcp_connect(fd, ip, HTTP_PORT) != 0) {
         kprintf("[HTTP] connect failed host=%s ip=%u.%u.%u.%u\n",
                 host, (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
-        tcp_close(fd);
+        yn_tcp_close(fd);
         return -5;
     }
 
@@ -51,16 +51,16 @@ int http_get(const char *host, const char *path, char *out, usize out_cap, usize
     n = append_text(req, sizeof(req), n, "\r\nUser-Agent: YamOS/0.4 kernel-http\r\nConnection: close\r\n\r\n");
 
     if (tcp_send(fd, req, n) < 0) {
-        tcp_close(fd);
+        yn_tcp_close(fd);
         return -6;
     }
 
     usize total = 0;
     for (int tries = 0; tries < 32 && total + 1 < out_cap; tries++) {
         char chunk[HTTP_RECV_CHUNK];
-        int got = tcp_recv(fd, chunk, sizeof(chunk));
+        int got = yn_tcp_recv(fd, chunk, sizeof(chunk));
         if (got < 0) {
-            tcp_close(fd);
+            yn_tcp_close(fd);
             return -7;
         }
         if (got == 0) {
@@ -75,7 +75,7 @@ int http_get(const char *host, const char *path, char *out, usize out_cap, usize
         if ((usize)got < sizeof(chunk)) break;
     }
 
-    tcp_close(fd);
+    yn_tcp_close(fd);
     if (out_len) *out_len = total;
     if (total == 0) return -8;
     kprintf("[HTTP] GET http://%s%s -> %lu bytes\n", host, path, total);

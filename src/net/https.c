@@ -46,7 +46,7 @@ static int ssl_send_cb(void *ctx, const unsigned char *buf, size_t len) {
 
 /* mbedTLS is an event-driven state machine: the BIO must return WANT_READ when
  * no bytes are pending, never block. The old code called the blocking
- * tcp_recv(), so the very first read of the handshake sat inside a
+ * yn_tcp_recv(), so the very first read of the handshake sat inside a
  * million-iteration spin waiting for a ServerHello that had already arrived —
  * HTTPS never completed on any host. Polling tcp_available() first makes the
  * handshake progress on each WANT_READ instead. */
@@ -58,7 +58,7 @@ static int ssl_recv_cb(void *ctx, unsigned char *buf, size_t len) {
         net_poll();
         return MBEDTLS_ERR_SSL_WANT_READ;
     }
-    int r = tcp_recv(fd, buf, (usize)len);
+    int r = yn_tcp_recv(fd, buf, (usize)len);
     if (r < 0)
         return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
     return r;
@@ -167,9 +167,9 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
     if (fd < 0)
         return -4;
 
-    if (tcp_connect(fd, ip, HTTPS_TLS_PORT) != 0) {
+    if (yn_tcp_connect(fd, ip, HTTPS_TLS_PORT) != 0) {
         kprintf("[HTTPS] tcp connect failed host=%s\n", host);
-        tcp_close(fd);
+        yn_tcp_close(fd);
         return -5;
     }
 
@@ -189,7 +189,7 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
         static u8 ca_buf[2048];
         if (isrgrootx1_pem_len + 1 > sizeof(ca_buf)) {
             kprintf("[HTTPS] embedded CA PEM too large\n");
-            tcp_close(fd);
+            yn_tcp_close(fd);
             mbedtls_x509_crt_free(&cacert);
             return -10;
         }
@@ -200,7 +200,7 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
             char eb[88];
             mbedtls_strerror(pc, eb, sizeof(eb));
             kprintf("[HTTPS] CA parse failed: %s (-0x%04x)\n", eb, -pc);
-            tcp_close(fd);
+            yn_tcp_close(fd);
             mbedtls_x509_crt_free(&cacert);
             return -11;
         }
@@ -306,7 +306,7 @@ int https_get(const char *host, const char *path, char *out, usize out_cap,
     mbedtls_ctr_drbg_free(&ctr_drbg);
     mbedtls_entropy_free(&entropy);
     mbedtls_x509_crt_free(&cacert);
-    tcp_close(fd);
+    yn_tcp_close(fd);
     return total == 0 ? -8 : 0;
 
 cleanup:
@@ -315,6 +315,6 @@ cleanup:
     mbedtls_ctr_drbg_free(&ctr_drbg);
     mbedtls_entropy_free(&entropy);
     mbedtls_x509_crt_free(&cacert);
-    tcp_close(fd);
+    yn_tcp_close(fd);
     return -9;
 }

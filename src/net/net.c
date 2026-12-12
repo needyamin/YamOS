@@ -5,6 +5,7 @@
 #include "../lib/kprintf.h"
 #include "../nexus/graph.h"
 #include "../sched/sched.h"
+#include "lwip_port/lwip_port.h"
 
 static net_interface_t loopback_if;
 
@@ -38,6 +39,10 @@ void net_init(void) {
 
 void net_poll(void) {
     e1000_poll();
+    /* lwIP's retransmit / TIME_WAIT / delayed-ACK timers advance only when
+     * this is called; every existing busy-wait loop already calls net_poll(),
+     * so the pump rides along with the polling model that was already here. */
+    lwip_port_poll();
 }
 
 void net_coop_yield(u32 spin_iter) {

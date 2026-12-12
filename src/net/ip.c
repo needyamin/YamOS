@@ -5,6 +5,7 @@
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../mem/heap.h"
+#include "lwip_port/lwip_port.h"
 
 #pragma GCC diagnostic ignored "-Waddress-of-packed-member"
 
@@ -163,6 +164,15 @@ void ip_receive(const ip_hdr_t *hdr, usize total_len) {
 
 void net_receive(const void *buf, usize len) {
     if (len < ETH_HLEN) return;
+
+    /* Migration seam: once the lwIP port is up it owns inbound frames, and the
+     * native stack stops seeing them. Consumers are moved over one at a time,
+     * so both stacks are compiled in until the last one lands. */
+    if (g_lwip_active) {
+        lwip_port_input(buf, len);
+        return;
+    }
+
     const eth_frame_t *eth = (const eth_frame_t *)buf;
     u16 type = ntohs(eth->ethertype);
     const u8 *payload = (const u8 *)buf + ETH_HLEN;

@@ -98,8 +98,8 @@ static void dhcp_send(u8 msg_type, u32 requested_ip, u32 server_ip) {
         }
         g_dhcp_sock = sock;
     }
-    udp_bind(sock, DHCP_CLIENT_PORT);
-    udp_sendto(sock, &pkt, sizeof(pkt), 0xFFFFFFFF, DHCP_SERVER_PORT);
+    yn_udp_bind(sock, DHCP_CLIENT_PORT);
+    yn_udp_sendto(sock, &pkt, sizeof(pkt), 0xFFFFFFFF, DHCP_SERVER_PORT);
     kprintf("[DHCP] TX message type=%u xid=0x%x\n", msg_type, g_dhcp_xid);
 }
 

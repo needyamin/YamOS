@@ -122,7 +122,7 @@ void rc_pump(void) {
     char buf[256];
     int avail = tcp_available(fd);
     while (avail > 0) {
-        int n = tcp_recv(fd, buf, (usize)(avail > (int)sizeof(buf) ? (int)sizeof(buf) : avail));
+        int n = yn_tcp_recv(fd, buf, (usize)(avail > (int)sizeof(buf) ? (int)sizeof(buf) : avail));
         if (n <= 0)
             break;
         for (int i = 0; i < n; i++) {

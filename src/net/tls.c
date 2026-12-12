@@ -177,31 +177,31 @@ int tls_probe_host(const char *host) {
 
     int fd = tcp_socket();
     if (fd < 0) return -5;
-    if (tcp_connect(fd, ip, TLS_PORT) != 0) {
+    if (yn_tcp_connect(fd, ip, TLS_PORT) != 0) {
         kprintf("[TLS] probe blocked: connect %s:443 failed\n", host);
-        tcp_close(fd);
+        yn_tcp_close(fd);
         return -6;
     }
 
     u8 hello[384];
     usize hello_len = build_client_hello(host, hello, sizeof(hello));
     if (hello_len == 0 || tcp_send(fd, hello, hello_len) < 0) {
-        tcp_close(fd);
+        yn_tcp_close(fd);
         return -7;
     }
 
     u8 buf[TLS_RECV_MAX];
     int got = -1;
     for (int tries = 0; tries < 24; tries++) {
-        got = tcp_recv(fd, buf, sizeof(buf));
+        got = yn_tcp_recv(fd, buf, sizeof(buf));
         if (got > 0) break;
         if (got < 0) {
-            tcp_close(fd);
+            yn_tcp_close(fd);
             return -8;
         }
     }
 
-    tcp_close(fd);
+    yn_tcp_close(fd);
     if (got < 6) {
         kprintf("[TLS] probe blocked: no handshake response host=%s got=%d\n", host, got);
         return -9;

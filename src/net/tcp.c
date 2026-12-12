@@ -199,7 +199,7 @@ bool tcp_is_nonblock(int fd) {
     return g_tcp_socks[fd].nonblocking;
 }
 
-int tcp_connect(int fd, u32 dst_ip, u16 dst_port) {
+int yn_tcp_connect(int fd, u32 dst_ip, u16 dst_port) {
     if (fd < 0 || fd >= TCP_MAX_SOCKETS || !g_tcp_socks[fd].active) return -1;
     tcp_sock_t *s = &g_tcp_socks[fd];
 
@@ -248,7 +248,7 @@ int tcp_listen(int fd, u16 port) {
     return 0;
 }
 
-int tcp_accept(int fd) {
+int yn_tcp_accept(int fd) {
     if (fd < 0 || fd >= TCP_MAX_SOCKETS || !g_tcp_socks[fd].active) return -1;
     tcp_sock_t *ls = &g_tcp_socks[fd];
 
@@ -275,7 +275,7 @@ int tcp_send(int fd, const void *data, usize len) {
     return (int)len;
 }
 
-int tcp_recv(int fd, void *buf, usize max_len) {
+int yn_tcp_recv(int fd, void *buf, usize max_len) {
     if (fd < 0 || fd >= TCP_MAX_SOCKETS) return -1;
     tcp_sock_t *s = &g_tcp_socks[fd];
     if (!s->active && s->recv_head == s->recv_tail) return -1;
@@ -344,7 +344,7 @@ bool tcp_peer_closed(int fd) {
     }
 }
 
-int tcp_close(int fd) {
+int yn_tcp_close(int fd) {
     if (fd < 0 || fd >= TCP_MAX_SOCKETS || !g_tcp_socks[fd].active) return -1;
     tcp_sock_t *s = &g_tcp_socks[fd];
 

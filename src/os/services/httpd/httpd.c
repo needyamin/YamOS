@@ -110,7 +110,7 @@ static bool read_request(int fd, char *buf, usize cap, usize *out_len) {
     while (len + 1 < cap) {
         int avail = tcp_available(fd);
         if (avail > 0) {
-            int n = tcp_recv(fd, buf + len, cap - len - 1);
+            int n = yn_tcp_recv(fd, buf + len, cap - len - 1);
             if (n <= 0)
                 break;
             len += (usize)n;
@@ -143,7 +143,7 @@ void httpd_run(void *arg) {
     }
     if (tcp_listen(ls, HTTPD_PORT) != 0) {
         klog_event("[ FAIL ]", "httpd: cannot listen on port %d", HTTPD_PORT);
-        tcp_close(ls);
+        yn_tcp_close(ls);
         return;
     }
     klog_event("[  OK  ]", "httpd: serving /status on port %d", HTTPD_PORT);
@@ -152,7 +152,7 @@ void httpd_run(void *arg) {
     static char body[HTTPD_BODY_MAX];
 
     for (;;) {
-        int client = tcp_accept(ls);
+        int client = yn_tcp_accept(ls);
         if (client < 0) {
             net_poll();
             sched_yield();
@@ -161,7 +161,7 @@ void httpd_run(void *arg) {
 
         usize req_len = 0;
         if (!read_request(client, req, sizeof(req), &req_len)) {
-            tcp_close(client);
+            yn_tcp_close(client);
             continue;
         }
 
@@ -200,6 +200,6 @@ void httpd_run(void *arg) {
             net_poll();
             sched_yield();
         }
-        tcp_close(client);
+        yn_tcp_close(client);
     }
 }

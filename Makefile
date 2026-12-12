@@ -28,7 +28,8 @@ CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
           -Isrc/include -Isrc
 
 KERNEL_CFLAGS := $(CFLAGS) -DYAM_KERNEL \
-                 -Ithird_party/mbedtls/include
+                 -Ithird_party/mbedtls/include \
+                 -Ithird_party/lwip/src/include -Isrc/net/lwip_port
 
 LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
@@ -60,6 +61,25 @@ ASM_SRCS := $(shell find $(SRC_DIR) -name '*.asm' -type f -not -path '$(SRC_DIR)
 C_OBJS   := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 ASM_OBJS := $(patsubst $(SRC_DIR)/%.asm,$(BUILD_DIR)/%.asm.o,$(ASM_SRCS))
 OBJS     := $(C_OBJS) $(ASM_OBJS)
+
+# ---- lwIP (networking backend, NO_SYS=1) -----------------------------------
+# Vendored under third_party (gitignored, like mbedtls); `make setup` fetches it.
+# Compiled without -Werror: it is third-party code and its warnings are not ours
+# to fix, but they must not mask a real error in our own sources.
+LWIP_DIR  := third_party/lwip
+LWIP_SRCS := $(wildcard $(LWIP_DIR)/src/core/*.c) \
+             $(wildcard $(LWIP_DIR)/src/core/ipv4/*.c) \
+             $(LWIP_DIR)/src/netif/ethernet.c
+LWIP_OBJS := $(patsubst $(LWIP_DIR)/src/%.c,$(BUILD_DIR)/lwip/%.o,$(LWIP_SRCS))
+
+LWIP_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
+               -fno-pie -fno-pic -m64 -march=x86-64 -mno-80387 -mno-mmx \
+               -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel -O2 -g \
+               -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
+               -I$(LWIP_DIR)/src/include -Isrc/net/lwip_port/libc \
+               -Isrc/net/lwip_port -Isrc/include -Isrc
+
+OBJS     += $(LWIP_OBJS)
 
 # Final targets
 KERNEL_ELF := $(BUILD_DIR)/$(KERNEL_NAME).elf
@@ -118,6 +138,15 @@ $(BUILD_DIR)/%.asm.o: $(SRC_DIR)/%.asm
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
 	@echo "[ASM]  $<"
+
+# Compile vendored lwIP with its own flags (no -Werror, lwIP include path).
+# lwipopts.h is an explicit prerequisite: lwIP has no header dependency tracking,
+# so a config change would otherwise leave stale objects linked against the new
+# settings (it silently produced undefined lwip_stats that way once).
+$(BUILD_DIR)/lwip/%.o: $(LWIP_DIR)/src/%.c src/net/lwip_port/lwipopts.h
+	@mkdir -p $(dir $@)
+	$(CC) $(LWIP_CFLAGS) -c $< -o $@
+	@echo "[CC]   $<"
 
 # Compile user-space libc with userland ABI flags, not kernel no-FPU flags.
 $(BUILD_DIR)/os/lib/libc/%.o: $(SRC_DIR)/os/lib/libc/%.c
@@ -344,6 +373,18 @@ setup:
 		echo "[SETUP] Cloning and building Limine bootloader..."; \
 		git clone https://github.com/limine-bootloader/limine.git limine-git --branch=v8.x-binary --depth=1; \
 		make -C limine-git; \
+	fi
+	@if [ ! -d "third_party/lwip/src" ]; then \
+		echo "[SETUP] Fetching lwIP 2.2.0 (networking backend)..."; \
+		mkdir -p third_party; \
+		curl -fsSL -o /tmp/lwip-2.2.0.tar.gz \
+			https://codeload.github.com/lwip-tcpip/lwip/tar.gz/refs/tags/STABLE-2_2_0_RELEASE; \
+		tar xzf /tmp/lwip-2.2.0.tar.gz -C third_party; \
+		mv third_party/lwip-STABLE-2_2_0_RELEASE third_party/lwip; \
+	fi
+	@if [ ! -d "third_party/mbedtls/library" ]; then \
+		echo "[SETUP] NOTE: third_party/mbedtls is missing - the kernel will not link"; \
+		echo "        until it is built. See README.md > Building."; \
 	fi
 	@echo "[SETUP] Done! Run 'make iso' to build."
 

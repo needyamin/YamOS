@@ -143,11 +143,18 @@ void ip_receive(const ip_hdr_t *hdr, usize total_len);
 void icmp_handle(const ip_hdr_t *ip, const icmp_hdr_t *icmp, usize len);
 int  icmp_ping(u32 dst_ip, u16 seq, u32 timeout_ms);
 
-/* ---- UDP API ---- */
+/* ---- UDP API ----
+ *
+ * Symbols carrying the `yn_` prefix (yn_udp_bind, yn_udp_sendto,
+ * yn_tcp_connect, yn_tcp_recv, yn_tcp_close, yn_tcp_accept) are the *native*
+ * stack's versions. lwIP exports the same bare names, so during the migration
+ * both stacks are linked and these six are the overlap. Everything else in the
+ * native API keeps its name; when the native stack is deleted, the yn_ names
+ * go with it. Do not add new yn_ call sites — port to lwIP instead. */
 typedef void (*udp_callback_t)(u32 src_ip, u16 src_port, const void *data, usize len);
 int  udp_socket(void);
-int  udp_bind(int fd, u16 port);
-int  udp_sendto(int fd, const void *data, usize len, u32 dst_ip, u16 dst_port);
+int  yn_udp_bind(int fd, u16 port);
+int  yn_udp_sendto(int fd, const void *data, usize len, u32 dst_ip, u16 dst_port);
 void udp_register_callback(u16 port, udp_callback_t cb);
 void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usize len);
 
@@ -156,16 +163,16 @@ int  tcp_socket(void);
 int  tcp_socket_nonblock(void);
 void tcp_set_nonblock(int fd, bool nonblock);
 bool tcp_is_nonblock(int fd);
-int  tcp_connect(int fd, u32 dst_ip, u16 dst_port);
+int  yn_tcp_connect(int fd, u32 dst_ip, u16 dst_port);
 int  tcp_listen(int fd, u16 port);
-int  tcp_accept(int fd);
+int  yn_tcp_accept(int fd);
 int  tcp_send(int fd, const void *data, usize len);
-int  tcp_recv(int fd, void *buf, usize max_len);
+int  yn_tcp_recv(int fd, void *buf, usize max_len);
 int  tcp_available(int fd);
 /* True once the peer has closed its half of the connection (or the socket is
  * gone). Lets a caller distinguish "nothing to read yet" from "EOF". */
 bool tcp_peer_closed(int fd);
-int  tcp_close(int fd);
+int  yn_tcp_close(int fd);
 void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp, const void *data, usize data_len);
 
 /* ---- DHCP API ---- */

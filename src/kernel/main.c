@@ -34,6 +34,7 @@
 #include "drivers/timer/rtc.h"
 #include "drivers/bus/api.h"
 #include "net/net.h"
+#include "net/lwip_port/lwip_port.h"
 #include "ipc/ipc.h"
 #include "fs/vfs.h"
 #include "fs/bcache.h"
@@ -329,6 +330,7 @@ void kernel_main(void) {
         vfs_init();
         ipc_init();
         net_init();
+        lwip_port_init();
         installer_init();
         evdev_init();
     }

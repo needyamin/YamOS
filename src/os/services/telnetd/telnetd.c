@@ -29,7 +29,7 @@ void telnetd_run(void *arg) {
     }
     if (tcp_listen(ls, TELNETD_PORT) != 0) {
         klog_event("[ FAIL ]", "telnetd: cannot listen on port %d", TELNETD_PORT);
-        tcp_close(ls);
+        yn_tcp_close(ls);
         return;
     }
 
@@ -41,7 +41,7 @@ void telnetd_run(void *arg) {
                    TELNETD_PORT);
 
     for (;;) {
-        int client = tcp_accept(ls);
+        int client = yn_tcp_accept(ls);
         if (client < 0) {
             /* -EAGAIN: nobody waiting. Keep the interface serviced. */
             net_poll();
@@ -71,7 +71,7 @@ void telnetd_run(void *arg) {
         }
 
         rc_detach();
-        tcp_close(client);
+        yn_tcp_close(client);
         klog_event("[ INFO ]", "telnetd: client detached, console is local again");
     }
 }

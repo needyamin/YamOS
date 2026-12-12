@@ -54,13 +54,13 @@ int udp_socket(void) {
     return -1;
 }
 
-int udp_bind(int fd, u16 port) {
+int yn_udp_bind(int fd, u16 port) {
     if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return -1;
     g_udp_socks[fd].local_port = port;
     return 0;
 }
 
-int udp_sendto(int fd, const void *data, usize len, u32 dst_ip, u16 dst_port) {
+int yn_udp_sendto(int fd, const void *data, usize len, u32 dst_ip, u16 dst_port) {
     if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return -1;
 
     usize total = sizeof(udp_hdr_t) + len;

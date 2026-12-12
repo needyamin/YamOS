@@ -105,8 +105,8 @@ int dns_resolve(const char *hostname, u32 *ip_out) {
     g_dns_done   = false;
 
     int sock = udp_socket();
-    udp_bind(sock, DNS_PORT + 1000);
-    udp_sendto(sock, buf, query_len, g_net_iface.dns_server, DNS_PORT);
+    yn_udp_bind(sock, DNS_PORT + 1000);
+    yn_udp_sendto(sock, buf, query_len, g_net_iface.dns_server, DNS_PORT);
 
     /* Wait for response (up to 3s) */
     for (int i = 0; i < 3000000 && !g_dns_done; i++) {

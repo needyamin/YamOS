@@ -31,6 +31,7 @@
 #include "lib/klog.h"
 #include "os/services/config/yamos_config.h"
 #include "os/bin/service_manager.h"
+#include "net/lwip_port/lwip_port.h"
 #include <nexus/types.h>
 
 #define MAX_CMD_LEN 256
@@ -96,6 +97,7 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    ip addr dhcp "); kprintf_color(C_TEXT, "Switch eth0 back to DHCP\n");
     kprintf_color(C_OK,      "    ip route  "); kprintf_color(C_TEXT, "ip route [set default via <gw>]\n");
     kprintf_color(C_OK,      "    ping HOST "); kprintf_color(C_TEXT, "ICMP echo: ping <host|ip> [count]\n");
+    kprintf_color(C_OK,      "    lwping IP "); kprintf_color(C_TEXT, "ICMP echo through the lwIP port (migration check)\n");
     kprintf_color(C_OK,      "    netstat   "); kprintf_color(C_TEXT, "Live TCP/UDP sockets and listeners\n\n");
     kprintf_color(C_HEADER,  "  SESSION (server console)\n");
     kprintf_color(C_OK,      "    login     "); kprintf_color(C_TEXT, "Log in: login [user] (prompts for password)\n");
@@ -919,6 +921,52 @@ static void cmd_ping(char *args) {
             kprintf_color(C_TEXT, "  rtt min/avg = %lu/%lu ms\n",
                           (unsigned long)best, (unsigned long)avg);
         }
+    }
+}
+
+/* lwping <ip> — ICMP echo through the lwIP stack instead of the native one.
+ * Exists to prove the port seam: it claims the input path for the duration of
+ * the exchange and hands it back, so nothing else regresses while the
+ * migration is in progress. */
+static void cmd_lwping(char *args) {
+    u32 ip = 0;
+    char target[64];
+    usize n = 0;
+
+    if (!args || !*args) {
+        kprintf_color(C_ERROR, "  lwping: usage lwping <ip>\n");
+        return;
+    }
+    while (*args == ' ') args++;
+    while (*args && *args != ' ' && n + 1 < sizeof(target)) target[n++] = *args++;
+    target[n] = 0;
+
+    if (!net_parse_ip(target, &ip) || !ip) {
+        kprintf_color(C_ERROR, "  lwping: needs a literal IPv4 address\n");
+        return;
+    }
+    if (!g_net_iface.ip_addr) {
+        kprintf_color(C_ERROR, "  lwping: eth0 has no address (run `service restart dhcpd`)\n");
+        return;
+    }
+
+    char ip_s[20];
+    net_ip_str(ip_s, sizeof(ip_s), ip);
+    kprintf_color(C_DIM, "  LWPING %s (raw API send, mib2 counter on reply)\n", ip_s);
+
+    u64 t0 = pit_uptime_ms();
+    int rc = lwip_port_ping(ip, 2000);
+    u64 dt = pit_uptime_ms() - t0;
+
+    if (rc == 0) {
+        kprintf_color(C_OK, "  reply from %s", ip_s);
+        if (dt == 0) kprintf_color(C_DIM, ": time<1ms\n");
+        else         kprintf_color(C_DIM, ": time=%lums\n", (unsigned long)dt);
+        kprintf_color(C_DIM, "  [LWIP] echo ok: netif en0 sent, lwIP counted the reply\n");
+    } else if (rc == -2) {
+        kprintf_color(C_ERROR, "  lwping: lwIP stack not up\n");
+    } else {
+        kprintf_color(C_ERROR, "  lwping: no reply from %s within 2000ms\n", ip_s);
     }
 }
 
@@ -2010,6 +2058,10 @@ static void parse_command_inner(char *cmd) {
         cmd_ping(NULL);
     } else if (strncmp(cmd, "ping ", 5) == 0) {
         cmd_ping(cmd + 5);
+    } else if (strcmp(cmd, "lwping") == 0) {
+        cmd_lwping(NULL);
+    } else if (strncmp(cmd, "lwping ", 7) == 0) {
+        cmd_lwping(cmd + 7);
     } else if (strcmp(cmd, "whoami") == 0) {
         if (g_sh_logged_in) {
             kprintf_color(C_OK, "  %s@%s", g_sh_user, g_sh_hostname);

@@ -536,7 +536,7 @@ static isize socket_read(file_t *file, void *buf, usize count) {
     if (!sock || sock->type != SOCK_STREAM || sock->tcp_fd < 0) return -1;
     bool smap = (read_cr4() & CR4_SMAP) != 0;
     if (smap) __asm__ volatile ("stac");
-    int rc = tcp_recv(sock->tcp_fd, buf, count);
+    int rc = yn_tcp_recv(sock->tcp_fd, buf, count);
     if (smap) __asm__ volatile ("clac");
     return rc;
 }
@@ -561,7 +561,7 @@ static int socket_poll(file_t *file) {
 static int socket_close(file_t *file) {
     yam_socket_file_t *sock = (yam_socket_file_t *)file->private_data;
     if (sock) {
-        if (sock->tcp_fd >= 0) tcp_close(sock->tcp_fd);
+        if (sock->tcp_fd >= 0) yn_tcp_close(sock->tcp_fd);
         kfree(sock);
         file->private_data = NULL;
     }
@@ -579,7 +579,7 @@ static file_operations_t socket_fops = {
 static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 bound_port, bool listening) {
     yam_socket_file_t *sock = (yam_socket_file_t *)kmalloc(sizeof(*sock));
     if (!sock) {
-        if (tcp_fd >= 0) tcp_close(tcp_fd);
+        if (tcp_fd >= 0) yn_tcp_close(tcp_fd);
         return -1;
     }
     memset(sock, 0, sizeof(*sock));
@@ -592,7 +592,7 @@ static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 b
 
     file_t *f = (file_t *)kmalloc(sizeof(file_t));
     if (!f) {
-        tcp_close(tcp_fd);
+        yn_tcp_close(tcp_fd);
         kfree(sock);
         return -1;
     }
@@ -663,7 +663,7 @@ static i64 sys_connect_user(int fd, u64 uaddr, u32 len) {
     if (!sock || sock->type != SOCK_STREAM || copy_sockaddr_in_from_user(uaddr, len, &addr) < 0) return -1;
     u32 ip = ntohl(addr.sin_addr.s_addr);
     u16 port = ntohs(addr.sin_port);
-    int rc = tcp_connect(sock->tcp_fd, ip, port);
+    int rc = yn_tcp_connect(sock->tcp_fd, ip, port);
     kprintf("[SOCKET] connect fd%d -> %u.%u.%u.%u:%u rc=%d\n",
             fd, (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, port, rc);
     return rc;
@@ -688,7 +688,7 @@ static i64 sys_accept_user(int fd, u64 uaddr, u64 ulen) {
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !sock->listening) return -1;
-    int client_tcp = tcp_accept(sock->tcp_fd);
+    int client_tcp = yn_tcp_accept(sock->tcp_fd);
     if (client_tcp < 0) return client_tcp; /* propagate -EAGAIN */
     if (sock->nonblocking) tcp_set_nonblock(client_tcp, true);
     int client_fd = socket_wrap_tcp_fd(client_tcp, sock->domain, sock->type, sock->proto, 0, false);
