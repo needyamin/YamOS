@@ -11,6 +11,7 @@
 #include <nexus/types.h>
 #include <nexus/panic.h>
 #include <limine.h>
+#include <yamos_version.h>
 
 #include "cpu/gdt.h"
 #include "cpu/idt.h"
@@ -140,10 +141,9 @@ static void print_banner(void) {
         "  ╩ ╩╚═╝╩╚═╝╚╝╚═╝╩═╝\n"
     );
     kprintf_color(0xFF00FF88,
-        "\n  YamOS Kernel v0.3.0 — Next-Gen Adaptive Operating System\n");
+        "\n  " YAMOS_VERSION_LINE " — " YAMOS_ARCH " server kernel\n");
     kprintf_color(0xFF888888,
-        "  Architecture: x86_64 | Model: YamGraph Resource Graph\n"
-        "  Features: Zone-PMM CoW CFS AI Touch cgroups OOM Power\n"
+        "  Model: " YAMOS_MODEL " | Console: VTTY 0 mirrored to COM1\n"
         "  Built: " __DATE__ " " __TIME__ "\n\n");
 }
 
@@ -305,12 +305,9 @@ void kernel_main(void) {
     KINFO("INIT", "Self-tests passed");
 
     /* ---- Phase 8: System Ready ---- */
-    kprintf_color(0xFF00FF88,
-        "\n"
-        "  ╔══════════════════════════════════════════════════╗\n"
-        "  ║          YamOS v0.4.0 — BOOT COMPLETE           ║\n"
-        "  ╚══════════════════════════════════════════════════╝\n"
-        "\n");
+    /* No box: the version string comes from one header, and a hand-padded
+     * fixed-width box breaks every time that string changes length. */
+    kprintf_color(0xFF00FF88, "\n  " YAMOS_VERSION_LINE " — boot complete\n\n");
 
     /* ---- Phase 9: Drivers, Subsystems & Input ---- */
     KINFO("INIT", "Phase 5: Drivers & Subsystems");

@@ -2,31 +2,36 @@ YamOS Codex Memory - read first every session; keep this file lean.
 
 Positioning
 -----------
-YamOS is an exceptional, ambitious x86_64 OS: YamKernel graph hybrid,
-Limine boot, YamGraph resource graph, kernel-first desktop/services. Tone:
-ambitious engineering with honest gaps. See README "Not Complete Yet".
+YamOS is a hobby x86_64 OS: YamKernel (graph hybrid), Limine boot, YamGraph
+resource graph, console-first (VTTY 0 mirrored to COM1), PID 1 service manager.
+Since the 2026-12-12 server pivot it is a headless Ubuntu-Server-style OS, not a
+desktop; the desktop line is frozen at tag gui-freeze-v0.5. Tone: honest gaps,
+no fake functionality. Plan of record: plan.html.
 
 Repo / build
 ------------
-Root: C:\laragon\www\YamOS  |  WSL: /mnt/c/laragon/www/YamOS
-Build: wsl -d Ubuntu -- bash -lc "cd /mnt/c/laragon/www/YamOS && make iso"
-Verify: powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1 verify
-Artifacts: build/yamkernel.iso  |  build/verify.log
-Current verification: this session's verify path works through WSL Ubuntu. The
-latest verify built the ISO, bounded-QEMU boot reached userspace, and make verify-log
-shows `[INIT] Process ABI probe PASS` including fork/exec loop deltas (`forked+6`)
-together with `[INIT] Orphan cleanup probe PASS`. The fork/exec burst wedge against the
-following ELF spawn was fixed by caching the BSP kernel PML4 pointer at `vmm_init()` and
-using it from `vmm_get_kernel_pml4()` instead of reading CR3 (scheduling could skip
-`mov cr3` when switching to kernel threads while CR3 still pointed at user tables).
-`sched_drain_deferred_reaps()` remains available between probes.
+Root: C:\Users\needyamin\OneDrive\Desktop\YamOS
+Build (Docker, NOT WSL - the sandbox blocks wsl.exe and WSL has no toolchain):
+  MSYS_NO_PATHCONV=1 docker run --rm \
+    -v "C:/Users/needyamin/OneDrive/Desktop/YamOS:/ws" yamos-build \
+    bash -c "cd /ws && make iso"
+Verify: same command with `make verify-log`, then grep build/verify.log for
+  "probe PASS" - the recipe ends with `|| true`, so its exit code is meaningless.
+  `make` alone builds only the ELF; booting QEMU needs `make iso` first.
+Artifacts: build/yamkernel.iso  |  build/yamos-fat32.disk  |  build/verify.log
+Kernel link hard-requires third_party/mbedtls (gitignored): v3.6.2 + framework
+submodule, built separately (see README Quick Start).
+Last verified state: boot -> 8/8 services, both process-ABI probes PASS, and
+scripts/remote_probe.py green for /status, / and /nope plus a remote shell session.
 
 Rules
 -----
 - Kernel/OS foundations before app theater: no fake runtimes, stub installers,
   or userland papering over missing kernel ABI.
 - If a feature needs kernel support, implement kernel first.
-- Do not run raw qemu-system-x86_64; use test.ps1 helpers.
+- Never claim what the log does not show: paste the boot-log line into the commit.
+- Use the Docker toolchain and the python probes (scripts/console_probe.py,
+  scripts/remote_probe.py). Do not hand-roll qemu invocations for gates.
 
 Architecture (primary paths)
 ----------------------------
@@ -35,8 +40,10 @@ ELF/VFS/syscalls: src/fs/elf.c, src/fs/vfs.c, src/cpu/syscall.c,
   ABI header src/kernel/api/syscall.h (SYS_MAX=95; syscall numbers + OS flags)
 Poll: src/fs/poll.h, sys_poll in vfs.c
 Drivers: src/drivers/ (pci.c, driver_manager, block, e1000, xhci, ahci, virtio-blk)
-Net: src/net/  |  Mem: src/mem/  |  Compositor: src/os/services/compositor/
+Net: src/net/ (incl. remote_console.c)  |  Mem: src/mem/
+Services: src/os/services/{ypkg,httpd,telnetd,installer,config,syslog,cron}/
 Apps: src/os/services/app_registry/  |  libyam: src/os/lib/libyam/  |  libc: src/os/lib/libc/
+Version: src/include/yamos_version.h is the ONLY place a version string lives.
 
 Current capability (summary - detail drifts; verify in tree)
 ------------------------------------------------------------
@@ -110,23 +117,30 @@ Current capability (summary - detail drifts; verify in tree)
   syscall_entry snapshot so saved user RIP is not clobbered. This slice builds
   and boots to userspace.
   Scheduler lifetime/cleanup counters are exposed through SYS_SCHED_INFO and the
-  compositor terminal `sched` command. Orphan handling now detaches children from
+  shell `sched` command. Orphan handling now detaches children from
   exiting parents and queues parentless dead tasks for deferred cleanup after
   they are no longer active. Full thread-group ownership/teardown still pending;
   shared thread address spaces are retained conservatively.
 - Threads/signals/futex/pthread pieces and SYS_SELECT/SYS_FCNTL nonblocking I/O:
   see syscall.h + Phase notes in README.
-- Desktop: compositor-native Wayland-style UI, multi-user, File Manager, browser
-  plain-HTTP path, and settings windows. See README "Current Desktop Behavior".
-- Major gaps: complete dynamic linker/TLS ABI, full signals, full TLS/HTTPS,
-  portable Linux userspace, browser-class stack.
+- Major gaps: Phase 7 Stage C (TLS on the console listener) needs certificate
+  provisioning; IO-APIC interrupt delivery is broken (no keyboard IRQ - console
+  input is COM1 only, timekeeping moved to the LAPIC timer); complete dynamic
+  linker/TLS ABI; full signals; portable Linux userspace. No desktop UI: the
+  compositor, GUI drivers and touch/mouse input were removed in Phase 2.
 
 Roadmap (compressed)
 --------------------
-Phases 1-2 complete; Phase 3 in progress. Current local plan in plan.txt starts
-with process ABI: execve, PT_INTERP, memory/fd lifetime, then TLS program
-headers, sigframe/ucontext, fuller dynamic linker, full TLS/HTTPS, ypkg,
-fork/Unix sockets, virtio-gpu/Mesa path, libc port, eventual Chromium-class browser.
+Server-pivot phases 0-8 complete (console-first, GUI removal, server init/users/
+config, networking CLI, ypkg+logging+persistence, remote access A+B, docs +
+single version constant + verification gate). Phase 7 Stage C (TLS listener)
+remains open. Version lives in one place: src/include/yamos_version.h
+(YAMOS_VERSION 0.6.0-server) - never hardcode a version string.
+make verify-log now asserts its own result and exits non-zero on failure
+(probes, 8/8 services, httpd/telnetd/dhcpd/TLS cues; rejects PANIC/EXCEPTION/
+[ FAIL ]). End-to-end evidence: console_probe setup->logout->login->whoami->
+ip addr->ypkg list->service list, plus remote_probe /status 200 + telnet 2323.
+plan.html is the per-phase record with gates and evidence.
 
 Agent usage note
 ----------------

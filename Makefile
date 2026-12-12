@@ -312,7 +312,25 @@ verify-log: $(KERNEL_ISO) $(DISK_IMG)
 		-no-reboot \
 		-no-shutdown >/dev/null 2>&1 || true
 	@echo "[VERIFY] Key boot evidence:"
-	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
+	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
+	@echo "[VERIFY] Assertions:"
+	@fail=0; \
+	for pat in "Process ABI probe PASS" "Orphan cleanup probe PASS" \
+	           "services started" "httpd: serving /status on port" \
+	           "telnetd: listening on" "dhcpd: leased" "TLS" ; do \
+		n=$$(grep -c "$$pat" build/verify.log 2>/dev/null || true); \
+		if [ "$$n" -eq 0 ]; then echo "  MISSING: $$pat"; fail=1; \
+		else echo "  ok x$$n: $$pat"; fi; \
+	done; \
+	for bad in "PANIC" "Kernel EXCEPTION" "[ FAIL ]" ; do \
+		n=$$(grep -cF "$$bad" build/verify.log 2>/dev/null || true); \
+		if [ "$$n" -ne 0 ]; then echo "  UNEXPECTED x$$n: $$bad"; fail=1; fi; \
+	done; \
+	svc=$$(grep -oE "System ready - [0-9]+/[0-9]+ services started" build/verify.log | tail -n1); \
+	echo "  services: $${svc:-not reported}"; \
+	if [ -z "$$svc" ]; then fail=1; fi; \
+	if [ $$fail -ne 0 ]; then echo "[VERIFY] FAILED"; exit 1; fi; \
+	echo "[VERIFY] PASS"
 
 # ============================================================================
 #  Setup (install dependencies on Debian/Ubuntu/WSL)

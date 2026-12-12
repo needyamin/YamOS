@@ -4,6 +4,7 @@
  * ============================================================================ */
 
 #include "shell.h"
+#include <yamos_version.h>
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "drivers/input/keyboard.h"
@@ -72,12 +73,9 @@ static void draw_bar(u32 percent, int width, u32 fill_color) {
 /* ============================================================================
  * COMMAND: help
  * ============================================================================ */
-/* ============================================================================
- * COMMAND: help
- * ============================================================================ */
 static void cmd_help(void) {
     kprintf("\n");
-    kprintf_color(C_TITLE,   "   YamKernel v0.2.0\n");
+    kprintf_color(C_TITLE,   "  " YAMOS_VERSION_LINE "\n");
     kprintf_color(C_DIM,     "  --------------------------------------------------\n");
     kprintf_color(C_HEADER,  "  SYSTEM INFO\n");
     kprintf_color(C_OK,      "    top       "); kprintf_color(C_TEXT, "System dashboard (btop-style)\n");
@@ -468,10 +466,10 @@ static void cmd_date(void) {
  * COMMAND: uname
  * ============================================================================ */
 static void cmd_uname(void) {
-    kprintf_color(C_HEADER, "  🐧 YamKernel");
-    kprintf_color(C_TEXT, " version ");
-    kprintf_color(C_VALUE, "0.2.0 ");
-    kprintf_color(C_DIM, "(x86_64-elf-gcc) Graph-Based Adaptive OS\n");
+    kprintf_color(C_HEADER, "  " YAMOS_NAME);
+    kprintf_color(C_TEXT,   " version ");
+    kprintf_color(C_VALUE,  YAMOS_VERSION " ");
+    kprintf_color(C_DIM,    "(" YAMOS_ARCH "-elf-gcc) " YAMOS_MODEL "\n");
 }
 
 /* ============================================================================
@@ -2134,9 +2132,9 @@ void shell_start(void) {
 
     /* Welcome banner */
     kprintf("\n");
-    kprintf_color(C_TITLE,   "   YamKernel v0.2.0\n");
+    kprintf_color(C_TITLE,   "  " YAMOS_VERSION_LINE "\n");
     kprintf_color(C_DIM,     "  --------------------------------------------------\n");
-    kprintf_color(C_TEXT,    "  YamGraph-Powered x86_64 OS. Type ");
+    kprintf_color(C_TEXT,    "  " YAMOS_MODEL ", " YAMOS_ARCH ". Type ");
     kprintf_color(C_OK,      "help");
     kprintf_color(C_TEXT,    " for commands.\n");
     kprintf_color(C_DIM,     "  Console: VTTY 0 (framebuffer) + COM1 serial mirror\n");

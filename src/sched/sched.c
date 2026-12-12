@@ -496,7 +496,7 @@ void sched_init(void) {
     boot->accounted = 1;
     lifetime_tasks_created = 1;
 
-    kprintf_color(0xFF00FF88, "[SCHED] Multi-Queue CFS v0.3.0 init OK (nice range %d..%d)\n",
+    kprintf_color(0xFF00FF88, "[SCHED] Multi-Queue CFS ready (nice range %d..%d)\n",
                   MIN_NICE, MAX_NICE);
 }
 

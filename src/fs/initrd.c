@@ -2,6 +2,7 @@
  * YamKernel — In-Memory Initial RAM Disk (initrd)
  * ============================================================================ */
 #include "initrd.h"
+#include <yamos_version.h>
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 
@@ -26,8 +27,8 @@ static const char g_hostname_content[] = "yamkernel\n";
 /* Built-in /etc/motd */
 static const char g_motd_content[] =
     "\n"
-    "  Welcome to YamOS v0.4.0\n"
-    "  Graph-Based Adaptive Operating System\n"
+    "  Welcome to " YAMOS_VERSION_LINE "\n"
+    "  " YAMOS_MODEL ", " YAMOS_ARCH "\n"
     "  Type 'help' for available commands.\n\n";
 
 void initrd_register(const char *path, void *data, usize size, bool is_dir) {

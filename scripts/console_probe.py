@@ -133,7 +133,10 @@ def main():
     # The console banner is emitted before PID 1 runs the boot probes, so it is
     # not a "ready" signal. The REPL banner in shell_start() is the last thing
     # printed before the first prompt - wait for that, then for a settled prompt.
-    ser.wait_for(lambda t: "YamKernel v0.2.0" in t, args.boot_timeout)
+    # Anchor on a phrase from that banner, not on the version string: the kernel
+    # banner prints the version too (earlier, before the probes), and a version
+    # number changes. This phrase is unique to shell_start().
+    ser.wait_for(lambda t: "for commands." in t, args.boot_timeout)
     ser.wait_prompt(args.boot_timeout)
 
     for cmd in args.cmd:

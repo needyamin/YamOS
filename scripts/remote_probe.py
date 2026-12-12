@@ -191,11 +191,14 @@ def main():
 
         end = time.time() + args.boot_timeout
         while time.time() < end:
-            if "YamKernel v0.2.0" in ser.snapshot() and ser.at_prompt():
+            # Same anchor as console_probe.py: a phrase unique to the REPL
+            # banner in shell_start(), not the version string (the kernel banner
+            # prints that too, earlier, before the boot probes).
+            if "for commands." in ser.snapshot() and ser.at_prompt():
                 break
             time.sleep(0.15)
         say("[probe] console banner seen: %s"
-            % ("yes" if "YamKernel" in ser.snapshot() else "NO"))
+            % ("yes" if "for commands." in ser.snapshot() else "NO"))
 
         # Give dhcpd + the two new services time to reach their steady state.
         time.sleep(3)

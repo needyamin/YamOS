@@ -14,7 +14,8 @@ src/os/dev/        devfs devices and virtual terminal endpoints
 src/os/proc/       procfs runtime information endpoints
 src/os/lib/libc/   POSIX-style C compatibility headers and wrappers
 src/os/lib/libyam/ Native YamOS SDK wrappers and app/service manifest API
-src/os/services/   Long-running OS services (installer, ypkg, app_registry)
+src/os/services/   Long-running OS services (installer, ypkg, httpd, telnetd,
+                   config, syslog, cron)
 ```
 
 ## Developer Contract
@@ -51,8 +52,10 @@ is not complete yet.
 
 Landed since this note was first written: uid/gid accounts in
 `/etc/yamos/passwd`, non-blocking sockets with `select()`, a TLS 1.2/1.3 client
-(`src/net/https.c`), and signed package manifests in `ypkg`.
+(`src/net/https.c`), signed package manifests in `ypkg`, `execve` with argv/envp
+(the shell resolves and runs any installed program by name), and the remote
+console and status server in `services/httpd` and `services/telnetd`.
 
-Still missing: `execve` with argument and environment passing, dynamic linking,
-threads, signals, permission enforcement on VFS paths, and drivers beyond the
-QEMU-friendly set (e1000, virtio-blk, AHCI, PS/2).
+Still missing: dynamic linking, threads, signals, permission enforcement on VFS
+paths, TLS on the remote console listener, and drivers beyond the QEMU-friendly
+set (e1000, virtio-blk, AHCI, PS/2).
