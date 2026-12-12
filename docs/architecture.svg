@@ -1,0 +1,294 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1060"
+     viewBox="0 0 1400 1060" role="img"
+     aria-label="YamOS system architecture: a layered diagram from Limine bootloader through CPU, drivers, subsystems, kernel services and the syscall boundary to ring-3 userspace, with console, storage, network and vendored dependencies marked.">
+  <title>YamOS — system architecture</title>
+  <desc>Layered architecture of the YamOS x86_64 kernel: Limine bootloader, CPU and architecture, drivers, subsystems (sched, mem, fs, net, ipc, nexus), kernel services, the syscall boundary and userspace, plus console, persistent storage, network and vendored dependencies, and a footer of known gaps.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b6b82"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#c0392b"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1400" height="1060" fill="#f7f9fc"/>
+
+  <!-- ===================== Title ===================== -->
+  <text x="48" y="54" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif"
+        font-size="30" font-weight="700" fill="#16233a">YamOS — system architecture</text>
+  <text x="48" y="80" font-family="ui-sans-serif, -apple-system, Segoe UI, Helvetica, Arial, sans-serif"
+        font-size="13" fill="#5b6b82">x86_64 · v0.6.0-server · YamGraph resource graph · one FAT32 volume, one console, no GUI</text>
+
+  <!-- ===================== Legend ===================== -->
+  <rect x="1040" y="30" width="320" height="86" rx="8" fill="#ffffff" stroke="#d3dbe6"/>
+  <rect x="1056" y="52" width="13" height="13" rx="3" fill="#eef3fd" stroke="#4a6fd4"/>
+  <text x="1077" y="63" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#3d4a5c">first-party</text>
+  <rect x="1186" y="52" width="13" height="13" rx="3" fill="#f2f2f4" stroke="#7f8c9a" stroke-dasharray="3 2"/>
+  <text x="1207" y="63" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#3d4a5c">vendored</text>
+  <rect x="1056" y="78" width="13" height="13" rx="3" fill="#fdecee" stroke="#c0392b"/>
+  <text x="1077" y="89" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#3d4a5c">known-broken path</text>
+  <line x1="1186" y1="85" x2="1199" y2="85" stroke="#5b6b82" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="1207" y="89" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#3d4a5c">calls into</text>
+
+  <!-- ===================== Band 1: Userspace ===================== -->
+  <rect x="300" y="130" width="700" height="80" rx="10" fill="#eef3fd" stroke="#4a6fd4"/>
+  <text x="316" y="153" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#2b4a9b">Userspace — ring 3</text>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="11" fill="#2b3d63" text-anchor="middle">
+    <rect x="316" y="163" width="127" height="34" rx="6" fill="#ffffff" stroke="#b9c9ee"/>
+    <text x="379" y="184">/bin/hello</text>
+    <rect x="451" y="163" width="127" height="34" rx="6" fill="#ffffff" stroke="#b9c9ee"/>
+    <text x="514" y="184">exec-test</text>
+    <rect x="586" y="163" width="127" height="34" rx="6" fill="#ffffff" stroke="#b9c9ee"/>
+    <text x="649" y="184">orphan-test</text>
+    <rect x="721" y="163" width="127" height="34" rx="6" fill="#ffffff" stroke="#b9c9ee"/>
+    <text x="784" y="184">yamtool</text>
+    <rect x="856" y="163" width="127" height="34" rx="6" fill="#ffffff" stroke="#b9c9ee"/>
+    <text x="919" y="184">authd (idle)</text>
+  </g>
+
+  <!-- ===================== Band 2: Syscall boundary ===================== -->
+  <rect x="300" y="222" width="700" height="38" rx="8" fill="#2f3a52"/>
+  <text x="650" y="246" font-family="ui-sans-serif, sans-serif" font-size="12.5" fill="#e8eefc" text-anchor="middle">
+    syscall boundary — SYSCALL / SYSRET · 77 handlers · user pointers copied, never dereferenced
+  </text>
+
+  <!-- ===================== Band 3: Kernel services ===================== -->
+  <rect x="300" y="272" width="700" height="118" rx="10" fill="#e9f6ee" stroke="#2e8b57"/>
+  <text x="316" y="294" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#1d6b41">Kernel services — in-kernel tasks</text>
+
+  <g font-family="ui-sans-serif, sans-serif">
+    <!-- row 1 -->
+    <rect x="316" y="302" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="326" y="320" font-size="12" font-weight="700" fill="#1d6b41">shell</text>
+    <text x="326" y="335" font-size="10" fill="#4a6b5a">REPL · all commands</text>
+
+    <rect x="484" y="302" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="494" y="320" font-size="12" font-weight="700" fill="#1d6b41">init — PID 1</text>
+    <text x="494" y="335" font-size="10" fill="#4a6b5a">service manager</text>
+
+    <rect x="652" y="302" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="662" y="320" font-size="12" font-weight="700" fill="#1d6b41">ypkg</text>
+    <text x="662" y="335" font-size="10" fill="#4a6b5a">signed packages</text>
+
+    <rect x="820" y="302" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="830" y="320" font-size="12" font-weight="700" fill="#1d6b41">syslog</text>
+    <text x="830" y="335" font-size="10" fill="#4a6b5a">klog → /var/log</text>
+
+    <!-- row 2 -->
+    <rect x="316" y="348" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="326" y="366" font-size="12" font-weight="700" fill="#1d6b41">cron</text>
+    <text x="326" y="381" font-size="10" fill="#4a6b5a">crontab timer</text>
+
+    <rect x="484" y="348" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="494" y="366" font-size="12" font-weight="700" fill="#1d6b41">dhcpd</text>
+    <text x="494" y="381" font-size="10" fill="#4a6b5a">lease, then exits</text>
+
+    <rect x="652" y="348" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="662" y="366" font-size="12" font-weight="700" fill="#1d6b41">httpd</text>
+    <text x="662" y="381" font-size="10" fill="#4a6b5a">GET /status on :80</text>
+
+    <rect x="820" y="348" width="160" height="42" rx="6" fill="#ffffff" stroke="#a8d8bd"/>
+    <text x="830" y="366" font-size="12" font-weight="700" fill="#1d6b41">telnetd</text>
+    <text x="830" y="381" font-size="10" fill="#4a6b5a">console on :2323</text>
+  </g>
+
+  <!-- ===================== Band 4: Subsystems ===================== -->
+  <rect x="300" y="402" width="700" height="180" rx="10" fill="#fdf3e6" stroke="#c47f17"/>
+  <text x="316" y="424" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#8a5a10">Subsystems</text>
+
+  <g font-family="ui-sans-serif, sans-serif">
+    <rect x="316" y="436" width="216" height="62" rx="6" fill="#ffffff" stroke="#e6c9a0"/>
+    <text x="326" y="455" font-size="12" font-weight="700" fill="#8a5a10">sched</text>
+    <text x="326" y="471" font-size="10.5" fill="#6b5233">per-CPU CFS · vruntime</text>
+    <text x="326" y="486" font-size="10.5" fill="#6b5233">nice -20..19 · wait queues</text>
+
+    <rect x="542" y="436" width="216" height="62" rx="6" fill="#ffffff" stroke="#e6c9a0"/>
+    <text x="552" y="455" font-size="12" font-weight="700" fill="#8a5a10">mem</text>
+    <text x="552" y="471" font-size="10.5" fill="#6b5233">cell PMM · DMA/DMA32/NORMAL</text>
+    <text x="552" y="486" font-size="10.5" fill="#6b5233">VMM · heap · slab · OOM</text>
+
+    <rect x="768" y="436" width="216" height="62" rx="6" fill="#ffffff" stroke="#e6c9a0"/>
+    <text x="778" y="455" font-size="12" font-weight="700" fill="#8a5a10">fs</text>
+    <text x="778" y="471" font-size="10.5" fill="#6b5233">VFS · subtree aliases</text>
+    <text x="778" y="486" font-size="10.5" fill="#6b5233">FatFs · ELF · initrd · bcache</text>
+
+    <rect x="316" y="508" width="216" height="62" rx="6" fill="#ffffff" stroke="#e6c9a0"/>
+    <text x="326" y="527" font-size="12" font-weight="700" fill="#8a5a10">net</text>
+    <text x="326" y="543" font-size="10.5" fill="#6b5233">e1000 → ARP/IP/ICMP/UDP/TCP</text>
+    <text x="326" y="558" font-size="10.5" fill="#6b5233">DHCP · DNS · sockets (polled)</text>
+
+    <rect x="542" y="508" width="216" height="62" rx="6" fill="#ffffff" stroke="#e6c9a0"/>
+    <text x="552" y="527" font-size="12" font-weight="700" fill="#8a5a10">ipc</text>
+    <text x="552" y="543" font-size="10.5" fill="#6b5233">pipes · message queues</text>
+    <text x="552" y="558" font-size="10.5" fill="#6b5233">wait-queue driven</text>
+
+    <rect x="768" y="508" width="216" height="62" rx="6" fill="#ffffff" stroke="#e6c9a0"/>
+    <text x="778" y="527" font-size="12" font-weight="700" fill="#8a5a10">nexus — YamGraph</text>
+    <text x="778" y="543" font-size="10.5" fill="#6b5233">nodes · permissioned edges</text>
+    <text x="778" y="558" font-size="10.5" fill="#6b5233">channels · capabilities</text>
+  </g>
+
+  <!-- ===================== Band 5: Drivers ===================== -->
+  <rect x="300" y="594" width="700" height="124" rx="10" fill="#efeafc" stroke="#6b4fbb"/>
+  <text x="316" y="616" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#4b3390">Drivers</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5"
+     fill="#3f2d78" text-anchor="middle">
+    <rect x="316" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="368" y="645">e1000</text>
+    <rect x="428" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="480" y="645">virtio-blk</text>
+    <rect x="540" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="592" y="645">AHCI</text>
+    <rect x="652" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="704" y="645">PCI bus</text>
+    <rect x="764" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="816" y="645">serial COM1</text>
+    <rect x="876" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="928" y="645">PIT / HPET</text>
+
+    <rect x="316" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="368" y="683">framebuffer</text>
+    <rect x="428" y="664" width="104" height="30" rx="5" fill="#fdecee" stroke="#c0392b"/>
+    <text x="480" y="683" fill="#96261a">PS/2 (dead)</text>
+    <rect x="540" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="592" y="683">USB xHCI</text>
+    <rect x="652" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="704" y="683">AI accel</text>
+    <rect x="764" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="816" y="683">block layer</text>
+    <rect x="876" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="928" y="683">RTC</text>
+  </g>
+
+  <!-- ===================== Band 6: CPU & architecture ===================== -->
+  <rect x="300" y="730" width="700" height="100" rx="10" fill="#fdecee" stroke="#c0392b"/>
+  <text x="316" y="752" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#96261a">CPU and architecture</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5"
+     fill="#7a2318" text-anchor="middle">
+    <rect x="316" y="760" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="368" y="778">GDT</text>
+    <rect x="428" y="760" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="480" y="778">IDT</text>
+    <rect x="540" y="760" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="592" y="778">ISR stubs</text>
+    <rect x="652" y="760" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="704" y="778">syscall entry</text>
+    <rect x="764" y="760" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="816" y="778">TSC</text>
+    <rect x="876" y="760" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="928" y="778">CPUID</text>
+
+    <rect x="316" y="794" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="368" y="812">LAPIC tick 0x20</text>
+    <rect x="428" y="794" width="104" height="28" rx="5" fill="#fdecee" stroke="#c0392b"/>
+    <text x="480" y="812" fill="#96261a">IO-APIC (dead)</text>
+    <rect x="540" y="794" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="592" y="812">SMP</text>
+    <rect x="652" y="794" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="704" y="812">ACPI / FADT</text>
+    <rect x="764" y="794" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="816" y="812">S5 poweroff</text>
+    <rect x="876" y="794" width="104" height="28" rx="5" fill="#ffffff" stroke="#eab5ae"/>
+    <text x="928" y="812">MSI</text>
+  </g>
+
+  <!-- ===================== Band 7: Limine ===================== -->
+  <rect x="300" y="842" width="700" height="58" rx="10" fill="#eceff3" stroke="#7f8c9a" stroke-dasharray="6 4"/>
+  <text x="650" y="868" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700"
+        fill="#3d4a5c" text-anchor="middle">Limine bootloader</text>
+  <text x="650" y="886" font-family="ui-sans-serif, sans-serif" font-size="10.5"
+        fill="#5b6b82" text-anchor="middle">ELF load · framebuffer · HHDM offset · memory map · RSDP · SMP response</text>
+
+  <!-- ===================== Vertical call arrows ===================== -->
+  <g stroke="#5b6b82" stroke-width="1.6">
+    <line x1="650" y1="210" x2="650" y2="220" marker-end="url(#arrow)"/>
+    <line x1="650" y1="260" x2="650" y2="270" marker-end="url(#arrow)"/>
+    <line x1="650" y1="390" x2="650" y2="400" marker-end="url(#arrow)"/>
+    <line x1="650" y1="582" x2="650" y2="592" marker-end="url(#arrow)"/>
+    <line x1="650" y1="718" x2="650" y2="728" marker-end="url(#arrow)"/>
+    <line x1="650" y1="830" x2="650" y2="840" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- ===================== Left rail: console / storage / network ===================== -->
+  <rect x="40" y="272" width="230" height="118" rx="10" fill="#ffffff" stroke="#8aa4d6"/>
+  <text x="56" y="294" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#2b4a9b">Console I/O</text>
+  <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#3d4a5c">
+    <text x="56" y="316">COM1 serial — only working input</text>
+    <text x="56" y="334">VTTY 0 framebuffer — mirror</text>
+    <text x="56" y="352">telnet :2323 — same session</text>
+    <text x="56" y="370">http :80 — /status</text>
+  </g>
+
+  <rect x="40" y="402" width="230" height="88" rx="10" fill="#ffffff" stroke="#c47f17"/>
+  <text x="56" y="424" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#8a5a10">Persistent storage</text>
+  <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#6b5233">
+    <text x="56" y="446">FAT32 40 MiB · vd0</text>
+    <text x="56" y="464">/home /var /usr/local /etc/yamos</text>
+    <text x="56" y="482">needs &gt; 65525 clusters</text>
+  </g>
+
+  <rect x="40" y="500" width="230" height="82" rx="10" fill="#ffffff" stroke="#2e8b57"/>
+  <text x="56" y="522" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#1d6b41">Network</text>
+  <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#4a6b5a">
+    <text x="56" y="544">e1000 → QEMU slirp</text>
+    <text x="56" y="562">10.0.2.15/24 via DHCP</text>
+  </g>
+
+  <g stroke="#5b6b82" stroke-width="1.6">
+    <line x1="270" y1="331" x2="298" y2="331" marker-end="url(#arrow)"/>
+    <line x1="270" y1="446" x2="298" y2="446" marker-end="url(#arrow)"/>
+    <line x1="270" y1="541" x2="298" y2="541" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- ===================== Right rail: vendored ===================== -->
+  <rect x="1030" y="402" width="330" height="180" rx="10" fill="#f2f2f4" stroke="#7f8c9a" stroke-dasharray="6 4"/>
+  <text x="1046" y="424" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#3d4a5c">Vendored — third_party/, gitignored</text>
+
+  <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#3d4a5c">
+    <line x1="1046" y1="446" x2="1062" y2="446" stroke="#7f8c9a" stroke-width="1.4"/>
+    <text x="1070" y="450">mbed TLS 3.6.2 → TLS client (tls)</text>
+    <line x1="1046" y1="472" x2="1062" y2="472" stroke="#7f8c9a" stroke-width="1.4"/>
+    <text x="1070" y="476">FatFs R0.16 → FAT32 format (fs)</text>
+    <line x1="1046" y1="498" x2="1062" y2="498" stroke="#7f8c9a" stroke-width="1.4"/>
+    <text x="1070" y="502">lwIP 2.2.0 → staged, branch only</text>
+    <line x1="1046" y1="524" x2="1062" y2="524" stroke="#7f8c9a" stroke-width="1.4"/>
+    <text x="1070" y="528">libgcc → compiler runtime helpers</text>
+  </g>
+  <text x="1046" y="556" font-family="ui-sans-serif, sans-serif" font-size="10" fill="#6b7788">
+    Everything else between Limine and the prompt is in this tree.
+  </text>
+
+  <line x1="1028" y1="492" x2="1002" y2="492" stroke="#5b6b82" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- ===================== Right rail: boot order ===================== -->
+  <rect x="1030" y="594" width="330" height="206" rx="10" fill="#ffffff" stroke="#d3dbe6"/>
+  <text x="1046" y="616" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#3d4a5c">Boot order — src/kernel/main.c</text>
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10" fill="#4a5768">
+    <text x="1058" y="638" text-anchor="end">1</text><text x="1068" y="638">serial console (COM1) first</text>
+    <text x="1058" y="655" text-anchor="end">2</text><text x="1068" y="655">Limine base-revision check</text>
+    <text x="1058" y="672" text-anchor="end">3</text><text x="1068" y="672">framebuffer</text>
+    <text x="1058" y="689" text-anchor="end">4</text><text x="1068" y="689">GDT · IDT · CPUID · TSC</text>
+    <text x="1058" y="706" text-anchor="end">5</text><text x="1068" y="706">VMM + PMM from memory map</text>
+    <text x="1058" y="723" text-anchor="end">6</text><text x="1068" y="723">ACPI · LAPIC · IO-APIC · HPET</text>
+    <text x="1058" y="740" text-anchor="end">7</text><text x="1068" y="740">SMP · syscall entry</text>
+    <text x="1058" y="757" text-anchor="end">8</text><text x="1068" y="757">YamGraph + self-tests</text>
+    <text x="1058" y="774" text-anchor="end">9</text><text x="1068" y="774">drivers (skipped in safe mode)</text>
+    <text x="1058" y="791" text-anchor="end">10</text><text x="1068" y="791">scheduler · services · PID 1</text>
+  </g>
+
+  <!-- ===================== Footer: known gaps ===================== -->
+  <rect x="40" y="930" width="1320" height="90" rx="10" fill="#fff4f4" stroke="#c0392b" stroke-dasharray="6 4"/>
+  <text x="56" y="952" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#96261a">Known gaps — see docs/known-issues.md</text>
+  <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#7a2318">
+    <text x="56" y="974">IO-APIC delivery is dead (IRQ0/IRQ1 never arrive) → console input is COM1 only, and timekeeping runs on the LAPIC timer, not the PIT.</text>
+    <text x="56" y="994">I2C/SPI print "ready" but are stubs · the AI accelerator reports JOB_DONE for unimplemented ops · sys_rename copies through the heap.</text>
+    <text x="56" y="1014">Port 2323 is an unauthenticated plaintext console · Phase 7 Stage C (TLS on the listener) is not implemented.</text>
+  </g>
+</svg>

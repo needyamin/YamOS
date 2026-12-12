@@ -1,0 +1,59 @@
+# YamOS Documentation
+
+One file per subsystem. Each page is written against the code in this tree, not
+against a plan: if a page and the source disagree, the source is right and the
+page is a bug.
+
+## Start here
+
+[`architecture.svg`](architecture.svg) is the whole system as one diagram — the
+layers, the boot order, what is vendored, and which paths are broken. Everything
+below is the prose version of some part of it.
+
+| Page | Read it when you want to know |
+| --- | --- |
+| [architecture.md](architecture.md) | What the kernel is, how the layers stack, and the exact boot order |
+| [build.md](build.md) | How to build, what each `make` target does, and what the verify gate asserts |
+
+## Subsystems
+
+| Page | Covers |
+| --- | --- |
+| [boot-and-cpu.md](boot-and-cpu.md) | Limine handoff, GDT/IDT/ISR, LAPIC + IO-APIC, SMP, TSC, syscall entry |
+| [acpi.md](acpi.md) | ACPI table walk, FADT, and the S5 poweroff behind `shutdown` |
+| [memory.md](memory.md) | Zone-aware PMM with the cell allocator, VMM, heap, slab, OOM |
+| [scheduler.md](scheduler.md) | Weight-based CFS, nice mapping, cgroups, wait queues |
+| [filesystem.md](filesystem.md) | VFS, subtree aliases, the FatFs port, ELF loading, initrd |
+| [networking.md](networking.md) | e1000, ARP/IP/ICMP/UDP/TCP, DHCP, DNS, sockets, lwIP status |
+| [tls.md](tls.md) | mbed TLS port, the HTTPS client, trust anchors |
+| [remote-access.md](remote-access.md) | `httpd` on 80, `telnetd` on 2323, the console bridge |
+| [ypkg.md](ypkg.md) | Package manifests, signing, install/remove, the index |
+| [shell.md](shell.md) | The REPL, VTTY/COM1 consoles, full command reference |
+| [services.md](services.md) | PID 1, the service manager, accounts, `/etc/yamos` |
+| [yamgraph.md](yamgraph.md) | The resource graph: nodes, edges, permissions, channels |
+| [drivers.md](drivers.md) | PCI, virtio-blk, AHCI, serial, timers, framebuffer, input, USB, AI |
+| [probes.md](probes.md) | The four probe scripts and how to add another |
+
+## Honesty
+
+| Page | Covers |
+| --- | --- |
+| [known-issues.md](known-issues.md) | Everything currently broken, stubbed, or deliberately deferred |
+| [roadmap.md](roadmap.md) | The server-pivot phases and what is actually done |
+
+`known-issues.md` is not an appendix — it is the page to read before trusting
+anything else here. This project has a rule against describing behaviour the
+boot log does not show.
+
+One page deliberately lives outside this folder: [`src/os/README.md`](../src/os/README.md)
+documents the OS personality layer (libc, libyam, service contracts) from inside
+the tree it describes.
+
+## Conventions used in these pages
+
+- **Bold** on a phrase means it is a trap: something that cost real debugging
+  time and will cost it again.
+- File paths are relative to the repository root.
+- "Verified" means a script or boot log in this tree demonstrates it. "Not
+  verified" means the code exists but nothing exercises it — see
+  `known-issues.md`.
