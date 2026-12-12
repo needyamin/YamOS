@@ -19,6 +19,36 @@ void  apic_broadcast_tlb_shootdown(u64 virt, bool flush_all);
 void  apic_handle_tlb_shootdown(void);
 
 void  ioapic_init(u64 hhdm);
-void  ioapic_set_irq(u8 irq, u8 vector, u8 lapic_id);  /* legacy ISA IRQ → vector */
+void  ioapic_set_irq(u8 irq, u8 vector, u8 lapic_id);  /* raw pin, no override lookup */
+/* ISA IRQ → vector, resolving the MADT Interrupt Source Override. Use this for
+ * anything with a legacy IRQ number; ioapic_set_irq takes a pin number. */
+void  ioapic_set_isa_irq(u8 isa_irq, u8 vector, u8 lapic_id);
+/* The pin an ISA IRQ actually lands on, after the MADT override table. */
+u32   ioapic_gsi_for_isa(u8 isa_irq);
+/* True when that pin has an armed entry with a non-zero vector. */
+bool  ioapic_isa_irq_routed(u8 isa_irq);
+
+/* Routing introspection — see apic.c for why this exists. */
+bool  ioapic_ready(void);
+u32   ioapic_id(void);
+u32   ioapic_version(void);
+u32   ioapic_max_redir(void);
+u32   ioapic_redir_lo(u8 irq);
+u32   ioapic_redir_hi(u8 irq);
+u32   lapic_id_value(void);
+u32   lapic_tpr(void);
+u32   lapic_svr(void);
+u32   lapic_isr_hi(void);
+u32   lapic_irr_hi(void);
+void  ioapic_dump(void);
+
+/* Live delivery test: arm `irq` on `vector`, count what arrives, then disarm.
+ * Caller does the waiting (it owns the clock), so this stays free of timers. */
+void  ioapic_probe_begin(u8 irq, u8 vector);
+void  ioapic_probe_begin_trig(u8 irq, u8 vector, bool level);
+u32   ioapic_probe_count(void);
+u32   ioapic_probe_gsi(void);
+void  ioapic_probe_end(u8 irq);
+u32   ioapic_probe_self_ipi(u8 vector);
 
 #endif

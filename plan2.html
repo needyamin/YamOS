@@ -239,15 +239,20 @@
     <span class="phase-pct">0%</span><span class="arrow">&#9662;</span>
   </div>
   <div class="phase-body">
-    <div class="task"><input type="checkbox" data-key="p1a"><span class="label">Confirm what already works: the tick is the <strong>LAPIC timer on vector 0x20</strong>, so local APIC delivery is fine and only IO-APIC routing is broken</span></div>
-    <div class="task"><input type="checkbox" data-key="p1b"><span class="label">Add an <code>irq</code> shell command that dumps every IOREDTBL entry: vector, delivery mode, destination, mask bit, polarity, trigger mode</span></div>
-    <div class="task"><input type="checkbox" data-key="p1c"><span class="label">Audit redirection programming: the IOREDTBL register index, the 32-bit low/high halves, and whether the mask bit is cleared after writing</span></div>
-    <div class="task"><input type="checkbox" data-key="p1d"><span class="label">Check the EOI path — an unacknowledged interrupt is delivered once and then never again, which looks identical to a routing bug</span></div>
-    <div class="task"><input type="checkbox" data-key="p1e"><span class="label">If routing cannot be fixed, take the documented alternative: declare <strong>MSI-X the only interrupt path</strong> (<code>virtio-blk</code> already advertises <code>caps: list msix</code>; <code>e1000</code> advertises <code>caps: none</code>) and record the decision</span></div>
-    <div class="task"><input type="checkbox" data-key="p1f"><span class="label">Write the decision into <code>docs/known-issues.md</code> and remove the caveat once it is true</span></div>
+    <div class="task"><input type="checkbox" data-key="p1a" data-locked="1" checked disabled><span class="label">Confirm what already works: the tick is the <strong>LAPIC timer on vector 0x20</strong>, so local APIC delivery is fine — <em>confirmed, and the second half was wrong: routing was never broken, the pin was</em></span></div>
+    <div class="task"><input type="checkbox" data-key="p1b" data-locked="1" checked disabled><span class="label">Add an <code>irq</code> shell command that dumps every IOREDTBL entry: vector, delivery mode, destination, mask bit, polarity, trigger mode</span></div>
+    <div class="task"><input type="checkbox" data-key="p1c" data-locked="1" checked disabled><span class="label">Audit redirection programming: the IOREDTBL register index, the 32-bit low/high halves, and whether the mask bit is cleared after writing</span></div>
+    <div class="task"><input type="checkbox" data-key="p1d" data-locked="1" checked disabled><span class="label">Check the EOI path — an unacknowledged interrupt is delivered once and then never again, which looks identical to a routing bug</span></div>
+    <div class="task"><input type="checkbox" data-key="p1e" data-locked="1" checked disabled><span class="label"><em>Not taken — routing was fixed.</em> The fallback was to declare <strong>MSI-X the only interrupt path</strong> (<code>virtio-blk</code> advertises <code>caps: list msix</code>; <code>e1000</code> advertises <code>caps: none</code>); kept here as the recorded alternative if MSI-X work stalls</span></div>
+    <div class="task"><input type="checkbox" data-key="p1f" data-locked="1" checked disabled><span class="label">Write the decision into <code>docs/known-issues.md</code> and remove the caveat once it is true</span></div>
     <div class="gate">
       <strong>Gate</strong>
-      <code>scripts/console_probe.py</code> drives input through <code>sendkey</code> (QEMU monitor) instead of COM1 and the shell echoes it. Today <code>sendkey</code> does nothing at all — that is the regression test.
+      <code>scripts/irq_probe.py</code> drives input through <code>sendkey</code> (QEMU monitor) instead of COM1 and the shell echoes it. Today <code>sendkey</code> does nothing at all — that is the regression test.
+      <div class="note"><span class="badge b-done">DONE 2026-12-13</span>
+        <strong>The premise was wrong.</strong> IO-APIC delivery was never broken: the kernel programmed pin 1 by IRQ number and ignored the MADT's
+        <strong>Interrupt Source Override</strong> table, which says ISA IRQ0 lives on <strong>GSI 2</strong> (the 8259 cascade owns the low pins).
+        The entry read back perfect and nothing was wired to it. Measured: pin 0 gave 0 interrupts, pin 2 gave 6098.
+        <code>make verify-irq</code> now types <code>ver</code> through the monitor and the shell answers — the PS/2 keyboard works.</div>
     </div>
     <div class="risk">
       <strong>Risk</strong>

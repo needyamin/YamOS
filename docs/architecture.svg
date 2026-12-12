@@ -152,8 +152,8 @@
 
     <rect x="316" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
     <text x="368" y="683">framebuffer</text>
-    <rect x="428" y="664" width="104" height="30" rx="5" fill="#fdecee" stroke="#c0392b"/>
-    <text x="480" y="683" fill="#96261a">PS/2 (dead)</text>
+    <rect x="428" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
+    <text x="480" y="683">PS/2 keyboard</text>
     <rect x="540" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
     <text x="592" y="683">block layer</text>
     <rect x="652" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
@@ -283,7 +283,7 @@
   <rect x="40" y="930" width="1320" height="90" rx="10" fill="#fff4f4" stroke="#c0392b" stroke-dasharray="6 4"/>
   <text x="56" y="952" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#96261a">Known gaps — see docs/known-issues.md</text>
   <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#7a2318">
-    <text x="56" y="974">IO-APIC delivery is dead (IRQ0/IRQ1 never arrive) → console input is COM1 only, and timekeeping runs on the LAPIC timer, not the PIT.</text>
+    <text x="56" y="974">Interrupt routing works, but only via the MADT override table: ISA IRQ0 is on GSI 2, not pin 0. Timekeeping still runs on the LAPIC timer, not the PIT.</text>
     <text x="56" y="994">No USB, I2C, SPI or SATA/AHCI driver — removed in plan2 Phase 0 rather than left claiming ready · storage is virtio-blk, legacy transport only.</text>
     <text x="56" y="1014">Port 2323 is TLS but unauthenticated (no client certificate) · port 80 is plaintext by design · virtio-blk does not drive modern (0x1042) devices yet.</text>
   </g>

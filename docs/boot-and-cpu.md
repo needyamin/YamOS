@@ -26,31 +26,35 @@ through `phys + hhdm_offset`.
 `tsc_init()` calibrates the TSC against the PIT reference; `security_init()`
 sets up what little hardening exists.
 
-### Interrupts: the one thing that is broken
+### Interrupts: IO-APIC routing and the override table
 
-The kernel programs the IO-APIC redirection table — `ioapic_set_irq(1, 33, 0)`
-for the keyboard, `ioapic_set_irq(12, 44, 0)` for the mouse — and the entries
-read back correctly (unmasked, vector 33, destination LAPIC 0). **Neither IRQ0
-nor IRQ1 is ever delivered.** The PIT counter advances, so the hardware is
-running; the interrupt simply never arrives.
+`main()` routes the legacy IRQs with `ioapic_set_isa_irq(1, 33, 0)` (keyboard)
+and `ioapic_set_isa_irq(12, 44, 0)` (mouse). **Use the `_isa_` form.** The plain
+`ioapic_set_irq()` takes a *pin number*, and on a PC the pin is not the IRQ
+number: the MADT's Interrupt Source Override entries say ISA IRQ0 lives on
+**GSI 2**, because the 8259 cascade occupies the low pins. Programming the
+literal pin produces an entry that reads back perfectly and never fires — that
+mistake is what `docs/known-issues.md` used to record as "IO-APIC delivery does
+not work".
 
-Two consequences, both load-bearing:
+`ioapic_set_isa_irq()` resolves the override, takes polarity and trigger from
+the same entry, and logs when the mapping is not the identity:
+
+```
+[IOAPIC] ISA IRQ0 -> GSI 2 vec 0x22 edge active-high
+```
+
+`irq` in the shell dumps the whole table, the LAPIC's TPR/SVR/ISR/IRR and the
+override list. `irq test` arms the PIT, waits 100 ms and reports deliveries —
+measured on the resolved GSI, so it cannot repeat the old mistake.
+
+Two things that remain true:
 
 - **Timekeeping is the LAPIC timer on vector `0x20`**, not the PIT. IRQ0 is
-  decorative. `PIT_IRQ_VECTOR` no longer exists; do not re-add an IRQ0 route
-  and assume it ticks.
-- **Console input is COM1 only.** `keyboard_init()` still registers for IRQ1 and
-  is decorative. QEMU's `sendkey` does nothing. Automated tests drive the
-  console over the serial port for this reason.
-
-Because `pit_uptime_ms()` advances in 10 ms steps, a slirp round trip is below
-the resolution of the clock: `ping` always reports `<1ms`. Use it for
-reachability, not latency.
-
-### SMP
-
-`smp_init()` starts the application processors from the Limine SMP response.
-Scheduling decisions are per-CPU; there is no cross-CPU load balancing.
+  routable now but nothing arms it; one tick source is easier to reason about.
+- **`pit_uptime_ms()` advances in 10 ms steps**, so `ping` always reports
+  `<1ms`. That is a property of the clock source, not of the network: use it for
+  reachability, not latency.
 
 ## Syscall entry
 

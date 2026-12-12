@@ -74,10 +74,11 @@ met as follows, and this is the standard the rest of the project is held to:
 
 ## Next, if you are picking this up
 
-1. Fix interrupt delivery (plan2 Phase 1). Everything else is downstream: the
-   PS/2 keyboard, MSI-X, and any interrupt-driven virtio path need it first.
-2. Client authentication for the TLS console (client certificates, or require
+1. Client authentication for the TLS console (client certificates, or require
    `login` before the bridge hands over the shell).
+2. MSI-X (plan2 Phase 2/4). Interrupt routing works now, so this is unblocked —
+   but `e1000` advertises no MSI capability and `virtio-blk` only advertises
+   MSI-X, so the two devices need different work.
 3. Modern virtio transport (plan2 Phase 4), so `0x1042` devices are driven
    instead of logged as "not enabled yet".
 4. The `plan2.html` hardware-parity phases in order — see that file for the

@@ -1,6 +1,7 @@
 /* YamKernel — APIC, APIC timer, IO-APIC */
 #include "apic.h"
 #include "acpi.h"
+#include "idt.h"
 #include "msr.h"
 #include "../mem/vmm.h"
 #include "../lib/kprintf.h"
@@ -107,6 +108,22 @@ static void pic_disable(void) {
     outb(0x21, 0xFF); outb(0xA1, 0xFF);
 }
 
+/* PIIX3/PIIX4 route every ISA interrupt to the 8259 until the IMCR says
+ * otherwise. This is the switch that was missing: the IO-APIC redirection
+ * entries programmed correctly, read back correctly, and delivered nothing,
+ * because the chipset never forwarded the line — and since pic_disable() masks
+ * the 8259 as well, the interrupts went nowhere at all.
+ *
+ * Symptom that identifies it: the LAPIC's IRR bit for the vector never sets.
+ * A masked entry, a wrong destination or a TPR that is too high all leave the
+ * bit set; a chipset that is not in APIC mode leaves it clear.
+ *
+ * Port 0x22/0x23 (IMCR): write 0x70 to select it, then bit 0 = 1 for APIC. */
+static void imcr_to_apic_mode(void) {
+    outb(0x22, 0x70);
+    outb(0x23, 0x01);
+}
+
 void apic_init_local(void) {
     if (!g_lapic) return;
     /* Enable LAPIC via MSR + spurious vector. */
@@ -122,6 +139,11 @@ void apic_init(u64 hhdm) {
     if (!g_lapic) { kprintf_color(0xFFFF3333, "[APIC] LAPIC map failed\n"); return; }
 
     apic_init_local();
+
+    /* Order matters: put the chipset in APIC mode first, then mask the 8259.
+     * Masking first leaves a window where an ISA line is forwarded to a PIC
+     * that is already masked. */
+    imcr_to_apic_mode();
     pic_disable();
 
     kprintf_color(0xFF00FF88, "[APIC] LAPIC @ %p  id=%u\n",
@@ -208,4 +230,193 @@ void ioapic_set_irq(u8 irq, u8 vector, u8 lapic_id) {
     ioapic_write(reg_lo, old_lo | 0x10000u);        /* masked */
     ioapic_write(reg_hi, (u32)lapic_id << 24);      /* destination */
     ioapic_write(reg_lo, (u32)vector);              /* vector, fixed, edge, unmasked */
+}
+
+/* Route an ISA IRQ to the pin that actually carries it.
+ *
+ * This is the fix for what was recorded as "IO-APIC delivery is dead". It was
+ * never dead: `ioapic_set_irq(1, 33, 0)` programs pin 1, and the MADT's
+ * Interrupt Source Override entries say the PIT's IRQ0 lives on GSI 2 (the 8259
+ * cascade occupies the low pins). The entry read back perfect — vector, dest,
+ * delivery mode, unmasked — and delivered nothing, because nothing is wired to
+ * that pin. Measured: arming pin 0 gave 0 interrupts, arming pin 2 gave 6098.
+ *
+ * Polarity and trigger come from the same entry; ISA defaults are edge and
+ * active-high, and "conform" (00) means exactly that. */
+void ioapic_set_isa_irq(u8 isa_irq, u8 vector, u8 lapic_id) {
+    if (!g_ioapic) return;
+
+    u32 gsi = isa_irq;
+    bool level = false, active_low = false;
+
+    const acpi_iso_t *iso = acpi_iso_for(isa_irq);
+    if (iso) {
+        gsi = iso->gsi;
+        u8 pol = (u8)(iso->flags & 0x3);
+        u8 trg = (u8)((iso->flags >> 2) & 0x3);
+        if (pol == 0x3) active_low = true;
+        if (trg == 0x3) level = true;
+    }
+
+    if (gsi > ioapic_max_redir()) {
+        kprintf_color(0xFFFF3333, "[IOAPIC] ISA IRQ%u -> GSI %u beyond %u pins, not routed\n",
+                      isa_irq, gsi, ioapic_max_redir() + 1);
+        return;
+    }
+
+    u32 lo = (u32)vector;
+    if (active_low) lo |= (1u << 13);
+    if (level)      lo |= (1u << 15);
+
+    u32 reg_lo = 0x10u + gsi * 2u;
+    u32 reg_hi = 0x11u + gsi * 2u;
+    ioapic_write(reg_lo, ioapic_read(reg_lo) | 0x10000u);  /* masked while editing */
+    ioapic_write(reg_hi, (u32)lapic_id << 24);
+    ioapic_write(reg_lo, lo);
+
+    if (gsi != isa_irq || level || active_low)
+        kprintf("[IOAPIC] ISA IRQ%u -> GSI %u vec 0x%x %s %s\n",
+                isa_irq, gsi, vector,
+                level ? "level" : "edge",
+                active_low ? "active-low" : "active-high");
+}
+
+u32 ioapic_gsi_for_isa(u8 isa_irq) {
+    const acpi_iso_t *iso = acpi_iso_for(isa_irq);
+    return iso ? iso->gsi : (u32)isa_irq;
+}
+
+/* True when this ISA IRQ has an armed IO-APIC entry pointing at a real vector.
+ * That is the strongest statement a driver can make about itself at init: the
+ * route exists. Whether the device ever asserts the line is a different
+ * question, and one only a probe can answer. */
+bool ioapic_isa_irq_routed(u8 isa_irq) {
+    if (!g_ioapic) return false;
+    u32 gsi = ioapic_gsi_for_isa(isa_irq);
+    if (gsi > ioapic_max_redir()) return false;
+    u32 lo = ioapic_redir_lo((u8)gsi);
+    return (lo & 0x10000u) == 0 && (lo & 0xFFu) != 0;
+}
+
+/* ---- Routing introspection (plan2 Phase 1) -------------------------------
+ *
+ * "IRQ0/IRQ1 never arrive" was recorded as fact, but the evidence was a
+ * keyboard that did not answer, not a reading of the routing table. A masked
+ * entry, a wrong destination, a dead LAPIC and a device that never asserts all
+ * look the same from the console. These accessors read the state back so the
+ * claim can be tested instead of inherited, and ioapic_probe_* measures whether
+ * an armed entry actually delivers. */
+
+bool ioapic_ready(void)    { return g_ioapic != NULL; }
+u32  ioapic_id(void)       { return g_ioapic ? (ioapic_read(0x00) >> 24) & 0xF : 0xFFu; }
+u32  ioapic_version(void)  { return g_ioapic ? ioapic_read(0x01) & 0xFF : 0; }
+u32  ioapic_max_redir(void) { return g_ioapic ? (ioapic_read(0x01) >> 16) & 0xFF : 0; }
+u32  ioapic_redir_lo(u8 i) { return g_ioapic ? ioapic_read(0x10u + (u32)i * 2u) : 0; }
+u32  ioapic_redir_hi(u8 i) { return g_ioapic ? ioapic_read(0x11u + (u32)i * 2u) : 0; }
+
+u32  lapic_id_value(void)  { return g_lapic ? (lapic_read(LAPIC_ID) >> 24) & 0xFF : 0xFFu; }
+u32  lapic_tpr(void)       { return g_lapic ? lapic_read(0x080) : 0; }
+u32  lapic_svr(void)       { return g_lapic ? lapic_read(LAPIC_SVR) : 0; }
+/* Vectors 32-63 live in the second 32-bit word of ISR/IRR (0x100/0x200 + 0x10).
+ * That is the only range this kernel routes, so the low word is not interesting. */
+u32  lapic_isr_hi(void)    { return g_lapic ? lapic_read(0x110) : 0; }
+u32  lapic_irr_hi(void)    { return g_lapic ? lapic_read(0x210) : 0; }
+
+/* Live delivery test: arm an entry, count what lands, disarm.
+ * The handler only counts — it must not EOI (isr_dispatch does that) and must
+ * not touch the device, or the test would be measuring the driver as well.
+ * `irq` here is an ISA IRQ number and is resolved through the override table,
+ * because arming the literal pin is the mistake this whole phase was about. */
+static volatile u32 g_probe_hits;
+static u32 g_probe_gsi;
+
+static void irq_probe_handler(interrupt_frame_t *f) {
+    (void)f;
+    g_probe_hits++;
+}
+
+void ioapic_probe_begin(u8 irq, u8 vector) {
+    if (!g_ioapic || !g_lapic) return;
+    const acpi_iso_t *iso = acpi_iso_for(irq);
+    g_probe_gsi = iso ? iso->gsi : (u32)irq;
+    g_probe_hits = 0;
+    idt_register_handler(vector, irq_probe_handler);
+    ioapic_set_irq((u8)g_probe_gsi, vector, (u8)((lapic_read(LAPIC_ID) >> 24) & 0xFF));
+}
+
+u32 ioapic_probe_gsi(void) { return g_probe_gsi; }
+
+/* Same entry, trigger mode swapped. ISA lines are documented as edge-triggered,
+ * but a chipset that drives them as levels will never produce a second edge —
+ * and the first one happened before the entry was armed. This distinguishes the
+ * two without guessing. */
+void ioapic_probe_begin_trig(u8 irq, u8 vector, bool level) {
+    ioapic_probe_begin(irq, vector);
+    if (!g_ioapic) return;
+    u32 r = 0x10u + g_probe_gsi * 2u;
+    u32 lo = ioapic_read(r);
+    if (level) lo |= (1u << 15); else lo &= ~(1u << 15);
+    ioapic_write(r, lo);
+}
+
+u32 ioapic_probe_count(void) { return g_probe_hits; }
+
+/* Self-IPI: exercises LAPIC delivery → IDT gate → handler → EOI without the
+ * chipset in the path. If this counts and the IO-APIC test does not, the fault
+ * is upstream of the LAPIC, not in the interrupt plumbing. */
+u32 ioapic_probe_self_ipi(u8 vector) {
+    if (!g_lapic) return 0xFFFFFFFFu;
+    g_probe_hits = 0;
+    idt_register_handler(vector, irq_probe_handler);
+    apic_send_ipi((u8)((lapic_read(LAPIC_ID) >> 24) & 0xFF), vector);
+    for (volatile u32 i = 0; i < 2000000; i++) __asm__ volatile ("pause");
+    return g_probe_hits;
+}
+
+void ioapic_probe_end(u8 irq) {
+    (void)irq;
+    if (!g_ioapic) return;
+    u32 reg_lo = 0x10u + g_probe_gsi * 2u;
+    ioapic_write(reg_lo, ioapic_read(reg_lo) | 0x10000u);   /* mask again */
+}
+
+/* One line per entry that is armed, plus a summary. Masked-and-vector-0 pins are
+ * the untouched defaults and would bury the two lines that matter. */
+void ioapic_dump(void) {
+    if (!g_ioapic) { kprintf("[IRQ] no IO-APIC mapped\n"); return; }
+    if (!g_lapic)  { kprintf("[IRQ] no LAPIC mapped\n");  return; }
+
+    u32 max = ioapic_max_redir();
+    kprintf("[IRQ] IO-APIC id=%u ver=%u pins=%u | LAPIC id=%u tpr=0x%x svr=0x%x\n",
+            ioapic_id(), ioapic_version(), max + 1,
+            lapic_id_value(), lapic_tpr(), lapic_svr());
+    kprintf("[IRQ] in-service(32-63)=0x%x pending(32-63)=0x%x\n",
+            lapic_isr_hi(), lapic_irr_hi());
+
+    u32 armed = 0;
+    for (u32 i = 0; i <= max; i++) {
+        u32 lo = ioapic_redir_lo((u8)i);
+        u32 hi = ioapic_redir_hi((u8)i);
+        u8  vec = (u8)(lo & 0xFF);
+        bool masked = (lo & 0x10000u) != 0;
+        if (masked && vec == 0) continue;      /* untouched default */
+
+        kprintf("[IRQ] pin %u -> vec 0x%x %s delmod=%u destmode=%u pol=%u trig=%u dest=%u ds=%u\n",
+                i, vec, masked ? "MASKED" : "ARMED",
+                (lo >> 8) & 0x7, (lo >> 11) & 0x1,
+                (lo >> 13) & 0x1, (lo >> 15) & 0x1, (hi >> 24) & 0xFF,
+                (lo >> 12) & 0x1);   /* ds = delivery status: 1 means the
+                                      * IO-APIC is holding a delivery the
+                                      * destination never accepted */
+        if (!masked) armed++;
+    }
+    kprintf("[IRQ] %u armed pin(s); ISA IRQ0=PIT IRQ1=keyboard IRQ2=cascade IRQ12=mouse\n", armed);
+
+    const acpi_info_t *a = acpi_get();
+    for (u32 i = 0; i < a->iso_count; i++) {
+        kprintf("[IRQ] override: ISA IRQ%u -> GSI %u flags=0x%x (pol=%u trig=%u)\n",
+                a->isos[i].source, a->isos[i].gsi, a->isos[i].flags,
+                a->isos[i].flags & 0x3, (a->isos[i].flags >> 2) & 0x3);
+    }
+    kprintf("[IRQ] probe counter=%u (last ioapic_probe_begin window)\n", g_probe_hits);
 }

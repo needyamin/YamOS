@@ -14,6 +14,7 @@
 #include "nexus/graph.h"
 #include "cpu/cpuid.h"
 #include "cpu/percpu.h"
+#include "cpu/apic.h"
 #include "drivers/timer/pit.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
@@ -82,6 +83,7 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    top       "); kprintf_color(C_TEXT, "System dashboard (btop-style)\n");
     kprintf_color(C_OK,      "    mem       "); kprintf_color(C_TEXT, "Memory usage & allocation\n");
     kprintf_color(C_OK,      "    cpu       "); kprintf_color(C_TEXT, "CPU model & features\n");
+    kprintf_color(C_OK,      "    irq       "); kprintf_color(C_TEXT, "IO-APIC routing table; 'irq test' proves delivery\n");
     kprintf_color(C_OK,      "    pci       "); kprintf_color(C_TEXT, "Detected PCIe hardware\n");
     kprintf_color(C_OK,      "    graph     "); kprintf_color(C_TEXT, "YamGraph node/edge topology\n");
     kprintf_color(C_OK,      "    uname     "); kprintf_color(C_TEXT, "Kernel version information\n");
@@ -531,6 +533,61 @@ static void cmd_cpu(void) {
     kprintf("\n");
     
     kprintf_color(C_DIM,     "  --------------------------------------------------\n\n");
+}
+
+/* ============================================================================
+ * COMMAND: irq
+ *
+ * Reads the interrupt routing state back instead of trusting it.
+ *
+ * `irq` dumps the IO-APIC redirection table plus the LAPIC's TPR/SVR/ISR/IRR.
+ * `irq test` arms a spare vector on IRQ0 (the PIT, which is provably running)
+ * and reports how many interrupts actually landed in 100 ms. That last part is
+ * the difference between "the entry looks right" and "delivery works" — the two
+ * were conflated once already, and docs/known-issues.md carried the result.
+ * ============================================================================ */
+#define IRQ_PROBE_VECTOR 0x22   /* free: 0x20 LAPIC timer, 0x21 kbd, 0x2C mouse */
+
+static void cmd_irq(const char *args) {
+    if (args && strncmp(args, "test", 4) == 0) {
+        kprintf_color(C_DIM, "  PIT counter running: %s\n",
+                      pit_counter_running() ? "yes" : "NO");
+        kprintf_color(C_DIM, "  arming ISA IRQ0 (PIT) -> vector 0x%x, edge, 100 ms\n", IRQ_PROBE_VECTOR);
+        ioapic_probe_begin_trig(0, IRQ_PROBE_VECTOR, false);
+        kprintf_color(C_DIM, "  resolved to GSI %u via the MADT override table\n", ioapic_probe_gsi());
+        pit_sleep_ms(100);
+        u32 edge_hits = ioapic_probe_count();
+        ioapic_probe_end(0);
+
+        kprintf_color(C_DIM, "  arming ISA IRQ0 (PIT) -> vector 0x%x, level, 100 ms\n", IRQ_PROBE_VECTOR);
+        ioapic_probe_begin_trig(0, IRQ_PROBE_VECTOR, true);
+        pit_sleep_ms(100);
+        u32 lvl_hits = ioapic_probe_count();
+        ioapic_probe_end(0);
+
+        u32 hits = edge_hits + lvl_hits;
+        if (edge_hits) kprintf_color(C_OK,    "  edge  delivered %u\n", edge_hits);
+        else           kprintf_color(C_ERROR, "  edge  delivered 0\n");
+        if (lvl_hits)  kprintf_color(C_OK,    "  level delivered %u\n", lvl_hits);
+        else           kprintf_color(C_ERROR, "  level delivered 0\n");
+
+        /* Same vector, same handler, but injected by the LAPIC itself. This is
+         * the control: it separates "the LAPIC/IDT/EOI path is broken" from
+         * "the chipset never forwards the line". */
+        u32 ipi = ioapic_probe_self_ipi(IRQ_PROBE_VECTOR);
+        if (ipi == 0) {
+            kprintf_color(C_ERROR, "  self-IPI delivered 0 interrupts (LAPIC path broken)\n");
+        } else {
+            kprintf_color(C_OK,    "  self-IPI delivered %u (LAPIC path works)\n", ipi);
+        }
+
+        if (hits == 0 && ipi > 0)
+            kprintf_color(C_WARN, "  -> plumbing works, the chipset is not forwarding ISA lines\n");
+        else if (hits == 0 && ipi == 0)
+            kprintf_color(C_WARN, "  -> LAPIC delivery itself is broken; routing is not the issue\n");
+        return;
+    }
+    ioapic_dump();
 }
 
 /* ============================================================================
@@ -2011,6 +2068,10 @@ static void parse_command_inner(char *cmd) {
         cmd_uname();
     } else if (strcmp(cmd, "cpu") == 0) {
         cmd_cpu();
+    } else if (strcmp(cmd, "irq") == 0) {
+        cmd_irq(NULL);
+    } else if (strncmp(cmd, "irq ", 4) == 0) {
+        cmd_irq(cmd + 4);
     } else if (strncmp(cmd, "echo", 4) == 0 && (cmd[4] == ' ' || cmd[4] == '\0')) {
         char *str = cmd + 4;
         while (*str == ' ') str++; /* skip leading spaces */

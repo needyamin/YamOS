@@ -9,22 +9,48 @@ defect, not as a feature.
 
 ## Broken hardware paths
 
-### IO-APIC interrupt delivery does not work
+### Fixed: "IO-APIC interrupt delivery does not work" was wrong
 
-The redirection entries program correctly — `ioapic_redir_lo(0)` reads back
-`0x22`, unmasked, vector 33, destination LAPIC 0 — and the PIT counter runs. But
-**neither IRQ0 nor IRQ1 is ever delivered.**
+This page used to say the redirection entries programmed correctly and the
+interrupt was never delivered, and concluded that IO-APIC delivery was broken.
+That conclusion was wrong, and it survived for months because nothing measured
+it — the evidence was a keyboard that did not respond.
 
-Consequences:
+The real cause: **ISA IRQs are not wired to the pin their number suggests.**
+Firmware publishes Interrupt Source Override entries in the MADT to say so — on
+every PC, ISA IRQ0 (the PIT) sits on **GSI 2**, because the 8259 cascade
+occupies the low pins. `ioapic_set_irq(1, 33, 0)` programmed pin 1 by number and
+ignored the table. The entry read back perfect and nothing was wired to it.
 
-- **Console input is COM1 only.** QEMU's `sendkey` does nothing.
-  `keyboard_init()` registering for IRQ1 is decorative.
-- **Timekeeping is the LAPIC timer on vector `0x20`**, not the PIT. Do not
-  re-add an IRQ0 route and expect a tick.
-- `pit_uptime_ms()` advances in 10 ms steps, so `ping` always reports `<1ms`.
-  It is a reachability check, not a latency measurement.
+The parser handled MADT types 0 (LAPIC), 1 (IO-APIC) and 5 (LAPIC address) but
+not type 2 (Interrupt Source Override). QEMU's own MADT, now that it is parsed:
 
-Affects `src/cpu/apic.c`, `src/drivers/timer/pit.c`.
+```
+override: ISA IRQ0  -> GSI 2   flags=0x0
+override: ISA IRQ5  -> GSI 5   flags=0xd
+override: ISA IRQ9  -> GSI 9   flags=0xd
+override: ISA IRQ10 -> GSI 10  flags=0xd
+override: ISA IRQ11 -> GSI 11  flags=0xd
+```
+
+Measured, not assumed: arming pin 0 delivered **0** interrupts, arming pin 2
+delivered **6098**. `irq test` now reports 10 interrupts per 100 ms on the
+resolved GSI, which is exactly 100 Hz.
+
+**What this changes:**
+
+- **The PS/2 keyboard works.** IRQ1 was always on GSI 1, so the keyboard was
+  never the broken part — the console simply never had a reason to read it.
+  `make verify-irq` types `ver` through QEMU's monitor and requires the shell to
+  echo the answer. Console input is still COM1 *first*, but no longer COM1 only.
+- **IRQ0 is now routable.** Nothing routes it yet: the tick is still the LAPIC
+  timer on vector `0x20`, which is simpler and works. Do not assume a PIT tick
+  until something arms GSI 2 on purpose.
+- `pit_uptime_ms()` still advances in 10 ms steps, so `ping` still reports
+  `<1ms`. That is unrelated and unchanged.
+
+Affects `src/cpu/acpi.c` (type 2 parsing), `src/cpu/apic.c`
+(`ioapic_set_isa_irq`), `src/kernel/main.c`.
 
 ## Log lines that overstate reality
 
@@ -107,11 +133,11 @@ correct; the number `mem` prints for the DMA zone is optimistic.
 
 ### None of the boot-log "initialized" lines are capability proofs
 
-`[KBD] PS/2 Keyboard initialized` and similar lines report that a controller was
-*found and programmed*, not that input works. IO-APIC delivery is dead in this
-build, so IRQ1 never arrives and the keyboard cannot deliver a keystroke; the
-console is COM1-only. Phase 0 made the keyboard line say so instead of implying
-otherwise. Treat every `initialized` in the boot log as "the driver ran".
+A boot line of the form `[X] ... initialized` reports that a driver was *found
+and programmed*, which is not the same as the device working. `[KBD]` now says
+`ready: IRQ1 -> GSI 1, vector 33` because it reads the IO-APIC entry back and
+the routing is verifiable; other lines have no such check. Treat an
+`initialized` in the boot log as "the driver ran" until a probe says otherwise.
 
 ## Not implemented at all
 

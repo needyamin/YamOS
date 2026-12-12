@@ -14,9 +14,14 @@ Input is multiplexed by `console_get_char()` over PS/2 and COM1. It must stay
 input and starves every other task. The idle path is
 `sched_yield(); sti; hlt`.
 
-Because IO-APIC delivery is broken on this build, **COM1 is the only input path
-that works**. QEMU's `sendkey` does nothing. All automated tests drive the
-console over the serial port.
+COM1 and PS/2 both work. IRQ1 is routed correctly (see
+[boot-and-cpu.md](boot-and-cpu.md#interrupts-io-apic-routing-and-the-override-table)),
+and `make verify-irq` proves it by typing through QEMU's monitor.
+
+Automated tests still drive the console over the serial port, because that is
+what they can read back deterministically. `scripts/irq_probe.py` is the one
+exception: it exists precisely to exercise the keyboard path, so it uses
+`sendkey` and checks the serial transcript for the echoed command.
 
 ## Session state
 

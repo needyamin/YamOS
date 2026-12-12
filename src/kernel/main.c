@@ -271,8 +271,8 @@ void kernel_main(void) {
     KTRACE("INIT", "HPET OK");
     
     /* Route legacy ISA IRQs to BSP (LAPIC 0) */
-    ioapic_set_irq(1, 33, 0);  /* Keyboard -> Vector 33 */
-    ioapic_set_irq(12, 44, 0); /* PS/2 Mouse -> Vector 44 */
+    ioapic_set_isa_irq(1, 33, 0);  /* Keyboard -> Vector 33 (GSI per MADT override) */
+    ioapic_set_isa_irq(12, 44, 0); /* PS/2 Mouse -> Vector 44 */
     
     percpu_init(0, 0);
     KTRACE("INIT", "PerCPU OK");

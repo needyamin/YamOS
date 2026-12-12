@@ -100,10 +100,11 @@ Everything is in [`docs/`](docs/README.md), one page per subsystem.
 | [roadmap.md](docs/roadmap.md) | The server-pivot phases and their real status |
 
 Read [known-issues.md](docs/known-issues.md) before trusting anything else. The
-short version: IO-APIC delivery is broken so the console is COM1-only and the
-PS/2 keyboard cannot deliver a keystroke, storage is virtio-blk on the legacy
-transport only (no USB, I2C, SPI or SATA driver exists), and port 2323 serves a
-TLS console that still does not authenticate the client.
+short version: storage is virtio-blk on the legacy transport only (no USB, I2C,
+SPI or SATA driver exists), networking is polled rather than interrupt-driven by
+choice, and port 2323 serves a TLS console that still does not authenticate the
+client. Interrupt routing works — including the PS/2 keyboard, proven by
+`make verify-irq`.
 
 ## Repository Map
 

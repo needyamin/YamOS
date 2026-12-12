@@ -74,12 +74,30 @@ static void parse_madt(madt_t *m) {
             }
             break;
         }
+        case 2: {  /* Interrupt Source Override */
+            if (g_info.iso_count < ACPI_MAX_ISOS) {
+                acpi_iso_t *s = &g_info.isos[g_info.iso_count++];
+                s->bus    = p[2];
+                s->source = p[3];
+                s->gsi    = *(u32 *)&p[4];
+                s->flags  = *(u16 *)&p[8];
+            }
+            break;
+        }
         case 5:    /* Local APIC Address Override */
             g_info.lapic_addr = *(u64 *)&p[4];
             break;
         }
         p += len;
     }
+}
+
+const acpi_iso_t *acpi_iso_for(u8 isa_irq) {
+    for (u32 i = 0; i < g_info.iso_count; i++) {
+        if (g_info.isos[i].bus == 0 && g_info.isos[i].source == isa_irq)
+            return &g_info.isos[i];
+    }
+    return NULL;
 }
 
 static void parse_hpet(hpet_t *h) {

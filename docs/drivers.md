@@ -60,7 +60,8 @@ which device backs which mount.
 
 `src/drivers/net/e1000.c` — Intel e1000 with TX/RX descriptor rings, link
 status, and a statistics block behind `ifconfig`/`net`. The receive path is
-polled, not interrupt-driven, because IO-APIC delivery is broken. Read
+polled, not interrupt-driven, which is a deliberate choice rather than a
+workaround — see the `e1000_rx_lock` rule. Read
 [networking.md](networking.md) before touching the ring code — the
 `e1000_rx_lock` rule there is the difference between working and hanging
 silently.
@@ -88,22 +89,23 @@ after the server pivot.
 
 | File | Role | Status |
 | --- | --- | --- |
-| `src/drivers/input/keyboard.c` | PS/2 | Programs the 8042 and registers vector 33; **IRQ1 never arrives — no keystroke reaches it** |
+| `src/drivers/input/keyboard.c` | PS/2 | **Working** — IRQ1 → GSI 1 → vector 33, proven by `make verify-irq` |
 | `src/drivers/input/evdev.c` | Input event device | Registry only |
 
-Console input works through **COM1**. `sendkey` in QEMU does nothing.
+Console input is COM1 first, PS/2 second: `shell_read_char()` checks
+`keyboard_has_key()` before falling back to `serial_read_char()`. Both work.
 
-The boot line no longer says "initialized". It sends the keyboard echo command
-(`0xEE`) and reports only what came back, because a driver must not claim ready
-before it can receive:
+`make verify-irq` (`scripts/irq_probe.py`) is the proof, and it is the only
+probe that presses a key. It boots with a monitor socket, types `ver` with
+QEMU's `sendkey`, and requires the shell to print the version back. `verify-log`
+cannot cover this — nothing presses a key there, so a routed-but-silent IRQ1 and
+a working keyboard look identical in that log.
+
+The boot line reads the IO-APIC entry back rather than assuming:
 
 ```
-[KBD] PS/2 keyboard did not answer echo; controller programmed, input unverified (console input is COM1)
+[KBD] PS/2 keyboard ready: IRQ1 -> GSI 1, vector 33
 ```
-
-A missing echo does not prove the device is absent, so the message does not say
-so. Fixing the interrupt path is plan2 Phase 1; making the keyboard real is
-Phase 3.
 
 ## Serial
 

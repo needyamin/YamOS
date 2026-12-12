@@ -79,9 +79,12 @@ isolated by booting without the driver stack.
 - **Kernel objects are graph nodes.** Resources are nodes, access is a
   permissioned edge, and IPC is a channel over that graph. See
   [yamgraph.md](yamgraph.md).
-- **Polling, not interrupts, for the network.** IO-APIC delivery is broken on
-  this build (see [known-issues.md](known-issues.md)), so the NIC is driven by
-  `net_poll()` from inside the callers that need it.
+- **Polling, not interrupts, for the network.** The NIC is driven by
+  `net_poll()` from inside the callers that need it. IO-APIC routing now works
+  (the MADT override table was being ignored — see
+  [known-issues.md](known-issues.md)), so this is a design choice rather than a
+  workaround: a polled driver cannot deadlock against the reply path that
+  re-enters it.
 - **TLS in the kernel.** mbed TLS is linked into the kernel rather than run in a
   userspace daemon, because there is no full userspace TLS stack. See
   [tls.md](tls.md).

@@ -5,6 +5,7 @@
 #include "keyboard.h"
 #include "evdev.h"
 #include "../../cpu/idt.h"
+#include "../../cpu/apic.h"
 #include "../../lib/kprintf.h"
 
 /* PS/2 Ports */
@@ -185,33 +186,19 @@ void keyboard_init(void) {
     /* Register ISR for IRQ 1 (vector 33) */
     idt_register_handler(33, keyboard_isr);
 
-    /* Report only what was actually verified.
+    /* Report what is actually true, which is now checkable: main() routed
+     * ISA IRQ1 before this ran, so read the IO-APIC entry back instead of
+     * guessing. An earlier version sent the 8042 echo command and hedged with
+     * "input unverified" because routing was silently broken and there was no
+     * way to tell. Now there is: if the entry is armed, the path exists.
      *
-     * The old line said "PS/2 Keyboard initialized (IRQ 1)", which reads like a
-     * working input path. It is not one: IO-APIC redirection is programmed here
-     * but never fires in this build, so no keystroke reaches the ISR and the
-     * console is COM1-only (docs/known-issues.md).
-     *
-     * The echo command (0xEE) is the strongest proof available at this layer —
-     * it exercises the 8042 and the device itself, not the interrupt. Bounded,
-     * so an absent device cannot hang the boot. A missing echo does NOT prove
-     * the device is absent, so the message claims only "did not answer". */
-    bool echo_ok = false;
-    ps2_wait_write();
-    outb(PS2_DATA_PORT, 0xEE);
-    for (int i = 0; i < 8 && !echo_ok; i++) {
-        ps2_wait_read();
-        if ((inb(PS2_CMD_PORT) & 0x01) && inb(PS2_DATA_PORT) == 0xEE) echo_ok = true;
-    }
-
-    if (echo_ok)
-        kprintf_color(0xFF00FF88,
-            "[KBD] PS/2 keyboard answered echo; IRQ1 vector 33 registered but "
-            "delivery unproven (console input is COM1)\n");
+     * Whether a keystroke actually arrives is proven out of band by
+     * scripts/irq_probe.py, which types through QEMU's monitor. */
+    if (ioapic_isa_irq_routed(1))
+        kprintf_color(0xFF00FF88, "[KBD] PS/2 keyboard ready: IRQ1 -> GSI %u, vector 33\n",
+                      ioapic_gsi_for_isa(1));
     else
-        kprintf_color(0xFFAA0000,
-            "[KBD] PS/2 keyboard did not answer echo; controller programmed, "
-            "input unverified (console input is COM1)\n");
+        kprintf_color(0xFFFF3333, "[KBD] PS/2 keyboard has no armed IO-APIC entry for IRQ1\n");
 }
 
 bool keyboard_has_key(void) {

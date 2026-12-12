@@ -132,7 +132,7 @@ USER_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-irq debug iso setup
 
 all: $(KERNEL_ELF)
 
@@ -398,6 +398,13 @@ verify-tls: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Driving a real TLS handshake against port 2323"
 	@bash scripts/tls_probe.sh
 
+# verify-log boots and asserts, but nothing ever presses a key, so a routed-but-
+# silent IRQ1 and a working keyboard look identical there. This types through
+# QEMU's monitor and requires the shell to echo the command back.
+verify-irq: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Typing through QEMU's monitor to prove IRQ1 delivery"
+	@python3 scripts/irq_probe.py build/irq_probe.log
+
 # Bounded serial-log verification for development/CI. Prefer this over ad-hoc
 # QEMU commands when checking boot regressions.
 verify-log: $(KERNEL_ISO) $(DISK_IMG)
@@ -417,7 +424,7 @@ verify-log: $(KERNEL_ISO) $(DISK_IMG)
 		-no-reboot \
 		-no-shutdown >/dev/null 2>&1 || true
 	@echo "[VERIFY] Key boot evidence:"
-	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[KBD\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
+	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[KBD\]|\[IRQ\]|\[IOAPIC\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
 	@echo "[VERIFY] Assertions:"
 	@fail=0; \
 	for pat in "Process ABI probe PASS" "Orphan cleanup probe PASS" \

@@ -131,6 +131,35 @@ drives `openssl s_client` against it and asserts:
 chain trace to stderr — grepping the wrong stream is why the first version of
 this probe reported a failure while the handshake was fine.
 
+## `irq_probe.py`
+
+The only probe that presses a key, and the only way to test an interrupt.
+
+```bash
+make verify-irq          # inside the build container
+```
+
+`verify-log` boots the kernel and asserts the services came up, but nothing in
+it presses a key — so a routed-but-silent IRQ1 and a working keyboard produce
+identical logs. This probe boots with `-monitor unix:`, waits for the shell
+banner, then types `ver` with QEMU's `sendkey` and requires the version line to
+come back on the serial console. The whole chain has to work:
+
+```
+sendkey -> 8042 -> IRQ1 -> IO-APIC (GSI from the MADT override table)
+        -> vector 33 -> keyboard_isr -> ring buffer -> shell -> COM1
+```
+
+Two details that matter:
+
+- **Anchor on `"for commands."`, then wait for output to go quiet.** A strict
+  "text ends with a prompt" check races the service table, which keeps printing
+  after the first prompt appears. The first version of this probe failed for
+  that reason while the keyboard was fine.
+- **Only check text received after the keys were sent.** The version string
+  appears twice earlier in the boot log, so scanning the whole transcript passes
+  even when nothing was typed.
+
 ## Adding a probe
 
 Follow the shape of `shutdown_probe.py`:
@@ -151,6 +180,7 @@ Follow the shape of `shutdown_probe.py`:
 | `console_probe.py` | Boot + arbitrary console commands |
 | `remote_probe.py` | HTTP endpoints, telnet console, uptime sanity |
 | `tls_probe.sh` | Port 2323 completes a verified TLS handshake and refuses plaintext |
+| `irq_probe.py` | PS/2 keyboard delivers IRQ1 — types `ver` via `sendkey` |
 | `shutdown_probe.py` | ACPI S5 actually powers off |
 | `verify_fat32.py` | Disk image is a real FAT32 |
 | `test.sh`, `test.ps1` | Assorted local helpers |

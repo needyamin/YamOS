@@ -5,14 +5,15 @@
  * The tick is delivered by the LAPIC timer (vector 0x20, APIC_VEC_TIMER) and
  * counted by pit_tick_advance(), which the timer ISR calls. The PIT is still
  * programmed here — channel 0 at the same rate, channel 2 as the calibration
- * reference the LAPIC timer is measured against — but its IRQ0 is NOT the tick:
- * the IO-APIC redirection entry for IRQ0 programs correctly (vector 0x22,
- * fixed delivery, edge, unmasked, dest LAPIC 0, verified by read-back) and the
- * PIT counter demonstrably runs, yet the interrupt is never delivered. The same
- * route carries the PS/2 keyboard (IRQ1 -> vector 33), so this is a general
- * IO-APIC delivery problem, not a PIT one. Timekeeping therefore runs on the
- * one timer that provably fires. The LAPIC rate comes from a calibration
- * against PIT channel 2; the probe checks reported uptime against wall clock.
+ * reference the LAPIC timer is measured against — but IRQ0 is deliberately not
+ * routed: one tick source is easier to reason about than two.
+ *
+ * History worth keeping: this comment used to claim IRQ0 was "never delivered"
+ * and blamed the IO-APIC. That was wrong. The kernel was programming IO-APIC
+ * pin 0 while the MADT's Interrupt Source Override says the PIT lives on GSI 2.
+ * With the override honoured, `irq test` delivers 10 interrupts per 100 ms on
+ * the PIT — see docs/known-issues.md. IRQ0 is unrouted here by choice, not
+ * because the hardware refuses.
  * ============================================================================ */
 
 #include "pit.h"
@@ -55,6 +56,21 @@ void pit_init(u32 frequency_hz) {
 
     kprintf_color(0xFF00FF88, "[PIT] channel 0 at %u Hz (divisor=%u); tick comes from LAPIC vec=0x%x\n",
                   frequency_hz, divisor, APIC_VEC_TIMER);
+}
+
+/* Is the PIT actually counting? Latches channel 0 twice and compares. Without
+ * this, "IRQ0 never arrives" cannot be separated from "the PIT never ran", and
+ * the two need opposite fixes. Reading channel 0 does not disturb the count. */
+bool pit_counter_running(void) {
+    outb(PIT_CMD, 0x00);                        /* latch channel 0 */
+    u16 a = (u16)(inb(PIT_CHANNEL_0) | (inb(PIT_CHANNEL_0) << 8));
+
+    for (volatile int i = 0; i < 20000; i++) __asm__ volatile ("pause");
+
+    outb(PIT_CMD, 0x00);
+    u16 b = (u16)(inb(PIT_CHANNEL_0) | (inb(PIT_CHANNEL_0) << 8));
+
+    return a != b;
 }
 
 u64 pit_get_ticks(void) {

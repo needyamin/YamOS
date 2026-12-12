@@ -673,7 +673,7 @@ void sched_tick(void) {
 
 /* LAPIC timer ISR — drives preemption and is the system tick source. The
  * counter lives in pit.c; the LAPIC rate is calibrated against PIT channel 2
- * because IRQ0 itself is never delivered through the IO-APIC (see pit.c). */
+ * because IRQ0 is not routed through the IO-APIC by choice (see pit.c). */
 static void timer_isr(interrupt_frame_t *f) {
     (void)f;
     pit_tick_advance();

@@ -31,4 +31,8 @@ void pit_sleep_ms(u32 ms);
 /* Get configured frequency */
 u32 pit_get_frequency(void);
 
+/* True if PIT channel 0's counter is advancing. Separates "the timer never ran"
+ * from "the timer ran but the interrupt was not delivered". */
+bool pit_counter_running(void);
+
 #endif /* _DRIVERS_PIT_H */
