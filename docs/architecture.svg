@@ -144,26 +144,22 @@
     <rect x="428" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
     <text x="480" y="645">virtio-blk</text>
     <rect x="540" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="592" y="645">AHCI</text>
+    <text x="592" y="645">PCI bus</text>
     <rect x="652" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="704" y="645">PCI bus</text>
+    <text x="704" y="645">serial COM1</text>
     <rect x="764" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="816" y="645">serial COM1</text>
-    <rect x="876" y="626" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="928" y="645">PIT / HPET</text>
+    <text x="816" y="645">PIT / HPET</text>
 
     <rect x="316" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
     <text x="368" y="683">framebuffer</text>
     <rect x="428" y="664" width="104" height="30" rx="5" fill="#fdecee" stroke="#c0392b"/>
     <text x="480" y="683" fill="#96261a">PS/2 (dead)</text>
     <rect x="540" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="592" y="683">USB xHCI</text>
+    <text x="592" y="683">block layer</text>
     <rect x="652" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="704" y="683">AI accel</text>
-    <rect x="764" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="816" y="683">block layer</text>
-    <rect x="876" y="664" width="104" height="30" rx="5" fill="#ffffff" stroke="#c9bce8"/>
-    <text x="928" y="683">RTC</text>
+    <text x="704" y="683">RTC</text>
+    <rect x="764" y="664" width="104" height="30" rx="5" fill="none" stroke="#c9bce8" stroke-dasharray="4 3"/>
+    <text x="816" y="683" fill="#6b5f86">evdev</text>
   </g>
 
   <!-- ===================== Band 6: CPU & architecture ===================== -->
@@ -288,7 +284,7 @@
   <text x="56" y="952" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#96261a">Known gaps — see docs/known-issues.md</text>
   <g font-family="ui-sans-serif, sans-serif" font-size="10.5" fill="#7a2318">
     <text x="56" y="974">IO-APIC delivery is dead (IRQ0/IRQ1 never arrive) → console input is COM1 only, and timekeeping runs on the LAPIC timer, not the PIT.</text>
-    <text x="56" y="994">I2C/SPI print "ready" but are stubs · the AI accelerator reports JOB_DONE for unimplemented ops · sys_rename copies through the heap.</text>
-    <text x="56" y="1014">Port 2323 is an unauthenticated plaintext console · Phase 7 Stage C (TLS on the listener) is not implemented.</text>
+    <text x="56" y="994">No USB, I2C, SPI or SATA/AHCI driver — removed in plan2 Phase 0 rather than left claiming ready · storage is virtio-blk, legacy transport only.</text>
+    <text x="56" y="1014">Port 2323 is TLS but unauthenticated (no client certificate) · port 80 is plaintext by design · virtio-blk does not drive modern (0x1042) devices yet.</text>
   </g>
 </svg>

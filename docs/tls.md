@@ -101,10 +101,16 @@ negotiated, the console answers `ver` through the tunnel, and a plaintext client
 gets no console. `verify-log` cannot cover this — it boots without host
 forwarding, so nothing ever reaches the port.
 
-## `src/net/tls.c` is a legacy scaffold
+## `src/net/tls.c` is now just the PSA bring-up
 
-`cert_store_ready()`, `tls_service_ready()`, `tls_probe_host()` predate the real
-HTTPS client in `https.c` and are not the path `ypkg` uses. Treat it as legacy.
+The file once held a fake anchor table, a hand-rolled ClientHello and a probe
+that only proved *some* peer answered. All of that was deleted (2026-12-13,
+plan2 Phase 0) — it had zero callers and `https.c`/`tls_server.c` were the real
+paths. What is left is `net_tls_init()` (a note explaining the deferral) and
+`net_tls_psa_late_init()`, which calls `psa_crypto_init()` from PID 1. That call
+is **load-bearing**: `https_get()`, `ypkg` and the 2323 listener all fail with
+`PSA_ERROR_BAD_STATE` without it, and it cannot run inside `net_init()` because
+the BSP boot stack is not 16-byte aligned (movaps → #GP).
 
 ## Files
 
@@ -112,6 +118,6 @@ HTTPS client in `https.c` and are not the path `ypkg` uses. Treat it as legacy.
 | --- | --- |
 | `src/net/https.c` | HTTPS GET over mbed TLS + kernel TCP |
 | `src/net/tls_server.c` | TLS **server** for the console listener on 2323 |
-| `src/net/tls.c` | Legacy scaffold (not used by `ypkg`) |
+| `src/net/tls.c` | `psa_crypto_init()` bring-up from PID 1 (nothing else) |
 | `src/net/mbedtls_port.c` | libc/OS shims for a glibc-built library |
 | `src/net/certs/isrgrootx1.pem` | Trust anchor, embedded via `xxd` |

@@ -72,9 +72,15 @@ met as follows, and this is the standard the rest of the project is held to:
 
 ## Next, if you are picking this up
 
-1. Finish `lwip-port`: port `https.c` onto `altcp_tls`, then `httpd`/`telnetd`,
-   then delete `tcp.c`/`udp.c` and the six `yn_*` call sites.
+1. Fix interrupt delivery (plan2 Phase 1). Everything else is downstream: the
+   PS/2 keyboard, MSI-X, and any interrupt-driven virtio path need it first.
 2. Client authentication for the TLS console (client certificates, or require
    `login` before the bridge hands over the shell).
-3. Fix the AI accelerator's `default:` case to report `JOB_ERROR`.
-4. Either implement I2C/SPI or stop printing "ready".
+3. Modern virtio transport (plan2 Phase 4), so `0x1042` devices are driven
+   instead of logged as "not enabled yet".
+4. The `plan2.html` hardware-parity phases in order — see that file for the
+   measured starting point and the per-phase gates.
+
+`lwip-port` (214168d, local only) is no longer on this list: it is a seam, not a
+cutover, and the native stack serves everything the roadmap asks for. Keep it
+rebased or drop it; do not merge it to reach `altcp_tls`.

@@ -31,7 +31,7 @@ below is the prose version of some part of it.
 | [shell.md](shell.md) | The REPL, VTTY/COM1 consoles, full command reference |
 | [services.md](services.md) | PID 1, the service manager, accounts, `/etc/yamos` |
 | [yamgraph.md](yamgraph.md) | The resource graph: nodes, edges, permissions, channels |
-| [drivers.md](drivers.md) | PCI, virtio-blk, AHCI, serial, timers, framebuffer, input, USB, AI |
+| [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input |
 | [probes.md](probes.md) | The four probe scripts and how to add another |
 
 ## Honesty

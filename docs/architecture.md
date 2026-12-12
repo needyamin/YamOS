@@ -27,7 +27,7 @@ Everything between the bootloader handoff and the shell prompt is first-party.
   ─────────────────────────────────────────────
    subsystems          sched · mem · vfs · net · ipc · nexus (YamGraph)
   ─────────────────────────────────────────────
-   drivers             e1000 · virtio-blk · AHCI · PCI · serial · PIT/HPET/RTC
+   drivers             e1000 · virtio-blk · PCI · serial · PIT/HPET/RTC
   ─────────────────────────────────────────────
    arch                GDT · IDT · LAPIC · IO-APIC · SMP · ACPI · TSC
   ─────────────────────────────────────────────
@@ -59,10 +59,10 @@ match the comment numbering in the file — trust this list.
 7. **YamGraph.** `yamgraph_init()` and the `pmm`/`vmm`/`heap` nodes.
 8. **Self-tests**, then the version banner (`YAMOS_VERSION_LINE`).
 9. **Drivers.** `pit_init(100)`, `keyboard_init()`, `app_registry_init()`, then
-   — unless safe mode is on — PCI enumeration, block devices, bcache, USB, VFS,
+   — unless safe mode is on — PCI enumeration, block devices, bcache, VFS,
    IPC, net, installer, evdev.
 10. **Scheduler.** `sched_init()`, `sched_install_timer()`, `cgroup_init()`,
-    `oom_init()`, `power_init()`, `ai_accel_init()`; with preemption enabled,
+    `oom_init()`, `power_init()`; with preemption enabled,
     `apic_timer_start(100)` and `sched_enable()`.
 11. **PID 1.** `sched_spawn("init", init_task, ...)` — see [services.md](services.md).
 

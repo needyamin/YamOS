@@ -28,39 +28,20 @@ Affects `src/cpu/apic.c`, `src/drivers/timer/pit.c`.
 
 ## Log lines that overstate reality
 
-### I2C and SPI print "ready" and do nothing
+### Removed in plan2 Phase 0 (2026-12-13)
 
-```c
-void i2c_init(void) { kprintf_color(..., "[BUS] I2C core ready\n"); }
-void spi_init(void) { kprintf_color(..., "[BUS] SPI core ready\n"); }
-void i2c_read(...)     { /* every argument cast to void */ }
-void spi_transfer(...) { /* every argument cast to void */ }
-```
+Four subsystems used to print success while doing nothing. All four are gone
+from the tree; git history keeps them.
 
-No controllers, no drivers, and the transfer functions discard their arguments.
-The boot log claims two subsystems are ready when neither exists. This is the
-clearest violation of the project's own rule in the tree today.
-`src/drivers/bus/api.c`.
+| Was | What the log said | Why it went |
+| --- | --- | --- |
+| `src/drivers/bus/api.c` (I2C/SPI) | `[BUS] I2C core ready` / `[BUS] SPI core ready` | No controllers, no drivers; `i2c_read`/`spi_transfer` discarded every argument |
+| `src/drivers/ai/ai_accel.c` | `JOB_DONE` for `AI_OP_MATMUL`, `AI_OP_CONV2D` and everything else | `default:` case reported success for unimplemented ops; nothing in userspace called it |
+| `src/drivers/usb/` | `[USB] Initializing XHCI USB stack...` | `[XHCI] No XHCI controller found` on every boot — nothing to bind |
+| `src/drivers/block/ahci.c` | nothing (it never found a controller) | Every QEMU line puts the disk on virtio-blk, so it was never on a tested path |
 
-### The AI accelerator reports success for operations it does not implement
-
-`SYS_AI_SUBMIT_JOB` accepts `AI_OP_MATMUL`, `AI_OP_CONV2D` and friends, and
-`ai_accel.c` falls through to:
-
-```c
-default:
-    /* Unimplemented ops marked as done (no-op) */
-    break;
-...
-j->state = JOB_DONE;
-```
-
-So an unimplemented operation reports **completed** while computing nothing.
-Only `AI_OP_RELU` (an integer-domain sign-bit mask) and `AI_OP_ADD` (I32
-element-wise) do real work, and `devices[0]` is the CPU itself — there is no GPU,
-NPU or DMA backend.
-
-It should set `JOB_ERROR` instead of `JOB_DONE`. Not yet fixed.
+`SYS_AI_*` (50-55) are reserved and unhandled; the numbers were deliberately not
+reused. See [drivers.md](drivers.md) for the current inventory.
 
 ## Security-relevant
 
@@ -124,10 +105,13 @@ can show the same entry twice.
 `alloc_pages` is summed per cell, double-counting split parents. The allocator is
 correct; the number `mem` prints for the DMA zone is optimistic.
 
-### `src/net/tls.c` is a legacy scaffold
+### None of the boot-log "initialized" lines are capability proofs
 
-`cert_store_ready()`, `tls_service_ready()`, `tls_probe_host()` predate the real
-HTTPS client in `https.c`. Nothing in `ypkg` uses it.
+`[KBD] PS/2 Keyboard initialized` and similar lines report that a controller was
+*found and programmed*, not that input works. IO-APIC delivery is dead in this
+build, so IRQ1 never arrives and the keyboard cannot deliver a keystroke; the
+console is COM1-only. Phase 0 made the keyboard line say so instead of implying
+otherwise. Treat every `initialized` in the boot log as "the driver ran".
 
 ## Not implemented at all
 
@@ -139,8 +123,9 @@ HTTPS client in `https.c`. Nothing in `ypkg` uses it.
 - **SMP load balancing.** Scheduling decisions are per-CPU.
 - **ACPICA / `_S5` evaluation.** The sleep type is hardcoded to the two values
   QEMU accepts, not read from the DSDT.
-- **USB HID.** `xhci_probe_all()` is real probing code, but no probe script
-  attaches a USB device, so treat HID as unverified rather than working.
+- **USB, I2C, SPI, SATA/AHCI.** No drivers at all as of plan2 Phase 0. Storage is
+  virtio-blk only; there is no path to a USB stick, an SMBus device or a SATA
+  disk.
 
 ## Environment constraints
 

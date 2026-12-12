@@ -68,24 +68,10 @@ void driver_manager_init(void) {
         .match_vendor_device = true,
     });
     driver_register_pci((kernel_driver_t){
-        .name = "xhci",
-        .subsystem = "usb",
-        .class_id = 0x0C,
-        .subclass_id = 0x03,
-        .match_class = true,
-    });
-    driver_register_pci((kernel_driver_t){
         .name = "vga-framebuffer",
         .subsystem = "display",
         .class_id = 0x03,
         .subclass_id = 0x00,
-        .match_class = true,
-    });
-    driver_register_pci((kernel_driver_t){
-        .name = "ahci",
-        .subsystem = "block",
-        .class_id = 0x01,
-        .subclass_id = 0x06,
         .match_class = true,
     });
     driver_register_pci((kernel_driver_t){

@@ -417,7 +417,7 @@ verify-log: $(KERNEL_ISO) $(DISK_IMG)
 		-no-reboot \
 		-no-shutdown >/dev/null 2>&1 || true
 	@echo "[VERIFY] Key boot evidence:"
-	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
+	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[KBD\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
 	@echo "[VERIFY] Assertions:"
 	@fail=0; \
 	for pat in "Process ABI probe PASS" "Orphan cleanup probe PASS" \

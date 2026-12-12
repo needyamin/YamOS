@@ -185,7 +185,33 @@ void keyboard_init(void) {
     /* Register ISR for IRQ 1 (vector 33) */
     idt_register_handler(33, keyboard_isr);
 
-    kprintf_color(0xFF00FF88, "[KBD] PS/2 Keyboard initialized (IRQ 1)\n");
+    /* Report only what was actually verified.
+     *
+     * The old line said "PS/2 Keyboard initialized (IRQ 1)", which reads like a
+     * working input path. It is not one: IO-APIC redirection is programmed here
+     * but never fires in this build, so no keystroke reaches the ISR and the
+     * console is COM1-only (docs/known-issues.md).
+     *
+     * The echo command (0xEE) is the strongest proof available at this layer —
+     * it exercises the 8042 and the device itself, not the interrupt. Bounded,
+     * so an absent device cannot hang the boot. A missing echo does NOT prove
+     * the device is absent, so the message claims only "did not answer". */
+    bool echo_ok = false;
+    ps2_wait_write();
+    outb(PS2_DATA_PORT, 0xEE);
+    for (int i = 0; i < 8 && !echo_ok; i++) {
+        ps2_wait_read();
+        if ((inb(PS2_CMD_PORT) & 0x01) && inb(PS2_DATA_PORT) == 0xEE) echo_ok = true;
+    }
+
+    if (echo_ok)
+        kprintf_color(0xFF00FF88,
+            "[KBD] PS/2 keyboard answered echo; IRQ1 vector 33 registered but "
+            "delivery unproven (console input is COM1)\n");
+    else
+        kprintf_color(0xFFAA0000,
+            "[KBD] PS/2 keyboard did not answer echo; controller programmed, "
+            "input unverified (console input is COM1)\n");
 }
 
 bool keyboard_has_key(void) {

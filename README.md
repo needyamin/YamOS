@@ -94,16 +94,16 @@ Everything is in [`docs/`](docs/README.md), one page per subsystem.
 | [shell.md](docs/shell.md) | The REPL and the full command reference |
 | [services.md](docs/services.md) | PID 1, service manager, accounts, `/etc/yamos` |
 | [yamgraph.md](docs/yamgraph.md) | Nodes, edges, permissions, channels |
-| [drivers.md](docs/drivers.md) | PCI, block, timers, framebuffer, USB, AI |
+| [drivers.md](docs/drivers.md) | PCI, virtio-blk, timers, framebuffer, input, serial |
 | [probes.md](docs/probes.md) | The four probe scripts |
 | [known-issues.md](docs/known-issues.md) | **Everything broken, stubbed or deferred** |
 | [roadmap.md](docs/roadmap.md) | The server-pivot phases and their real status |
 
 Read [known-issues.md](docs/known-issues.md) before trusting anything else. The
-short version: IO-APIC delivery is broken so the console is COM1-only, I2C/SPI
-print "ready" without existing, the AI accelerator reports success for
-unimplemented ops, and port 2323 serves a TLS console that still does not
-authenticate the client.
+short version: IO-APIC delivery is broken so the console is COM1-only and the
+PS/2 keyboard cannot deliver a keystroke, storage is virtio-blk on the legacy
+transport only (no USB, I2C, SPI or SATA driver exists), and port 2323 serves a
+TLS console that still does not authenticate the client.
 
 ## Repository Map
 
@@ -116,7 +116,7 @@ authenticate the client.
 | `src/cpu/` | GDT/IDT, LAPIC + IO-APIC, SMP, syscalls, ACPI, S5 |
 | `src/net/` | ARP/IP/ICMP/UDP/TCP, DHCP, DNS, mbed TLS port, HTTPS |
 | `src/nexus/` | **YamGraph** — resource graph, channels, capabilities |
-| `src/drivers/` | e1000, virtio-blk, AHCI, PCI, serial, PIT/HPET/RTC |
+| `src/drivers/` | e1000, virtio-blk, PCI, serial, PIT/HPET/RTC, framebuffer, PS/2 |
 | `src/os/bin/` | PID 1 and the service table |
 | `src/os/services/` | `ypkg`, installer, config, `httpd`, `telnetd`, app registry |
 | `src/os/apps/` | Ring-3 ELFs: `hello`, `exec-test`, `orphan-test`, `yamtool` |

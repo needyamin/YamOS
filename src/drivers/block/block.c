@@ -11,7 +11,6 @@ static u32 g_block_device_count;
 
 static const char *block_kind_name(block_device_kind_t kind) {
     switch (kind) {
-        case BLOCK_DEVICE_AHCI:   return "ahci";
         case BLOCK_DEVICE_NVME:   return "nvme";
         case BLOCK_DEVICE_VIRTIO: return "virtio";
         case BLOCK_DEVICE_RAM:    return "ram";

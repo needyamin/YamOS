@@ -32,7 +32,6 @@
 #include "drivers/timer/pit.h"
 #include "drivers/timer/hpet.h"
 #include "drivers/timer/rtc.h"
-#include "drivers/bus/api.h"
 #include "net/net.h"
 #include "ipc/ipc.h"
 #include "fs/vfs.h"
@@ -48,7 +47,6 @@
 #include "drivers/core/driver_manager.h"
 #include "drivers/block/block.h"
 #include "drivers/block/virtio_blk.h"
-#include "drivers/block/ahci.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/input/evdev.h"
 #include "sched/wait.h"
@@ -57,7 +55,6 @@
 #include "boot/yamboot.h"
 #include "mem/oom.h"
 #include "cpu/power.h"
-#include "drivers/ai/ai_accel.h"
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
 
@@ -325,12 +322,9 @@ void kernel_main(void) {
         driver_manager_init();
         driver_bind_pci_inventory();
         block_init();
-        ahci_init_all();
         virtio_blk_init_all();
         block_dump();
         bcache_init();
-        usb_init();
-        i2c_init(); spi_init();
         vfs_init();
         ipc_init();
         net_init();
@@ -345,7 +339,6 @@ void kernel_main(void) {
     cgroup_init();
     oom_init();
     power_init();
-    ai_accel_init();
 
     if (YAM_PREEMPTIVE) {
         apic_timer_start(100);

@@ -53,13 +53,9 @@
 #define SYS_DUP2              46
 #define SYS_SCHED_INFO        47
 
-/* AI/ML Acceleration (new in v0.3.0) */
-#define SYS_AI_DEVICE_QUERY   50
-#define SYS_AI_TENSOR_ALLOC   51
-#define SYS_AI_TENSOR_FREE    52
-#define SYS_AI_SUBMIT_JOB     53
-#define SYS_AI_WAIT_JOB       54
-#define SYS_AI_MAP_TENSOR     55
+/* 50-55 were the AI accelerator syscalls. Removed with the driver in plan2
+ * Phase 0 — they had no userspace consumers and the "accelerator" answered
+ * success for operations it never implemented. Numbers stay reserved. */
 
 /* YamGraph IPC (new in v0.3.0) */
 #define SYS_CHANNEL_SEND      60

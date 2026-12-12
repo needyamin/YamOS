@@ -2039,7 +2039,8 @@ static void parse_command_inner(char *cmd) {
             kprintf_color(C_DIM, "(not logged in \xe2\x80\x94 use `login <user>`)\n");
         }
     } else if (strcmp(cmd, "ver") == 0 || strcmp(cmd, "version") == 0) {
-        kprintf_color(C_VALUE, "  YamKernel 0.2.0\n");
+        kprintf_color(C_VALUE, "  " YAMOS_VERSION_LINE "\n");
+        kprintf_color(C_DIM,   "  %s \xc2\xb7 %s\n", YAMOS_ARCH, YAMOS_MODEL);
     } else if (strcmp(cmd, "reboot") == 0 || strcmp(cmd, "restart") == 0) {
         cmd_reboot();
     } else if (strcmp(cmd, "shutdown") == 0) {

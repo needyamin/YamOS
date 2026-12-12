@@ -181,11 +181,9 @@ int http_get(const char *host, const char *path, char *out, usize out_cap, usize
 /* HTTPS (TLS) fetch — mbed TLS client over kernel TCP; embedded Web PKI roots + VERIFY_REQUIRED */
 int https_get(const char *host, const char *path, char *out, usize out_cap, usize *out_len);
 
-/* ---- TLS / Certificate API ---- */
-bool cert_store_ready(void);
-u32  cert_store_anchor_count(void);
-bool tls_service_ready(void);
-int  tls_probe_host(const char *host);
+/* ---- TLS ----
+ * No separate TLS "service" surface: the client is https_get() above and the
+ * server is tls_server.h. PSA bring-up is the only init hook. */
 
 /* ---- Socket introspection (netstat) ----
  * Snapshots the live TCP socket table and the UDP listener set. Both fill at

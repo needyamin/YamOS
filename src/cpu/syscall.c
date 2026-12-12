@@ -13,7 +13,6 @@
 #include "mem/vmm.h"
 #include "ipc/pipe.h"
 #include "drivers/bus/pci.h"
-#include "drivers/ai/ai_accel.h"
 #include "nexus/channel.h"
 #include "nexus/graph.h"
 #include "cpu/smp.h"
@@ -831,19 +830,6 @@ static i64 sys_map_mmio(u64 phys_addr, u64 virt_addr, u64 size) {
     return 0;
 }
 
-/* ---- AI Syscalls ---- */
-static i64 sys_ai_device_query(void) { return (i64)ai_device_count(); }
-static i64 sys_ai_tensor_alloc_handler(u32 ndim, u64 shape_ptr, u32 dtype) {
-    /* Simplified: read shape from user space */
-    u32 shape[8] = {0};
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    if (ndim > 8) ndim = 8;
-    for (u32 i = 0; i < ndim; i++) shape[i] = ((u32 *)shape_ptr)[i];
-    if (smap) __asm__ volatile ("clac");
-    return (i64)ai_tensor_alloc(ndim, shape, (tensor_dtype_t)dtype);
-}
-
 /* ---- YamGraph IPC Syscalls ---- */
 static i64 sys_channel_send(u32 node_id, u32 msg_type, u64 udata, u32 length) {
     task_t *t = this_cpu()->current;
@@ -1131,13 +1117,6 @@ i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
     case SYS_IOPORT_WRITE:    SYSCALL_RETURN(sys_ioport_write((u16)a1, (u8)a2, a3));
     case SYS_PCI_CONFIG_READ: SYSCALL_RETURN(sys_pci_config_read((u8)a1, (u8)a2, (u8)a3, (u8)a4, (u8)a5));
     case SYS_MAP_MMIO:        SYSCALL_RETURN(sys_map_mmio(a1, a2, a3));
-
-    /* AI */
-    case SYS_AI_DEVICE_QUERY: SYSCALL_RETURN(sys_ai_device_query());
-    case SYS_AI_TENSOR_ALLOC: SYSCALL_RETURN(sys_ai_tensor_alloc_handler((u32)a1, a2, (u32)a3));
-    case SYS_AI_TENSOR_FREE:  ai_tensor_free((u32)a1); SYSCALL_RETURN(0);
-    case SYS_AI_SUBMIT_JOB:   SYSCALL_RETURN(ai_job_submit((ai_op_type_t)a1, (const u32 *)a2, (u32)a3, (u32)a4, (u8)a5));
-    case SYS_AI_WAIT_JOB:     ai_job_wait((u32)a1); SYSCALL_RETURN(0);
 
     /* YamGraph IPC */
     case SYS_CHANNEL_SEND:    SYSCALL_RETURN(sys_channel_send((u32)a1, (u32)a2, a3, (u32)a4));
