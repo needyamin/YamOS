@@ -8,8 +8,21 @@
 
 static net_interface_t loopback_if;
 
-void e1000_init(void);
-void e1000_poll(void);
+/* NIC probe order. virtio-net first: it is the device the target hardware list
+ * names, and a machine that offers it rarely offers e1000 as well. Each driver
+ * fills g_net_iface and returns true when it bound. */
+bool virtio_net_init(void);
+bool e1000_init(void);
+
+typedef struct {
+    const char *name;
+    bool (*init)(void);
+} nic_driver_t;
+
+static const nic_driver_t g_nics[] = {
+    { "virtio-net", virtio_net_init },
+    { "e1000",      e1000_init      },
+};
 
 void net_init(void) {
     kprintf_color(0xFF00DDFF, "[NET] Initializing Network Protocol Stack...\n");
@@ -24,8 +37,18 @@ void net_init(void) {
     net_http_init();
     net_tls_init();
 
-    /* Initialize Hardware Drivers */
-    e1000_init();
+    /* Bind a NIC. The stack itself never calls a driver by name again — every
+     * later packet goes through g_net_iface.send / .poll. */
+    bool bound = false;
+    for (u32 i = 0; i < (u32)(sizeof(g_nics) / sizeof(g_nics[0])); i++) {
+        if (g_nics[i].init()) {
+            kprintf_color(0xFF00FF88, "[NET] nic bound: %s\n", g_nics[i].name);
+            bound = true;
+            break;
+        }
+    }
+    if (!bound)
+        kprintf_color(0xFFFF3333, "[NET] no NIC bound; the stack is up but has no wire\n");
 
     /* Setup loopback interface mock */
     loopback_if.ip_addr = 0x7F000001; /* 127.0.0.1 */
@@ -37,7 +60,7 @@ void net_init(void) {
 }
 
 void net_poll(void) {
-    e1000_poll();
+    if (g_net_iface.poll) g_net_iface.poll();
 }
 
 void net_coop_yield(u32 spin_iter) {

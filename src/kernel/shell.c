@@ -19,7 +19,6 @@
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
 #include "net/remote_console.h"
-#include "drivers/net/e1000.h"
 #include "ipc/ipc.h"
 #include "fs/vfs.h"
 #include "sched/wait.h"
@@ -350,14 +349,26 @@ static void cmd_top(void) {
     kprintf_color(C_DIM,     "      └─ PageFl  : "); kprintf_color(C_TEXT, "14/s           ");
     kprintf_color(C_DIM,     "└─ Free    : "); kprintf_color(C_OK, "%lu MB\n\n", free_mb);
 
-    /* ---- NETWORK Section ---- */
+    /* ---- NETWORK Section ----
+     * Link state, address and driver come from net_interface_t so this block
+     * cannot name a NIC that is not bound. The two throughput figures are
+     * still placeholders: nothing samples rx_bytes/tx_bytes over time yet. */
+    bool net_up = g_net_iface.link_up ? g_net_iface.link_up() : false;
     kprintf_color(C_HEADER,  "  [NET]  ");
     kprintf_color(C_OK,      "▼ 14.2 KB/s   ");
     kprintf_color(C_TITLE,   "▲ 4.1 KB/s    ");
-    kprintf_color(C_TEXT,    "eth0: "); kprintf_color(C_OK, "UP\n");
+    kprintf_color(C_TEXT,    "eth0: "); kprintf_color(net_up ? C_OK : C_WARN, "%s\n", net_up ? "UP" : "DOWN");
 
-    kprintf_color(C_DIM,     "      ├─ IPv4    : "); kprintf_color(C_TEXT, "DHCP Pending   ");
-    kprintf_color(C_DIM,     "      └─ Driver  : "); kprintf_color(C_TEXT, "Intel e1000    ");
+    if (g_net_iface.ip_addr) {
+        u32 ip = g_net_iface.ip_addr;
+        kprintf_color(C_DIM, "      ├─ IPv4    : ");
+        kprintf_color(C_TEXT, "%u.%u.%u.%u", (ip >> 24) & 0xFF, (ip >> 16) & 0xFF,
+                      (ip >> 8) & 0xFF, ip & 0xFF);
+    } else {
+        kprintf_color(C_DIM, "      ├─ IPv4    : "); kprintf_color(C_WARN, "none");
+    }
+    kprintf_color(C_DIM,     "      └─ Driver  : ");
+    kprintf_color(C_TEXT,    "%s    ", g_net_iface.name ? g_net_iface.name : "none");
     kprintf_color(C_DIM,     "└─ FPS     : "); kprintf_color(C_ACCENT, "120 (Fluid)\n\n");
 
     /* ---- YAMGRAPH Section ---- */
@@ -593,16 +604,13 @@ static void cmd_irq(const char *args) {
 /* ============================================================================
  * Server console — networking (Phase 5)
  *
- * Everything here reports real state: link status comes from the e1000 STATUS
- * register, addresses from net_interface_t, sockets from the TCP/UDP tables.
- * Nothing is hardcoded, so a static-IP boot and a DHCP boot both print the
- * truth.
+ * Everything here reports real state, and it reports it through
+ * net_interface_t only: link state from g_net_iface.link_up, counters from
+ * g_net_iface.stats, the driver's name from g_net_iface.name. No command names
+ * a NIC, so a virtio-net boot and an e1000 boot print the same screen with
+ * different numbers — and neither can print a driver that is not bound.
  * ============================================================================ */
 
-extern bool e1000_is_ready(void);
-extern bool e1000_link_up(void);
-extern bool e1000_tx_is_enabled(void);
-extern u32  e1000_status_reg(void);
 /* Right-pad by hand: kprintf's width handling is not dependable for %s. */
 static void sh_pad(usize len, usize width) {
     for (usize i = len; i < width; i++) kprintf(" ");
@@ -684,7 +692,7 @@ static void cmd_ip_link(void) {
               g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
               g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);
 
-    bool up = e1000_link_up();
+    bool up = g_net_iface.link_up ? g_net_iface.link_up() : false;
     kprintf_color(C_HEADER, "1: ");
     kprintf_color(C_VALUE, "eth0");
     kprintf_color(C_DIM, ": <BROADCAST,MULTICAST,");
@@ -694,14 +702,18 @@ static void cmd_ip_link(void) {
     kprintf_color(C_TEXT, "%s", mac);
     kprintf_color(C_DIM, " brd ff:ff:ff:ff:ff:ff\n");
     kprintf_color(C_DIM, "    driver  ");
-    kprintf_color(C_TEXT, "Intel e1000");
-    kprintf_color(C_DIM, "  tx=%s\n", e1000_tx_is_enabled() ? "enabled" : "disabled");
+    kprintf_color(C_TEXT, "%s", g_net_iface.name ? g_net_iface.name : "none");
+    /* Only drivers that have such a register provide the hook. */
+    if (g_net_iface.status_word)
+        kprintf_color(C_DIM, "  reg=0x%x\n", g_net_iface.status_word());
+    else
+        kprintf_color(C_DIM, "\n");
     kprintf_color(C_DIM, "    status  ");
-    if (!e1000_is_ready()) {
-        kprintf_color(C_ERROR, "driver not ready\n");
+    if (!g_net_iface.send) {
+        kprintf_color(C_ERROR, "no driver bound\n");
     } else {
         kprintf_color(up ? C_OK : C_WARN, "%s", up ? "link up" : "no carrier");
-        kprintf_color(C_DIM, "  STATUS=0x%x  ip=%s/%u\n", e1000_status_reg(), ip_s,
+        kprintf_color(C_DIM, "  ip=%s/%u\n", ip_s,
                       (unsigned)net_prefix_from_mask(g_net_iface.netmask));
     }
 
@@ -1002,8 +1014,9 @@ static void cmd_ping(char *args) {
  * COMMAND: ifconfig / net  (kept as an alias of `ip addr`)
  * ============================================================================ */
 static void cmd_net(void) {
-    e1000_stats_t st;
-    e1000_get_stats(&st);
+    net_hw_stats_t st;
+    memset(&st, 0, sizeof(st));
+    if (g_net_iface.stats) g_net_iface.stats(&st);
     char ip_s[20], mask_s[20], bc_s[20], mac[20];
     net_ip_str(ip_s, sizeof(ip_s), g_net_iface.ip_addr);
     net_ip_str(mask_s, sizeof(mask_s), g_net_iface.netmask);
@@ -1013,10 +1026,11 @@ static void cmd_net(void) {
               g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
               g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);
 
+    bool up = g_net_iface.link_up ? g_net_iface.link_up() : false;
     kprintf("\n");
     kprintf_color(C_VALUE, "eth0");
     kprintf_color(C_DIM, ": flags=4163<UP,BROADCAST,");
-    kprintf_color(e1000_link_up() ? C_OK : C_ERROR, "%s", e1000_link_up() ? "RUNNING" : "NO-CARRIER");
+    kprintf_color(up ? C_OK : C_ERROR, "%s", up ? "RUNNING" : "NO-CARRIER");
     kprintf_color(C_DIM, ",MULTICAST>  mtu 1500\n");
     if (g_net_iface.ip_addr) {
         kprintf_color(C_DIM, "        inet ");
@@ -1033,13 +1047,13 @@ static void cmd_net(void) {
     }
     kprintf_color(C_DIM, "        ether ");
     kprintf_color(C_TEXT, "%s", mac);
-    kprintf_color(C_DIM, "  txqueuelen %lu\n", (unsigned long)64);
+    kprintf_color(C_DIM, "  driver %s  txqueuelen %lu\n",
+                  g_net_iface.name ? g_net_iface.name : "none", (unsigned long)64);
     kprintf_color(C_DIM, "        RX packets %lu  bytes %lu  dropped %lu\n",
                   (unsigned long)st.rx_packets, (unsigned long)st.rx_bytes,
-                  (unsigned long)st.rx_drops);
-    kprintf_color(C_DIM, "        TX packets %lu  bytes-attempts %lu  dropped %lu\n",
-                  (unsigned long)st.tx_ok, (unsigned long)st.tx_attempts,
-                  (unsigned long)st.tx_ring_full_drop);
+                  (unsigned long)st.rx_errors);
+    kprintf_color(C_DIM, "        TX packets %lu  dropped %lu\n",
+                  (unsigned long)st.tx_packets, (unsigned long)st.tx_errors);
 
     kprintf("\n");
     kprintf_color(C_VALUE, "lo");

@@ -16,6 +16,17 @@ HS=build/tls-handshake.err
 CERT=build/net/yamos-server.crt
 DISK=build/yamos-fat32.disk
 
+# NIC under test. `make verify-tls` runs e1000; `make verify-tls-virtio` sets
+# YAMOS_NIC=virtio-net and runs the identical probe on the other driver. The
+# probe asserts that the expected driver is the one that bound, so a run can
+# never pass on the wrong NIC.
+NIC=${YAMOS_NIC:-e1000}
+case "$NIC" in
+    e1000)      NIC_ARGS="-device e1000,netdev=net0" ;;
+    virtio-net) NIC_ARGS="-device virtio-net-pci,netdev=net0,disable-modern=on" ;;
+    *) echo "[TLS-PROBE] unknown YAMOS_NIC=$NIC (want e1000 or virtio-net)"; exit 1 ;;
+esac
+
 fail=0
 say() { echo "  $*"; }
 miss() { echo "  MISSING: $*"; fail=1; }
@@ -24,6 +35,8 @@ if [ ! -f "$CERT" ]; then
     echo "[TLS-PROBE] $CERT is absent - run make first"
     exit 1
 fi
+
+echo "[TLS-PROBE] NIC: $NIC"
 
 rm -f "$LOG" "$OUT" "$HS"
 
@@ -43,7 +56,7 @@ qemu-system-x86_64 \
     -serial file:"$LOG" \
     -display none \
     -netdev user,id=net0,hostfwd=tcp::2323-:2323 \
-    -device e1000,netdev=net0 \
+    $NIC_ARGS \
     -m 256M -smp 2 -boot d -no-reboot -no-shutdown &
 QEMU_PID=$!
 
@@ -66,6 +79,15 @@ done
 grep -q "dhcpd: leased" "$LOG" || { echo "[TLS-PROBE] guest never got a lease"; exit 1; }
 
 echo "[TLS-PROBE] Assertions:"
+
+# --- 0. the driver under test is the one that bound ---------------------------
+# Without this, a run could pass while the other NIC served the traffic, which
+# would make the whole exercise meaningless.
+if grep -q "nic bound: $NIC" "$LOG"; then
+    say "ok: net stack bound $NIC"
+else
+    miss "driver bind line for $NIC (bound: $(grep -o 'nic bound: .*' "$LOG" | head -n1))"
+fi
 
 # --- 1. a real client completes a verified handshake -------------------------
 # s_client writes the session summary (protocol, cipher, verify result) to
@@ -96,8 +118,13 @@ else
 fi
 
 # --- 2. the console answered through the tunnel ------------------------------
-if grep -q "YamKernel" "$OUT"; then
-    say "ok: console replied over TLS (ver -> YamKernel)"
+# `ver` prints YAMOS_VERSION_LINE ("YamOS v<version>"), so match the name and the
+# " v" separator and leave the version number out: the header is the single
+# source of truth for that and a probe must not duplicate it. This assertion
+# used to look for the retired "YamKernel" brand and failed for that reason
+# alone, on every NIC, while the console was in fact replying correctly.
+if grep -q "YamOS v" "$OUT"; then
+    say "ok: console replied over TLS ($(grep -m1 'YamOS v' "$OUT" | tr -s ' '))"
 else
     miss "console reply over TLS"
 fi
@@ -119,7 +146,7 @@ except Exception:
     pass
 PY
 )
-if printf '%s' "$plain" | grep -q "YamKernel"; then
+if printf '%s' "$plain" | grep -q "YamOS v"; then
     miss "plaintext client was served a console (fallback leaked)"
 else
     say "ok: plaintext client got no console"

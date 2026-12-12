@@ -27,7 +27,7 @@ Everything between the bootloader handoff and the shell prompt is first-party.
   ─────────────────────────────────────────────
    subsystems          sched · mem · vfs · net · ipc · nexus (YamGraph)
   ─────────────────────────────────────────────
-   drivers             e1000 · virtio-blk · PCI · serial · PIT/HPET/RTC
+   drivers             virtio-net · e1000 · virtio-blk · PCI · serial · PIT/HPET/RTC
   ─────────────────────────────────────────────
    arch                GDT · IDT · LAPIC · IO-APIC · SMP · ACPI · TSC
   ─────────────────────────────────────────────

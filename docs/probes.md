@@ -112,8 +112,14 @@ The one probe that cannot live inside `verify-log`, because `verify-log` boots
 without host forwarding and nothing would ever reach port 2323.
 
 ```bash
-make verify-tls          # inside the build container
+make verify-tls          # inside the build container, e1000
+make verify-tls-virtio   # same probe, virtio-net
 ```
+
+The NIC is chosen by `YAMOS_NIC` (`e1000` by default). The QEMU device flag
+differs only in `-device`; the probe is otherwise identical, which is the point:
+DHCP → ARP → TCP → TLS → console exercises the whole stack on whichever driver
+bound, not just a ping.
 
 It boots with `hostfwd=tcp::2323-:2323`, deletes any certificate already sitting
 on the disk image so the guest re-seeds from the one this build generated, then
@@ -121,6 +127,7 @@ drives `openssl s_client` against it and asserts:
 
 | Assertion | Why it matters |
 | --- | --- |
+| `net stack bound <nic>` | the driver under test is the one that bound — without this a run could pass on the other NIC |
 | `Verify return code: 0 (ok)` | the served certificate is the one we built |
 | `depth=0 CN = yamos.local` | the subject actually came from the guest |
 | `New, TLSv1.3, Cipher is ...` | a real handshake, not a truncated one |
@@ -130,6 +137,12 @@ drives `openssl s_client` against it and asserts:
 `s_client` writes the session summary to **stdout** and only the certificate
 chain trace to stderr — grepping the wrong stream is why the first version of
 this probe reported a failure while the handshake was fine.
+
+The console-reply assertion matches `YamOS v`, not a version number: the
+version lives in `yamos_version.h` only, and a probe that spells it out becomes
+a second source of truth. This assertion also used to look for the retired
+`YamKernel` brand and failed on **both** NICs for that reason alone while the
+console was answering correctly.
 
 ## `irq_probe.py`
 

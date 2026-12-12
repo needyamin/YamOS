@@ -19,6 +19,18 @@
 #define IP_PROTO_UDP    17
 
 /* ---- Network Interface ---- */
+
+/* Driver-agnostic hardware counters. Both drivers can fill every field, so the
+ * console reports numbers without knowing which card produced them. Errors are
+ * drops the driver itself accounted for (ring full, oversize, no descriptor). */
+typedef struct {
+    u64 rx_packets;
+    u64 rx_bytes;
+    u64 rx_errors;
+    u64 tx_packets;
+    u64 tx_errors;
+} net_hw_stats_t;
+
 typedef struct {
     u8  mac_addr[6];
     u32 ip_addr;     /* Host byte order: 192.168.1.1 */
@@ -27,8 +39,17 @@ typedef struct {
     u32 dns_server;
     bool is_up;
     bool dhcp_done;
-    /* Send packet callback — filled in by the driver */
+    /* Filled in by whichever driver bound. The stack never names a NIC: it
+     * calls through these, so e1000 and virtio-net are interchangeable here. */
+    const char *name;                       /* "e1000", "virtio-net" */
     void (*send)(const void *buf, usize len);
+    void (*poll)(void);
+    bool (*link_up)(void);
+    /* Optional introspection. A driver that has nothing to report leaves these
+     * NULL and every caller must check first — a missing hook is not an error,
+     * it just means "this card has no such register". */
+    void (*stats)(net_hw_stats_t *out);
+    u32  (*status_word)(void);              /* raw register, driver-defined */
 } net_interface_t;
 
 /* Global default interface */

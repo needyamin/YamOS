@@ -29,7 +29,8 @@ CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
 
 KERNEL_CFLAGS := $(CFLAGS) -DYAM_KERNEL \
                  -Ithird_party/mbedtls/include \
-                 -Ithird_party/fatfs/source -Isrc/fs/fatfs_port
+                 -Ithird_party/fatfs/source -Isrc/fs/fatfs_port \
+                 -MMD -MP
 
 LDFLAGS := -nostdlib -static -T linker.ld -z max-page-size=0x1000
 
@@ -108,6 +109,17 @@ KERNEL_ELF := $(BUILD_DIR)/$(KERNEL_NAME).elf
 KERNEL_ISO := $(BUILD_DIR)/$(KERNEL_NAME).iso
 DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
 
+# ---- NIC selection for the QEMU targets -----------------------------------
+# The network stack binds whichever driver matches the device present, so the
+# only difference between the two lines is this flag. Override per run:
+#   make verify-log NIC=virtio-net
+#   make verify-tls-virtio
+NIC ?= e1000
+QEMU_NIC := -device e1000,netdev=net0
+ifeq ($(NIC),virtio-net)
+QEMU_NIC := -device virtio-net-pci,netdev=net0,disable-modern=on
+endif
+
 # Geometry check for the persistent volume; no-op when python3 is unavailable.
 VERIFY_FAT32 := $(if $(shell command -v python3 2>/dev/null),python3 scripts/verify_fat32.py,true)
 
@@ -132,7 +144,11 @@ USER_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-irq debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq debug iso setup
+
+# Pinned, because the -include at the bottom of this file pulls in generated .d
+# rules whose first target would otherwise become the default goal.
+.DEFAULT_GOAL := all
 
 all: $(KERNEL_ELF)
 
@@ -321,7 +337,7 @@ run: $(KERNEL_ISO) $(DISK_IMG)
 		-device virtio-blk-pci,drive=vd0,disable-modern=on \
 		-serial stdio \
 		-netdev user,id=net0 \
-		-device e1000,netdev=net0 \
+		$(QEMU_NIC) \
 		-m 256M \
 		-smp 2 \
 		-boot d \
@@ -336,7 +352,7 @@ debug: $(KERNEL_ISO) $(DISK_IMG)
 		-device virtio-blk-pci,drive=vd0,disable-modern=on \
 		-serial stdio \
 		-netdev user,id=net0 \
-		-device e1000,netdev=net0 \
+		$(QEMU_NIC) \
 		-m 256M \
 		-smp 2 \
 		-boot d \
@@ -353,7 +369,7 @@ run-uefi: $(KERNEL_ISO) $(DISK_IMG)
 		-bios /usr/share/OVMF/OVMF_CODE.fd \
 		-serial stdio \
 		-netdev user,id=net0 \
-		-device e1000,netdev=net0 \
+		$(QEMU_NIC) \
 		-m 256M \
 		-smp 2 \
 		-boot d \
@@ -370,7 +386,7 @@ run-serial: $(KERNEL_ISO) $(DISK_IMG)
 		-device virtio-blk-pci,drive=vd0,disable-modern=on \
 		-serial file:build/serial.log \
 		-netdev user,id=net0 \
-		-device e1000,netdev=net0 \
+		$(QEMU_NIC) \
 		-m 256M \
 		-smp 2 \
 		-boot d \
@@ -386,7 +402,7 @@ run-serial-only: $(KERNEL_ISO) $(DISK_IMG)
 		-device virtio-blk-pci,drive=vd0,disable-modern=on \
 		-nographic \
 		-netdev user,id=net0 \
-		-device e1000,netdev=net0 \
+		$(QEMU_NIC) \
 		-m 256M \
 		-smp 2 \
 		-boot d \
@@ -395,8 +411,16 @@ run-serial-only: $(KERNEL_ISO) $(DISK_IMG)
 
 # Phase 7 stage C. Needs host forwarding, so it cannot share verify-log's boot.
 verify-tls: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Driving a real TLS handshake against port 2323"
-	@bash scripts/tls_probe.sh
+	@echo "[VERIFY] Driving a real TLS handshake against port 2323 (e1000)"
+	@YAMOS_NIC=e1000 bash scripts/tls_probe.sh
+
+# Phase 2 gate. The same probe on virtio-net: DHCP -> ARP -> TCP -> TLS ->
+# console proves the whole stack on the new driver, not just that a ping came
+# back. The probe also asserts that virtio-net is the driver that bound, so a
+# passing run cannot be e1000 doing the work.
+verify-tls-virtio: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Driving a real TLS handshake against port 2323 (virtio-net)"
+	@YAMOS_NIC=virtio-net bash scripts/tls_probe.sh
 
 # verify-log boots and asserts, but nothing ever presses a key, so a routed-but-
 # silent IRQ1 and a working keyboard look identical there. This types through
@@ -417,14 +441,14 @@ verify-log: $(KERNEL_ISO) $(DISK_IMG)
 		-serial file:build/verify.log \
 		-display none \
 		-netdev user,id=net0 \
-		-device e1000,netdev=net0 \
+		$(QEMU_NIC) \
 		-m 256M \
 		-smp 2 \
 		-boot d \
 		-no-reboot \
 		-no-shutdown >/dev/null 2>&1 || true
 	@echo "[VERIFY] Key boot evidence:"
-	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[KBD\]|\[IRQ\]|\[IOAPIC\]|\[VFS\]|\[FAT32\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
+	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[KBD\]|\[IRQ\]|\[IOAPIC\]|\[VFS\]|\[FAT32\]|\[NET\]|\[vnet\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
 	@echo "[VERIFY] Assertions:"
 	@fail=0; \
 	for pat in "Process ABI probe PASS" "Orphan cleanup probe PASS" \
@@ -475,3 +499,13 @@ setup:
 clean:
 	rm -rf $(BUILD_DIR)
 	@echo "[CLEAN] Done."
+
+# ---- Header dependency files (-MMD) ----------------------------------------
+# Without these, editing a struct in a header leaves every .o that includes it
+# stale, and a layout change surfaces at RUNTIME as a wild indirect call: adding
+# a field ahead of `send` in net_interface_t made ip_send() jump to the address
+# of the string "e1000" and page-fault in .rodata. Silent, and it reads like a
+# driver bug. Keep this include at the END of the file — an earlier position
+# lets a .d rule become the default goal. -MP stops a deleted header from
+# breaking the build.
+-include $(C_OBJS:.o=.d)

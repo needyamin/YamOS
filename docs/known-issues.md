@@ -52,6 +52,47 @@ resolved GSI, which is exactly 100 Hz.
 Affects `src/cpu/acpi.c` (type 2 parsing), `src/cpu/apic.c`
 (`ioapic_set_isa_irq`), `src/kernel/main.c`.
 
+## Build system traps
+
+### Fixed: a header edit did not rebuild anything that included it
+
+The Makefile's object rule was `$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c` with no header
+prerequisites, so editing a struct in a header left every dependent `.o` stale.
+Adding `name` ahead of `send` in `net_interface_t` made `ip_send()` read the
+`name` slot and call it: RIP landed on `0xffffffff800b05d0`, which is the address
+of the literal string `"e1000"`, and the page fault read
+`Error 0x11, CR2 == RIP` — an *instruction fetch* into `.rodata`. It looks
+exactly like a driver bug and it is not one.
+
+`-MMD -MP` plus an `-include` of the generated `.d` files fixes it: touching
+`src/net/net.h` now rebuilds 22 objects instead of 0. The `-include` must stay at
+the **end** of the Makefile, or the first rule inside a `.d` file becomes the
+default goal and `make` builds one object and stops; `.DEFAULT_GOAL := all` is
+pinned for the same reason.
+
+### Fixed: legacy virtio device IDs are not `0x1000 + type`
+
+Modern (virtio 1.0+) IDs *are* linear — `0x1040 + type`, net `0x1041`, block
+`0x1042`. Legacy IDs are not: net is `0x1000` but block is `0x1001`, even though
+block's type number is 2. Deriving them arithmetically is off by one, so the
+virtio-net probe matched the **block disk**, wrote `FAILED` into its status
+register and reset it mid-boot. The IDs are now named constants
+(`VIRTIO_LEGACY_ID_NET` / `VIRTIO_LEGACY_ID_BLOCK`), and `virtio_net_init()`
+additionally refuses any device whose PCI class is not `0x02`, so a future ID
+mistake fails loudly instead of taking a disk offline.
+
+### Fixed: a virtqueue sized smaller than the device's QueueSize is silently dead
+
+The ring layout is `desc[QueueSize]`, then `avail`, then `used`, and the device
+derives the `avail` address from **its own** QueueSize. Sizing the ring to the
+64 descriptors the driver actually posts put `avail` 3 KiB before where the
+device looks, so the device saw an empty queue: no TX ever left the card and no
+RX ever completed, with no error printed anywhere. Posting a subset of
+descriptors is legal; shrinking the ring is not. The log line now prints both
+numbers — `ring=256/256 desc=64/32` — so a mismatch is visible at boot.
+
+
+
 ## Log lines that overstate reality
 
 ### Removed in plan2 Phase 0 (2026-12-13)

@@ -72,17 +72,35 @@ met as follows, and this is the standard the rest of the project is held to:
 - One uninterrupted session covers boot → login → network → `ypkg` → remote.
 - Remaining gaps were written down rather than hidden.
 
+## plan2 progress
+
+`plan2.html` tracks the hardware-parity work; a ticked, greyed box in that file
+is a finished task and carries its gate evidence. Three phases are done:
+
+| Phase | Result | Gate |
+| --- | --- | --- |
+| 0 — truth pass | USB, AHCI, I2C/SPI and the AI accelerator deleted; `ver` reads the one version header | `make verify-log` PASS, 4 driver records |
+| 1 — interrupt delivery | The recorded "IO-APIC delivery is dead" was wrong: the MADT Interrupt Source Override table was ignored, so ISA IRQ0 was programmed onto pin 0 instead of GSI 2. Fixed; the PS/2 keyboard works | `make verify-irq` PASS |
+| 2 — NIC seam + virtio-net | `net_interface_t` carries `poll`/`stats`/`status_word`; virtio-net binds ahead of e1000 and neither is named above the driver layer | `make verify-tls-virtio` PASS, `make verify-tls` PASS, `make verify-log NIC=virtio-net` PASS |
+
+Phase 2 also closed a build-system hole that had nothing to do with networking:
+the Makefile tracked no header dependencies, so a struct change left stale
+objects calling through the wrong slot. See
+[known-issues.md](known-issues.md#build-system-traps).
+
 ## Next, if you are picking this up
 
 1. Client authentication for the TLS console (client certificates, or require
    `login` before the bridge hands over the shell).
-2. MSI-X (plan2 Phase 2/4). Interrupt routing works now, so this is unblocked —
+2. plan2 Phase 3 — make the PS/2 keyboard the primary input rather than a
+   proven-but-unused device.
+3. MSI-X (plan2 Phase 4). Interrupt routing works now, so this is unblocked —
    but `e1000` advertises no MSI capability and `virtio-blk` only advertises
    MSI-X, so the two devices need different work.
-3. Modern virtio transport (plan2 Phase 4), so `0x1042` devices are driven
-   instead of logged as "not enabled yet".
-4. The `plan2.html` hardware-parity phases in order — see that file for the
-   measured starting point and the per-phase gates.
+4. Modern virtio transport (plan2 Phase 4), so `0x1042`/`0x1041` devices are
+   driven instead of logged as "not enabled yet".
+5. The remaining `plan2.html` phases in order — see that file for the measured
+   starting point and the per-phase gates.
 
 `lwip-port` (214168d, local only) is no longer on this list: it is a seam, not a
 cutover, and the native stack serves everything the roadmap asks for. Keep it

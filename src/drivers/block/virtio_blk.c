@@ -10,34 +10,16 @@
 #include "../../mem/pmm.h"
 #include "../../mem/vmm.h"
 
-#define VIRTIO_PCI_VENDOR          0x1AF4
-#define VIRTIO_BLK_LEGACY_DEVICE   0x1001
-#define VIRTIO_BLK_MODERN_DEVICE   0x1042
+#include "../virtio/virtio_pci.h"
 
-#define VIRTIO_PCI_DEVICE_FEATURES 0x00
-#define VIRTIO_PCI_GUEST_FEATURES  0x04
-#define VIRTIO_PCI_QUEUE_PFN       0x08
-#define VIRTIO_PCI_QUEUE_SIZE      0x0C
-#define VIRTIO_PCI_QUEUE_SEL       0x0E
-#define VIRTIO_PCI_QUEUE_NOTIFY    0x10
-#define VIRTIO_PCI_STATUS          0x12
-#define VIRTIO_PCI_ISR             0x13
-#define VIRTIO_PCI_CONFIG          0x14
+/* Block-specific only; the transport, status bits, ring layout and descriptor
+ * flags all live in drivers/virtio/virtio_pci.h so virtio-net can share them. */
+#define VIRTIO_BLK_LEGACY_DEVICE    VIRTIO_LEGACY_ID_BLOCK
+#define VIRTIO_BLK_MODERN_DEVICE    VIRTIO_MODERN_ID(VIRTIO_TYPE_BLOCK)
 
-#define VIRTIO_STATUS_ACKNOWLEDGE  0x01
-#define VIRTIO_STATUS_DRIVER       0x02
-#define VIRTIO_STATUS_DRIVER_OK    0x04
-#define VIRTIO_STATUS_FEATURES_OK  0x08
-#define VIRTIO_STATUS_FAILED       0x80
-
-#define VIRTIO_RING_F_INDIRECT_DESC (1u << 28)
-#define VIRTIO_RING_F_EVENT_IDX     (1u << 29)
 #define VIRTIO_BLK_F_RO             (1u << 5)
 #define VIRTIO_BLK_F_BLK_SIZE       (1u << 6)
 #define VIRTIO_BLK_F_FLUSH          (1u << 9)
-
-#define VRING_DESC_F_NEXT           1
-#define VRING_DESC_F_WRITE          2
 
 #define VIRTIO_BLK_T_IN             0
 #define VIRTIO_BLK_T_OUT            1
@@ -47,30 +29,6 @@
 #define VIRTIO_BLK_MAX_DEVICES      4
 #define VIRTIO_BLK_BOUNCE_PAGES     16
 #define VIRTIO_BLK_BOUNCE_BYTES     (VIRTIO_BLK_BOUNCE_PAGES * PAGE_SIZE)
-
-typedef struct PACKED {
-    u64 addr;
-    u32 len;
-    u16 flags;
-    u16 next;
-} virtq_desc_t;
-
-typedef struct PACKED {
-    u16 flags;
-    u16 idx;
-    u16 ring[];
-} virtq_avail_t;
-
-typedef struct PACKED {
-    u32 id;
-    u32 len;
-} virtq_used_elem_t;
-
-typedef struct PACKED {
-    u16 flags;
-    u16 idx;
-    virtq_used_elem_t ring[];
-} virtq_used_t;
 
 typedef struct PACKED {
     u32 type;

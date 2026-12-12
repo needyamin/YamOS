@@ -246,13 +246,30 @@ void e1000_get_stats(e1000_stats_t *out) {
     spin_unlock_irqrestore(&e1000_tx_lock, f);
 }
 
-void e1000_init(void) {
+/* Seam adapter: e1000's own counters collapsed into the generic shape the
+ * console prints. Everything the card tracks is preserved as a sum so nothing
+ * silently disappears from the report. */
+static void e1000_seam_stats(net_hw_stats_t *out) {
+    if (!out) return;
+    e1000_stats_t s;
+    e1000_get_stats(&s);
+    out->rx_packets = s.rx_packets;
+    out->rx_bytes   = s.rx_bytes;
+    out->rx_errors  = s.rx_drops;
+    out->tx_packets = s.tx_ok;
+    out->tx_errors  = s.tx_ring_full_drop + s.tx_oversize_drop +
+                      s.tx_not_ready_drop + s.tx_timeouts;
+}
+
+static u32 e1000_seam_status(void) { return e1000_status_reg(); }
+
+bool e1000_init(void) {
     kprintf_color(0xFF00DDFF, "[e1000] Scanning PCI bus for Intel 82540EM...\n");
     /* Intel PRO/1000 MT Desktop (82540EM) is commonly 0x100E inside QEMU/VirtualBox */
     pci_device_t *nic = pci_get_device(0x8086, 0x100E);
     if (!nic) {
         kprintf_color(0xFF00DDFF, "[e1000] Intel Gigabit NIC not found.\n");
-        return;
+        return false;
     }
     kprintf_color(0xFF00FF88, "[e1000] NIC Found at %02x:%02x.%u\n", nic->bus, nic->slot, nic->func);
 
@@ -266,7 +283,7 @@ void e1000_init(void) {
     pci_bar_t bar0;
     if (!pci_read_bar(nic, 0, &bar0) || bar0.type == PCI_BAR_IO || !bar0.base) {
         kprintf_color(0xFFFF0000, "[e1000] ERROR: invalid BAR0\n");
-        return;
+        return false;
     }
     u64 phys_addr = bar0.base;
     kprintf_color(0xFF00DDFF, "[e1000] BAR0 MMIO: phys=0x%llx size=0x%llx\n",
@@ -274,7 +291,7 @@ void e1000_init(void) {
     
     if (phys_addr == 0) {
         kprintf_color(0xFFFF0000, "[e1000] ERROR: Invalid Physical Address 0x0!\n");
-        return;
+        return false;
     }
 
     /* Limine's HHDM does NOT necessarily cover PCI MMIO BARs (it maps only up
@@ -308,12 +325,18 @@ void e1000_init(void) {
 
     if (!e1000_alloc_rings()) {
         kprintf_color(0xFFFF0000, "[e1000] ERROR: failed to allocate TX/RX rings\n");
-        return;
+        return false;
     }
     e1000_enable_rxtx();
     memcpy(g_net_iface.mac_addr, e1000_mac, 6);
     g_net_iface.is_up = true;
     g_net_iface.send = e1000_send_packet;
+    g_net_iface.poll = e1000_poll;
+    g_net_iface.link_up = e1000_link_up;
+    g_net_iface.name = "e1000";
+    g_net_iface.stats = e1000_seam_stats;
+    g_net_iface.status_word = e1000_seam_status;
     e1000_ready = true;
     kprintf_color(0xFF00FF88, "[e1000] TX/RX rings ready; net interface is up\n");
+    return true;
 }

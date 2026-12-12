@@ -29,8 +29,9 @@ Source: [`docs/architecture.svg`](docs/architecture.svg) · narrative version in
   truth. → [services.md](docs/services.md)
 - **Accounts that persist.** Salted SHA-256 in `/etc/yamos/passwd`, on a real
   40 MiB FAT32 volume written through FatFs. → [filesystem.md](docs/filesystem.md)
-- **Networks like a server.** e1000, ARP/IP/ICMP/UDP/TCP, DHCP, `ip`, `netstat`,
-  `ping`, static addresses that survive reboot. → [networking.md](docs/networking.md)
+- **Networks like a server.** virtio-net or e1000 behind one driver seam,
+  ARP/IP/ICMP/UDP/TCP, DHCP, `ip`, `netstat`, `ping`, static addresses that
+  survive reboot. → [networking.md](docs/networking.md)
 - **TLS inside the kernel.** mbed TLS 3.6.2 with ISRG Root X1 compiled in and
   peer verification required; `ypkg` fetches through it. → [tls.md](docs/tls.md)
 - **Reachable from another machine.** `httpd` serves `/status` on 80; `telnetd`
@@ -64,6 +65,9 @@ make iso          # build/yamkernel.iso (~6.9 MB)
 make run          # boot it in QEMU (window)
 make run-serial-only   # headless, console on COM1
 make verify-log   # bounded boot; exits non-zero if the gate fails
+make verify-tls   # real TLS 1.3 handshake against port 2323 (e1000)
+make verify-tls-virtio   # same probe on virtio-net
+make verify-irq   # types through QEMU's monitor to prove IRQ1 delivery
 ```
 
 `third_party/` is gitignored, so every clone brings its own mbed TLS. Skipping
@@ -72,7 +76,8 @@ step 2 fails at the kernel **link**, not at compile time.
 `make verify-log` **asserts**: it exits non-zero unless the log contains both
 probe passes, all 8 services, `httpd: serving /status`, `telnetd: listening on`,
 `dhcpd: leased` and a TLS line, and contains no `PANIC`, `Kernel EXCEPTION` or
-`[ FAIL ]`. Full details in [docs/build.md](docs/build.md).
+`[ FAIL ]`. Every QEMU target takes `NIC=virtio-net` to swap the network card:
+`make verify-log NIC=virtio-net`. Full details in [docs/build.md](docs/build.md).
 
 ## Documentation
 
@@ -94,7 +99,7 @@ Everything is in [`docs/`](docs/README.md), one page per subsystem.
 | [shell.md](docs/shell.md) | The REPL and the full command reference |
 | [services.md](docs/services.md) | PID 1, service manager, accounts, `/etc/yamos` |
 | [yamgraph.md](docs/yamgraph.md) | Nodes, edges, permissions, channels |
-| [drivers.md](docs/drivers.md) | PCI, virtio-blk, timers, framebuffer, input, serial |
+| [drivers.md](docs/drivers.md) | PCI, virtio-blk, virtio-net, e1000, timers, framebuffer, input, serial |
 | [probes.md](docs/probes.md) | The four probe scripts |
 | [known-issues.md](docs/known-issues.md) | **Everything broken, stubbed or deferred** |
 | [roadmap.md](docs/roadmap.md) | The server-pivot phases and their real status |
@@ -103,7 +108,8 @@ Read [known-issues.md](docs/known-issues.md) before trusting anything else. The
 short version: storage is virtio-blk on the legacy transport only (no USB, I2C,
 SPI or SATA driver exists), networking is polled rather than interrupt-driven by
 choice, and port 2323 serves a TLS console that still does not authenticate the
-client. Interrupt routing works — including the PS/2 keyboard, proven by
+client. Either NIC works — `virtio-net` and `e1000` sit behind one seam and both
+pass `make verify-tls`. Interrupt routing works — including the PS/2 keyboard, proven by
 `make verify-irq`.
 
 ## Repository Map
@@ -117,7 +123,7 @@ client. Interrupt routing works — including the PS/2 keyboard, proven by
 | `src/cpu/` | GDT/IDT, LAPIC + IO-APIC, SMP, syscalls, ACPI, S5 |
 | `src/net/` | ARP/IP/ICMP/UDP/TCP, DHCP, DNS, mbed TLS port, HTTPS |
 | `src/nexus/` | **YamGraph** — resource graph, channels, capabilities |
-| `src/drivers/` | e1000, virtio-blk, PCI, serial, PIT/HPET/RTC, framebuffer, PS/2 |
+| `src/drivers/` | virtio-net, e1000, virtio-blk, PCI, serial, PIT/HPET/RTC, framebuffer, PS/2 |
 | `src/os/bin/` | PID 1 and the service table |
 | `src/os/services/` | `ypkg`, installer, config, `httpd`, `telnetd`, app registry |
 | `src/os/apps/` | Ring-3 ELFs: `hello`, `exec-test`, `orphan-test`, `yamtool` |

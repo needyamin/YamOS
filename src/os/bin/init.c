@@ -158,9 +158,6 @@ int yam_service_restart(const char *name) {
 
 /* ---- Service implementations ---- */
 
-extern bool e1000_link_up(void);
-extern bool e1000_is_ready(void);
-
 /* Brings the interface up and reports it. Address acquisition belongs to the
  * dhcpd service so that `service restart dhcpd` is a real renew. */
 /* Stage B of the remote-access plan: read-only status over plain HTTP. Runs as
@@ -181,13 +178,15 @@ static void init_net_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00DDFF, "[INIT] Starting network...\n");
 
-    if (!e1000_is_ready()) {
-        kprintf_color(0xFFFF3333, "[ FAIL ] eth0: driver not ready\n");
+    if (!g_net_iface.send) {
+        kprintf_color(0xFFFF3333, "[ FAIL ] eth0: no NIC driver bound\n");
         return;
     }
     g_net_iface.is_up = true;
-    kprintf_color(0xFF00FF88, "[  OK  ] eth0: %s, MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
-                  e1000_link_up() ? "link up" : "no carrier",
+    bool link = g_net_iface.link_up ? g_net_iface.link_up() : false;
+    kprintf_color(0xFF00FF88, "[  OK  ] eth0: %s (%s), MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+                  link ? "link up" : "no carrier",
+                  g_net_iface.name ? g_net_iface.name : "unknown",
                   g_net_iface.mac_addr[0], g_net_iface.mac_addr[1],
                   g_net_iface.mac_addr[2], g_net_iface.mac_addr[3],
                   g_net_iface.mac_addr[4], g_net_iface.mac_addr[5]);

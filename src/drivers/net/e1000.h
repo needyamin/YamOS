@@ -73,7 +73,8 @@ typedef struct {
     u64 rx_drops;
 } e1000_stats_t;
 
-void e1000_init(void);
+/* Returns true when the NIC was found and bound into g_net_iface. */
+bool e1000_init(void);
 void e1000_poll(void);
 void e1000_get_stats(e1000_stats_t *out);
 

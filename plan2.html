@@ -272,21 +272,43 @@
     <span class="phase-pct">0%</span><span class="arrow">&#9662;</span>
   </div>
   <div class="phase-body">
-    <div class="task"><input type="checkbox" data-key="p2a"><span class="label">Add a <code>poll</code> member to <code>net_interface_t</code> — mirror the existing <code>void (*send)(const void*, usize)</code>, which the driver already fills in</span></div>
-    <div class="task"><input type="checkbox" data-key="p2b"><span class="label">Change <code>net_poll()</code> / <code>net_init()</code> in <code>src/net/net.c</code> to dispatch through the interface instead of calling <code>e1000_poll()</code> / <code>e1000_init()</code> directly</span></div>
-    <div class="task"><input type="checkbox" data-key="p2c"><span class="label">Write <code>src/drivers/net/virtio_net.c</code>: probe <code>1af4:1000</code>, legacy IO BAR0, status handshake, two virtqueues (0 = RX, 1 = TX)</span></div>
-    <div class="task"><input type="checkbox" data-key="p2d"><span class="label">Read the MAC from device config space (offset 0) behind <code>VIRTIO_NET_F_MAC</code> and publish it into <code>g_net_iface.mac_addr</code></span></div>
-    <div class="task"><input type="checkbox" data-key="p2e"><span class="label">Handle the <strong>10-byte <code>virtio_net_hdr</code></strong> prefix on RX and TX — legacy mode without <code>MRG_RXBUF</code> requires it, and omitting it makes every frame start 10 bytes early</span></div>
-    <div class="task"><input type="checkbox" data-key="p2f"><span class="label">Pre-post RX buffers and recycle them after <code>net_receive()</code> — never free a buffer the device still owns</span></div>
-    <div class="task"><input type="checkbox" data-key="p2g"><span class="label">Probe order: virtio-net first, e1000 as fallback; log which one bound</span></div>
-    <div class="task"><input type="checkbox" data-key="p2h"><span class="label">Add a QEMU variant using <code>-device virtio-net-pci,disable-modern=on</code> instead of <code>-device e1000</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p2a" data-locked="1" checked disabled><span class="label">Add a <code>poll</code> member to <code>net_interface_t</code> — mirror the existing <code>void (*send)(const void*, usize)</code>, which the driver already fills in</span></div>
+    <div class="task"><input type="checkbox" data-key="p2b" data-locked="1" checked disabled><span class="label">Change <code>net_poll()</code> / <code>net_init()</code> in <code>src/net/net.c</code> to dispatch through the interface instead of calling <code>e1000_poll()</code> / <code>e1000_init()</code> directly</span></div>
+    <div class="task"><input type="checkbox" data-key="p2c" data-locked="1" checked disabled><span class="label">Write <code>src/drivers/net/virtio_net.c</code>: probe <code>1af4:1000</code>, legacy IO BAR0, status handshake, two virtqueues (0 = RX, 1 = TX)</span></div>
+    <div class="task"><input type="checkbox" data-key="p2d" data-locked="1" checked disabled><span class="label">Read the MAC from device config space (offset 0) behind <code>VIRTIO_NET_F_MAC</code> and publish it into <code>g_net_iface.mac_addr</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p2e" data-locked="1" checked disabled><span class="label">Handle the <strong>10-byte <code>virtio_net_hdr</code></strong> prefix on RX and TX — legacy mode without <code>MRG_RXBUF</code> requires it, and omitting it makes every frame start 10 bytes early</span></div>
+    <div class="task"><input type="checkbox" data-key="p2f" data-locked="1" checked disabled><span class="label">Pre-post RX buffers and recycle them after <code>net_receive()</code> — never free a buffer the device still owns</span></div>
+    <div class="task"><input type="checkbox" data-key="p2g" data-locked="1" checked disabled><span class="label">Probe order: virtio-net first, e1000 as fallback; log which one bound</span></div>
+    <div class="task"><input type="checkbox" data-key="p2h" data-locked="1" checked disabled><span class="label">Add a QEMU variant using <code>-device virtio-net-pci,disable-modern=on</code> instead of <code>-device e1000</code></span></div>
     <div class="gate">
       <strong>Gate</strong>
       <code>make verify-tls</code> passes on the virtio-net QEMU line. That single test exercises DHCP → ARP → TCP → TLS → console, so it proves the entire network stack on the new NIC rather than just a ping.
+      <div class="note"><span class="badge b-done">DONE 2026-12-13</span>
+        <strong>Two bugs found on the way, both silent.</strong>
+        <strong>1. The build had no header dependency tracking.</strong> Adding <code>name</code> ahead of <code>send</code> in
+        <code>net_interface_t</code> left <code>ip.o</code> stale, so <code>ip_send()</code> read the <code>name</code> slot and jumped to
+        <code>0xffffffff800b05d0</code> — the address of the literal string <code>"e1000"</code> — and page-faulted in <code>.rodata</code>.
+        <code>-MMD -MP</code> plus an <code>-include</code> at the end of the Makefile fixes it: touching <code>net.h</code> now rebuilds 22 objects instead of 0.
+        <strong>2. The legacy virtio device IDs are not <code>0x1000 + type</code>.</strong> Net is <code>0x1000</code> but block is <code>0x1001</code>,
+        so the derived net ID matched the block disk and the probe reset it mid-boot.
+        <strong>3. The ring must be laid out for the device's QueueSize (256), not for the 64 descriptors we post</strong> — the device derives the
+        <code>avail</code> address from QueueSize, so a shrunk ring reads as empty: no TX ever left the card.
+        <div class="ev">$ make verify-tls-virtio<br>
+          ok: net stack bound virtio-net<br>
+          ok: peer certificate verified against yamos-server.crt<br>
+          ok: negotiated TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384<br>
+          ok: console replied over TLS ( YamOS v0.6.0-server)<br>
+          ok: plaintext client got no console<br>
+          [TLS-PROBE] PASS</div>
+        Boot log: <code>[vnet] legacy pci=00:04.0 io=0xc080 ring=256/256 desc=64/32 features=0x10020 mac=52:54:00:12:34:56</code>.
+        <code>make verify-log NIC=virtio-net</code> and <code>make verify-tls</code> (e1000) both still PASS, so the seam did not regress the old driver.
+        The console-reply assertion was also stale: it grepped for the retired <code>YamKernel</code> brand and failed on <em>both</em> NICs while the
+        console was answering correctly.</div>
     </div>
     <div class="risk">
       <strong>Risk</strong>
       Do not hold a lock across <code>net_receive()</code>. An ARP miss makes the reply path re-enter the poll function — that is the exact deadlock that bit <code>e1000_rx_lock</code>, and the virtio RX walk has the same shape.
+      <em>Honoured:</em> <code>vnet_poll()</code> takes no lock at all and is re-entrancy-guarded by a depth counter instead, copying the frame out and re-posting the descriptor before the frame is handed to the stack.
     </div>
   </div>
 </div>

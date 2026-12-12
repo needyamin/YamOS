@@ -58,13 +58,36 @@ which device backs which mount.
 
 ## Network
 
+Two drivers, one seam. `src/net/net.h` defines `net_interface_t`, which carries
+`name`, `send`, `poll`, `link_up` and two optional introspection hooks
+(`stats`, `status_word`); `net_init()` walks a probe table
+(`virtio-net` then `e1000`) and the first driver that binds fills that struct.
+**Nothing above the driver layer names a NIC** — not the stack, not `ip link`,
+not the boot banner — so a virtio-net boot and an e1000 boot print the same
+screens with different numbers.
+
+`src/drivers/net/virtio_net.c` — legacy/transitional virtio-net
+(`1af4:1000`), the device the target hardware list names. Two virtqueues
+(0 = RX, 1 = TX), IO BAR0, polled, no mergeable buffers, no offload. Two
+details are load-bearing and both fail silently:
+
+* **The 10-byte `virtio_net_hdr` prefixes every buffer in both directions**
+  without `MRG_RXBUF`. Skip it on RX and every frame is parsed 10 bytes early;
+  skip it on TX and the wire sees two bytes of garbage.
+* **The ring is laid out for the device's QueueSize (256), not for the
+  descriptors we post (64 RX / 32 TX).** The device derives the `avail` address
+  as `base + 16 * QueueSize`, so a shrunk ring reads as empty — the card goes
+  completely silent with no error anywhere. Posting a subset is fine; sizing
+  the ring smaller is not.
+
 `src/drivers/net/e1000.c` — Intel e1000 with TX/RX descriptor rings, link
 status, and a statistics block behind `ifconfig`/`net`. The receive path is
 polled, not interrupt-driven, which is a deliberate choice rather than a
 workaround — see the `e1000_rx_lock` rule. Read
 [networking.md](networking.md) before touching the ring code — the
 `e1000_rx_lock` rule there is the difference between working and hanging
-silently.
+silently. The virtio RX walk has the same shape: `vnet_poll()` holds no lock
+across `net_receive()` and is re-entrancy-guarded by a depth counter instead.
 
 ## Timers
 
@@ -120,7 +143,9 @@ also the only working input device.
 | `src/drivers/bus/pci.c` | PCI enumeration, BARs, MSI capabilities |
 | `src/drivers/core/driver_manager.c` | Driver registration and binding |
 | `src/drivers/block/` | Block layer, virtio-blk (legacy transport) |
-| `src/drivers/net/e1000.c` | NIC |
+| `src/drivers/virtio/virtio_pci.h` | Legacy virtio PCI transport shared by blk and net |
+| `src/drivers/net/virtio_net.c` | NIC (virtio-net, legacy transport) |
+| `src/drivers/net/e1000.c` | NIC (Intel e1000) |
 | `src/drivers/timer/` | PIT, HPET, RTC |
 | `src/drivers/video/framebuffer.c` | Text framebuffer |
 | `src/drivers/input/` | PS/2 keyboard (no IRQ delivery), evdev |

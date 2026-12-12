@@ -24,7 +24,7 @@ below is the prose version of some part of it.
 | [memory.md](memory.md) | Zone-aware PMM with the cell allocator, VMM, heap, slab, OOM |
 | [scheduler.md](scheduler.md) | Weight-based CFS, nice mapping, cgroups, wait queues |
 | [filesystem.md](filesystem.md) | VFS, subtree aliases, the FatFs port, ELF loading, initrd |
-| [networking.md](networking.md) | e1000, ARP/IP/ICMP/UDP/TCP, DHCP, DNS, sockets, lwIP status |
+| [networking.md](networking.md) | NIC seam (virtio-net / e1000), ARP/IP/ICMP/UDP/TCP, DHCP, DNS, sockets, lwIP status |
 | [tls.md](tls.md) | mbed TLS port, the HTTPS client, trust anchors |
 | [remote-access.md](remote-access.md) | `httpd` on 80, `telnetd` on 2323, the console bridge |
 | [ypkg.md](ypkg.md) | Package manifests, signing, install/remove, the index |
