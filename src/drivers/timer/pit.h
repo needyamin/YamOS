@@ -1,6 +1,6 @@
 /* ============================================================================
- * YamKernel — PIT (Programmable Interval Timer) Driver
- * Channel 0 at configurable frequency, IRQ 0 → vector 32
+ * YamKernel — system tick source
+ * Tick counter, uptime and sleep, driven by the LAPIC timer.
  * ============================================================================ */
 
 #ifndef _DRIVERS_PIT_H
@@ -8,19 +8,13 @@
 
 #include <nexus/types.h>
 
-/* Vector the PIT's IRQ0 is delivered on. The LAPIC timer owns 0x20 (it took
- * over from the legacy PIT route), so IRQ0 is routed through the IO-APIC to
- * its own vector — the same scheme the keyboard (0x21) and mouse (0x2C) use.
- * The PIT is the timekeeping source: its rate is set by the divider we
- * program, not by a calibration measurement. */
-#define PIT_IRQ_VECTOR 0x22
-
-/* Initialize the PIT at the given frequency (Hz), register the IRQ0 handler
- * and route IRQ0 through the IO-APIC */
+/* Program PIT channel 0 at the given frequency (Hz). The PIT is kept
+ * programmed as the reference the LAPIC timer is calibrated against; it is not
+ * the tick source (see pit.c for why IRQ0 is not usable). */
 void pit_init(u32 frequency_hz);
 
-/* Advance the tick counter by one. Called by the PIT IRQ0 handler. */
-void pit_tick(void);
+/* Advance the tick counter by one. Called from the LAPIC timer ISR. */
+void pit_tick_advance(void);
 
 /* Get the number of ticks since boot */
 u64 pit_get_ticks(void);

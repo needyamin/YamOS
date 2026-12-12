@@ -26,6 +26,20 @@ static u8 *tx_bufs[E1000_TX_DESC_COUNT];
 static u64 tx_buf_phys[E1000_TX_DESC_COUNT];
 static u32 rx_cur;
 static u32 tx_cur;
+
+/* Frames are copied out of the ring before dispatch, so the RX lock is never
+ * held across net_receive(). Holding it there deadlocked the whole kernel:
+ * replying to an inbound packet runs ip_send(), which on an ARP miss polls for
+ * the reply, which re-enters e1000_poll() and re-acquires e1000_rx_lock — a
+ * non-recursive lock, already held, with interrupts already disabled. The very
+ * first SYN to the new listeners hung the box (empty ARP cache in a fresh
+ * boot, so the miss was guaranteed) and no SYN-ACK ever reached the wire.
+ *
+ * The scratch is per nesting level: net_receive() can re-enter the poll, and a
+ * single shared buffer would let the inner pass clobber the outer frame. */
+#define E1000_RX_DEPTH 4
+static u8 rx_scratch[E1000_RX_DEPTH][E1000_RX_BUF_SIZE];
+static int rx_depth;
 static bool e1000_ready;
 static bool e1000_tx_enabled;
 static spinlock_t e1000_tx_lock = SPINLOCK_INIT;
@@ -184,30 +198,45 @@ static void e1000_enable_rxtx(void) {
 
 void e1000_poll(void) {
     if (!e1000_ready || !rx_descs) return;
-    u64 f = spin_lock_irqsave(&e1000_rx_lock);
+    if (rx_depth >= E1000_RX_DEPTH) return;  /* deepest allowed; outer loop drains */
+
+    u8 *scratch = rx_scratch[rx_depth];
+    rx_depth++;
+
     for (u32 loops = 0; loops < E1000_RX_DESC_COUNT; loops++) {
+        u16 length = 0;
+        u64 f = spin_lock_irqsave(&e1000_rx_lock);
+
         e1000_rx_desc_t *d = &rx_descs[rx_cur];
         if (!(d->status & E1000_RX_STATUS_DD)) {
             spin_unlock_irqrestore(&e1000_rx_lock, f);
-            return;
+            break;
         }
 
-        u8 *packet = rx_bufs[rx_cur];
-        u16 length = d->length;
+        length = d->length;
         d->status = 0;
         d->errors = 0;
         e1000_write(E1000_REG_RXDESCTAIL, rx_cur);
-        rx_cur = (rx_cur + 1) % E1000_RX_DESC_COUNT;
 
         if (length > 0 && length <= E1000_RX_BUF_SIZE) {
+            /* Copy out while the descriptor still owns the buffer. Returning
+             * the descriptor to the hardware first and then parsing the buffer
+             * in place is a race: the NIC may refill it under us. */
+            memcpy(scratch, rx_bufs[rx_cur], length);
             e1000_stats.rx_packets++;
             e1000_stats.rx_bytes += length;
-            net_receive(packet, length);
         } else {
             e1000_stats.rx_drops++;
+            length = 0;
         }
+
+        rx_cur = (rx_cur + 1) % E1000_RX_DESC_COUNT;
+        spin_unlock_irqrestore(&e1000_rx_lock, f);
+
+        if (length) net_receive(scratch, length);
     }
-    spin_unlock_irqrestore(&e1000_rx_lock, f);
+
+    rx_depth--;
 }
 
 void e1000_get_stats(e1000_stats_t *out) {

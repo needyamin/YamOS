@@ -16,6 +16,7 @@
 #include "drivers/timer/pit.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
+#include "net/remote_console.h"
 #include "drivers/net/e1000.h"
 #include "ipc/ipc.h"
 #include "fs/vfs.h"
@@ -1021,7 +1022,13 @@ static void cmd_fs(void) {
  * because keyboard_get_char() blocks on `sti; hlt` until a key arrives, which
  * would (a) hide serial input forever and (b) let this task re-occupy the CPU
  * on every timer tick, starving the other services. */
+/* Console input multiplexer. A remote console client (phase 7, telnetd) feeds
+ * the same session through rc_input_pop(); it is checked first so a client that
+ * has already typed does not have to wait behind an idle keyboard. */
 static int console_get_char(void) {
+    int rc = rc_input_pop();
+    if (rc >= 0)
+        return rc;
     if (keyboard_has_key())
         return (unsigned char)keyboard_get_char();
     return serial_read_char();

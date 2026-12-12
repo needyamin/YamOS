@@ -14,6 +14,10 @@ void kprintf(const char *fmt, ...);
 /* Printf with color (framebuffer only, serial gets plain text) */
 void kprintf_color(u32 color, const char *fmt, ...);
 
+/* Serial-only diagnostic: no framebuffer, no remote-console mirror, no kernel
+ * log ring. Safe to call from those paths without recursing. */
+void kserial_printf(const char *fmt, ...);
+
 /* Low-level: printf to a buffer */
 int ksnprintf(char *buf, usize size, const char *fmt, ...);
 

@@ -27,8 +27,9 @@ access is a channel, and `graph` dumps the live topology from the shell.
 - **Console first.** A kernel REPL on VTTY 0, mirrored to COM1. `help` is the
   full index; `login`, `service`, `ip`, `dmesg` and `ypkg` are the verbs.
 - **Real services.** PID 1 is a small service manager running `net-init`,
-  `dhcpd`, `syslog`, `cron`, `shell` and `boot-probes`, each with honest
-  `[  OK  ]` / `[ FAIL ]` boot lines and a `service status` that tells the truth.
+  `dhcpd`, `syslog`, `cron`, `httpd`, `telnetd`, `shell` and `boot-probes`, each
+  with honest `[  OK  ]` / `[ FAIL ]` boot lines and a `service status` that
+  tells the truth.
 - **Accounts that persist.** `/etc/yamos/passwd` lives on the FAT32 volume:
   salted SHA-256 stretched over 4096 rounds, constant-time comparison,
   per-user home directories, `useradd` / `passwd` / `userdel` / `su`.
@@ -37,14 +38,18 @@ access is a channel, and `graph` dumps the live topology from the shell.
   addresses that survive a reboot in `/etc/yamos/net.conf`.
 - **TLS inside the kernel.** mbed TLS 3.6.2 (TLS 1.2/1.3) is linked into the
   kernel and drives `https_get` over the kernel TCP stack, with the ISRG Root X1
-  anchor compiled in. The client is wired end to end; the handshake itself is
-  the one Phase 6 item still open.
+  anchor compiled in and peer verification required. `ypkg` fetches its index
+  and packages through it.
+- **Reachable from another machine.** `httpd` serves `GET /status` on port 80
+  from live kernel state, and `telnetd` bridges a TCP connection on port 2323 to
+  the console session — the same shell, the same commands, mirrored over the
+  socket. Both are plain text: the TLS upgrade of the listener is still open.
 - **Logs you can read.** A 256-line kernel ring behind `dmesg`, drained by the
   `syslog` service into `/var/log/messages`, rotated at 32 KB with the previous
   file kept as `.1`.
 
 A complete build is a **6.7 MB ISO**, and the boot log ends with
-`[INIT] System ready - 6/6 services started`.
+`[INIT] System ready - 8/8 services started`.
 
 ## Quick Start
 
@@ -90,7 +95,7 @@ Boot lands on the kernel REPL (VTTY 0, mirrored to COM1):
 [  OK  ] Started cron
 [  OK  ] Started shell
 [  OK  ] Started boot-probes
-[INIT] System ready - 6/6 services started
+[INIT] System ready - 8/8 services started
 
   yam@kernel ~ %
 ```
@@ -137,7 +142,7 @@ ping 10.0.2.2 2
 
 `dhcpd` exits once the lease is applied, which is why `service status dhcpd`
 reports `stopped` while the address is still up. Ping reports reachability, not
-latency: a slirp round trip is shorter than one PIT tick.
+latency: a slirp round trip is shorter than one timer tick.
 
 ### Logging
 
@@ -185,6 +190,36 @@ by name:
 yamtool                            # -> /usr/local/bin/yamtool
 ```
 
+### Remote access
+
+Two services make the machine reachable from another host. Both are plain text
+and lab-only until the TLS stage of Phase 7 lands.
+
+```bash
+curl http://<ip>/status            # uptime, memory, network, services
+nc <ip> 2323                       # the console, over TCP
+```
+
+`/status` is built from the same kernel state the console commands read, so the
+page cannot drift from `mem`, `ip addr` or `service list`. `telnetd` bridges the
+connection to the console session rather than opening a second one: the local
+keyboard and the remote client drive the same shell, and a client that
+disconnects hands the console back. Telnet IAC negotiation bytes are stripped,
+nothing is negotiated back, and the idle limit is ten minutes.
+
+Boot with host forwards to try it:
+
+```bash
+qemu-system-x86_64 -cdrom build/yamkernel.iso \
+  -drive file=build/yamos-fat32.disk,format=raw,if=none,id=vd0 \
+  -device virtio-blk-pci,drive=vd0,disable-modern=on \
+  -netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::2323-:2323 \
+  -device e1000,netdev=net0 -m 256M -serial stdio
+```
+
+`scripts/remote_probe.py` automates exactly that and reports what each endpoint
+returned.
+
 ## Repository Map
 
 | Path | What it is |
@@ -202,6 +237,7 @@ yamtool                            # -> /usr/local/bin/yamtool
 | `packages/` | Signed package index and the `yamtool` manifest |
 | `tools/ypkg/` | `make-package.sh` and the development signing key |
 | `scripts/console_probe.py` | Drives the console over COM1 for automated gates |
+| `scripts/remote_probe.py` | Boots with host forwards and drives HTTP + the remote console, cross-checking reported uptime against wall clock |
 | `plan.html` | Server-pivot roadmap, phase by phase, with gates |
 
 ## Roadmap
@@ -213,8 +249,10 @@ The server pivot runs in eight phases, tracked with their gates in `plan.html`:
 - [x] **6 — Packages, logging & persistence**: `ypkg` update/install/remove over
       HTTPS with mandatory SHA-256 + ECDSA gating, `dmesg`, `syslog` + rotation,
       `cron`-lite, `mounts` and the persistence audit
-- [ ] **7 — Remote access**: TCP shell listener, `/status` HTTP server, TLS
-      upgrade of the listener
+- [ ] **7 — Remote access**: `httpd` serving `/status` on port 80 and `telnetd`
+      bridging port 2323 to the console are working and covered by
+      `scripts/remote_probe.py`; the TLS upgrade of the shell listener is the
+      remaining stage, and the plain-text stages stay lab-only until it lands
 - [ ] **8 — Docs, version & final verification**: one version constant, honest
       banners everywhere, end-to-end checklist
 
@@ -231,7 +269,13 @@ Please report security issues through a private GitHub security advisory rather
 than a public issue. Accepted trade-offs are documented where they are made:
 password stretching is SHA-256 based rather than a modern KDF, `dhcpd` blocks
 inside its own task while waiting for a lease, and the remote-access stages in
-Phase 7 are lab-only until TLS lands.
+Phase 7 are lab-only until TLS lands — port 2323 hands out an unauthenticated
+console, so do not expose it to a network you do not control.
+
+Known limitation: IO-APIC interrupt delivery does not work on this build. The
+redirection entries program correctly and the PIT counter runs, but neither
+IRQ0 nor the PS/2 keyboard (IRQ1) is ever delivered, so timekeeping runs on the
+LAPIC timer and console input comes from COM1. See `src/drivers/timer/pit.c`.
 
 ## License
 

@@ -198,8 +198,14 @@ void ioapic_init(u64 hhdm) {
 
 void ioapic_set_irq(u8 irq, u8 vector, u8 lapic_id) {
     if (!g_ioapic) return;
-    u32 lo = vector;                          /* fixed delivery, edge, unmasked */
-    u32 hi = (u32)lapic_id << 24;
-    ioapic_write(0x10 + irq * 2, lo);
-    ioapic_write(0x11 + irq * 2, hi);
+    u32 reg_lo = 0x10 + irq * 2;
+    u32 reg_hi = 0x11 + irq * 2;
+
+    /* Mask the entry while changing it. Writing the low dword unmasked first
+     * arms the entry with whatever destination the high dword still holds, and
+     * the 8259-derived ISA routes are exactly the ones that must not glitch. */
+    u32 old_lo = ioapic_read(reg_lo);
+    ioapic_write(reg_lo, old_lo | 0x10000u);        /* masked */
+    ioapic_write(reg_hi, (u32)lapic_id << 24);      /* destination */
+    ioapic_write(reg_lo, (u32)vector);              /* vector, fixed, edge, unmasked */
 }

@@ -15,6 +15,8 @@
 #include "../services/installer/installer.h"
 #include "../../kernel/shell.h"
 #include "service_manager.h"
+#include "../services/telnetd/telnetd.h"
+#include "../services/httpd/httpd.h"
 #include "../services/config/yamos_config.h"
 
 extern void dhcp_start(void);
@@ -41,6 +43,8 @@ typedef struct {
 
 /* Forward declarations for services */
 static void init_net_task(void *arg);
+static void init_telnetd_task(void *arg);
+static void init_httpd_task(void *arg);
 static void init_dhcpd_task(void *arg);
 static void init_syslog_task(void *arg);
 static void init_cron_task(void *arg);
@@ -54,6 +58,8 @@ static service_t g_services[] = {
     { "dhcpd",       init_dhcpd_task,       true, false },
     { "syslog",      init_syslog_task,      true, false },
     { "cron",        init_cron_task,        true, false },
+    { "httpd",       init_httpd_task,       true, false },
+    { "telnetd",     init_telnetd_task,     true, false },
     { "shell",       init_shell_task,       true, false },
     { "boot-probes", init_boot_probes_task, true, false },
 };
@@ -154,6 +160,20 @@ extern bool e1000_is_ready(void);
 
 /* Brings the interface up and reports it. Address acquisition belongs to the
  * dhcpd service so that `service restart dhcpd` is a real renew. */
+/* Stage B of the remote-access plan: read-only status over plain HTTP. Runs as
+ * a service so `service stop httpd` really takes the port down. */
+static void init_httpd_task(void *arg) {
+    (void)arg;
+    httpd_run(NULL);
+}
+
+/* Stage A: the remote console. Shares the single console session, so it stays
+ * behind an explicit service that the operator can stop. */
+static void init_telnetd_task(void *arg) {
+    (void)arg;
+    telnetd_run(NULL);
+}
+
 static void init_net_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00DDFF, "[INIT] Starting network...\n");

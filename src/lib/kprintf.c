@@ -10,6 +10,7 @@
 #include "../drivers/video/framebuffer.h"
 #include "kdebug.h"
 #include "klog.h"
+#include "../net/remote_console.h"
 
 /* ---- Number to string conversion ---- */
 
@@ -209,10 +210,13 @@ static u32 g_kprintf_color = FB_COLOR_WHITE;
 
 /* Single emit path: console (serial + framebuffer), then the kernel ring that
  * backs `dmesg` and /var/log/messages. klog_append() is a no-op while the
- * shell has capture suspended, so command output does not flood the ring. */
+ * shell has capture suspended, so command output does not flood the ring.
+ * A remote console client (phase 7) is mirrored here too — rc_sink_write only
+ * queues bytes, it never touches the network stack from this context. */
 static void kprintf_emit(const char *buf, u32 color) {
     serial_write(buf);
     fb_write(buf, color);
+    rc_sink_write(buf);
     kdebug_push_raw(buf);
     klog_append(buf);
 }
@@ -235,6 +239,18 @@ void kprintf_color(u32 color, const char *fmt, ...) {
     va_end(ap);
 
     kprintf_emit(buf, color);
+}
+
+/* Serial-only diagnostic. Bypasses the remote-console sink and the kernel log
+ * ring, so it can be called from inside those paths (and from the network
+ * stack) without recursing into them or polluting `dmesg`. */
+void kserial_printf(const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    kvsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    serial_write(buf);
 }
 
 int ksnprintf(char *buf, usize size, const char *fmt, ...) {

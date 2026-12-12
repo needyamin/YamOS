@@ -101,12 +101,55 @@ static void tcp_send_segment(tcp_sock_t *s, u8 flags,
     kfree(buf);
 }
 
+/* Send a RST for a segment that no socket owns (RFC 793). Two effects: the peer
+ * stops retransmitting immediately, and a half-open peer gets an error instead
+ * of hanging. Without this, an HTTP client whose FIN lands after httpd released
+ * the slot produced one console line per retransmission — noise that also ate
+ * serial bandwidth the rest of the system needed. */
+static void tcp_send_reset(u32 dst_ip, u16 dst_port, u16 src_port,
+                           u32 seq, u32 ack_num, u8 in_flags) {
+    u8 buf[sizeof(tcp_hdr_t)];
+    tcp_hdr_t *h = (tcp_hdr_t *)buf;
+
+    if (in_flags & TCP_ACK) {
+        /* Segment acknowledged something: reset with seq = its ack, no ACK. */
+        h->seq   = htonl(ack_num);
+        h->ack   = 0;
+        h->flags = TCP_RST;
+    } else {
+        /* Nothing to acknowledge: ack its sequence number (plus SYN/FIN). */
+        u32 ack = seq + 1;
+        h->seq   = 0;
+        h->ack   = htonl(ack);
+        h->flags = TCP_RST | TCP_ACK;
+    }
+
+    h->src_port    = htons(dst_port);   /* our port is the segment's destination */
+    h->dst_port    = htons(src_port);
+    h->data_offset = (sizeof(tcp_hdr_t) / 4) << 4;
+    h->window      = 0;
+    h->checksum    = 0;
+    h->urgent      = 0;
+    h->checksum    = tcp_checksum(g_net_iface.ip_addr, dst_ip, h, sizeof(buf));
+
+    ip_send(dst_ip, IP_PROTO_TCP, buf, sizeof(buf));
+}
+
+/* Match an established/connecting socket by its exact 4-tuple.
+ *
+ * Listening sockets are deliberately excluded. They used to be treated as a
+ * wildcard on remote_ip/remote_port, which meant an inbound SYN to a listening
+ * port matched the *listener* — so the SYN branch below (which requires no
+ * match) never ran, no child socket was created, no SYN-ACK was sent, and the
+ * connection was dropped with no log at all. Outbound connections always know
+ * their peer, so nothing needs the wildcard. */
 static tcp_sock_t *tcp_find_sock(u32 remote_ip, u16 remote_port, u16 local_port) {
     for (int i = 0; i < TCP_MAX_SOCKETS; i++) {
         if (!g_tcp_socks[i].active) continue;
-        if (g_tcp_socks[i].local_port == local_port &&
-            (g_tcp_socks[i].remote_ip   == remote_ip || g_tcp_socks[i].listening) &&
-            (g_tcp_socks[i].remote_port == remote_port || g_tcp_socks[i].listening))
+        if (g_tcp_socks[i].listening) continue;
+        if (g_tcp_socks[i].local_port  == local_port &&
+            g_tcp_socks[i].remote_ip   == remote_ip &&
+            g_tcp_socks[i].remote_port == remote_port)
             return &g_tcp_socks[i];
     }
     return NULL;
@@ -304,15 +347,38 @@ bool tcp_peer_closed(int fd) {
 int tcp_close(int fd) {
     if (fd < 0 || fd >= TCP_MAX_SOCKETS || !g_tcp_socks[fd].active) return -1;
     tcp_sock_t *s = &g_tcp_socks[fd];
+
     if (s->state == SOCK_STATE_ESTABLISHED || s->state == SOCK_STATE_CLOSE_WAIT) {
         s->state = SOCK_STATE_FIN_WAIT1;
         tcp_send_segment(s, TCP_FIN | TCP_ACK, NULL, 0);
+        /* Wait until the peer acknowledges the FIN (FIN_WAIT2), not until the
+         * whole teardown completes. FIN_WAIT2 already proves every byte we sent
+         * was received, which is all a caller of close() cares about; waiting
+         * for CLOSED needs the peer's own FIN, and a peer that has nothing more
+         * to say (an HTTP client after Connection: close) may never send one.
+         * That wait used to run the full million iterations: httpd stalled
+         * there for seconds, so the next connection sat unserved in the accept
+         * queue and its request timed out. */
+        for (int i = 0; i < 100000; i++) {
+            if (s->state == SOCK_STATE_CLOSED || s->state == SOCK_STATE_FIN_WAIT2 ||
+                s->state == SOCK_STATE_TIME_WAIT)
+                break;
+            if ((i % 100) == 0) net_poll();
+            net_coop_yield((u32)i);
+        }
+    } else if (s->state == SOCK_STATE_SYN_RCVD || s->state == SOCK_STATE_SYN_SENT) {
+        /* Abandoning a half-open connection. Reset it instead of leaving the
+         * peer waiting for a handshake that will never finish. Previously this
+         * fell through to the wait loop below, which could never observe CLOSED
+         * from SYN_RCVD — it spun the full million iterations and then dropped
+         * the socket, stalling the caller for seconds. */
+        tcp_send_segment(s, TCP_RST | TCP_ACK, NULL, 0);
+        s->state = SOCK_STATE_CLOSED;
+    } else {
+        /* LISTEN, or already closing: nothing to negotiate. */
+        s->state = SOCK_STATE_CLOSED;
     }
-    /* Wait for close to complete */
-    for (int i = 0; i < 1000000 && s->state != SOCK_STATE_CLOSED; i++) {
-        if ((i % 1000) == 0) net_poll();
-        net_coop_yield((u32)i);
-    }
+
     s->active = false;
     return 0;
 }
@@ -330,18 +396,35 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
 
     /* Find socket */
     tcp_sock_t *s = tcp_find_sock(src_ip, src_port, dst_port);
-    if (!s && (flags & (TCP_SYN | TCP_ACK | TCP_RST))) {
-        kprintf("[TCP] no socket for %u.%u.%u.%u:%u -> local:%u flags=0x%x\n",
-                (src_ip >> 24) & 0xFF, (src_ip >> 16) & 0xFF,
-                (src_ip >> 8) & 0xFF, src_ip & 0xFF,
-                src_port, dst_port, flags);
+
+    /* Retransmitted SYN for a half-open inbound connection: our SYN-ACK was
+     * lost. Re-send it with the original ISN. Without this the peer's handshake
+     * can never complete — the SYN is matched to the child socket, so the
+     * "SYN to a listener" branch below is skipped, and nothing at all happens. */
+    if (s && (flags & TCP_SYN) && !(flags & TCP_ACK) &&
+        s->state == SOCK_STATE_SYN_RCVD) {
+        s->snd_nxt = s->snd_isn;
+        s->rcv_nxt = seq + 1;
+        tcp_send_segment(s, TCP_SYN | TCP_ACK, NULL, 0);
+        return;
     }
 
     /* Handle SYN to a listening socket */
     if ((flags & TCP_SYN) && !(flags & TCP_ACK) && !s) {
         tcp_sock_t *ls = tcp_find_listener(dst_port);
-        if (!ls) return;
-
+        if (!ls) {
+            /* Nobody listens here. Log it once per attempt (this is the one
+             * place a per-packet line earns its keep: it distinguishes "nothing
+             * arrived" from "arrived, no listener", which is the difference
+             * between a network fault and a service that did not start) and
+             * reset the peer so it fails fast instead of retransmitting. */
+            kprintf("[TCP] no listener for port %u (SYN from %u.%u.%u.%u:%u)\n",
+                    dst_port,
+                    (src_ip >> 24) & 0xFF, (src_ip >> 16) & 0xFF,
+                    (src_ip >> 8) & 0xFF, src_ip & 0xFF, src_port);
+            tcp_send_reset(src_ip, src_port, dst_port, seq, ack_num, flags);
+            return;
+        }
         /* Allocate new connection socket */
         int new_fd = tcp_socket();
         if (new_fd < 0) return;
@@ -369,7 +452,11 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
         return;
     }
 
-    if (!s) return;
+    if (!s) {
+        if (!(flags & TCP_RST))
+            tcp_send_reset(src_ip, src_port, dst_port, seq, ack_num, flags);
+        return;
+    }
 
     /* SYN-ACK: complete client 3-way handshake */
     if ((flags & TCP_SYN) && (flags & TCP_ACK) && s->state == SOCK_STATE_SYN_SENT) {
@@ -501,9 +588,13 @@ int net_tcp_snapshot(net_sock_info_t *out, int max) {
         out[n].remote_ip   = s->remote_ip;
         out[n].remote_port = s->remote_port;
         out[n].listening   = s->listening;
-        out[n].rx_queued   = s->recv_tail >= s->recv_head
-                             ? s->recv_tail - s->recv_head
-                             : TCP_RECV_BUF - s->recv_head + s->recv_tail;
+        /* Bytes queued but not yet read. Same ring arithmetic as tcp_available():
+         * head >= tail means no wrap, head < tail means it wrapped past the end.
+         * The comparison used to be inverted, so an idle socket with 57 bytes
+         * queued reported 16327 — a full ring that was actually empty. */
+        out[n].rx_queued   = s->recv_head >= s->recv_tail
+                             ? s->recv_head - s->recv_tail
+                             : TCP_RECV_BUF - s->recv_tail + s->recv_head;
         n++;
     }
     return n;

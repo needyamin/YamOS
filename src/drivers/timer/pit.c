@@ -1,14 +1,18 @@
 /* ============================================================================
- * YamKernel — PIT (Programmable Interval Timer) Driver
- * Provides system tick counter, uptime, and millisecond-precision sleep.
+ * YamKernel — system tick source
+ * Provides the tick counter, uptime, and millisecond sleep.
  *
- * The PIT chip (Intel 8253/8254) has 3 channels:
- *   Channel 0 → IRQ 0 (system timer) ← we use this
- *   Channel 1 → DRAM refresh (legacy, unused)
- *   Channel 2 → PC speaker
- *
- * Base frequency: 1,193,182 Hz
- * We divide it down to get our desired tick rate.
+ * The tick is delivered by the LAPIC timer (vector 0x20, APIC_VEC_TIMER) and
+ * counted by pit_tick_advance(), which the timer ISR calls. The PIT is still
+ * programmed here — channel 0 at the same rate, channel 2 as the calibration
+ * reference the LAPIC timer is measured against — but its IRQ0 is NOT the tick:
+ * the IO-APIC redirection entry for IRQ0 programs correctly (vector 0x22,
+ * fixed delivery, edge, unmasked, dest LAPIC 0, verified by read-back) and the
+ * PIT counter demonstrably runs, yet the interrupt is never delivered. The same
+ * route carries the PS/2 keyboard (IRQ1 -> vector 33), so this is a general
+ * IO-APIC delivery problem, not a PIT one. Timekeeping therefore runs on the
+ * one timer that provably fires. The LAPIC rate comes from a calibration
+ * against PIT channel 2; the probe checks reported uptime against wall clock.
  * ============================================================================ */
 
 #include "pit.h"
@@ -28,10 +32,8 @@
 static volatile u64 g_ticks = 0;
 static u32 g_pit_hz = 100;
 
-/* IRQ 0 handler — called on every PIT tick. The vector is APIC-delivered
- * (IO-APIC route), and isr_dispatch sends the EOI for every vector but 0x20. */
-static void pit_isr(interrupt_frame_t *frame) {
-    (void)frame;
+/* Called from the LAPIC timer ISR once per tick. */
+void pit_tick_advance(void) {
     g_ticks++;
 }
 
@@ -51,13 +53,8 @@ void pit_init(u32 frequency_hz) {
     outb(PIT_CHANNEL_0, (u8)(divisor & 0xFF));
     outb(PIT_CHANNEL_0, (u8)((divisor >> 8) & 0xFF));
 
-    /* Register IRQ 0 handler, then route IRQ0 through the IO-APIC. BSP only:
-     * the tick counter is global and the APs stay parked. */
-    idt_register_handler(PIT_IRQ_VECTOR, pit_isr);
-    ioapic_set_irq(0, PIT_IRQ_VECTOR, 0);
-
-    kprintf_color(0xFF00FF88, "[PIT] Timer initialized at %u Hz (divisor=%u, vec=0x%x)\n",
-                  frequency_hz, divisor, PIT_IRQ_VECTOR);
+    kprintf_color(0xFF00FF88, "[PIT] channel 0 at %u Hz (divisor=%u); tick comes from LAPIC vec=0x%x\n",
+                  frequency_hz, divisor, APIC_VEC_TIMER);
 }
 
 u64 pit_get_ticks(void) {

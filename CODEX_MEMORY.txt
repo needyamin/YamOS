@@ -55,6 +55,37 @@ Current capability (summary - detail drifts; verify in tree)
       Advance by what was actually stored and advertise the real free space.
 - Anything the shell does not recognise as a builtin is run as a program,
   PATH-resolved via the ELF loader (/bin, /usr/local/bin, /opt/yamos/...).
+- Phase 7 (remote access), stages A+B done, C (TLS) open:
+  * httpd on port 80 serves GET /status from live kernel state; telnetd on 2323
+    bridges to the SAME console session (remote_console.c: tx/rx rings, kprintf
+    mirrored into tx, IAC stripped). Both verified by scripts/remote_probe.py.
+  * Four TCP/stack bugs had to be fixed, in this order of discovery:
+    (1) e1000_poll held e1000_rx_lock (cli) across net_receive(). Replying to a
+        packet runs ip_send(), which on an ARP miss polls for the reply and
+        re-enters e1000_poll() -> recursive acquire of a non-recursive lock ->
+        whole kernel hung on the FIRST inbound SYN (empty ARP cache, so the miss
+        was guaranteed). Copy the frame to a per-depth scratch buffer, release
+        the lock, then dispatch.
+    (2) tcp_find_sock() matched listening sockets as wildcards, so an inbound
+        SYN was consumed by the listener and the SYN-ACK branch never ran.
+        Exclude listeners, require an exact 4-tuple.
+    (3) A retransmitted SYN matched the half-open child and did nothing; re-send
+        the SYN-ACK with the original ISN.
+    (4) tcp_close() waited for CLOSED, which needs the peer's own FIN; httpd
+        stalled there for seconds and the next connection sat unserved. Wait for
+        FIN_WAIT2 (our FIN acknowledged) instead.
+  * Unmatched segments now get a RST (RFC 793) instead of one log line per peer
+    retransmission - that flood was eating serial bandwidth the system needed.
+  * IO-APIC interrupt delivery DOES NOT WORK on this build. Redirection entries
+    program correctly (read-back verified) and the PIT counter runs, but neither
+    IRQ0 nor the PS/2 keyboard (IRQ1) is ever delivered. Timekeeping therefore
+    runs on the LAPIC timer: pit_tick_advance() is called from the vector-0x20
+    ISR, and uptime is verified against wall clock by the probe. Console input is
+    COM1 only. Do not re-add a PIT IRQ0 route and assume it ticks.
+  * scripts/remote_probe.py must drain the serial socket continuously (it uses a
+    reader thread). Reading only between phases starves the guest's serial
+    writes, and because only ONE CPU is scheduled a blocked serial_write stalls
+    httpd/telnetd - which looks exactly like a network bug. It is not one.
 - execve foundation in progress: SYS_EXECVE routes to elf_exec_resolved_argv_envp,
   static ELF exec works in source and now has an init-time /bin/exec-test probe
   for failed exec, same-PID replacement, cwd preservation, fd inheritance, and

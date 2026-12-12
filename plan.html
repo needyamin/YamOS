@@ -323,15 +323,15 @@
   <div class="phase-head" onclick="togglePhase('ph7')">
     <div class="phase-num" style="background:var(--purple);">7</div>
     <div class="phase-title"><h2>Remote Access</h2><p>Server must be reachable over the network</p></div>
-    <span class="phase-pct" data-phase="ph7">0%</span><span class="arrow">&#9662;</span>
+    <span class="phase-pct" data-phase="ph7">50%</span><span class="arrow">&#9662;</span>
   </div>
   <div class="phase-body">
     <div class="goal"><b>Goal:</b> administer YamOS from another machine, in stages of increasing security.</div>
 
     <h3 class="add">Add</h3>
-    <div class="task"><input type="checkbox" data-key="p7a"><span class="label">Stage A — TCP shell listener: kernel TCP server socket accepts a connection and bridges it to a VTTY/PTY session (plain text, lab-only)</span></div>
-    <div class="task"><input type="checkbox" data-key="p7b"><span class="label">Stage B — status HTTP server: <code>httpd</code> service on port 80 serving <code>/status</code> (uptime, memory, network, services) from kernel state</span></div>
-    <div class="task"><input type="checkbox" data-key="p7c"><span class="label">Stage C — TLS upgrade of the shell listener using existing mbedTLS (client side already exists in <code>https.c</code>)</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p7a" checked><span class="label">Stage A — TCP shell listener: kernel TCP server socket accepts a connection and bridges it to a VTTY/PTY session (plain text, lab-only) — <b>done:</b> <code>telnetd</code> listens on 2323 and bridges the socket to the <em>same</em> console session rather than a second one, so the local keyboard and the remote client drive one shell and a disconnect hands the console back. <code>src/net/remote_console.c</code> is the transport: two spinlock-guarded rings, <code>kprintf</code> mirrored into the tx ring, rx fed to <code>console_get_char()</code>, and Telnet IAC negotiation stripped (nothing is negotiated back). Verified live: <code>whoami</code>, <code>uptime</code> (<code>0 hours, 2 minutes, 58 seconds</code>) and <code>service list</code> all ran over the socket</span></div>
+    <div class="task checked"><input type="checkbox" data-key="p7b" checked><span class="label">Stage B — status HTTP server: <code>httpd</code> service on port 80 serving <code>/status</code> (uptime, memory, network, services) from kernel state — <b>done:</b> <code>/status</code> is built from the same calls the console uses (<code>pit_uptime_ms</code>, <code>pmm_total/free_memory</code>, <code>g_net_iface</code>, <code>yam_service_get</code>), so the page cannot drift from <code>mem</code>, <code>ip addr</code> or <code>service list</code>. One request per connection, <code>Content-Length</code> always sent, <code>Connection: close</code>, 404 and 405 for the rest. Verified: <code>200</code> with a 456-byte body, <code>404 not found</code>, and the reported uptime cross-checked against wall clock (147 220 ms vs 154.3 s, ratio 0.954 — the gap is pre-tick boot)</span></div>
+    <div class="task"><input type="checkbox" data-key="p7c"><span class="label">Stage C — TLS upgrade of the shell listener using existing mbedTLS (client side already exists in <code>https.c</code>) — <em>not done:</em> mbedTLS is already built with <code>MBEDTLS_SSL_SRV_C</code> and <code>MBEDTLS_X509_CRT_WRITE_C</code>, so the server half is available, but it needs certificate provisioning (a key and self-signed cert persisted under <code>/etc/yamos</code>) before the listener can require TLS. Port 2323 stays plain text until then</span></div>
     <div class="task"><input type="checkbox" data-key="p7d"><span class="label">Stage D (stretch) — real SSH-class protocol: requires full TLS + auth hardening; explicitly out of scope until Phase&nbsp;4 auth is solid</span></div>
 
     <h3 class="keep">Keep</h3>
@@ -340,7 +340,7 @@
     </ul>
 
     <div class="phase-meta"><span class="tag med">medium</span><span class="tag risk">Stage A is lab-only until TLS lands</span></div>
-    <div class="verify"><b>Gate:</b> from host OS: <code>nc &lt;ip&gt; 2323</code> reaches login; browser hits <code>http://&lt;ip&gt;/status</code>.</div>
+    <div class="verify"><b>Gate:</b> from host OS: <code>nc &lt;ip&gt; 2323</code> reaches login; browser hits <code>http://&lt;ip&gt;/status</code>. — <b>met:</b> <code>scripts/remote_probe.py</code> boots with <code>hostfwd tcp::8080-:80</code> and <code>tcp::2323-:2323</code>, then reports <code>HTTP/1.0 200 OK</code> for <code>/status</code> and a full remote shell session. Getting there needed four stack fixes: the RX ring no longer holds <code>e1000_rx_lock</code> across <code>net_receive()</code> (replying re-entered the poll and deadlocked on the non-recursive lock, hanging the kernel on the first SYN); listeners no longer swallow inbound SYNs as wildcard matches; a retransmitted SYN re-sends its SYN-ACK instead of being ignored; and <code>tcp_close()</code> waits for the peer's ACK (FIN_WAIT2) rather than for the whole teardown, so <code>httpd</code> could not stall its accept loop</div>
   </div>
 </div>
 

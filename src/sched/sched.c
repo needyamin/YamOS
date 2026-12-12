@@ -17,6 +17,7 @@
 #include "../cpu/cpuid.h"
 #include "../cpu/smp.h"
 #include "../cpu/msr.h"
+#include "../drivers/timer/pit.h"
 #include "../nexus/graph.h"
 
 static kmem_cache_t *task_cache;
@@ -670,10 +671,15 @@ void sched_tick(void) {
     if (cur) cur->invol_switches++;
 }
 
-/* LAPIC timer ISR — drives preemption only. Timekeeping lives on the PIT
- * (vector PIT_IRQ_VECTOR): the LAPIC rate comes from a calibration against
- * PIT channel 2, which is not accurate enough to also serve as the clock. */
-static void timer_isr(interrupt_frame_t *f) { (void)f; apic_eoi(); sched_tick(); }
+/* LAPIC timer ISR — drives preemption and is the system tick source. The
+ * counter lives in pit.c; the LAPIC rate is calibrated against PIT channel 2
+ * because IRQ0 itself is never delivered through the IO-APIC (see pit.c). */
+static void timer_isr(interrupt_frame_t *f) {
+    (void)f;
+    pit_tick_advance();
+    apic_eoi();
+    sched_tick();
+}
 void sched_install_timer(void) { idt_register_handler(0x20, timer_isr); }
 void sched_enable(void)        { sched_enabled = 1; }
 

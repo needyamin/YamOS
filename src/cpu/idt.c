@@ -213,6 +213,17 @@ void isr_dispatch(interrupt_frame_t *frame) {
         handlers[vector](frame);
     } else if (vector < 32) {
         default_exception_handler(frame);
+    } else {
+        /* A hardware interrupt with no registered handler used to be dropped
+         * silently, which makes a misrouted IRQ indistinguishable from one that
+         * never arrived. Report each vector once. */
+        static bool reported[256];
+        if (!reported[vector]) {
+            reported[vector] = true;
+            kprintf_color(0xFFFFAA00,
+                          "[IDT] unhandled hardware vector 0x%x (no handler registered)\n",
+                          (u64)vector);
+        }
     }
 
     /* EOI policy:
@@ -228,6 +239,11 @@ void isr_dispatch(interrupt_frame_t *frame) {
 
 void idt_register_handler(u8 vector, isr_handler_t handler) {
     handlers[vector] = handler;
+}
+
+/* Placeholder for IRQ vectors no driver has claimed yet. */
+static void default_irq_handler(interrupt_frame_t *frame) {
+    (void)frame;
 }
 
 void idt_init(void) {
@@ -263,6 +279,15 @@ void idt_init(void) {
 
     idt_set_gate(APIC_VEC_TLB, isr_stub_240, 0, 0x8E);
     idt_register_handler(APIC_VEC_TLB, (isr_handler_t)apic_handle_tlb_shootdown);
+
+    /* Default handlers for the IRQ range. sti() below lets the reset-state PIT
+     * raise IRQ0 before any driver is up; without a handler that interrupt is
+     * dropped and, since isr_dispatch reports unhandled vectors, shows up as a
+     * scary boot line for something entirely expected. Real drivers overwrite
+     * these slots. EOI is still sent by isr_dispatch. */
+    for (int i = 32; i < 48; i++) {
+        if (!handlers[i]) idt_register_handler((u8)i, default_irq_handler);
+    }
 
     /* Load IDT */
     idt_ptr.limit = sizeof(idt) - 1;
