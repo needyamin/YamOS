@@ -124,7 +124,7 @@ TLS console that still does not authenticate the client.
 | `tools/ypkg/` | `make-package.sh` and the development signing key |
 | `scripts/` | `console_probe`, `remote_probe`, `shutdown_probe`, `verify_fat32` |
 | `docs/` | This documentation, one page per subsystem |
-| `plan.html` | Server-pivot roadmap, phase by phase, with gates and evidence |
+| `plan2.html` | Hardware-parity plan (BareMetal class), live task checklist |
 
 ## Contributing
 

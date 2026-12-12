@@ -1,8 +1,10 @@
 # Roadmap
 
 The **server pivot** turned a desktop OS into a headless one. It ran in eight
-phases, each with a gate. `plan.html` is the per-phase record with the evidence
-behind every checkbox; this page is the summary.
+phases, each with a gate. The per-phase record lived in `plan.html`, which is
+now retired: every phase closed, so this page is the record. The next body of
+work is `plan2.html` (hardware parity with BareMetal), which is scaffolding and
+goes away once all of its tasks are checked.
 
 | Phase | What it did | Status |
 | --- | --- | --- |

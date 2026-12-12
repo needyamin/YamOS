@@ -72,6 +72,7 @@
   }
   .task:hover { background: var(--panel2); }
   .task input { margin-top: 4px; accent-color: var(--green); cursor: pointer; flex: none; }
+  .task input:disabled { cursor: default; opacity: .8; }
   .task.checked .label { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--border); }
 
   .gate {
@@ -126,6 +127,7 @@
     <button class="reset-btn" onclick="resetAll()">Reset</button>
   </div>
   <div class="progress-bar"><div class="progress-fill" id="pfill"></div></div>
+  <p class="note" style="margin-top:9px">A ticked and greyed box is <strong>done</strong>: it is marked in this file, not just in your browser, and cannot be unticked. This page is scaffolding &mdash; when every task is checked, delete it and let <code>docs/roadmap.md</code> carry the record.</p>
 </div>
 
 <h2 class="section-title">Capability matrix</h2>
@@ -206,12 +208,12 @@
     <span class="phase-pct">0%</span><span class="arrow">&#9662;</span>
   </div>
   <div class="phase-body">
-    <div class="task"><input type="checkbox" data-key="p0a"><span class="label">Trim <code>src/net/tls.c</code> to the live <code>psa_crypto_init()</code> only — the ClientHello builder, fake anchor table and <code>tls_probe_host()</code> have zero callers, but <code>net_tls_psa_late_init()</code> is load-bearing for <code>https.c</code>, <code>ypkg</code> and the 2323 listener (corrected 2026-12-13: the file is not entirely dead)</span></div>
-    <div class="task"><input type="checkbox" data-key="p0b"><span class="label">Delete <code>src/drivers/usb/</code> (760 lines) plus <code>src/drivers/bus/api.c</code> — boot log says <code>[XHCI] No XHCI controller found</code> every time, and the same file’s I2C/SPI entries print &quot;core ready&quot; with no implementation at all</span></div>
-    <div class="task"><input type="checkbox" data-key="p0c"><span class="label">Delete <code>src/drivers/block/ahci.c</code> (309 lines) — it has never bound a controller; the disk is virtio-blk in every QEMU line, so the driver was never on a tested path</span></div>
-    <div class="task"><input type="checkbox" data-key="p0d"><span class="label">Delete <code>src/drivers/ai/ai_accel.c</code> (231 lines) and its five syscalls (50-55) — its <code>default:</code> case returns success for unimplemented ops and nothing in userspace called it</span></div>
-    <div class="task"><input type="checkbox" data-key="p0e"><span class="label">Fix <code>ver</code> in <code>shell.c</code> — prints a hardcoded <code>YamKernel 0.2.0</code> while the banner says <code>v0.6.0-server</code>; the version lives in <code>yamos_version.h</code> only</span></div>
-    <div class="task"><input type="checkbox" data-key="p0f"><span class="label">Make <code>[KBD] PS/2 Keyboard initialized</code> conditional on IRQ1 actually being routed — a driver must not report ready before it can receive</span></div>
+    <div class="task"><input type="checkbox" data-key="p0a" data-locked="1" checked disabled><span class="label">Trim <code>src/net/tls.c</code> to the live <code>psa_crypto_init()</code> only — the ClientHello builder, fake anchor table and <code>tls_probe_host()</code> have zero callers, but <code>net_tls_psa_late_init()</code> is load-bearing for <code>https.c</code>, <code>ypkg</code> and the 2323 listener (corrected 2026-12-13: the file is not entirely dead)</span></div>
+    <div class="task"><input type="checkbox" data-key="p0b" data-locked="1" checked disabled><span class="label">Delete <code>src/drivers/usb/</code> (760 lines) plus <code>src/drivers/bus/api.c</code> — boot log says <code>[XHCI] No XHCI controller found</code> every time, and the same file’s I2C/SPI entries print &quot;core ready&quot; with no implementation at all</span></div>
+    <div class="task"><input type="checkbox" data-key="p0c" data-locked="1" checked disabled><span class="label">Delete <code>src/drivers/block/ahci.c</code> (309 lines) — it has never bound a controller; the disk is virtio-blk in every QEMU line, so the driver was never on a tested path</span></div>
+    <div class="task"><input type="checkbox" data-key="p0d" data-locked="1" checked disabled><span class="label">Delete <code>src/drivers/ai/ai_accel.c</code> (231 lines) and its five syscalls (50-55) — its <code>default:</code> case returns success for unimplemented ops and nothing in userspace called it</span></div>
+    <div class="task"><input type="checkbox" data-key="p0e" data-locked="1" checked disabled><span class="label">Fix <code>ver</code> in <code>shell.c</code> — prints a hardcoded <code>YamKernel 0.2.0</code> while the banner says <code>v0.6.0-server</code>; the version lives in <code>yamos_version.h</code> only</span></div>
+    <div class="task"><input type="checkbox" data-key="p0f" data-locked="1" checked disabled><span class="label">Make <code>[KBD] PS/2 Keyboard initialized</code> conditional on IRQ1 actually being routed — a driver must not report ready before it can receive</span></div>
     <div class="gate">
       <strong>Gate</strong>
       <code>make verify-log</code> passes with no reference to the deleted subsystems, and the driver manager reports fewer built-in records with no unbound stub claiming readiness.
@@ -424,7 +426,10 @@
 
   document.querySelectorAll('.task input').forEach(cb => {
     const k = cb.dataset.key;
-    if (saved[k]) { cb.checked = true; cb.closest('.task').classList.add('checked'); }
+    const locked = cb.hasAttribute('data-locked');   /* done, marked in the file */
+    if (!locked && saved[k]) cb.checked = true;
+    cb.closest('.task').classList.toggle('checked', cb.checked);
+    if (locked) return;                              /* a finished task stays finished */
     cb.addEventListener('change', () => {
       saved[k] = cb.checked;
       localStorage.setItem(KEY, JSON.stringify(saved));
@@ -453,6 +458,7 @@
     if (!confirm('Reset all checkboxes?')) return;
     localStorage.removeItem(KEY);
     document.querySelectorAll('.task input').forEach(cb => {
+      if (cb.hasAttribute('data-locked')) return;
       cb.checked = false; cb.closest('.task').classList.remove('checked');
     });
     update();
