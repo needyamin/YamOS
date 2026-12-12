@@ -1,247 +1,419 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>YamOS Development Roadmap & Market Analysis</title>
-    <meta name="description" content="Strategic engineering plan and market research for YamOS - A premium macOS-inspired hobbyist operating system.">
-    
-    <!-- Bootstrap 5 CSS -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- Google Fonts: Inter -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
-    
-    <style>
-        :root {
-            --yam-blue: #3b82f6;
-            --yam-dark: #0f172a;
-            --yam-slate: #1e293b;
-            --yam-glass: rgba(30, 41, 59, 0.7);
-        }
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YamOS Server Pivot — Phased Removal &amp; Build Plan</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --panel2: #1d212d; --border: #2a2f3d;
+    --text: #e6e9ef; --muted: #9aa3b5;
+    --red: #f87171; --green: #4ade80; --amber: #fbbf24; --blue: #60a5fa;
+    --purple: #c084fc; --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.55;
+    max-width: 1100px; margin: 0 auto; padding: 32px 24px 80px;
+  }
+  h1 { font-size: 1.7rem; margin-bottom: 4px; }
+  h1 span { color: var(--accent); }
+  .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 24px; }
+  .banner {
+    background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--amber);
+    border-radius: 8px; padding: 14px 18px; margin-bottom: 28px; font-size: 0.92rem;
+  }
+  .banner strong { color: var(--amber); }
 
-        body {
-            font-family: 'Inter', sans-serif;
-            background-color: var(--yam-dark);
-            color: #f8fafc;
-            line-height: 1.6;
-        }
+  /* Progress header */
+  .progress-wrap {
+    position: sticky; top: 0; z-index: 10; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin-bottom: 28px;
+  }
+  .progress-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .progress-label { font-weight: 600; font-size: 0.95rem; }
+  .progress-count { color: var(--muted); font-size: 0.9rem; }
+  .progress-bar { height: 10px; background: var(--panel2); border-radius: 6px; overflow: hidden; }
+  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--blue), var(--green)); transition: width .3s; }
+  .reset-btn {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    border-radius: 6px; padding: 4px 12px; cursor: pointer; font-size: 0.8rem;
+  }
+  .reset-btn:hover { color: var(--red); border-color: var(--red); }
 
-        .hero-section {
-            background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-            padding: 80px 0;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-        }
+  /* Phases */
+  .phase {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    margin-bottom: 24px; overflow: hidden;
+  }
+  .phase-head {
+    padding: 16px 20px; display: flex; align-items: center; gap: 14px;
+    border-bottom: 1px solid var(--border); cursor: pointer; user-select: none;
+  }
+  .phase-num {
+    min-width: 44px; height: 44px; border-radius: 10px; display: flex;
+    align-items: center; justify-content: center; font-weight: 700; font-size: 1.05rem; color: #0f1117;
+  }
+  .phase-title { flex: 1; }
+  .phase-title h2 { font-size: 1.08rem; margin-bottom: 2px; }
+  .phase-title p { color: var(--muted); font-size: 0.85rem; }
+  .phase-pct { font-size: 0.85rem; color: var(--muted); min-width: 42px; text-align: right; }
+  .arrow { color: var(--muted); transition: transform .2s; font-size: 0.8rem; }
+  .phase.collapsed .arrow { transform: rotate(-90deg); }
+  .phase.collapsed .phase-body { display: none; }
+  .phase-body { padding: 6px 20px 18px; }
 
-        .card {
-            background-color: var(--yam-slate);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            color: #f8fafc;
-            border-radius: 12px;
-            transition: transform 0.2s;
-            backdrop-filter: blur(10px);
-        }
+  .goal {
+    background: var(--panel2); border-radius: 8px; padding: 10px 14px; margin: 12px 0;
+    font-size: 0.9rem; color: var(--muted); border-left: 3px solid var(--accent);
+  }
+  .goal b { color: var(--text); }
 
-        .card:hover {
-            transform: translateY(-5px);
-            border-color: var(--yam-blue);
-        }
+  h3.remove, h3.add, h3.keep { font-size: 0.85rem; text-transform: uppercase; letter-spacing: .08em; margin: 16px 0 8px; }
+  h3.remove { color: var(--red); }
+  h3.add { color: var(--green); }
+  h3.keep { color: var(--blue); }
 
-        .badge-priority {
-            background-color: #ef4444;
-        }
+  ul.rm li::marker { color: var(--red); }
+  ul.addl li::marker { color: var(--green); }
+  ul.keepl li::marker { color: var(--blue); }
+  .phase ul { padding-left: 22px; font-size: 0.9rem; margin-bottom: 6px; }
+  .phase li { margin: 4px 0; }
+  code {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 4px;
+    padding: 1px 6px; font-size: 0.85em; font-family: Consolas, "Courier New", monospace; color: #f0c674;
+  }
 
-        .badge-status {
-            background-color: var(--yam-blue);
-        }
+  /* Task checkboxes */
+  .task { display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 0.9rem; }
+  .task:hover { background: var(--panel2); }
+  .task input { margin-top: 3px; accent-color: var(--green); cursor: pointer; }
+  .task.checked .label { text-decoration: line-through; color: var(--muted); }
+  .task .label b { color: var(--text); }
 
-        .table {
-            color: #f8fafc;
-        }
+  .verify {
+    margin-top: 12px; background: rgba(74, 222, 128, .06); border: 1px dashed rgba(74,222,128,.35);
+    border-radius: 8px; padding: 10px 14px; font-size: 0.87rem;
+  }
+  .verify b { color: var(--green); }
 
-        .table-dark {
-            --bs-table-bg: transparent;
-        }
+  .phase-meta { display: flex; gap: 8px; margin: 10px 0 4px; flex-wrap: wrap; }
+  .tag { font-size: 0.72rem; padding: 3px 10px; border-radius: 20px; border: 1px solid; font-weight: 600; }
+  .tag.big { color: var(--amber); border-color: var(--amber); }
+  .tag.med { color: var(--blue); border-color: var(--blue); }
+  .tag.small { color: var(--muted); border-color: var(--border); }
+  .tag.risk { color: var(--red); border-color: var(--red); }
 
-        .roadmap-step {
-            position: relative;
-            padding-left: 30px;
-            margin-bottom: 30px;
-            border-left: 2px solid var(--yam-blue);
-        }
-
-        .roadmap-step::before {
-            content: '';
-            position: absolute;
-            left: -9px;
-            top: 0;
-            width: 16px;
-            height: 16px;
-            background-color: var(--yam-blue);
-            border-radius: 50%;
-        }
-
-        .text-accent {
-            color: var(--yam-blue);
-        }
-
-        .glass-panel {
-            background: var(--yam-glass);
-            backdrop-filter: blur(12px);
-            border-radius: 16px;
-            padding: 30px;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-        }
-
-        h1, h2, h3 {
-            font-weight: 700;
-        }
-    </style>
+  footer { margin-top: 40px; color: var(--muted); font-size: 0.8rem; text-align: center; }
+</style>
 </head>
 <body>
 
-    <header class="hero-section text-center">
-        <div class="container">
-            <h1 class="display-4 mb-3">YamOS <span class="text-accent">Strategy & Roadmap</span></h1>
-            <p class="lead text-secondary">Bridging the gap between premium aesthetics and kernel-level performance.</p>
-        </div>
-    </header>
+<h1>YamOS <span>Server Pivot Plan</span></h1>
+<p class="subtitle">Desktop GUI removal &rarr; Ubuntu-Server-style headless OS &middot; phased, checkbox-tracked &middot; created 2026-12-12 &middot; based on full code audit (commit df90450)</p>
 
-    <main class="container my-5">
-        
-        <!-- Market Positioning -->
-        <section id="market" class="mb-5">
-            <h2 class="mb-4">Market Positioning</h2>
-            <div class="glass-panel">
-                <p>YamOS occupies a unique niche in the hobbyist OS landscape, prioritizing high-fidelity visual experiences and macOS-inspired workflows.</p>
-                <div class="table-responsive">
-                    <table class="table table-dark table-hover">
-                        <thead>
-                            <tr>
-                                <th>OS Project</th>
-                                <th>Philosophy</th>
-                                <th>Core Strength</th>
-                                <th>Target Gap for YamOS</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr>
-                                <td>SerenityOS</td>
-                                <td>Unix from scratch</td>
-                                <td>Custom Ecosystem</td>
-                                <td>Visual Modernity</td>
-                            </tr>
-                            <tr>
-                                <td>Haiku</td>
-                                <td>BeOS Successor</td>
-                                <td>Usability</td>
-                                <td>Modern Web Support</td>
-                            </tr>
-                            <tr>
-                                <td>Redox</td>
-                                <td>Rust Safety</td>
-                                <td>Security</td>
-                                <td>Application UX</td>
-                            </tr>
-                            <tr class="table-active">
-                                <td class="text-accent fw-bold">YamOS</td>
-                                <td>Apple-like UI</td>
-                                <td>Aesthetics</td>
-                                <td>Kernel Infrastructure</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </section>
+<div class="banner">
+  <strong>Strategy:</strong> YamOS already has the right server bones — a kernel serial shell (<code>src/kernel/shell.c</code>),
+  a service autostart table in PID&nbsp;1 (<code>src/os/bin/init.c</code>), VTTY text sessions (<code>src/os/dev/vtty.c</code>),
+  a full TCP/IP stack, and a working <code>ypkg</code>. The plan <em>removes the entire GUI stack</em> and promotes the
+  text console to the primary interface, then layers server features on top. Every phase ends with a
+  <code>make verify-log</code> gate so the system always boots.
+</div>
 
-        <!-- Critical Gaps -->
-        <section id="gaps" class="mb-5">
-            <h2 class="mb-4">Critical Technical Gaps</h2>
-            <div class="row g-4">
-                <div class="col-md-6">
-                    <div class="card h-100 p-4">
-                        <h3 class="h5 text-accent"><span class="badge badge-priority me-2">HIGH</span> Threads & Signals</h3>
-                        <p class="text-secondary small">Status: MISSING</p>
-                        <p>Essential for modern language runtimes and multi-process browsers. Without this, application complexity is capped at single-threaded logic.</p>
-                    </div>
-                </div>
-                <div class="col-md-6">
-                    <div class="card h-100 p-4">
-                        <h3 class="h5 text-accent"><span class="badge badge-priority me-2">HIGH</span> Dynamic Linking</h3>
-                        <p class="text-secondary small">Status: MISSING</p>
-                        <p>Currently, every app bundles its own libc. An ELF interpreter is required to enable shared libraries and reduce system-wide memory pressure.</p>
-                    </div>
-                </div>
-                <div class="col-md-6">
-                    <div class="card h-100 p-4">
-                        <h3 class="h5 text-accent">Non-blocking I/O</h3>
-                        <p class="text-secondary small">Status: MISSING</p>
-                        <p>The current networking stack is synchronous. Implementing <code>select()</code> or <code>epoll()</code> is vital for responsive network applications.</p>
-                    </div>
-                </div>
-                <div class="col-md-6">
-                    <div class="card h-100 p-4">
-                        <h3 class="h5 text-accent">Page Cache</h3>
-                        <p class="text-secondary small">Status: MISSING</p>
-                        <p>A massive bottleneck for disk-intensive apps. Implementing an LRU page cache will make the system feel significantly "snappier" on real hardware.</p>
-                    </div>
-                </div>
-            </div>
-        </section>
+<div class="progress-wrap">
+  <div class="progress-row">
+    <div class="progress-label">Overall progress</div>
+    <div style="display:flex; gap:12px; align-items:center;">
+      <span class="progress-count" id="pcount">0 / 0 tasks</span>
+      <button class="reset-btn" onclick="resetAll()">reset</button>
+    </div>
+  </div>
+  <div class="progress-bar"><div class="progress-fill" id="pfill"></div></div>
+</div>
 
-        <!-- Implementation Roadmap -->
-        <section id="roadmap" class="mb-5">
-            <h2 class="mb-4">Implementation Roadmap</h2>
-            <div class="glass-panel">
-                <div class="roadmap-step">
-                    <h4 class="text-accent">Phase 1: The Runtime Foundation</h4>
-                    <p>Focus on kernel stability and porting ability.</p>
-                    <ul>
-                        <li>Implement Kernel Threads & Futexes</li>
-                        <li>Build ELF Dynamic Loader (ld.so)</li>
-                        <li>Standard POSIX Signal Delivery</li>
-                    </ul>
-                </div>
+<!-- ============ PHASE 0 ============ -->
+<div class="phase" id="ph0">
+  <div class="phase-head" onclick="togglePhase('ph0')">
+    <div class="phase-num" style="background:var(--muted);">0</div>
+    <div class="phase-title"><h2>Baseline &amp; Safety Snapshot</h2><p>Freeze a known-good GUI build before surgery</p></div>
+    <span class="phase-pct" data-phase="ph0">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> never break the boot path. Everything is reversible until Phase&nbsp;0 is green.</div>
+    <div class="task"><input type="checkbox" data-key="p0a"><span class="label">Restore/verify <code>third_party/mbedtls</code> static libs so the kernel links (see <code>readme2.md</code> &sect;1.1)</span></div>
+    <div class="task"><input type="checkbox" data-key="p0b"><span class="label">Run <code>make verify-log</code> &rarr; confirm <code>[INIT] Process ABI probe PASS</code> + <code>[INIT] Orphan cleanup probe PASS</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p0c"><span class="label">Tag git: <code>gui-freeze-v0.5</code> so the desktop line can be revived later</span></div>
+    <div class="task"><input type="checkbox" data-key="p0d"><span class="label">Record current <code>build/verify.log</code> evidence lines into <code>plan.txt</code> as the comparison baseline</span></div>
+    <div class="phase-meta"><span class="tag small">~1 session</span><span class="tag small">no code changes</span></div>
+    <div class="verify"><b>Gate:</b> build green, both probes PASS, tag pushed.</div>
+  </div>
+</div>
 
-                <div class="roadmap-step">
-                    <h4>Phase 2: Performance & Hardware</h4>
-                    <p>Moving from a VM-only demo to a real-world OS.</p>
-                    <ul>
-                        <li>LRU Page Cache for Storage</li>
-                        <li>AHCI / NVMe Driver Hardening</li>
-                        <li>VirtIO-GPU / DRM Modesetting improvements</li>
-                    </ul>
-                </div>
+<!-- ============ PHASE 1 ============ -->
+<div class="phase" id="ph1">
+  <div class="phase-head" onclick="togglePhase('ph1')">
+    <div class="phase-num" style="background:var(--blue);">1</div>
+    <div class="phase-title"><h2>Console-First: Promote the Text Shell to Primary UI</h2><p>Add before removing — the serial/VTTY shell must replace every GUI job first</p></div>
+    <span class="phase-pct" data-phase="ph1">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> a user booting the ISO lands in a login prompt + shell on serial/VTTY — with <b>zero GUI running</b> this must already cover the desktop terminal's features.</div>
 
-                <div class="roadmap-step">
-                    <h4>Phase 3: Connected Ecosystem</h4>
-                    <p>Enabling web connectivity and package management.</p>
-                    <ul>
-                        <li>Non-blocking Socket API</li>
-                        <li>Full TLS/HTTPS Handshake Completion</li>
-                        <li>Initial Package Manager (ypkg)</li>
-                    </ul>
-                </div>
+    <h3 class="add">Add</h3>
+    <div class="task"><input type="checkbox" data-key="p1a"><span class="label">Port all VFS commands from <code>wl_terminal.c</code> into the kernel shell (<code>src/kernel/shell.c</code>): <code>ls</code>, <code>cat</code>, <code>mkdir</code>, <code>touch</code>, <code>rm</code>, <code>write</code>, <code>cd</code>, <code>pwd</code> — they currently only exist inside the GUI terminal</span></div>
+    <div class="task"><input type="checkbox" data-key="p1b"><span class="label">Port <code>sched</code> (lifetime/cleanup counters) and <code>installer status</code> / <code>install</code> commands into <code>shell.c</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p1c"><span class="label">Add CLI login: <code>login</code> / <code>logout</code> commands on the shell that reuse <code>authd</code>'s account store (YamGraph IPC) instead of the GUI login screen</span></div>
+    <div class="task"><input type="checkbox" data-key="p1d"><span class="label">Wire VTTY 0 as the shell's render target (<code>fb_enable_text(true)</code> path already exists) and keep serial as a mirror/alternate console</span></div>
+    <div class="task"><input type="checkbox" data-key="p1e"><span class="label">Add a first-boot text <code>setup</code> command (computer name, root password) that writes the same <code>/var/lib/yamos/system.pro</code> profile the GUI setup wrote — so existing persisted accounts keep working</span></div>
 
-                <div class="roadmap-step">
-                    <h4>Phase 4: Experience Polish</h4>
-                    <p>Finalizing the macOS-inspired desktop experience.</p>
-                    <ul>
-                        <li>FreeType / HarfBuzz Font Integration</li>
-                        <li>Global Theme Service (CSS-based)</li>
-                        <li>VFS-level Permissions (UID/GID enforcement)</li>
-                    </ul>
-                </div>
-            </div>
-        </section>
+    <h3 class="keep">Keep (unchanged)</h3>
+    <ul class="keepl">
+      <li><code>src/os/dev/vtty.c</code> — 6 sessions, Alt+F1..F6, ANSI escapes: this becomes the "Ubuntu Server TTY"</li>
+      <li><code>src/kernel/shell.c</code> core commands: <code>pci</code>, <code>lspci</code>, <code>mem</code>, <code>net</code>, <code>fs</code>, <code>ipc</code>, <code>cpu</code>, <code>ifconfig</code>, <code>whoami</code>, <code>uname</code>, <code>uptime</code>, <code>reboot</code>, <code>shutdown</code></li>
+      <li>Serial console output (<code>-serial stdio</code> / <code>file:build/serial.log</code>)</li>
+    </ul>
 
-    </main>
+    <div class="phase-meta"><span class="tag med">medium</span><span class="tag med">shell.c + init.c only</span><span class="tag risk">auth via YamGraph IPC must be tested</span></div>
+    <div class="verify"><b>Gate:</b> <code>make verify-log</code> boots to shell; <code>ls</code>, <code>cat /bin/hello</code> metadata, <code>login root</code> succeed on serial output; GUI untouched but unused.</div>
+  </div>
+</div>
 
-    <footer class="text-center py-4 border-top border-secondary">
-        <p class="text-secondary">&copy; 2026 YamOS Development Team. All rights reserved.</p>
-    </footer>
+<!-- ============ PHASE 2 ============ -->
+<div class="phase" id="ph2">
+  <div class="phase-head" onclick="togglePhase('ph2')">
+    <div class="phase-num" style="background:var(--red);">2</div>
+    <div class="phase-title"><h2>Remove the Compositor &amp; All GUI Apps</h2><p>The big deletion — ~7,000+ lines of windowing code leaves the tree</p></div>
+    <span class="phase-pct" data-phase="ph2">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> <code>src/os/services/compositor/</code> is gone, <code>YAM_WAYLAND</code> is gone, PID&nbsp;1 boots straight to the text login shell.</div>
 
-    <!-- Bootstrap 5 JS -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    <h3 class="remove">Remove</h3>
+    <div class="task"><input type="checkbox" data-key="p2a"><span class="label">Delete entire directory <code>src/os/services/compositor/</code>: <code>compositor.c/.h</code>, <code>compositor_input.c</code>, <code>compositor_render.c</code>, <code>compositor_internal.h</code>, <code>wl_browser.c</code> (1416 ln), <code>wl_file_manager.c</code> (752 ln), <code>wl_calculator.c</code> (558 ln), <code>wl_terminal.c</code> (port done in Phase&nbsp;1), <code>wl_draw.c/.h</code>, <code>wl_display_settings.c</code>, <code>wl_radio_settings.c</code>, <code>wl_system_settings.c</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p2b"><span class="label"><code>src/kernel/main.c</code>: delete <code>#define YAM_WAYLAND</code>, the splash spinner loop (<code>fb_draw_spinner</code>), the <code>if (YAM_WAYLAND) { drm_init(); wl_compositor_init(); sched_spawn("wayland", ...) }</code> block</span></div>
+    <div class="task"><input type="checkbox" data-key="p2c"><span class="label"><code>src/os/bin/init.c</code>: remove compositor setup/login/profile logic references; PID&nbsp;1 sequence becomes: register modules &rarr; boot-probes &rarr; start autostart services (net-init, shell)</span></div>
+    <div class="task"><input type="checkbox" data-key="p2d"><span class="label">Delete <code>src/drivers/drm/</code> (DRM damage tracking is display-compositor only)</span></div>
+    <div class="task"><input type="checkbox" data-key="p2e"><span class="label">Grep-clean remaining references: <code>wl_</code>, <code>compositor</code>, <code>YAM_WAYLAND</code>, <code>drm_</code> across headers, Makefile filters (<code>Makefile:56-57</code> exclusion list) and linker inputs</span></div>
+
+    <h3 class="keep">Keep</h3>
+    <ul class="keepl">
+      <li><code>src/os/services/app_registry/</code> — service/app manifests are server-useful</li>
+      <li><code>src/os/services/installer/</code> + <code>src/os/services/ypkg/</code> — becomes the apt-like CLI (Phase&nbsp;6)</li>
+      <li><code>src/os/apps/authd.c</code> — CLI login now depends on it</li>
+      <li><code>src/drivers/video/framebuffer.c</code> — still used for VTTY text console rendering</li>
+    </ul>
+
+    <div class="phase-meta"><span class="tag big">big deletion</span><span class="tag risk">must follow Phase 1 gate</span></div>
+    <div class="verify"><b>Gate:</b> clean build with no compositor symbols; boot reaches text login + shell; <code>run /bin/hello</code> works from the text shell.</div>
+  </div>
+</div>
+
+<!-- ============ PHASE 3 ============ -->
+<div class="phase" id="ph3">
+  <div class="phase-head" onclick="togglePhase('ph3')">
+    <div class="phase-num" style="background:var(--red);">3</div>
+    <div class="phase-title"><h2>Remove GUI-Only Drivers, Input &amp; Boot Assets</h2><p>Slim the driver layer to server essentials; shrink the ISO</p></div>
+    <span class="phase-pct" data-phase="ph3">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> drivers and assets that exist only for the desktop experience are deleted; input = keyboard only; boot = clean text console, no splash.</div>
+
+    <h3 class="remove">Remove</h3>
+    <div class="task"><input type="checkbox" data-key="p3a"><span class="label">Pointer/touch input: <code>src/drivers/input/mouse.c</code>, <code>touch.c</code>, <code>gesture.c</code> (keyboard.c + evdev.c stay)</span></div>
+    <div class="task"><input type="checkbox" data-key="p3b"><span class="label">Display extras: <code>src/drivers/video/virtio_gpu.c</code> (356 ln, unused by server console)</span></div>
+    <div class="task"><input type="checkbox" data-key="p3c"><span class="label">Audio stub: <code>src/drivers/audio/audio.c</code> (47 ln — mixer status bar is gone)</span></div>
+    <div class="task"><input type="checkbox" data-key="p3d"><span class="label">Bluetooth stub: <code>src/drivers/bluetooth/hci_usb.c</code> + settings glue</span></div>
+    <div class="task"><input type="checkbox" data-key="p3e"><span class="label">Wi-Fi stub: <code>src/drivers/net/iwlwifi.c</code> (server = wired e1000; keeps networking honest)</span></div>
+    <div class="task"><input type="checkbox" data-key="p3f"><span class="label">Boot splash assets &amp; pipeline: <code>assets/logo.png</code>, <code>assets/owl_wallpaper.jpg</code>, <code>assets/wallpaper.png</code>, <code>build/logo.bin</code> / <code>wallpaper.bin</code> targets, <code>tools/img2raw.c</code> + <code>tools/stb_image.h</code>, module lines in <code>limine.conf</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p3g"><span class="label">Makefile cleanup: drop <code>IMG2RAW/LOGO_BIN/WALLPAPER_BIN</code> targets and ISO copy lines; drop deleted <code>.c</code> files from the source scan (automatic via <code>find</code>, but verify)</span></div>
+
+    <h3 class="keep">Keep</h3>
+    <ul class="keepl">
+      <li><code>src/drivers/video/framebuffer.c</code> — VTTY text console needs it</li>
+      <li><code>src/drivers/usb/xhci.c</code> + <code>hid.c</code> + <code>keyboard.c</code> + <code>evdev.c</code> — local keyboard console</li>
+      <li><code>src/drivers/net/e1000.c</code>, full <code>src/net/</code> stack (ARP/IP/ICMP/UDP/TCP/DHCP/DNS/HTTP/HTTPS/TLS)</li>
+      <li><code>src/drivers/block/</code> (virtio-blk, AHCI), <code>src/fs/</code> (VFS, FAT32, bcache, ELF, poll)</li>
+      <li><code>src/drivers/ai/ai_accel.c</code> — optional; syscalls are headless-safe (decide: keep as experimental)</li>
+    </ul>
+
+    <div class="phase-meta"><span class="tag med">medium</span><span class="tag med">ISO gets smaller &amp; boots faster</span></div>
+    <div class="verify"><b>Gate:</b> build green with zero deleted-file references; <code>make verify-log</code> PASS; keyboard works on VTTY; serial mirror works.</div>
+  </div>
+</div>
+
+<!-- ============ PHASE 4 ============ -->
+<div class="phase" id="ph4">
+  <div class="phase-head" onclick="togglePhase('ph4')">
+    <div class="phase-num" style="background:var(--green);">4</div>
+    <div class="phase-title"><h2>Server Init, Users &amp; Config</h2><p>Ubuntu-Server-style: multi-user CLI, /etc config, service management</p></div>
+    <span class="phase-pct" data-phase="ph4">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> PID&nbsp;1 behaves like a minimal service manager; accounts and config live in files, not in compositor memory.</div>
+
+    <h3 class="remove">Remove</h3>
+    <div class="task"><input type="checkbox" data-key="p4a"><span class="label">GUI-era profile logic remnants: <code>/var/lib/yamos/system.pro</code> assumptions tied to compositor — replaced by file-based config (see Add)</span></div>
+    <div class="task"><input type="checkbox" data-key="p4b"><span class="label"><code>Ctrl+Shift+Y</code> bypass path and "8 GUI account slots" model (<code>YAM_MAX_USERS</code>) — replaced by on-disk account files, unlimited count</span></div>
+
+    <h3 class="add">Add</h3>
+    <div class="task"><input type="checkbox" data-key="p4c"><span class="label"><code>/etc/yamos/</code> config tree: <code>hostname</code>, <code>passwd</code> (hashed), <code>services.conf</code> — read by PID&nbsp;1 at boot instead of GUI profile</span></div>
+    <div class="task"><input type="checkbox" data-key="p4d"><span class="label">Service manager commands on the shell: <code>service list</code>, <code>service status &lt;name&gt;</code>, <code>service start/stop/restart &lt;name&gt;</code> driving the existing <code>g_services[]</code> autostart table in <code>src/os/bin/init.c</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p4e"><span class="label">User management CLI: <code>useradd</code>, <code>passwd</code>, <code>userdel</code>, <code>su</code> — backed by <code>authd</code> + <code>/etc/yamos/passwd</code>; per-user <code>/home/&lt;user&gt;</code> creation moves from GUI login to <code>useradd</code>/first login</span></div>
+    <div class="task"><input type="checkbox" data-key="p4f"><span class="label"><code>hostname &lt;name&gt;</code> command + persist to <code>/etc/yamos/hostname</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p4g"><span class="label">Text-mode boot messages polish: honest <code>[ OK ]</code>/<code>[FAIL]</code> per service line on console (Ubuntu-server style)</span></div>
+
+    <div class="phase-meta"><span class="tag med">medium</span><span class="tag risk">password hashing needs crypto review (mbedtls available)</span></div>
+    <div class="verify"><b>Gate:</b> cold boot &rarr; login as root &rarr; create user &rarr; <code>su</code> to user &rarr; <code>service list</code> shows net-init/shell; reboot keeps config from FAT32 disk.</div>
+  </div>
+</div>
+
+<!-- ============ PHASE 5 ============ -->
+<div class="phase" id="ph5">
+  <div class="phase-head" onclick="togglePhase('ph5')">
+    <div class="phase-num" style="background:var(--green);">5</div>
+    <div class="phase-title"><h2>Server Networking CLI</h2><p>Wired-only, configurable, observable</p></div>
+    <span class="phase-pct" data-phase="ph5">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> network behaves like a server: configurable addresses, DHCP as a managed service, visible state.</div>
+
+    <h3 class="remove">Remove</h3>
+    <div class="task"><input type="checkbox" data-key="p5a"><span class="label">Wi-Fi/Bluetooth status language and radio-state reporting left over anywhere in shell/help text</span></div>
+
+    <h3 class="add">Add</h3>
+    <div class="task"><input type="checkbox" data-key="p5b"><span class="label"><code>ip addr</code> / <code>ip link</code> style commands (extend existing <code>ifconfig</code>) showing e1000 state, MAC, IPv4</span></div>
+    <div class="task"><input type="checkbox" data-key="p5c"><span class="label">Static IP config: <code>ip addr set 10.0.2.15/24</code> + <code>ip route set default via ...</code>, persisted to <code>/etc/yamos/net.conf</code></span></div>
+    <div class="task"><input type="checkbox" data-key="p5d"><span class="label">DHCP becomes a service: <code>service status dhcpd</code>, <code>service restart dhcpd</code> (renew) — replacing GUI "DHCP renewal" button</span></div>
+    <div class="task"><input type="checkbox" data-key="p5e"><span class="label"><code>netstat</code> — list live TCP sockets/state from the kernel TCP stack</span></div>
+    <div class="task"><input type="checkbox" data-key="p5f"><span class="label"><code>ping</code> shell command (ICMP echo already in stack — expose it)</span></div>
+
+    <div class="phase-meta"><span class="tag med">medium</span><span class="tag small">e1000 + QEMU user-net path</span></div>
+    <div class="verify"><b>Gate:</b> boot &rarr; DHCP lease via service &rarr; <code>ping</code> gateway &rarr; <code>netstat</code> shows listener; static-IP boot also verified.</div>
+  </div>
+</div>
+
+<!-- ============ PHASE 6 ============ -->
+<div class="phase" id="ph6">
+  <div class="phase-head" onclick="togglePhase('ph6')">
+    <div class="phase-num" style="background:var(--purple);">6</div>
+    <div class="phase-title"><h2>Packages, Logging &amp; Persistence</h2><p>apt-like ypkg CLI, /var/log, durable server layout</p></div>
+    <span class="phase-pct" data-phase="ph6">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> software installs from CLI, the system keeps logs across reboots, and <code>/etc</code>, <code>/var</code>, <code>/home</code> survive on the FAT32 disk.</div>
+
+    <h3 class="add">Add</h3>
+    <div class="task"><input type="checkbox" data-key="p6a"><span class="label"><code>ypkg</code> as a first-class CLI: <code>ypkg update</code>, <code>ypkg install &lt;pkg&gt;</code>, <code>ypkg list</code>, <code>ypkg remove</code> — reuse existing HTTPS fetch + installer service; add package signature check (mbedTLS) as a blocking requirement before install</span></div>
+    <div class="task"><input type="checkbox" data-key="p6b"><span class="label">Logging: kernel ring + service events appended to <code>/var/log/messages</code> (rotated by size); <code>dmesg</code> command</span></div>
+    <div class="task"><input type="checkbox" data-key="p6c"><span class="label"><code>syslog</code>-style service that writes boot/service/net events with timestamps</span></div>
+    <div class="task"><input type="checkbox" data-key="p6d"><span class="label">Persistence audit: confirm <code>/etc</code>, <code>/var</code>, <code>/home</code>, <code>/usr/local</code> promote to the FAT32 virtio disk (<code>vd0</code>) and survive reboot; add <code>mounts</code> command</span></div>
+    <div class="task"><input type="checkbox" data-key="p6e"><span class="label"><code>cron</code>-lite (optional): periodic task table in <code>/etc/yamos/crontab</code> run by a PID&nbsp;1 timer service</span></div>
+
+    <h3 class="remove">Remove</h3>
+    <div class="task"><input type="checkbox" data-key="p6f"><span class="label">Installer GUI-era wording ("capability probe" theater) — installer becomes strictly CLI with honest errors</span></div>
+
+    <div class="phase-meta"><span class="tag big">biggest new surface</span><span class="tag risk">signatures must gate installs (no fake packages — project rule)</span></div>
+    <div class="verify"><b>Gate:</b> <code>ypkg install</code> a signed test package over HTTPS &rarr; binary lands in <code>/usr/local/bin</code> &rarr; runs after reboot &rarr; <code>dmesg</code> shows history.</div>
+  </div>
+</div>
+
+<!-- ============ PHASE 7 ============ -->
+<div class="phase" id="ph7">
+  <div class="phase-head" onclick="togglePhase('ph7')">
+    <div class="phase-num" style="background:var(--purple);">7</div>
+    <div class="phase-title"><h2>Remote Access</h2><p>Server must be reachable over the network</p></div>
+    <span class="phase-pct" data-phase="ph7">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> administer YamOS from another machine, in stages of increasing security.</div>
+
+    <h3 class="add">Add</h3>
+    <div class="task"><input type="checkbox" data-key="p7a"><span class="label">Stage A — TCP shell listener: kernel TCP server socket accepts a connection and bridges it to a VTTY/PTY session (plain text, lab-only)</span></div>
+    <div class="task"><input type="checkbox" data-key="p7b"><span class="label">Stage B — status HTTP server: <code>httpd</code> service on port 80 serving <code>/status</code> (uptime, memory, network, services) from kernel state</span></div>
+    <div class="task"><input type="checkbox" data-key="p7c"><span class="label">Stage C — TLS upgrade of the shell listener using existing mbedTLS (client side already exists in <code>https.c</code>)</span></div>
+    <div class="task"><input type="checkbox" data-key="p7d"><span class="label">Stage D (stretch) — real SSH-class protocol: requires full TLS + auth hardening; explicitly out of scope until Phase&nbsp;4 auth is solid</span></div>
+
+    <h3 class="keep">Keep</h3>
+    <ul class="keepl">
+      <li>fd-backed socket ABI (<code>socket/bind/listen/accept/send/recv</code>, non-blocking, <code>select()</code>) — already in-tree and exactly what this needs</li>
+    </ul>
+
+    <div class="phase-meta"><span class="tag med">medium</span><span class="tag risk">Stage A is lab-only until TLS lands</span></div>
+    <div class="verify"><b>Gate:</b> from host OS: <code>nc &lt;ip&gt; 2323</code> reaches login; browser hits <code>http://&lt;ip&gt;/status</code>.</div>
+  </div>
+</div>
+
+<!-- ============ PHASE 8 ============ -->
+<div class="phase" id="ph8">
+  <div class="phase-head" onclick="togglePhase('ph8')">
+    <div class="phase-num" style="background:var(--amber);">8</div>
+    <div class="phase-title"><h2>Docs, Version &amp; Final Verification</h2><p>Close the honesty gap the audit found</p></div>
+    <span class="phase-pct" data-phase="ph8">0%</span><span class="arrow">&#9662;</span>
+  </div>
+  <div class="phase-body">
+    <div class="goal"><b>Goal:</b> documentation tells the truth (per <code>readme2.md</code> findings) and version strings stop lying.</div>
+
+    <h3 class="remove">Remove</h3>
+    <div class="task"><input type="checkbox" data-key="p8a"><span class="label">Stale banners: <code>v0.3.0</code> (<code>main.c:151</code>), <code>v0.4.0</code> (<code>main.c:349</code>), <code>v0.2.0</code> (<code>shell.c:72,659</code>)</span></div>
+    <div class="task"><input type="checkbox" data-key="p8b"><span class="label">All desktop references in README.md, <code>src/os/README.md</code>, <code>CODEX_MEMORY.txt</code> (screenshot, dock, File Manager, browser sections)</span></div>
+
+    <h3 class="add">Add</h3>
+    <div class="task"><input type="checkbox" data-key="p8c"><span class="label">New README sections: server quick start, service CLI, network config, ypkg usage, remote access stages</span></div>
+    <div class="task"><input type="checkbox" data-key="p8d"><span class="label">Single version constant (e.g. <code>v0.6.0-server</code>) in one header, consumed everywhere</span></div>
+    <div class="task"><input type="checkbox" data-key="p8e"><span class="label">Update <code>verify-log</code> grep cues for new server evidence lines (<code>[SERVICE]</code>, <code>[LOGIN]</code>, <code>[YPKG]</code>, <code>[HTTPD]</code>)</span></div>
+    <div class="task"><input type="checkbox" data-key="p8f"><span class="label">Final full run: <code>make verify-log</code> + manual boot &rarr; login &rarr; network &rarr; ypkg &rarr; remote checklist end-to-end</span></div>
+
+    <div class="phase-meta"><span class="tag small">small</span><span class="tag med">closes audit findings</span></div>
+    <div class="verify"><b>Gate:</b> docs match reality; one version string; verify gate green. Project is now a server OS.</div>
+  </div>
+</div>
+
+<footer>
+  YamOS Server Pivot Plan &middot; checkboxes persist in this browser (localStorage) &middot; based on code audit of commit df90450 &middot; see readme2.md for audit details
+</footer>
+
+<script>
+  const KEY = 'yamos-server-pivot-v1';
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+
+  document.querySelectorAll('.task input').forEach(cb => {
+    const k = cb.dataset.key;
+    if (saved[k]) { cb.checked = true; cb.closest('.task').classList.add('checked'); }
+    cb.addEventListener('change', () => {
+      saved[k] = cb.checked;
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      cb.closest('.task').classList.toggle('checked', cb.checked);
+      update();
+    });
+  });
+
+  function countsOf(id) {
+    const t = [...document.querySelectorAll('#' + id + ' .task input')];
+    return { total: t.length, done: t.filter(c => c.checked).length };
+  }
+  function update() {
+    let tot = 0, done = 0;
+    document.querySelectorAll('.phase').forEach(ph => {
+      const c = countsOf(ph.id);
+      tot += c.total; done += c.done;
+      const pctEl = ph.querySelector('.phase-pct');
+      pctEl.textContent = Math.round(c.done / c.total * 100) + '%';
+      pctEl.style.color = c.done === c.total ? 'var(--green)' : 'var(--muted)';
+    });
+    document.getElementById('pcount').textContent = done + ' / ' + tot + ' tasks';
+    document.getElementById('pfill').style.width = (tot ? done / tot * 100 : 0) + '%';
+  }
+  function resetAll() {
+    if (!confirm('Reset all checkboxes?')) return;
+    localStorage.removeItem(KEY);
+    document.querySelectorAll('.task input').forEach(cb => {
+      cb.checked = false; cb.closest('.task').classList.remove('checked');
+    });
+    update();
+  }
+  function togglePhase(id) { document.getElementById(id).classList.toggle('collapsed'); }
+  update();
+</script>
 </body>
 </html>

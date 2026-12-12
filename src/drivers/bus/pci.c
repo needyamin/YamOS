@@ -12,9 +12,9 @@
 /* Because our outw/inw are 16 bit, let's just do 32 bit port I/O directly here using asm */
 u32 pci_read_32(u8 bus, u8 slot, u8 func, u8 offset) {
     u32 address = (u32)((1U << 31) | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (offset & 0xFC));
-    __asm__ volatile ("outl %0, %1" : : "a"(address), "Nd"(0xCF8));
+    __asm__ volatile ("outl %0, %1" : : "a"(address), "d"(0xCF8));
     u32 ret;
-    __asm__ volatile ("inl %1, %0" : "=a"(ret) : "Nd"(0xCFC));
+    __asm__ volatile ("inl %1, %0" : "=a"(ret) : "d"(0xCFC));
     return ret;
 }
 
@@ -30,8 +30,8 @@ u8 pci_read_8(u8 bus, u8 slot, u8 func, u8 offset) {
 
 void pci_write_32(u8 bus, u8 slot, u8 func, u8 offset, u32 value) {
     u32 address = (u32)((1U << 31) | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (offset & 0xFC));
-    __asm__ volatile ("outl %0, %1" : : "a"(address), "Nd"(0xCF8));
-    __asm__ volatile ("outl %0, %1" : : "a"(value), "Nd"(0xCFC));
+    __asm__ volatile ("outl %0, %1" : : "a"(address), "d"(0xCF8));
+    __asm__ volatile ("outl %0, %1" : : "a"(value), "d"(0xCFC));
 }
 
 void pci_write_16(u8 bus, u8 slot, u8 func, u8 offset, u16 value) {

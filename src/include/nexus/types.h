@@ -92,32 +92,32 @@ typedef enum {
 /* ---- Inline helpers (Kernel Only) ---- */
 #ifdef YAM_KERNEL
 ALWAYS_INLINE void outb(u16 port, u8 val) {
-    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
+    __asm__ volatile ("outb %0, %1" : : "a"(val), "d"(port));
 }
 
 ALWAYS_INLINE u8 inb(u16 port) {
     u8 val;
-    __asm__ volatile ("inb %1, %0" : "=a"(val) : "Nd"(port));
+    __asm__ volatile ("inb %1, %0" : "=a"(val) : "d"(port));
     return val;
 }
 
 ALWAYS_INLINE void outw(u16 port, u16 val) {
-    __asm__ volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
+    __asm__ volatile ("outw %0, %1" : : "a"(val), "d"(port));
 }
 
 ALWAYS_INLINE u16 inw(u16 port) {
     u16 val;
-    __asm__ volatile ("inw %1, %0" : "=a"(val) : "Nd"(port));
+    __asm__ volatile ("inw %1, %0" : "=a"(val) : "d"(port));
     return val;
 }
 
 ALWAYS_INLINE void outl(u16 port, u32 val) {
-    __asm__ volatile ("outl %0, %1" : : "a"(val), "Nd"(port));
+    __asm__ volatile ("outl %0, %1" : : "a"(val), "d"(port));
 }
 
 ALWAYS_INLINE u32 inl(u16 port) {
     u32 val;
-    __asm__ volatile ("inl %1, %0" : "=a"(val) : "Nd"(port));
+    __asm__ volatile ("inl %1, %0" : "=a"(val) : "d"(port));
     return val;
 }
 
