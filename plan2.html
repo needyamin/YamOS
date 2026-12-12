@@ -215,6 +215,13 @@
     <div class="gate">
       <strong>Gate</strong>
       <code>make verify-log</code> passes with no reference to the deleted subsystems, and the driver manager reports fewer built-in records with no unbound stub claiming readiness.
+      <div class="note"><span class="badge b-done">DONE 2026-12-13</span>
+        <code>c4db215</code> — <code>make verify-log</code> PASS: 9 assertions, 8/8
+        services, 0 PANIC/EXCEPTION/FAIL, driver manager down to 4 built-in
+        records, and no usb/ahci/ai line in the boot log. <code>ver</code> proven
+        over COM1. Net −1240 lines. Two task texts were corrected against the
+        code while doing it: p0a (the file is not entirely dead) and p0f (a
+        missing echo does not prove the device is absent).</div>
     </div>
   </div>
 </div>
