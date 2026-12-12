@@ -3,11 +3,14 @@
  * Spawns services, mounts filesystems, manages runlevel transitions.
  * ============================================================================ */
 #include "../../sched/sched.h"
+#include "../../sched/wait.h"
 #include "../../lib/kprintf.h"
+#include "../../lib/klog.h"
 #include "../../lib/string.h"
 #include "../../fs/vfs.h"
 #include "../../fs/elf.h"
 #include "../../fs/initrd.h"
+#include "../../drivers/timer/pit.h"
 #include "../../net/net.h"
 #include "../services/installer/installer.h"
 #include "../../kernel/shell.h"
@@ -39,6 +42,8 @@ typedef struct {
 /* Forward declarations for services */
 static void init_net_task(void *arg);
 static void init_dhcpd_task(void *arg);
+static void init_syslog_task(void *arg);
+static void init_cron_task(void *arg);
 static void init_shell_task(void *arg);
 static void init_process_abi_probe_task(void *arg);
 static void init_orphan_cleanup_probe_task(void *arg);
@@ -47,6 +52,8 @@ static void init_boot_probes_task(void *arg);
 static service_t g_services[] = {
     { "net-init",    init_net_task,         true, false },
     { "dhcpd",       init_dhcpd_task,       true, false },
+    { "syslog",      init_syslog_task,      true, false },
+    { "cron",        init_cron_task,        true, false },
     { "shell",       init_shell_task,       true, false },
     { "boot-probes", init_boot_probes_task, true, false },
 };
@@ -94,10 +101,15 @@ int yam_service_start(const char *name) {
 
     task_t *t = sched_spawn(g_services[idx].name, service_trampoline,
                             (void *)(usize)idx, 1);
-    if (!t) return -5;
+    if (!t) {
+        klog_event("[ FAIL ]", "service %s: spawn failed", g_services[idx].name);
+        return -5;
+    }
     g_services[idx].running = true;
     g_service_task_id[idx] = t->id;
     yam_service_cfg_set(g_services[idx].name, true);
+    klog_event("[  OK  ]", "service %s started (pid %lu)", g_services[idx].name,
+               (unsigned long)t->id);
     return 0;
 }
 
@@ -108,12 +120,14 @@ int yam_service_stop(const char *name) {
     if (strcmp(g_services[idx].name, "shell") == 0) return -4;
     if (!g_services[idx].running) {
         yam_service_cfg_set(g_services[idx].name, false);
+        klog_event("[ INFO ]", "service %s already stopped", g_services[idx].name);
         return -3;
     }
 
     u64 id = g_service_task_id[idx];
     if (id) sched_kill_task(id);
     yam_service_cfg_set(g_services[idx].name, false);
+    klog_event("[ INFO ]", "service %s stopped", g_services[idx].name);
     /* Kernel services are cooperative: the flag is cleared by the trampoline
      * if the task actually exits, so `service status` never lies. */
     return 0;
@@ -123,6 +137,7 @@ int yam_service_restart(const char *name) {
     int idx = yam_service_find(name);
     if (idx < 0) return -1;
     if (strcmp(g_services[idx].name, "shell") == 0) return -4;
+    klog_event("[ INFO ]", "service %s restarting", g_services[idx].name);
     if (g_services[idx].running) {
         u64 id = g_service_task_id[idx];
         if (id) sched_kill_task(id);
@@ -211,6 +226,160 @@ static void init_dhcpd_task(void *arg) {
         kprintf_color(0xFFFF3333, "[ FAIL ] dhcpd: no lease (check the link or use a static address)\n");
     }
     /* Task exits; the lease stays in g_net_iface. */
+}
+
+/* Syslog: drains the kernel ring into /var/log/messages.
+ *
+ * The ring is captured implicitly by kprintf, so it already holds the whole
+ * boot story by the time this task starts. The flusher is append-only and
+ * rotates by size, which keeps the FAT32 write cost proportional to what has
+ * actually been logged since the last drain. */
+#define SYSLOG_PATH        "/var/log/messages"
+#define SYSLOG_DIR         "/var/log"
+#define SYSLOG_ROTATE_AT   (32u * 1024u)
+#define SYSLOG_INTERVAL_MS 2000u
+
+static void init_syslog_task(void *arg) {
+    (void)arg;
+
+    if (sys_mkdir(SYSLOG_DIR, 0755) != 0)
+        klog_event("[ WARN ]", "syslog: cannot create %s", SYSLOG_DIR);
+
+    klog_event("[  OK  ]", "syslog: logging to %s (rotate at %lu bytes)",
+               SYSLOG_PATH, (unsigned long)SYSLOG_ROTATE_AT);
+
+    /* First drain: everything logged since power-on. */
+    int n = klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT);
+    if (n < 0)
+        klog_event("[ FAIL ]", "syslog: cannot write %s", SYSLOG_PATH);
+    else
+        klog_event("[ INFO ]", "syslog: flushed %d bytes to %s", n, SYSLOG_PATH);
+
+    for (;;) {
+        task_sleep_ms(SYSLOG_INTERVAL_MS);
+        /* A failure here (disk gone, read-only volume) is reported once per
+         * pass through klog_event only when it actually failed, so a broken
+         * volume does not spam the ring it is supposed to be draining. */
+        if (klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT) < 0)
+            klog_event("[ FAIL ]", "syslog: flush to %s failed", SYSLOG_PATH);
+    }
+}
+
+/* ---- cron-lite -------------------------------------------------------------
+ *
+ * /etc/yamos/crontab is a line-oriented table:
+ *
+ *   # interval_seconds  program
+ *   3600                /usr/local/bin/yamtool
+ *
+ * Entries run a *program*, not a shell line: re-entering the REPL from a timer
+ * would fight the console for input, and the kernel has no shell parser that is
+ * safe to call concurrently. `service stop cron` disables the whole table;
+ * `service restart cron` re-reads it, so editing crontab needs no reboot.
+ * ------------------------------------------------------------------------- */
+#define CRON_PATH      "/etc/yamos/crontab"
+#define CRON_MAX       8
+#define CRON_TICK_MS   1000u
+
+typedef struct {
+    char path[128];
+    u32  interval_s;
+    u64  last_run_ms;
+} cron_entry_t;
+
+static int cron_load(cron_entry_t *out, int max) {
+    int fd = sys_open(CRON_PATH, 0);
+    if (fd < 0) return -1;
+
+    char buf[1024];
+    isize n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+
+    int count = 0;
+    char *p = buf;
+    while (*p && count < max) {
+        char *nl = p;
+        while (*nl && *nl != '\n') nl++;
+        char saved = *nl;
+        *nl = 0;
+
+        char *line = p;
+        while (*line == ' ' || *line == '\t') line++;
+        usize ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == ' '))
+            line[--ll] = 0;
+
+        if (*line && *line != '#') {
+            char *sp = line;
+            while (*sp && *sp != ' ' && *sp != '\t') sp++;
+            if (*sp) {
+                *sp++ = 0;
+                while (*sp == ' ' || *sp == '\t') sp++;
+                u32 interval = 0;
+                for (char *d = line; *d >= '0' && *d <= '9'; d++)
+                    interval = interval * 10 + (u32)(*d - '0');
+                if (interval > 0 && *sp) {
+                    usize i = 0;
+                    for (; i + 1 < sizeof(out[count].path) && sp[i]; i++)
+                        out[count].path[i] = sp[i];
+                    out[count].path[i] = 0;
+                    out[count].interval_s = interval;
+                    out[count].last_run_ms = 0;
+                    count++;
+                }
+            }
+        }
+
+        *nl = saved;
+        if (!saved) break;
+        p = nl + 1;
+    }
+    return count;
+}
+
+static void init_cron_task(void *arg) {
+    (void)arg;
+
+    static cron_entry_t entries[CRON_MAX];
+    int n = cron_load(entries, CRON_MAX);
+
+    if (n <= 0) {
+        klog_event("[ INFO ]", "cron: no %s entries (table idle)", CRON_PATH);
+    } else {
+        klog_event("[  OK  ]", "cron: %d job(s) loaded from %s", n, CRON_PATH);
+    }
+
+    for (;;) {
+        task_sleep_ms(CRON_TICK_MS);
+        if (n <= 0) continue;
+
+        u64 now = pit_uptime_ms();
+        for (int i = 0; i < n; i++) {
+            if (entries[i].last_run_ms != 0 &&
+                now - entries[i].last_run_ms < (u64)entries[i].interval_s * 1000u)
+                continue;
+            entries[i].last_run_ms = now;
+
+            const char *argv[] = { entries[i].path, NULL };
+            const char *envp[] = {
+                "PATH=/bin:/usr/local/bin:/opt/yamos/packages",
+                NULL,
+            };
+            klog_event("[ INFO ]", "cron: running %s (every %us)",
+                       entries[i].path, entries[i].interval_s);
+            i64 pid = elf_spawn_resolved_argv_envp(entries[i].path, 1, argv, envp);
+            if (pid < 0) {
+                klog_event("[ FAIL ]", "cron: cannot exec %s", entries[i].path);
+                continue;
+            }
+            i32 status = 0;
+            sched_waitpid(pid, &status, 0);
+            klog_event("[ INFO ]", "cron: %s exited status=0x%x",
+                       entries[i].path, status);
+        }
+    }
 }
 
 static void init_shell_task(void *arg) {

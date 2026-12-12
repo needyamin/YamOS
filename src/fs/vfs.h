@@ -58,6 +58,18 @@ typedef struct {
     bool is_dir;
 } vfs_dirent_t;
 
+/* Read-only view of one mount, for `mounts`. */
+typedef struct {
+    char mount_point[128];
+    char root_dir[64];      /* subtree alias inside the volume, "" if none */
+    char fs_type[16];       /* "fat32" / "ramfs" / "initrd" / "devfs" / ... */
+    char device[32];        /* "vd0" / "ram" / "-" */
+    bool block_backed;      /* backed by a real block device (survives reboot) */
+} vfs_mount_info_t;
+
+/* Fills out[0..count) with the active mounts. Returns the mount count. */
+int vfs_mount_list(vfs_mount_info_t *out, int max);
+
 void vfs_init(void);
 
 void vfs_mount(const char *device, const char *mount_point, const char *fs_type);

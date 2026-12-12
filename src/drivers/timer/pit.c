@@ -13,6 +13,7 @@
 
 #include "pit.h"
 #include "../../cpu/idt.h"
+#include "../../cpu/apic.h"
 #include "../../lib/kprintf.h"
 
 /* PIT I/O ports */
@@ -27,11 +28,11 @@
 static volatile u64 g_ticks = 0;
 static u32 g_pit_hz = 100;
 
-/* IRQ 0 handler — called on every PIT tick */
+/* IRQ 0 handler — called on every PIT tick. The vector is APIC-delivered
+ * (IO-APIC route), and isr_dispatch sends the EOI for every vector but 0x20. */
 static void pit_isr(interrupt_frame_t *frame) {
     (void)frame;
     g_ticks++;
-    /* EOI is sent by isr_dispatch — don't double-EOI here */
 }
 
 void pit_init(u32 frequency_hz) {
@@ -50,11 +51,13 @@ void pit_init(u32 frequency_hz) {
     outb(PIT_CHANNEL_0, (u8)(divisor & 0xFF));
     outb(PIT_CHANNEL_0, (u8)((divisor >> 8) & 0xFF));
 
-    /* Register IRQ 0 handler (vector 32 after PIC remap) */
-    idt_register_handler(32, pit_isr);
+    /* Register IRQ 0 handler, then route IRQ0 through the IO-APIC. BSP only:
+     * the tick counter is global and the APs stay parked. */
+    idt_register_handler(PIT_IRQ_VECTOR, pit_isr);
+    ioapic_set_irq(0, PIT_IRQ_VECTOR, 0);
 
-    kprintf_color(0xFF00FF88, "[PIT] Timer initialized at %u Hz (divisor=%u)\n",
-                  frequency_hz, divisor);
+    kprintf_color(0xFF00FF88, "[PIT] Timer initialized at %u Hz (divisor=%u, vec=0x%x)\n",
+                  frequency_hz, divisor, PIT_IRQ_VECTOR);
 }
 
 u64 pit_get_ticks(void) {

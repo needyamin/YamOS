@@ -93,6 +93,14 @@ def main():
     ap.add_argument("--iso", default=os.path.join(REPO, "build/yamkernel.iso"))
     ap.add_argument("--cmd", action="append", default=[])
     ap.add_argument("--boot-timeout", type=float, default=60.0)
+    # Per-command settle budget. Network commands (ypkg update/install) do a
+    # TLS handshake plus a full download, which can take far longer than the
+    # interactive default on an emulated CPU.
+    ap.add_argument("--settle", type=float, default=8.0)
+    ap.add_argument("--quiet", type=float, default=0.5)
+    # Extra QEMU arguments, e.g. --qemu-arg "-d" --qemu-arg "int,guest_errors"
+    # --qemu-arg "-D" --qemu-arg "/tmp/qemu.log" to capture faults.
+    ap.add_argument("--qemu-arg", action="append", default=[])
     args = ap.parse_args()
 
     sock_path = "/tmp/yamos-ser.sock"
@@ -112,6 +120,7 @@ def main():
         "-no-reboot",
         "-no-shutdown",
     ]
+    qemu.extend(args.qemu_arg)
     proc = subprocess.Popen(qemu, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     deadline = time.time() + 10
@@ -131,8 +140,8 @@ def main():
         ser.send(cmd)
         # A password prompt ends in ": " and never prints a prompt suffix, so a
         # short settle is the only signal available there.
-        ser.wait_prompt(timeout=8.0)
-        ser.wait_quiet(quiet=0.5, timeout=5.0)
+        ser.wait_prompt(timeout=args.settle)
+        ser.wait_quiet(quiet=args.quiet, timeout=args.settle)
 
     s.close()
     proc.terminate()

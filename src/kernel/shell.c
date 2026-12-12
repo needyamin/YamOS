@@ -25,6 +25,8 @@
 #include "sched/sched.h"
 #include "fs/elf.h"
 #include "os/services/installer/installer.h"
+#include "os/services/ypkg/ypkg.h"
+#include "lib/klog.h"
 #include "os/services/config/yamos_config.h"
 #include "os/bin/service_manager.h"
 #include <nexus/types.h>
@@ -121,7 +123,10 @@ static void cmd_help(void) {
     kprintf_color(C_HEADER,  "  PROCESS & PACKAGES\n");
     kprintf_color(C_OK,      "    run PROG  "); kprintf_color(C_TEXT, "Spawn an ELF, e.g. run /bin/hello\n");
     kprintf_color(C_OK,      "    sched     "); kprintf_color(C_TEXT, "Task lifetime & cleanup counters\n");
-    kprintf_color(C_OK,      "    install   "); kprintf_color(C_TEXT, "Package status / install <pkg>\n\n");
+    kprintf_color(C_OK,      "    ypkg      "); kprintf_color(C_TEXT, "ypkg update | list | install <pkg> | remove <pkg>\n\n");
+    kprintf_color(C_HEADER,  "  LOGS & STORAGE\n");
+    kprintf_color(C_OK,      "    dmesg     "); kprintf_color(C_TEXT, "Kernel/service log ring (dmesg -c clears)\n");
+    kprintf_color(C_OK,      "    mounts    "); kprintf_color(C_TEXT, "Mounted filesystems and their backing device\n\n");
     kprintf_color(C_HEADER,  "  CONTROL & TERMINAL\n");
     kprintf_color(C_WARN,    "    reboot    "); kprintf_color(C_TEXT, "Restart the machine\n");
     kprintf_color(C_ERROR,   "    shutdown  "); kprintf_color(C_TEXT, "Power off (VM environments)\n");
@@ -1599,37 +1604,285 @@ static void cmd_sched(void) {
                   (unsigned long)info.lifetime_detached_tasks_reaped);
 }
 
-static void cmd_installer_status(void) {
-    yam_installer_status_t st;
-    int rc = installer_status("kernel-net", &st);
-    if (rc < 0) {
-        kprintf_color(C_ERROR, "  installer: package database unavailable\n");
+/* ============================================================================
+ * COMMAND: dmesg — kernel + service log ring
+ * ============================================================================ */
+static void cmd_dmesg(char *args) {
+    bool clear = false;
+    if (args) {
+        while (*args == ' ') args++;
+        if (strcmp(args, "-c") == 0 || strcmp(args, "clear") == 0) clear = true;
+        else if (*args) {
+            kprintf_color(C_ERROR, "  usage: dmesg [-c]\n");
+            return;
+        }
+    }
+
+    int n = klog_count();
+    if (n == 0) {
+        kprintf_color(C_DIM, "  dmesg: ring is empty\n");
         return;
     }
-    kprintf_color(C_TEXT, "  %s: state=%u progress=%u%% missing=0x%x\n",
-                  st.display_name, st.state, st.progress, st.missing);
-    kprintf_color(C_DIM,  "  source: %s\n", st.official_url);
-    kprintf_color(C_DIM,  "  target: %s\n", st.install_path);
-    kprintf_color(st.missing ? C_ERROR : C_OK, "  %s: %s\n",
-                  st.missing ? "blocked" : "ready", st.message);
+
+    kprintf_color(C_HEADER, "  [dmesg] %d line(s) in the kernel ring\n", n);
+    kprintf_color(C_DIM,    "  --------------------------------------------------\n");
+
+    for (int i = 0; i < n; i++) {
+        u64 ms = 0;
+        const char *text = NULL;
+        if (!klog_get(i, &ms, &text)) break;
+        /* Same "[sec.frac]" shape as /var/log/messages, so the two views of
+         * the same history line up. */
+        kprintf_color(C_DIM, "  [%6lu.%03lu] ", (unsigned long)(ms / 1000),
+                      (unsigned long)(ms % 1000));
+        kprintf_color(C_TEXT, "%s\n", text);
+    }
+    kprintf_color(C_DIM, "  --------------------------------------------------\n");
+
+    if (clear) {
+        klog_clear();
+        kprintf_color(C_WARN, "  dmesg: ring cleared (%d line(s) dropped)\n", n);
+    }
+}
+
+/* ============================================================================
+ * COMMAND: mounts — real mount table (no more hardcoded "ramfs" fiction)
+ * ============================================================================ */
+static void cmd_mounts(void) {
+    /* Static, not stack: 16 entries are ~4 KB and the console task only has a
+     * 16 KB kernel stack. */
+    static vfs_mount_info_t mi[16];
+    int n = vfs_mount_list(mi, 16);
+
+    kprintf("\n");
+    kprintf_color(C_HEADER, "  MOUNT POINT      TYPE     DEVICE  BACKING\n");
+    kprintf_color(C_DIM,    "  --------------------------------------------------\n");
+
+    int persistent = 0;
+    for (int i = 0; i < n; i++) {
+        const char *mp = mi[i].mount_point;
+        kprintf_color(C_OK, "  %s", mp);
+        sh_pad(strlen(mp), 17);
+        kprintf_color(C_TEXT, "%s", mi[i].fs_type);
+        sh_pad(strlen(mi[i].fs_type), 9);
+        kprintf_color(C_TEXT, "%s", mi[i].device);
+        sh_pad(strlen(mi[i].device), 8);
+        if (mi[i].block_backed) {
+            kprintf_color(C_OK, "persistent");
+            if (mi[i].root_dir[0])
+                kprintf_color(C_DIM, " (%s/%s)", mi[i].device, mi[i].root_dir);
+            persistent++;
+        } else {
+            kprintf_color(C_WARN, "volatile");
+        }
+        kprintf("\n");
+    }
+    kprintf_color(C_DIM, "  --------------------------------------------------\n");
+    kprintf_color(persistent ? C_OK : C_WARN,
+                  "  %d of %d mount(s) on persistent storage\n\n", persistent, n);
+}
+
+/* ============================================================================
+ * COMMAND: ypkg — update / list / install / remove
+ * ============================================================================ */
+
+static void cmd_installer_status(void);
+
+/* Where the package index lives. Kept in /etc/yamos so it is editable and
+ * survives reboot like every other bit of server config. */
+#define YPKG_CONF      "/etc/yamos/ypkg.conf"
+#define YPKG_DEFAULT_INDEX \
+    "https://raw.githubusercontent.com/needyamin/YamOS/main/packages/index.txt"
+
+static const char *ypkg_index_url(void) {
+    static char url[256];
+    static bool loaded = false;
+    if (loaded) return url;
+
+    url[0] = 0;
+    int fd = sys_open(YPKG_CONF, 0);
+    if (fd >= 0) {
+        char buf[512];
+        isize n = sys_read(fd, buf, sizeof(buf) - 1);
+        sys_close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            char *p = buf;
+            while (*p) {
+                char *nl = p;
+                while (*nl && *nl != '\n') nl++;
+                char saved = *nl;
+                *nl = 0;
+                if (strncmp(p, "index=", 6) == 0) {
+                    const char *v = p + 6;
+                    usize i = 0;
+                    for (; i + 1 < sizeof(url) && v[i]; i++) url[i] = v[i];
+                    url[i] = 0;
+                }
+                *nl = saved;
+                if (!saved) break;
+                p = nl + 1;
+            }
+        }
+    }
+    if (!url[0]) {
+        usize i = 0;
+        const char *d = YPKG_DEFAULT_INDEX;
+        for (; i + 1 < sizeof(url) && d[i]; i++) url[i] = d[i];
+        url[i] = 0;
+    }
+    loaded = true;
+    return url;
+}
+
+typedef struct {
+    int total;
+    int installed;
+} ypkg_list_ctx_t;
+
+static int ypkg_list_row(const ypkg_index_row_t *row, void *ctx) {
+    ypkg_list_ctx_t *c = (ypkg_list_ctx_t *)ctx;
+    yam_stat_t st;
+    bool present = sys_stat(row->install_path, &st) == 0;
+
+    kprintf_color(C_OK, "  %s", row->name);
+    sh_pad(strlen(row->name), 18);
+    kprintf_color(C_DIM, "%s", row->version);
+    sh_pad(strlen(row->version), 8);
+    kprintf_color(present ? C_OK : C_DIM, "%s", present ? "installed" : "-");
+    sh_pad(present ? 9 : 1, 11);
+    kprintf_color(C_TEXT, "%s\n", row->install_path);
+
+    c->total++;
+    if (present) c->installed++;
+    return 0;
+}
+
+static void cmd_ypkg(char *args) {
+    while (args && *args == ' ') args++;
+    char *sub = args;
+    char *rest = NULL;
+    if (args) {
+        while (*args && *args != ' ') args++;
+        if (*args) {
+            *args = 0;
+            rest = args + 1;
+            while (*rest == ' ') rest++;
+        }
+    }
+
+    if (!sub || !*sub) {
+        kprintf_color(C_HEADER, "  ypkg — package manager\n");
+        kprintf_color(C_DIM,    "  --------------------------------------------------\n");
+        kprintf_color(C_OK,     "  ypkg update            ");
+        kprintf_color(C_TEXT,   "Refresh the package index (HTTPS)\n");
+        kprintf_color(C_OK,     "  ypkg list              ");
+        kprintf_color(C_TEXT,   "List indexed packages and install state\n");
+        kprintf_color(C_OK,     "  ypkg install <pkg>     ");
+        kprintf_color(C_TEXT,   "Fetch, verify signature, install\n");
+        kprintf_color(C_OK,     "  ypkg remove <pkg>      ");
+        kprintf_color(C_TEXT,   "Delete an installed package\n");
+        kprintf_color(C_DIM,    "  --------------------------------------------------\n");
+        kprintf_color(C_DIM,    "  index: %s\n\n", ypkg_index_url());
+        return;
+    }
+
+    if (strcmp(sub, "update") == 0) {
+        char msg[160];
+        kprintf_color(C_TEXT, "  fetching index: %s\n", ypkg_index_url());
+        int rows = ypkg_index_fetch(ypkg_index_url(), msg, sizeof(msg));
+        if (rows < 0) {
+            kprintf_color(C_ERROR, "  ✗ ypkg update failed: %s\n", msg);
+            return;
+        }
+        kprintf_color(C_OK, "  ✓ index updated: %s\n", msg);
+        return;
+    }
+
+    if (strcmp(sub, "list") == 0 || strcmp(sub, "ls") == 0) {
+        ypkg_list_ctx_t c = { 0, 0 };
+        int seen = ypkg_index_each(ypkg_list_row, &c);
+        if (seen < 0) {
+            kprintf_color(C_ERROR,
+                          "  ✗ no index cache — run `ypkg update` first\n");
+            return;
+        }
+        kprintf_color(C_DIM, "  --------------------------------------------------\n");
+        kprintf_color(C_TEXT, "  %d package(s), %d installed\n\n", c.total,
+                      c.installed);
+        return;
+    }
+
+    if (strcmp(sub, "install") == 0) {
+        if (!rest || !*rest) {
+            kprintf_color(C_ERROR, "  usage: ypkg install <pkg>\n");
+            return;
+        }
+        yam_installer_status_t st;
+        int rc = installer_request(rest, &st);
+        if (rc == 0) {
+            kprintf_color(C_OK, "  ✓ %s installed -> %s\n", st.package,
+                          st.install_path);
+        } else {
+            kprintf_color(C_ERROR, "  ✗ %s: %s (err=%u)\n", st.package,
+                          st.message, st.last_error);
+        }
+        return;
+    }
+
+    if (strcmp(sub, "remove") == 0 || strcmp(sub, "rm") == 0) {
+        if (!rest || !*rest) {
+            kprintf_color(C_ERROR, "  usage: ypkg remove <pkg>\n");
+            return;
+        }
+        char msg[160];
+        if (ypkg_remove(rest, msg, sizeof(msg)) == 0)
+            kprintf_color(C_OK, "  ✓ %s\n", msg);
+        else
+            kprintf_color(C_ERROR, "  ✗ %s\n", msg);
+        return;
+    }
+
+    if (strcmp(sub, "status") == 0) {
+        cmd_installer_status();
+        return;
+    }
+
+    kprintf_color(C_ERROR, "  ✗ ypkg: unknown subcommand '%s'\n", sub);
+    kprintf_color(C_DIM,   "  try: ypkg update | list | install <pkg> | remove <pkg>\n");
+}
+
+static void cmd_installer_status(void) {
+    yam_installer_status_t st;
+    int rc = installer_status("yamtool", &st);
+    if (rc < 0) {
+        kprintf_color(C_ERROR, "  installer: %s\n", st.message);
+        return;
+    }
+    kprintf_color(C_TEXT, "  %s %s: state=%u progress=%u%%\n", st.package,
+                  st.display_name, st.state, st.progress);
+    kprintf_color(C_DIM,  "  manifest: %s\n", st.official_url);
+    kprintf_color(C_DIM,  "  target:   %s\n", st.install_path);
+    kprintf_color(st.state == YAM_INSTALL_STATE_INSTALLED ? C_OK : C_WARN,
+                  "  %s\n", st.message);
 }
 
 static void cmd_install_package(const char *package) {
-    if (!package || !*package) package = "kernel-net";
+    if (!package || !*package) package = "yamtool";
     yam_installer_status_t st;
     int rc = installer_request(package, &st);
-    kprintf_color(C_TEXT, "  %s: state=%u progress=%u%% missing=0x%x\n",
-                  st.display_name, st.state, st.progress, st.missing);
-    kprintf_color(st.missing || rc < 0 ? C_ERROR : C_OK,
-                  "  %s: %s\n", st.missing || rc < 0 ? "blocked" : "ready", st.message);
-    kprintf("  [INSTALLER] console install package='%s' rc=%d missing=0x%x\n",
-            package, rc, st.missing);
+    if (rc == 0)
+        kprintf_color(C_OK, "  ✓ %s installed -> %s\n", st.package,
+                      st.install_path);
+    else
+        kprintf_color(C_ERROR, "  ✗ %s: %s (err=%u)\n", st.package, st.message,
+                      st.last_error);
 }
 
 /* ============================================================================
  * Command Parser
  * ============================================================================ */
-static void parse_command(char *cmd) {
+static void parse_command_inner(char *cmd) {
     /* Strip trailing spaces and \n */
     int len = 0;
     while (cmd[len]) len++;
@@ -1754,6 +2007,17 @@ static void parse_command(char *cmd) {
         cmd_install_package(NULL);
     } else if (strncmp(cmd, "install ", 8) == 0) {
         cmd_install_package(cmd + 8);
+    /* ---- Server console: packages, logs, storage (Phase 6) ---- */
+    } else if (strcmp(cmd, "ypkg") == 0) {
+        cmd_ypkg(NULL);
+    } else if (strncmp(cmd, "ypkg ", 5) == 0) {
+        cmd_ypkg(cmd + 5);
+    } else if (strcmp(cmd, "dmesg") == 0) {
+        cmd_dmesg(NULL);
+    } else if (strncmp(cmd, "dmesg ", 6) == 0) {
+        cmd_dmesg(cmd + 6);
+    } else if (strcmp(cmd, "mounts") == 0 || strcmp(cmd, "df") == 0) {
+        cmd_mounts();
     /* ---- Server console: users, hostname, services (Phase 4) ---- */
     } else if (strcmp(cmd, "su") == 0) {
         cmd_su(NULL);
@@ -1788,6 +2052,19 @@ static void parse_command(char *cmd) {
  * Shell Entry Point
  * ============================================================================ */
 
+/* User-visible output must not enter the kernel ring.
+ *
+ * The shell prints through the same kprintf as the kernel, so without this a
+ * single `ls` or `help` would push hundreds of lines through the 256-line ring
+ * and evict the boot history that `dmesg` and /var/log/messages exist to keep.
+ * Explicit service events use klog_event(), which bypasses the suppression, so
+ * `ypkg install` and `service start` still show up in dmesg. */
+static void parse_command(char *cmd) {
+    klog_suspend();
+    parse_command_inner(cmd);
+    klog_resume();
+}
+
 /* Shell History */
 #define HISTORY_MAX 15
 static char history[HISTORY_MAX][MAX_CMD_LEN];
@@ -1813,6 +2090,8 @@ void shell_start(void) {
     kprintf_color(C_DIM,     "  --------------------------------------------------\n\n");
 
     for (;;) {
+        /* Prompt and keystroke echo are console furniture, not kernel events. */
+        klog_suspend();
         /* Styled prompt: getty-style user@host, '#' for an admin session */
         kprintf_color(g_sh_logged_in ? C_OK : C_DIM, "  %s",
                       g_sh_logged_in ? g_sh_user : "yam");
@@ -1903,6 +2182,7 @@ void shell_start(void) {
             }
         }
 
+        klog_resume();
         parse_command(cmd_buf);
     }
 }

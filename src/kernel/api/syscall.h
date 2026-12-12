@@ -166,6 +166,7 @@
 #define YAM_INSTALL_ERR_INTEGRITY          4
 #define YAM_INSTALL_ERR_DOWNLOAD           5
 #define YAM_INSTALL_ERR_IO                 6
+#define YAM_INSTALL_ERR_SIGNATURE          7  /* unsigned or bad signature */
 
 #define YAM_INSTALL_CAP_PACKAGE_DB         (1u << 0)
 #define YAM_INSTALL_CAP_TEMP_STORAGE       (1u << 1)

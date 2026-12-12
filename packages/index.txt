@@ -1,0 +1,1 @@
+yamtool|1|https://raw.githubusercontent.com/needyamin/YamOS/main/packages/yamtool.ypkg|/usr/local/bin/yamtool

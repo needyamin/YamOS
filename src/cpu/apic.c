@@ -150,7 +150,12 @@ static void calibrate(void) {
 
     u32 elapsed = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
     g_ticks_per_ms = elapsed / 10;
-    if (g_ticks_per_ms == 0) g_ticks_per_ms = 100000;
+    /* The ch2 gate poll can exit early (stale OUT state from a previous run),
+     * which would yield a far-too-small rate and a far-too-fast timer. Clamp
+     * to a sane range; the LAPIC only drives preemption, timekeeping lives on
+     * the PIT, so a coarse value here costs nothing but tick granularity. */
+    if (g_ticks_per_ms < 1000 || g_ticks_per_ms > 100000000u)
+        g_ticks_per_ms = 100000;
 }
 
 void apic_timer_start(u32 hz) {

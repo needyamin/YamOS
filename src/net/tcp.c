@@ -266,6 +266,21 @@ int tcp_available(int fd) {
     return (int)(TCP_RECV_BUF - s->recv_tail + s->recv_head);
 }
 
+bool tcp_peer_closed(int fd) {
+    if (fd < 0 || fd >= TCP_MAX_SOCKETS) return true;
+    tcp_sock_t *s = &g_tcp_socks[fd];
+    if (!s->active) return true;
+    switch (s->state) {
+        case SOCK_STATE_CLOSE_WAIT:
+        case SOCK_STATE_LAST_ACK:
+        case SOCK_STATE_TIME_WAIT:
+        case SOCK_STATE_CLOSED:
+            return true;
+        default:
+            return false;
+    }
+}
+
 int tcp_close(int fd) {
     if (fd < 0 || fd >= TCP_MAX_SOCKETS || !g_tcp_socks[fd].active) return -1;
     tcp_sock_t *s = &g_tcp_socks[fd];

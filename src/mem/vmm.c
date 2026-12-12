@@ -6,6 +6,7 @@
 
 #include "vmm.h"
 #include "pmm.h"
+#include "heap.h"
 #include "../cpu/apic.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
@@ -32,6 +33,14 @@ static inline u64 pt_index(u64 virt)   { return (virt >> 12) & 0x1FF; }
 static u64 *alloc_page_table(void) {
     u64 phys = pmm_alloc_page();
     if (!phys) return NULL;
+    /* A page table inside the heap would be silently overwritten by heap
+     * traffic, taking down whatever mapping it backed (observed as an
+     * apic_eoi() page fault on the LAPIC MMIO window). */
+    if (heap_phys_contains(phys)) {
+        kprintf_color(0xFFFF3333,
+                      "[VMM] ALERT: page table at phys 0x%lx is INSIDE the heap\n",
+                      (unsigned long)phys);
+    }
     u64 *virt = (u64 *)vmm_phys_to_virt(phys);
     memset(virt, 0, PAGE_SIZE);
     return virt;

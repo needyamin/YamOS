@@ -1,0 +1,7 @@
+YAMOSYPKG2
+name=yamtool
+version=1
+payload_url=https://raw.githubusercontent.com/needyamin/YamOS/main/packages/payload/yamtool
+payload_sha256=ca195dba412f19c7afcfe51e5921981d10d3b8fa6c25203b55b63134d85a8b24
+payload_sig=3046022100eef9dfbe3bff2c8df3cdb6422a85558b3ef7ad76af5f54ec24c0f95ba5a82997022100c97cb1b1389a48455d0cb34c0ad83d0bbc81fe1db406a2927ee8cd22b3a0a14f
+signer=yamos-dev

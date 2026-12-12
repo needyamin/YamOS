@@ -10,6 +10,12 @@
 
 void  heap_init(void);
 
+/* Physical range of the heap region(s). Used by the VMM to audit that page
+ * tables never land inside the heap, which the heap freely overwrites. */
+u64   heap_phys_base(void);
+u64   heap_phys_end(void);
+bool  heap_phys_contains(u64 phys);
+
 void *kmalloc(usize size);
 void *kcalloc(usize count, usize size);
 void *krealloc(void *ptr, usize new_size);

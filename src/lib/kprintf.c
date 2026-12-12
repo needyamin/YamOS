@@ -9,6 +9,7 @@
 #include "../drivers/serial/serial.h"
 #include "../drivers/video/framebuffer.h"
 #include "kdebug.h"
+#include "klog.h"
 
 /* ---- Number to string conversion ---- */
 
@@ -206,6 +207,16 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
 
 static u32 g_kprintf_color = FB_COLOR_WHITE;
 
+/* Single emit path: console (serial + framebuffer), then the kernel ring that
+ * backs `dmesg` and /var/log/messages. klog_append() is a no-op while the
+ * shell has capture suspended, so command output does not flood the ring. */
+static void kprintf_emit(const char *buf, u32 color) {
+    serial_write(buf);
+    fb_write(buf, color);
+    kdebug_push_raw(buf);
+    klog_append(buf);
+}
+
 void kprintf(const char *fmt, ...) {
     char buf[512];
     va_list ap;
@@ -213,9 +224,7 @@ void kprintf(const char *fmt, ...) {
     kvsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
-    serial_write(buf);
-    fb_write(buf, g_kprintf_color);
-    kdebug_push_raw(buf);
+    kprintf_emit(buf, g_kprintf_color);
 }
 
 void kprintf_color(u32 color, const char *fmt, ...) {
@@ -225,9 +234,7 @@ void kprintf_color(u32 color, const char *fmt, ...) {
     kvsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
-    serial_write(buf);
-    fb_write(buf, color);
-    kdebug_push_raw(buf);
+    kprintf_emit(buf, color);
 }
 
 int ksnprintf(char *buf, usize size, const char *fmt, ...) {

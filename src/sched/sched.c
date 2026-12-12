@@ -670,6 +670,9 @@ void sched_tick(void) {
     if (cur) cur->invol_switches++;
 }
 
+/* LAPIC timer ISR — drives preemption only. Timekeeping lives on the PIT
+ * (vector PIT_IRQ_VECTOR): the LAPIC rate comes from a calibration against
+ * PIT channel 2, which is not accurate enough to also serve as the clock. */
 static void timer_isr(interrupt_frame_t *f) { (void)f; apic_eoi(); sched_tick(); }
 void sched_install_timer(void) { idt_register_handler(0x20, timer_isr); }
 void sched_enable(void)        { sched_enabled = 1; }

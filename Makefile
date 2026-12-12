@@ -71,6 +71,7 @@ AUTHD_ELF   := $(BUILD_DIR)/authd.elf
 HELLO_ELF   := $(BUILD_DIR)/hello.elf
 EXEC_TEST_ELF := $(BUILD_DIR)/exec-test.elf
 ORPHAN_TEST_ELF := $(BUILD_DIR)/orphan-test.elf
+YAMTOOL_ELF := $(BUILD_DIR)/yamtool.elf
 # User-space libc
 LIBC_DIR := src/os/lib/libc
 LIBC_SRCS := $(LIBC_DIR)/stdio.c $(LIBC_DIR)/stdlib.c $(LIBC_DIR)/string.c $(LIBC_DIR)/ctype.c $(LIBC_DIR)/posix.c $(LIBC_DIR)/time.c $(LIBC_DIR)/wchar.c $(LIBC_DIR)/pthread.c $(LIBC_DIR)/signal.c
@@ -146,6 +147,11 @@ $(EXEC_TEST_ELF): src/os/apps/exec_test.c src/os/apps/user.ld $(LIBC_OBJS)
 $(ORPHAN_TEST_ELF): src/os/apps/orphan_test.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/orphan_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(YAMTOOL_ELF): src/os/apps/yamtool.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamtool.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
 $(DISK_IMG):

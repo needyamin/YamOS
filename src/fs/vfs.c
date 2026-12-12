@@ -67,6 +67,47 @@ static ramfs_t g_ramfs_home;
 static ramfs_t g_ramfs_mnt;
 static vfs_mount_t *g_primary_block_fat32_mount;
 
+/* ---- Read-only mount table view (backs the `mounts` command) ---- */
+
+static const char *vfs_type_name(fs_type_e t) {
+    switch (t) {
+        case FS_FAT32:  return "fat32";
+        case FS_INITRD: return "initrd";
+        case FS_DEVFS:  return "devfs";
+        case FS_PROCFS: return "procfs";
+        case FS_RAMFS:  return "ramfs";
+        default:        return "none";
+    }
+}
+
+static void vfs_copy_str(char *dst, usize cap, const char *src) {
+    if (!dst || cap == 0) return;
+    if (!src) src = "";
+    usize i = 0;
+    for (; i + 1 < cap && src[i]; i++) dst[i] = src[i];
+    dst[i] = 0;
+}
+
+int vfs_mount_list(vfs_mount_info_t *out, int max) {
+    if (!out || max <= 0) return 0;
+    int n = 0;
+    for (int i = 0; i < VFS_MAX_MOUNTS && n < max; i++) {
+        if (!g_mounts[i].active) continue;
+        memset(&out[n], 0, sizeof(out[n]));
+        vfs_copy_str(out[n].mount_point, sizeof(out[n].mount_point),
+                     g_mounts[i].mount_point);
+        vfs_copy_str(out[n].root_dir, sizeof(out[n].root_dir),
+                     g_mounts[i].root_dir);
+        vfs_copy_str(out[n].fs_type, sizeof(out[n].fs_type),
+                     vfs_type_name(g_mounts[i].type));
+        vfs_copy_str(out[n].device, sizeof(out[n].device),
+                     g_mounts[i].block_backed ? "vd0" : "ram");
+        out[n].block_backed = g_mounts[i].block_backed;
+        n++;
+    }
+    return n;
+}
+
 typedef struct PACKED {
     u8 status;
     u8 chs_first[3];

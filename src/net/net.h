@@ -162,6 +162,9 @@ int  tcp_accept(int fd);
 int  tcp_send(int fd, const void *data, usize len);
 int  tcp_recv(int fd, void *buf, usize max_len);
 int  tcp_available(int fd);
+/* True once the peer has closed its half of the connection (or the socket is
+ * gone). Lets a caller distinguish "nothing to read yet" from "EOF". */
+bool tcp_peer_closed(int fd);
 int  tcp_close(int fd);
 void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp, const void *data, usize data_len);
 
