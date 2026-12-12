@@ -348,11 +348,16 @@ int fat32_readdir(fat32_vol_t *vol, const char *path, fat32_fileinfo_t *out, int
 
 bool fat32_mkdir(fat32_vol_t *vol, const char *path) {
     if (!vol->mounted) return false;
+    if (!path || path[0] != '/') return false;
     char parent_path[256] = "/"; char dname[128];
     const char *last_slash = path;
     for (const char *p = path; *p; p++) if (*p == '/') last_slash = p;
     if (last_slash == path) { strncpy(dname, path + 1, 127); }
     else { usize pl = (usize)(last_slash-path); if(pl>=255) pl=254; memcpy(parent_path,path,pl); parent_path[pl]='\0'; strncpy(dname,last_slash+1,127); }
+    /* A trailing slash or a bare "/" leaves an empty component. Writing that
+     * would emit a directory entry whose 8.3 name is eleven spaces, which no
+     * lookup can ever match again - refuse instead of corrupting the parent. */
+    if (!dname[0]) return false;
     fat32_dirent_t parent_de;
     if (!resolve_path(vol, parent_path, &parent_de)) return false;
     u32 parent_cluster = ((u32)parent_de.first_cluster_hi << 16) | parent_de.first_cluster_lo;

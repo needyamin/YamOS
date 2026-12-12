@@ -568,3 +568,119 @@ Verification (docker yamos-build):
 Note: src/boot/yamboot.c (the graphical boot menu) is untouched — it was not in
 this phase's task list. It is the last GUI-ish component in the tree and a
 candidate for Phase 4/8 if the boot should become a plain text prompt.
+
+SERVER PIVOT — PHASE 4 (SERVER INIT, USERS & CONFIG) COMPLETE (2026-12-12)
+===============================================================================
+
+Added:
+  src/os/services/config/yamos_config.h|c   persistent /etc/yamos store
+      paths:   /etc/yamos/hostname, /etc/yamos/passwd, /etc/yamos/services.conf
+      records: name:salt:hash:uid:gid:home:admin (one line per account)
+      api:     yam_hostname_get/set, yam_accounts_exist, yam_account_lookup/
+               verify/set/delete/list/next_uid, yam_service_cfg_enabled/set
+      hashing: SHA-256(salt||password) then YAM_PASS_ITER (4096) rounds of
+               SHA-256; salt and hash stored hex (8 / 32 bytes). Comparison is
+               constant time (cfg_const_time_eq). mbedTLS provides SHA-256.
+  src/os/bin/service_manager.h              yam_service_count/get/find/start/
+                                            stop/restart over init.c's g_services[]
+  shell.c commands: login (rewritten), logout, su, setup (rewritten), useradd,
+                    passwd, userdel, hostname, service list|status|start|stop|
+                    restart, whoami (now prints uid/gid)
+  init.c: service_trampoline() clears `running` when a service task returns;
+          boot sequence rewritten as Ubuntu-server-style lines.
+
+Removed:
+  - the entire /var/lib/yamos/system.pro profile block in shell.c
+    (YAM_PROFILE_PATH, profile_lookup, profile_read_computer) and every
+    reference to it in the tree
+  - the YAM_MAX_USERS "8 GUI account slots" model (no symbol remains)
+  - the Ctrl+Shift+Y bypass (died with the compositor in Phase 2)
+
+Boot output now (cold disk):
+  [ INFO ] hostname: default 'yamkernel' written
+  [ WARN ] accounts: seeded root with the DEFAULT password 'password'
+  [  OK  ] Started net-init / shell / boot-probes
+  [INIT] System ready - 3/3 services started
+Warm disk:
+  [  OK  ] hostname: yambox
+  [  OK  ] accounts: 2 user(s) in /etc/yamos/passwd
+
+FIXED DURING THE PHASE (all found by running the gate, not by reading):
+  1. RDRAND was executed unconditionally -> Invalid Opcode (#6) panic on
+     QEMU's default qemu64 CPU model, which does not expose the feature.
+     cfg_random() now CPUID-guards it (cfg_cpu_has_rdrand()).
+  2. /etc/yamos/passwd was written with one field per line (8 malformed
+     lines). cfg_parse_record() split the caller's buffer in place (*sep = 0)
+     and cfg_rewrite() then copied the colon-destroyed line to disk. It now
+     parses a private copy.
+  3. root was assigned uid 1000. yam_account_set() now special-cases
+     strcmp(user,"root")==0 -> uid/gid 0.
+  4. `useradd alice` reported "[home not created]". Root cause: useradd ran
+     sys_mkdir(YAM_HOME_DIR) first, i.e. mkdir("/home") on a mount point,
+     which resolved to the mount's own root ("/"). fat32_mkdir("/") then
+     allocated a cluster and wrote a directory entry whose 8.3 name was
+     eleven spaces - an entry no lookup can ever match - and that poisoned
+     the parent directory. sys_mkdir() now treats "/" and any mount point as
+     already-existing (and is idempotent for existing dirs, mkdir -p style);
+     fat32_mkdir() refuses an empty name component.
+  5. /home and /etc/yamos were both aliased to the FAT32 *volume root*, so
+     `ls /home` showed passwd and hostname and the shadow file lived inside
+     the home directory. vfs_mount_t grew root_dir[] and vfs_find_mount()
+     now prefixes the relative path with it, so each alias is backed by its
+     own subtree (<vol>/home, <vol>/var, <vol>/usr/local, <vol>/etc/yamos).
+     vfs_find_mount() takes an out-buffer for the joined path (11 call sites
+     updated); no static buffer, so it stays reentrant across tasks.
+  6. `ls ~` printed "(empty or not listable)" for a genuinely empty directory
+     and could not distinguish it from a missing one. It now stats the path
+     and prints "(empty directory)" or "ls: no such directory: X".
+  7. `pwd` after `su`/`login` reported "/". sh_set_identity() now chdirs into
+     the account's home (falling back to "/").
+  8. `exit` was "unknown command". Aliased to logout.
+  9. The inline `~` expansion in cmd_ls/cmd_cd assigned a block-scoped array
+     to an outer pointer; -Werror=dangling-pointer caught it. Replaced with
+     sh_expand_home(in, buf, cap) so the buffer belongs to the caller, and it
+     now also expands "~/sub" (previously only a bare "~").
+
+Verification (docker yamos-build, scripted over a COM1 unix socket):
+  make verify-log: both init probes PASS
+    [INIT] Process ABI probe PASS ... forked+6 created+7 reaped+7
+    [INIT] Orphan cleanup probe PASS ... orphans_detached+1 detached_reaped+1
+    [VFS] Promoted /home, /var, /usr/local, /etc/yamos (subdir ...) 
+    [INIT] System ready - 3/3 services started
+  GATE, boot 1 (fresh 32 MB FAT32 disk, cold):
+    login root / password        -> Login ok: root@yamkernel (admin), uid=0 gid=0
+    hostname yambox              -> prompt becomes root@yambox
+    useradd alice s3cret         -> created alice (uid 1000) home=/home/alice
+    ls /home                     -> root, guest, yamuser, alice   (nothing else)
+    su alice / s3cret            -> alice@yambox, uid=1000 gid=1000
+    ls ~                         -> (empty directory)
+    service list                 -> net-init / shell (running) / boot-probes
+    exit                         -> Logged out.
+  GATE, boot 2 (same disk image, reboot):
+    [  OK  ] hostname: yambox
+    [  OK  ] accounts: 2 user(s) in /etc/yamos/passwd     (not re-seeded)
+    login alice / s3cret         -> uid=1000, cwd /home/alice
+    cat /etc/yamos/hostname      -> yambox
+    ls /home                     -> root, guest, yamuser, alice
+    ls /etc/yamos                -> hostname (7 B), passwd (268 B)
+    service list                 -> unchanged, shell running
+  ISO 6,531,072 B -> 6,588,416 B (+57 KB: account store, SHA-256 stretching
+      and the service manager). ELF 1,925,480 B -> 1,982,792 B (+57 KB).
+
+Known deviations / open items:
+  - login/useradd read and write /etc/yamos/passwd directly through
+    yamos_config.c instead of asking authd over YamGraph IPC. authd auto-run
+    is still skipped at boot, so this is the same shortcut Phase 1 took. It
+    is a real layering gap: authd exists but is not on the login path.
+  - `service start/stop` flips the recorded state and the task, but there is
+    no dependency ordering or supervision/restart yet.
+  - Password stretching is 4096 SHA-256 rounds in-kernel; that is weak by
+    modern standards (a memory-hard KDF is the eventual answer) and the
+    iteration count is a compile-time constant.
+  - The FAT32 volume is mounted at /mnt/vd0 as well, so the same tree is
+    reachable through two paths. Harmless but worth collapsing later.
+  - Known bugs still open from earlier phases: `ls` on a mount-point path can
+    duplicate entries (mount_child_at double counting); DMA zone free_pages
+    over-reports.
+  - src/boot/yamboot.c (graphical boot menu) is still the last GUI-ish
+    component; still a candidate for Phase 8.

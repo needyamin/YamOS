@@ -43,6 +43,10 @@ typedef struct {
 
 typedef struct {
     char        mount_point[128];
+    /* Subtree alias: when set, this mount is backed by <volume>/<root_dir>
+     * instead of the volume root. Lets /home, /var, /usr/local and /etc/yamos
+     * share one persistent FAT32 volume without sharing one directory. */
+    char        root_dir[64];
     fs_type_e   type;
     void       *priv;    /* fs-specific data (fat32_vol_t*, etc.) */
     block_device_t *block_dev;
@@ -186,10 +190,18 @@ static bool vfs_mount_fat32_block(block_device_t *dev, u64 start_lba,
 static void vfs_promote_home_to_block(vfs_mount_t *source);
 static void vfs_promote_var_to_block(vfs_mount_t *source);
 static void vfs_promote_usr_local_to_block(vfs_mount_t *source);
+static void vfs_promote_etc_yamos_to_block(vfs_mount_t *source);
 
 /* Find the best-matching mount for a given path.
- * Returns the mount index and sets *rel_path to the path relative to the mount. */
-static int vfs_find_mount(const char *path, const char **rel_path) {
+ * Returns the mount index and sets *rel_path to the path relative to the mount.
+ *
+ * A mount may be a subtree alias (root_dir != ""), i.e. backed by a directory
+ * inside the volume rather than by the volume root. In that case the returned
+ * relative path is prefixed with root_dir — /home/alice on a volume whose
+ * /home lives at <vol>/home becomes "/home/alice", not "/alice". The joined
+ * path is written into rel_buf, which must outlive the call. */
+static int vfs_find_mount(const char *path, const char **rel_path,
+                          char *rel_buf, usize rel_cap) {
     int best = -1;
     usize best_len = 0;
     for (int i = 0; i < g_mount_count; i++) {
@@ -203,21 +215,30 @@ static int vfs_find_mount(const char *path, const char **rel_path) {
             }
         }
     }
-    if (best >= 0 && rel_path) {
-        const char *p = path + best_len;
-        if (best_len == 1) {
-            *rel_path = (*p == '\0') ? "/" : path;
-            return best;
-        }
-        /* Ensure relative path starts with / */
-        if (*p != '/' && best_len > 1) {
-            /* mount point is /foo, path is /foo/bar — rel = /bar */
-            *rel_path = p - 0;  /* already has no slash */
-        } else {
-            *rel_path = (*p == '\0') ? "/" : p;
-        }
-        if ((*rel_path)[0] == '\0') *rel_path = "/";
+    if (best < 0) return -1;
+    if (!rel_path) return best;
+
+    const char *p = path + best_len;
+    const char *raw;
+    if (best_len == 1) raw = (*p == '\0') ? "/" : path;
+    else               raw = (*p == '\0') ? "/" : p;
+    if (!raw || raw[0] == '\0') raw = "/";
+
+    const char *root = g_mounts[best].root_dir;
+    if (!root[0] || strcmp(root, "/") == 0) {
+        *rel_path = raw;
+        return best;
     }
+
+    usize rl = strlen(root);
+    while (rl > 1 && root[rl - 1] == '/') rl--;
+    usize n = 0;
+    for (usize i = 0; i < rl && n + 1 < rel_cap; i++) rel_buf[n++] = root[i];
+    if (strcmp(raw, "/") != 0) {
+        for (usize i = 0; raw[i] && n + 1 < rel_cap; i++) rel_buf[n++] = raw[i];
+    }
+    rel_buf[n] = '\0';
+    *rel_path = rel_buf;
     return best;
 }
 
@@ -402,7 +423,8 @@ static bool fat32_ensure_dir_path(fat32_vol_t *vol, const char *path) {
 }
 
 static vfs_mount_t *vfs_replace_mount_with_block_alias(const char *mount_point,
-                                                       vfs_mount_t *source) {
+                                                       vfs_mount_t *source,
+                                                       const char *root_dir) {
     if (!mount_point || !source || source->type != FS_FAT32 || !source->priv) return NULL;
     vfs_mount_t *alias = NULL;
     for (int i = 0; i < g_mount_count; i++) {
@@ -418,6 +440,7 @@ static vfs_mount_t *vfs_replace_mount_with_block_alias(const char *mount_point,
 
     memset(alias, 0, sizeof(*alias));
     strncpy(alias->mount_point, mount_point, sizeof(alias->mount_point) - 1);
+    if (root_dir) strncpy(alias->root_dir, root_dir, sizeof(alias->root_dir) - 1);
     alias->type = FS_FAT32;
     alias->priv = source->priv;
     alias->block_dev = source->block_dev;
@@ -434,14 +457,14 @@ static void vfs_promote_home_to_block(vfs_mount_t *source) {
 
     fat32_vol_t *vol = (fat32_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/root");
-    changed |= fat32_ensure_dir_path(vol, "/guest");
-    changed |= fat32_ensure_dir_path(vol, "/yamuser");
+    changed |= fat32_ensure_dir_path(vol, "/home/root");
+    changed |= fat32_ensure_dir_path(vol, "/home/guest");
+    changed |= fat32_ensure_dir_path(vol, "/home/yamuser");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
-    if (!vfs_replace_mount_with_block_alias("/home", source)) return;
+    if (!vfs_replace_mount_with_block_alias("/home", source, "/home")) return;
 
-    kprintf("[VFS] Promoted /home to persistent FAT32 volume %s\n",
+    kprintf("[VFS] Promoted /home to persistent FAT32 volume %s (subdir /home)\n",
             source->block_dev ? source->block_dev->name : "(unknown)");
 }
 
@@ -450,15 +473,15 @@ static void vfs_promote_var_to_block(vfs_mount_t *source) {
 
     fat32_vol_t *vol = (fat32_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/cache/yamos/downloads");
-    changed |= fat32_ensure_dir_path(vol, "/cache/yamos/ypkg");
-    changed |= fat32_ensure_dir_path(vol, "/lib/yamos/packages");
-    changed |= fat32_ensure_dir_path(vol, "/log");
+    changed |= fat32_ensure_dir_path(vol, "/var/cache/yamos/downloads");
+    changed |= fat32_ensure_dir_path(vol, "/var/cache/yamos/ypkg");
+    changed |= fat32_ensure_dir_path(vol, "/var/lib/yamos/packages");
+    changed |= fat32_ensure_dir_path(vol, "/var/log");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
-    if (!vfs_replace_mount_with_block_alias("/var", source)) return;
+    if (!vfs_replace_mount_with_block_alias("/var", source, "/var")) return;
 
-    kprintf("[VFS] Promoted /var to persistent FAT32 volume %s\n",
+    kprintf("[VFS] Promoted /var to persistent FAT32 volume %s (subdir /var)\n",
             source->block_dev ? source->block_dev->name : "(unknown)");
 }
 
@@ -467,14 +490,31 @@ static void vfs_promote_usr_local_to_block(vfs_mount_t *source) {
 
     fat32_vol_t *vol = (fat32_vol_t *)source->priv;
     bool changed = false;
-    changed |= fat32_ensure_dir_path(vol, "/bin");
-    changed |= fat32_ensure_dir_path(vol, "/lib");
-    changed |= fat32_ensure_dir_path(vol, "/share");
+    changed |= fat32_ensure_dir_path(vol, "/usr/local/bin");
+    changed |= fat32_ensure_dir_path(vol, "/usr/local/lib");
+    changed |= fat32_ensure_dir_path(vol, "/usr/local/share");
     if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
 
-    if (!vfs_replace_mount_with_block_alias("/usr/local", source)) return;
+    if (!vfs_replace_mount_with_block_alias("/usr/local", source, "/usr/local")) return;
 
-    kprintf("[VFS] Promoted /usr/local to persistent FAT32 volume %s\n",
+    kprintf("[VFS] Promoted /usr/local to persistent FAT32 volume %s (subdir /usr/local)\n",
+            source->block_dev ? source->block_dev->name : "(unknown)");
+}
+
+/* /etc/yamos holds hostname, passwd and services.conf. It is backed by the
+ * FAT32 volume's own /etc/yamos so the config survives reboot, while the
+ * initrd's /etc (motd, fstab, the read-only sample passwd) stays visible
+ * underneath. */
+static void vfs_promote_etc_yamos_to_block(vfs_mount_t *source) {
+    if (!source || source->type != FS_FAT32 || !source->priv) return;
+
+    fat32_vol_t *vol = (fat32_vol_t *)source->priv;
+    bool changed = false;
+    changed |= fat32_ensure_dir_path(vol, "/etc/yamos");
+    if (changed && source->block_backed) (void)vfs_flush_block_mount(source);
+
+    if (!vfs_replace_mount_with_block_alias("/etc/yamos", source, "/etc/yamos")) return;
+    kprintf("[VFS] Promoted /etc/yamos to persistent FAT32 volume %s (subdir /etc/yamos)\n",
             source->block_dev ? source->block_dev->name : "(unknown)");
 }
 
@@ -531,6 +571,7 @@ static void vfs_mount_block_devices(void) {
         vfs_promote_home_to_block(g_primary_block_fat32_mount);
         vfs_promote_var_to_block(g_primary_block_fat32_mount);
         vfs_promote_usr_local_to_block(g_primary_block_fat32_mount);
+        vfs_promote_etc_yamos_to_block(g_primary_block_fat32_mount);
     }
 }
 
@@ -1038,7 +1079,8 @@ int sys_open(const char *pathname, u32 flags) {
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
     const char *rel;
-    int midx = vfs_find_mount(abs, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     bool exists = vfs_path_exists_for_open(midx, rel);
     bool create = (flags & VFS_O_CREAT) != 0;
@@ -1087,7 +1129,8 @@ int sys_unlink(const char *pathname) {
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
     const char *rel;
-    int midx = vfs_find_mount(abs, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     if (g_mounts[midx].type == FS_RAMFS) {
         return ramfs_unlink((ramfs_t *)g_mounts[midx].priv, rel);
@@ -1111,8 +1154,10 @@ int sys_rename(const char *oldpath, const char *newpath) {
 
     const char *old_rel;
     const char *new_rel;
-    int old_midx = vfs_find_mount(old_abs, &old_rel);
-    int new_midx = vfs_find_mount(new_abs, &new_rel);
+    char old_relbuf[256];
+    char new_relbuf[256];
+    int old_midx = vfs_find_mount(old_abs, &old_rel, old_relbuf, sizeof(old_relbuf));
+    int new_midx = vfs_find_mount(new_abs, &new_rel, new_relbuf, sizeof(new_relbuf));
     if (old_midx < 0 || old_midx != new_midx) return -1;
 
     if (g_mounts[old_midx].type == FS_RAMFS) {
@@ -1158,7 +1203,8 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     }
 
     const char *rel;
-    int midx = vfs_find_mount(abs, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     if (g_mounts[midx].type == FS_RAMFS) {
         /* ramfs nodes are keyed by path, but the key convention depends on how
@@ -1233,7 +1279,8 @@ int sys_stat(const char *pathname, yam_stat_t *out) {
     }
 
     const char *rel;
-    int midx = vfs_find_mount(abs, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     vfs_mount_t *m = &g_mounts[midx];
     if (m->type == FS_RAMFS) {
@@ -1299,7 +1346,8 @@ int sys_ftruncate(int fd, isize length) {
     file_t *f = fd_get(fd);
     if (!f || f->mount_idx < 0) return -1;
     const char *rel;
-    int midx = vfs_find_mount(f->path, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     usize size = (usize)length;
 
@@ -1325,26 +1373,52 @@ int sys_ftruncate(int fd, isize length) {
     return -1;
 }
 
+static bool vfs_path_is_dir(const char *pathname);
+
 int sys_mkdir(const char *pathname, u32 mode) {
     (void)mode;
     if (!pathname) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
+
+    /* mkdir on a mount point is a no-op: the directory already exists, and
+     * handing it to the underlying filesystem would resolve to that mount's
+     * root ("/"), which cannot be created (it would write a nameless entry). */
+    if (strcmp(abs, "/") == 0) return 0;
+    for (int i = 0; i < g_mount_count; i++) {
+        if (g_mounts[i].active && strcmp(g_mounts[i].mount_point, abs) == 0) return 0;
+    }
+    /* mkdir -p semantics: an existing directory is success, not failure. */
+    if (vfs_path_is_dir(abs)) return 0;
+
     const char *rel;
-    int midx = vfs_find_mount(abs, &rel);
-    if (midx < 0) return -1;
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
+    if (midx < 0) {
+        kprintf("[VFS] mkdir '%s': no mount covers it\n", abs);
+        return -1;
+    }
 
     if (g_mounts[midx].type == FS_RAMFS) {
         ramfs_node_t *n = ramfs_create((ramfs_t *)g_mounts[midx].priv, rel, true);
+        if (!n) kprintf("[VFS] mkdir '%s': ramfs_create('%s') failed\n", abs, rel);
         return n ? 0 : -1;
     }
     if (g_mounts[midx].type == FS_FAT32) {
         fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;
-        if (!vol || !vol->mounted) return -1;
-        if (!fat32_mkdir(vol, rel)) return -1;
+        if (!vol || !vol->mounted) {
+            kprintf("[VFS] mkdir '%s': FAT32 volume not mounted\n", abs);
+            return -1;
+        }
+        if (!fat32_mkdir(vol, rel)) {
+            kprintf("[VFS] mkdir '%s': fat32_mkdir('%s') failed\n", abs, rel);
+            return -1;
+        }
         if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
         return 0;
     }
+    kprintf("[VFS] mkdir '%s': mount type %d cannot create directories\n",
+            abs, (int)g_mounts[midx].type);
     return -1;
 }
 
@@ -1357,7 +1431,8 @@ static bool vfs_path_is_dir(const char *pathname) {
         if (g_mounts[i].active && strcmp(g_mounts[i].mount_point, abs) == 0) return true;
     }
     const char *rel;
-    int midx = vfs_find_mount(abs, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return false;
     if (g_mounts[midx].type == FS_RAMFS) {
         ramfs_node_t *n = ramfs_find((ramfs_t *)g_mounts[midx].priv, rel);
@@ -1439,7 +1514,8 @@ isize sys_read(int fd, void *buf, usize count) {
     if (f->fops && f->fops->read) return f->fops->read(f, buf, count);
     /* Otherwise route through VFS mount */
     const char *rel;
-    int midx = vfs_find_mount(f->path, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     isize n = vfs_do_read(midx, rel, buf, count, f->offset);
     if (n > 0) f->offset += (usize)n;
@@ -1459,7 +1535,8 @@ isize sys_write(int fd, const void *buf, usize count) {
     }
     if (f->fops && f->fops->write) return f->fops->write(f, buf, count);
     const char *rel;
-    int midx = vfs_find_mount(f->path, &rel);
+    char relbuf[256];
+    int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     if (f->flags & VFS_O_APPEND) {
         yam_stat_t st;

@@ -24,6 +24,8 @@
 #include "sched/sched.h"
 #include "fs/elf.h"
 #include "os/services/installer/installer.h"
+#include "os/services/config/yamos_config.h"
+#include "os/bin/service_manager.h"
 #include <nexus/types.h>
 
 #define MAX_CMD_LEN 256
@@ -88,7 +90,7 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    fs        "); kprintf_color(C_TEXT, "Virtual Filesystem (VFS)\n\n");
     kprintf_color(C_HEADER,  "  SESSION (server console)\n");
     kprintf_color(C_OK,      "    login     "); kprintf_color(C_TEXT, "Log in: login [user] (prompts for password)\n");
-    kprintf_color(C_OK,      "    logout    "); kprintf_color(C_TEXT, "End the current console session\n");
+    kprintf_color(C_OK,      "    logout    "); kprintf_color(C_TEXT, "End the current console session (also: exit)\n");
     kprintf_color(C_OK,      "    setup     "); kprintf_color(C_TEXT, "First boot: setup <computer> <user> <password>\n");
     kprintf_color(C_OK,      "    whoami    "); kprintf_color(C_TEXT, "Current console user\n\n");
     kprintf_color(C_HEADER,  "  FILES\n");
@@ -100,6 +102,14 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    touch F   "); kprintf_color(C_TEXT, "Create an empty file\n");
     kprintf_color(C_OK,      "    write F T "); kprintf_color(C_TEXT, "Write text T into file F\n");
     kprintf_color(C_OK,      "    rm F      "); kprintf_color(C_TEXT, "Delete a file\n\n");
+    kprintf_color(C_HEADER,  "  USERS & HOST\n");
+    kprintf_color(C_OK,      "    useradd   "); kprintf_color(C_TEXT, "Create a user: useradd <name> [password]\n");
+    kprintf_color(C_OK,      "    passwd    "); kprintf_color(C_TEXT, "Change a password: passwd [user]\n");
+    kprintf_color(C_OK,      "    userdel   "); kprintf_color(C_TEXT, "Delete a user: userdel <name>\n");
+    kprintf_color(C_OK,      "    su        "); kprintf_color(C_TEXT, "Switch user: su [user]\n");
+    kprintf_color(C_OK,      "    hostname  "); kprintf_color(C_TEXT, "Show or set the machine name\n\n");
+    kprintf_color(C_HEADER,  "  SERVICES\n");
+    kprintf_color(C_OK,      "    service   "); kprintf_color(C_TEXT, "service list | status|start|stop|restart <name>\n\n");
     kprintf_color(C_HEADER,  "  PROCESS & PACKAGES\n");
     kprintf_color(C_OK,      "    run PROG  "); kprintf_color(C_TEXT, "Spawn an ELF, e.g. run /bin/hello\n");
     kprintf_color(C_OK,      "    sched     "); kprintf_color(C_TEXT, "Task lifetime & cleanup counters\n");
@@ -564,15 +574,17 @@ static int console_get_char(void) {
     return serial_read_char();
 }
 
-#define YAM_PROFILE_PATH "/var/lib/yamos/system.pro"
 #define YAM_HOME_DIR     "/home"
 
 /* Console identity: the kernel shell is the primary server UI now, so it
- * tracks the logged-in user like a real getty/login pair. */
+ * tracks the logged-in user like a real getty/login pair. Accounts come from
+ * /etc/yamos/passwd (hashed), not from the old GUI profile file. */
 static char g_sh_user[64]     = "nobody";
 static char g_sh_hostname[64] = "yamkernel";
 static bool g_sh_logged_in    = false;
 static bool g_sh_admin        = false;
+static u32  g_sh_uid          = 0xFFFFFFFFu;   /* nobody */
+static u32  g_sh_gid          = 0xFFFFFFFFu;
 
 /* File open flags (mirror libc fcntl.h values used by the syscall ABI) */
 #define SH_O_RDONLY 0x0000u
@@ -581,86 +593,53 @@ static bool g_sh_admin        = false;
 #define SH_O_CREAT  0x0040u
 #define SH_O_TRUNC  0x0200u
 
-/* ---- Profile store (same format the old GUI setup wrote) ---- */
-static bool profile_lookup(const char *want_user, char *pass_out, usize pass_cap,
-                           bool *admin_out) {
-    int fd = sys_open(YAM_PROFILE_PATH, SH_O_RDONLY);
-    if (fd < 0) return false;
+/* Defined below; declared here so the password helpers can use it. */
+static void console_read_line(char *buf, usize cap, bool echo_off);
 
-    char buf[2048];
-    isize n = sys_read(fd, buf, sizeof(buf) - 1);
-    sys_close(fd);
-    if (n <= 0) return false;
-    buf[n] = 0;
-
-    char line[256];
-    usize pos = 0;
-    for (isize i = 0; i <= n; i++) {
-        char c = buf[i];
-        if (c == '\n' || c == 0) {
-            line[pos] = 0;
-            if (strncmp(line, "user=", 5) == 0) {
-                /* user=NAME|PASS|DISPLAY|ADMIN */
-                char *name = line + 5;
-                char *p1 = strchr(name, '|');
-                if (p1) {
-                    *p1 = 0;
-                    char *pass = p1 + 1;
-                    char *p2 = strchr(pass, '|');
-                    char *admin_field = NULL;
-                    if (p2) {
-                        *p2 = 0;
-                        /* pass = PASS, p2+1 = DISPLAY|ADMIN */
-                        char *p3 = strchr(p2 + 1, '|');
-                        if (p3) admin_field = p3 + 1;
-                    }
-                    if (strcmp(name, want_user) == 0) {
-                        if (pass_out && pass_cap) {
-                            usize l = strlen(pass);
-                            if (l >= pass_cap) l = pass_cap - 1;
-                            memcpy(pass_out, pass, l);
-                            pass_out[l] = 0;
-                        }
-                        if (admin_out)
-                            *admin_out = (admin_field && strcmp(admin_field, "1") == 0);
-                        return true;
-                    }
-                }
-            }
-            pos = 0;
-        } else if (c != '\r' && pos + 1 < sizeof(line)) {
-            line[pos++] = c;
-        }
-    }
-    return false;
+static void sh_apply_hostname(void) {
+    if (!yam_hostname_get(g_sh_hostname, sizeof(g_sh_hostname)))
+        strcpy(g_sh_hostname, "yamkernel");
 }
 
-static void profile_read_computer(char *out, usize cap) {
-    int fd = sys_open(YAM_PROFILE_PATH, SH_O_RDONLY);
-    if (fd < 0) return;
-    char buf[512];
-    isize n = sys_read(fd, buf, sizeof(buf) - 1);
-    sys_close(fd);
-    if (n <= 0) return;
-    buf[n] = 0;
-    char line[256];
-    usize pos = 0;
-    for (isize i = 0; i <= n; i++) {
-        char c = buf[i];
-        if (c == '\n' || c == 0) {
-            line[pos] = 0;
-            if (strncmp(line, "computer=", 9) == 0) {
-                usize l = strlen(line + 9);
-                if (l >= cap) l = cap - 1;
-                memcpy(out, line + 9, l);
-                out[l] = 0;
-                return;
-            }
-            pos = 0;
-        } else if (c != '\r' && pos + 1 < sizeof(line)) {
-            line[pos++] = c;
-        }
+static void sh_set_identity(const yam_account_t *a) {
+    usize n = strlen(a->name);
+    if (n >= sizeof(g_sh_user)) n = sizeof(g_sh_user) - 1;
+    memcpy(g_sh_user, a->name, n);
+    g_sh_user[n] = 0;
+    g_sh_admin   = a->admin;
+    g_sh_uid     = a->uid;
+    g_sh_gid     = a->gid;
+    g_sh_logged_in = true;
+
+    /* A session starts in its home directory, like a real login(1). If the
+     * home is missing (or the account has none) fall back to the root so the
+     * prompt still shows a sane cwd. */
+    if (!a->home[0] || sys_chdir(a->home) != 0) (void)sys_chdir("/");
+}
+
+/* Prompt for a password twice and make sure the two entries match. */
+static bool sh_prompt_new_password(char *out, usize cap) {
+    char again[64];
+    kprintf_color(C_TEXT, "  new password: ");
+    console_read_line(out, cap, true);
+    if (!out[0]) {
+        kprintf_color(C_ERROR, "  password unchanged (empty)\n");
+        return false;
     }
+    kprintf_color(C_TEXT, "  repeat password: ");
+    console_read_line(again, sizeof(again), true);
+    if (strcmp(out, again) != 0) {
+        kprintf_color(C_ERROR, "  passwords do not match\n");
+        return false;
+    }
+    return true;
+}
+
+/* Require an admin console session for account/hostname changes. */
+static bool sh_require_admin(const char *what) {
+    if (g_sh_logged_in && g_sh_admin) return true;
+    kprintf_color(C_ERROR, "  %s: permission denied (log in as an admin)\n", what);
+    return false;
 }
 
 /* Read one line from the console. echo_off hides password input. */
@@ -699,6 +678,11 @@ static void console_read_line(char *buf, usize cap, bool echo_off) {
 }
 
 static void cmd_login(char *args) {
+    if (g_sh_logged_in) {
+        kprintf_color(C_WARN, "  already logged in as %s (use logout or su)\n", g_sh_user);
+        return;
+    }
+
     char user[64];
     if (args && *args) {
         usize l = strlen(args);
@@ -715,36 +699,20 @@ static void cmd_login(char *args) {
     kprintf_color(C_TEXT, "  password: ");
     console_read_line(pass, sizeof(pass), true);
 
-    bool admin = false;
-    char stored[64];
-    stored[0] = 0;
-    bool found = profile_lookup(user, stored, sizeof(stored), &admin);
-    if (!found) {
-        /* No persisted profile: honor the GUI bypass defaults so a fresh
-         * system is still reachable from the serial console. */
-        if ((strcmp(user, "root") == 0 && strcmp(pass, "password") == 0) ||
-            (strcmp(user, "guest") == 0 && strcmp(pass, "guest") == 0)) {
-            admin = (strcmp(user, "root") == 0);
-            found = true;
-            strcpy(stored, pass);   /* fallback credentials matched above */
-        }
-    }
-    if (found && strcmp(stored, pass) == 0) {
-        g_sh_logged_in = true;
-        g_sh_admin = admin;
-        usize l = strlen(user);
-        if (l >= sizeof(g_sh_user)) l = sizeof(g_sh_user) - 1;
-        memcpy(g_sh_user, user, l);
-        g_sh_user[l] = 0;
-        profile_read_computer(g_sh_hostname, sizeof(g_sh_hostname));
-        kprintf_color(C_OK, "  Login ok: %s@%s%s\n", user,
-                      g_sh_hostname[0] ? g_sh_hostname : "yamkernel",
-                      admin ? " (admin)" : "");
-        kprintf_color(C_DIM, "  [LOGIN] console login user='%s' admin=%d\n",
-                      user, admin ? 1 : 0);
-    } else {
+    yam_account_t acct;
+    if (!yam_account_verify(user, pass, &acct)) {
         kprintf_color(C_ERROR, "  Login incorrect\n");
+        kprintf_color(C_DIM, "  [LOGIN] failed user='%s'\n", user);
+        return;
     }
+
+    sh_set_identity(&acct);
+    sh_apply_hostname();
+    kprintf_color(C_OK, "  Login ok: %s@%s%s\n", user,
+                  g_sh_hostname[0] ? g_sh_hostname : "yamkernel",
+                  acct.admin ? " (admin)" : "");
+    kprintf_color(C_DIM, "  [LOGIN] console login user='%s' uid=%u admin=%d\n",
+                  user, acct.uid, acct.admin ? 1 : 0);
 }
 
 static void cmd_logout(void) {
@@ -754,22 +722,48 @@ static void cmd_logout(void) {
     }
     g_sh_logged_in = false;
     g_sh_admin = false;
+    g_sh_uid = 0xFFFFFFFFu;
+    g_sh_gid = 0xFFFFFFFFu;
     strcpy(g_sh_user, "nobody");
-    strcpy(g_sh_hostname, "yamkernel");
+    sh_apply_hostname();
     kprintf_color(C_OK, "  Logged out.\n");
 }
 
+/* su [user] — switch identity after proving you know the target password. */
+static void cmd_su(char *args) {
+    char user[64] = "root";
+    if (args && *args) {
+        usize l = strlen(args);
+        if (l >= sizeof(user)) l = sizeof(user) - 1;
+        memcpy(user, args, l);
+        user[l] = 0;
+    }
+
+    char pass[64];
+    kprintf_color(C_TEXT, "  password for %s: ", user);
+    console_read_line(pass, sizeof(pass), true);
+
+    yam_account_t acct;
+    if (!yam_account_verify(user, pass, &acct)) {
+        kprintf_color(C_ERROR, "  su: authentication failure\n");
+        return;
+    }
+    sh_set_identity(&acct);
+    kprintf_color(C_OK, "  Now %s@%s%s\n", acct.name, g_sh_hostname,
+                  acct.admin ? " (admin)" : "");
+}
+
+/* setup <computer> <user> <password> — first-boot provisioning. Writes the
+ * hostname and an admin account into /etc/yamos (no GUI profile file). */
 static void cmd_setup(char *args) {
-    /* setup <computer> <user> <password> — headless first-boot equivalent
-     * of the GUI setup wizard; writes the same persisted profile. */
-    char computer[64] = {0}, user[64] = {0}, pass[64] = {0};
-    char *p = args;
-    if (!p || !*p) {
+    if (!args || !*args) {
         kprintf_color(C_ERROR, "  usage: setup <computer> <user> <password>\n");
         return;
     }
+
     char *fields[3] = {0, 0, 0};
     int fc = 0;
+    char *p = args;
     while (*p && fc < 3) {
         while (*p == ' ') p++;
         if (!*p) break;
@@ -781,58 +775,245 @@ static void cmd_setup(char *args) {
         kprintf_color(C_ERROR, "  usage: setup <computer> <user> <password>\n");
         return;
     }
-    usize l;
-    l = strlen(fields[0]); if (l >= sizeof(computer)) l = sizeof(computer) - 1;
-    memcpy(computer, fields[0], l); computer[l] = 0;
-    l = strlen(fields[1]); if (l >= sizeof(user)) l = sizeof(user) - 1;
-    memcpy(user, fields[1], l); user[l] = 0;
-    l = strlen(fields[2]); if (l >= sizeof(pass)) l = sizeof(pass) - 1;
-    memcpy(pass, fields[2], l); pass[l] = 0;
 
-    sys_mkdir("/var", 0755);
-    sys_mkdir("/var/lib", 0755);
-    sys_mkdir("/var/lib/yamos", 0755);
-    sys_mkdir(YAM_HOME_DIR, 0755);
+    const char *computer = fields[0];
+    const char *user     = fields[1];
+    const char *pass     = fields[2];
+
+    if (!yam_hostname_set(computer)) {
+        kprintf_color(C_ERROR, "  setup: cannot write %s\n", YAM_CFG_HOSTNAME);
+        return;
+    }
+    if (!yam_account_set(user, pass, true)) {
+        kprintf_color(C_ERROR, "  setup: cannot write %s\n", YAM_CFG_PASSWD);
+        return;
+    }
+
     char home[96];
     ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, user);
+    sys_mkdir(YAM_HOME_DIR, 0755);
     sys_mkdir(home, 0755);
 
-    int fd = sys_open(YAM_PROFILE_PATH, SH_O_CREAT | SH_O_TRUNC | SH_O_WRONLY);
-    if (fd < 0) {
-        kprintf_color(C_ERROR, "  setup: cannot write %s\n", YAM_PROFILE_PATH);
-        return;
-    }
-    char buf[512];
-    usize pos = 0;
-    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos,
-                            "version=1\ncomputer=%s\nlogin=%s\ntime_offset=0\nwallpaper_mode=0\n",
-                            computer, user);
-    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos,
-                            "user=%s|%s|%s|1\n", user, pass, user);
-    isize written = sys_write(fd, buf, pos);
-    sys_close(fd);
-    if (written != (isize)pos) {
-        kprintf_color(C_ERROR, "  setup: write failed (%ld/%lu)\n", (long)written, (unsigned long)pos);
+    sh_apply_hostname();
+    yam_account_t acct;
+    if (yam_account_lookup(user, &acct)) sh_set_identity(&acct);
+
+    kprintf_color(C_OK, "  [SETUP] hostname=%s account=%s (admin) written to %s\n",
+                  computer, user, YAM_CFG_DIR);
+    kprintf_color(C_OK, "  Logged in as %s@%s\n", user, computer);
+}
+
+/* useradd <name> [password] */
+static void cmd_useradd(char *args) {
+    if (!sh_require_admin("useradd")) return;
+    if (!args || !*args) {
+        kprintf_color(C_ERROR, "  usage: useradd <name> [password]\n");
         return;
     }
 
-    g_sh_logged_in = true;
-    g_sh_admin = true;
-    strcpy(g_sh_user, user);
-    strcpy(g_sh_hostname, computer);
-    kprintf_color(C_OK, "  [SETUP] profile saved: %s users=1 bytes=%lu\n",
-                  YAM_PROFILE_PATH, (unsigned long)pos);
-    kprintf_color(C_OK, "  Logged in as %s@%s (admin)\n", user, computer);
+    char user[32];
+    char *rest = args;
+    while (*rest == ' ') rest++;
+    char *space = rest;
+    while (*space && *space != ' ') space++;
+    usize l = (usize)(space - rest);
+    if (l == 0 || l >= sizeof(user)) {
+        kprintf_color(C_ERROR, "  useradd: invalid user name\n");
+        return;
+    }
+    memcpy(user, rest, l);
+    user[l] = 0;
+    while (*space == ' ') space++;
+
+    if (yam_account_lookup(user, NULL)) {
+        kprintf_color(C_ERROR, "  useradd: user '%s' already exists\n", user);
+        return;
+    }
+
+    char pass[64];
+    if (*space) {
+        usize pl = strlen(space);
+        if (pl >= sizeof(pass)) pl = sizeof(pass) - 1;
+        memcpy(pass, space, pl);
+        pass[pl] = 0;
+    } else if (!sh_prompt_new_password(pass, sizeof(pass))) {
+        return;
+    }
+
+    if (!yam_account_set(user, pass, false)) {
+        kprintf_color(C_ERROR, "  useradd: cannot write %s\n", YAM_CFG_PASSWD);
+        return;
+    }
+
+    char home[96];
+    ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, user);
+    sys_mkdir(YAM_HOME_DIR, 0755);
+    bool home_ok = (sys_mkdir(home, 0755) == 0);
+
+    kprintf_color(C_OK, "  useradd: created %s (uid %u) home=%s%s\n",
+                  user, yam_account_next_uid() - 1, home,
+                  home_ok ? "" : " [home not created]");
+}
+
+/* passwd [user] */
+static void cmd_passwd(char *args) {
+    char target[64];
+    if (args && *args) {
+        usize l = strlen(args);
+        if (l >= sizeof(target)) l = sizeof(target) - 1;
+        memcpy(target, args, l);
+        target[l] = 0;
+        if (!g_sh_logged_in || strcmp(target, g_sh_user) != 0) {
+            if (!sh_require_admin("passwd")) return;
+        }
+    } else {
+        if (!g_sh_logged_in) {
+            kprintf_color(C_ERROR, "  passwd: not logged in\n");
+            return;
+        }
+        strcpy(target, g_sh_user);
+    }
+
+    if (!yam_account_lookup(target, NULL)) {
+        kprintf_color(C_ERROR, "  passwd: unknown user '%s'\n", target);
+        return;
+    }
+
+    char pass[64];
+    if (!sh_prompt_new_password(pass, sizeof(pass))) return;
+
+    yam_account_t acct;
+    yam_account_lookup(target, &acct);
+    if (!yam_account_set(target, pass, acct.admin)) {
+        kprintf_color(C_ERROR, "  passwd: cannot write %s\n", YAM_CFG_PASSWD);
+        return;
+    }
+    kprintf_color(C_OK, "  passwd: updated %s\n", target);
+}
+
+/* userdel <name> */
+static void cmd_userdel(char *args) {
+    if (!sh_require_admin("userdel")) return;
+    if (!args || !*args) {
+        kprintf_color(C_ERROR, "  usage: userdel <name>\n");
+        return;
+    }
+    if (!yam_account_lookup(args, NULL)) {
+        kprintf_color(C_ERROR, "  userdel: unknown user '%s'\n", args);
+        return;
+    }
+    if (!yam_account_delete(args)) {
+        kprintf_color(C_ERROR, "  userdel: cannot delete '%s' (root is protected)\n", args);
+        return;
+    }
+    kprintf_color(C_OK, "  userdel: removed %s from %s\n", args, YAM_CFG_PASSWD);
+    kprintf_color(C_DIM, "  note: /home/%s was left on disk\n", args);
+}
+
+/* hostname [name] */
+static void cmd_hostname(char *args) {
+    if (!args || !*args) {
+        kprintf_color(C_TEXT, "  %s\n", g_sh_hostname);
+        return;
+    }
+    if (!sh_require_admin("hostname")) return;
+    if (!yam_hostname_set(args)) {
+        kprintf_color(C_ERROR, "  hostname: cannot write %s\n", YAM_CFG_HOSTNAME);
+        return;
+    }
+    char old[64];
+    strcpy(old, g_sh_hostname);
+    sh_apply_hostname();
+    kprintf_color(C_OK, "  hostname: %s -> %s (persisted)\n", old, g_sh_hostname);
+}
+
+/* service list | status <name> | start <name> | stop <name> | restart <name> */
+static void cmd_service(char *args) {
+    if (!args || !*args || strcmp(args, "list") == 0) {
+        int n = yam_service_count();
+        kprintf("\n");
+        kprintf_color(C_TITLE, "  Services\n");
+        kprintf_color(C_DIM,   "  --------------------------------------------\n");
+        kprintf_color(C_DIM,   "  %-16s %-9s %-9s %s\n", "NAME", "STATE", "AUTOSTART", "POLICY");
+        for (int i = 0; i < n; i++) {
+            yam_service_info_t info;
+            if (!yam_service_get(i, &info)) continue;
+            kprintf_color(C_VALUE, "  %-16s ", info.name);
+            kprintf_color(info.running ? C_OK : C_DIM, "%-9s ",
+                          info.running ? "running" : "stopped");
+            kprintf_color(C_DIM, "%-9s ", info.autostart ? "yes" : "no");
+            kprintf_color(info.enabled ? C_OK : C_WARN, "%s\n",
+                          info.enabled ? "enabled" : "disabled");
+        }
+        kprintf_color(C_DIM,   "  --------------------------------------------\n\n");
+        return;
+    }
+
+    char sub[16] = {0};
+    char *p = args;
+    usize sl = 0;
+    while (*p && *p != ' ' && sl + 1 < sizeof(sub)) sub[sl++] = *p++;
+    sub[sl] = 0;
+    while (*p == ' ') p++;
+
+    if (strcmp(sub, "status") == 0) {
+        int idx = yam_service_find(p);
+        if (idx < 0) { kprintf_color(C_ERROR, "  service: unknown '%s'\n", p); return; }
+        yam_service_info_t info;
+        yam_service_get(idx, &info);
+        kprintf_color(C_HEADER, "  %s\n", info.name);
+        kprintf_color(C_DIM,    "    state    : ");
+        kprintf_color(info.running ? C_OK : C_DIM, "%s\n", info.running ? "running" : "stopped");
+        kprintf_color(C_DIM,    "    autostart: "); kprintf_color(C_TEXT, "%s\n", info.autostart ? "yes" : "no");
+        kprintf_color(C_DIM,    "    policy   : "); kprintf_color(info.enabled ? C_OK : C_WARN, "%s\n",
+                                                                  info.enabled ? "enabled" : "disabled");
+        return;
+    }
+
+    int rc;
+    if (strcmp(sub, "start") == 0)        rc = yam_service_start(p);
+    else if (strcmp(sub, "stop") == 0)    rc = yam_service_stop(p);
+    else if (strcmp(sub, "restart") == 0) rc = yam_service_restart(p);
+    else {
+        kprintf_color(C_ERROR, "  usage: service list | status|start|stop|restart <name>\n");
+        return;
+    }
+
+    switch (rc) {
+        case 0:
+            kprintf_color(C_OK, "  service %s: %s\n", p, sub);
+            if (strcmp(sub, "stop") == 0)
+                kprintf_color(C_DIM, "  (stop requested and disabled for next boot; kernel "
+                                     "services are cooperative, check `service status`)\n");
+            break;
+        case -1: kprintf_color(C_ERROR, "  service: unknown '%s'\n", p); break;
+        case -2: kprintf_color(C_WARN,  "  service %s: already running\n", p); break;
+        case -3: kprintf_color(C_WARN,  "  service %s: not running (disabled for next boot)\n", p); break;
+        case -4: kprintf_color(C_ERROR, "  service %s: refused (this is the console you are using)\n", p); break;
+        default: kprintf_color(C_ERROR, "  service %s: spawn failed\n", p); break;
+    }
 }
 
 /* ---- VFS commands (ported from the GUI terminal to the kernel shell) ---- */
+/* Expand a leading '~' to the current user's home directory.
+ * Returns `in` unchanged when there is nothing to expand, otherwise writes the
+ * expanded path into `buf` and returns that. The buffer belongs to the caller
+ * so no pointer escapes a narrower scope than the caller's. */
+static const char *sh_expand_home(const char *in, char *buf, usize cap) {
+    if (!in || in[0] != '~') return in;
+    usize n = 0;
+    const char *pre = YAM_HOME_DIR "/";
+    for (usize i = 0; pre[i] && n + 1 < cap; i++) buf[n++] = pre[i];
+    for (usize i = 0; g_sh_user[i] && n + 1 < cap; i++) buf[n++] = g_sh_user[i];
+    /* "~" -> /home/user, "~/x" -> /home/user/x */
+    for (usize i = 1; in[i] && n + 1 < cap; i++) buf[n++] = in[i];
+    buf[n] = 0;
+    return buf;
+}
+
 static void cmd_ls(const char *path) {
-    const char *p = (path && *path) ? path : ".";
-    if (strcmp(p, "~") == 0) {
-        char home[96];
-        ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, g_sh_user);
-        p = home;
-    }
+    char hb[96];
+    const char *p = sh_expand_home((path && *path) ? path : ".", hb, sizeof(hb));
     vfs_dirent_t ent;
     bool any = false;
     for (u32 i = 0; i < 64; i++) {
@@ -846,7 +1027,15 @@ static void cmd_ls(const char *path) {
         kprintf_color(C_DIM, "%lu\n", (unsigned long)ent.size);
         any = true;
     }
-    if (!any) kprintf_color(C_DIM, "  (empty or not listable)\n");
+    if (!any) {
+        /* sys_readdir signals end-of-listing with -1, so an empty directory is
+         * indistinguishable from a missing one without a stat. */
+        yam_stat_t st;
+        if (sys_stat(p, &st) == 0 && (st.mode & YAM_S_IFMT) == YAM_S_IFDIR)
+            kprintf_color(C_DIM, "  (empty directory)\n");
+        else
+            kprintf_color(C_ERROR, "  ls: no such directory: %s\n", p);
+    }
 }
 
 static void cmd_cat(const char *path) {
@@ -905,12 +1094,8 @@ static void cmd_pwd(void) {
 }
 
 static void cmd_cd(const char *path) {
-    const char *p = (path && *path) ? path : "/";
-    if (strcmp(p, "~") == 0) {
-        char home[96];
-        ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, g_sh_user);
-        p = home;
-    }
+    char hb[96];
+    const char *p = sh_expand_home((path && *path) ? path : "/", hb, sizeof(hb));
     if (sys_chdir(p) == 0) {
         char cwd[256];
         if (sys_getcwd(cwd, sizeof(cwd)) >= 0)
@@ -1058,10 +1243,11 @@ static void parse_command(char *cmd) {
     } else if (strcmp(cmd, "whoami") == 0) {
         if (g_sh_logged_in) {
             kprintf_color(C_OK, "  %s@%s", g_sh_user, g_sh_hostname);
-            kprintf_color(C_DIM, " (%s)\n", g_sh_admin ? "admin" : "standard user");
+            kprintf_color(C_DIM, " uid=%u gid=%u (%s)\n", g_sh_uid, g_sh_gid,
+                          g_sh_admin ? "admin" : "standard user");
         } else {
             kprintf_color(C_OK, "  yam@kernel ");
-            kprintf_color(C_DIM, "(not logged in — capability-based, no UID)\n");
+            kprintf_color(C_DIM, "(not logged in \xe2\x80\x94 use `login <user>`)\n");
         }
     } else if (strcmp(cmd, "ver") == 0 || strcmp(cmd, "version") == 0) {
         kprintf_color(C_VALUE, "  YamKernel 0.2.0\n");
@@ -1074,7 +1260,7 @@ static void parse_command(char *cmd) {
         cmd_login(NULL);
     } else if (strncmp(cmd, "login ", 6) == 0) {
         cmd_login(cmd + 6);
-    } else if (strcmp(cmd, "logout") == 0) {
+    } else if (strcmp(cmd, "logout") == 0 || strcmp(cmd, "exit") == 0) {
         cmd_logout();
     } else if (strncmp(cmd, "setup ", 6) == 0) {
         cmd_setup(cmd + 6);
@@ -1110,6 +1296,27 @@ static void parse_command(char *cmd) {
         cmd_install_package(NULL);
     } else if (strncmp(cmd, "install ", 8) == 0) {
         cmd_install_package(cmd + 8);
+    /* ---- Server console: users, hostname, services (Phase 4) ---- */
+    } else if (strcmp(cmd, "su") == 0) {
+        cmd_su(NULL);
+    } else if (strncmp(cmd, "su ", 3) == 0) {
+        cmd_su(cmd + 3);
+    } else if (strncmp(cmd, "useradd ", 8) == 0) {
+        cmd_useradd(cmd + 8);
+    } else if (strcmp(cmd, "passwd") == 0) {
+        cmd_passwd(NULL);
+    } else if (strncmp(cmd, "passwd ", 7) == 0) {
+        cmd_passwd(cmd + 7);
+    } else if (strncmp(cmd, "userdel ", 8) == 0) {
+        cmd_userdel(cmd + 8);
+    } else if (strcmp(cmd, "hostname") == 0) {
+        cmd_hostname(NULL);
+    } else if (strncmp(cmd, "hostname ", 9) == 0) {
+        cmd_hostname(cmd + 9);
+    } else if (strcmp(cmd, "service") == 0) {
+        cmd_service(NULL);
+    } else if (strncmp(cmd, "service ", 8) == 0) {
+        cmd_service(cmd + 8);
     } else {
         kprintf_color(C_ERROR, "  ✗ Unknown command: ");
         kprintf_color(C_VALUE, "'%s'", cmd);

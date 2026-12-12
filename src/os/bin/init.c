@@ -11,6 +11,8 @@
 #include "../../net/net.h"
 #include "../services/installer/installer.h"
 #include "../../kernel/shell.h"
+#include "service_manager.h"
+#include "../services/config/yamos_config.h"
 
 extern void dhcp_start(void);
 extern void vtty_init(void);
@@ -46,6 +48,87 @@ static service_t g_services[] = {
     { "shell",    init_shell_task, true, false },
     { "boot-probes", init_boot_probes_task, true, false },
 };
+
+#define SERVICE_COUNT (sizeof(g_services)/sizeof(g_services[0]))
+static u64 g_service_task_id[SERVICE_COUNT];
+
+/* Services run through this trampoline so `running` reflects reality: the flag
+ * clears when the task returns instead of staying stale forever. */
+static void service_trampoline(void *arg) {
+    usize idx = (usize)arg;
+    g_services[idx].fn(NULL);
+    g_services[idx].running = false;
+    g_service_task_id[idx] = 0;
+    task_exit();
+}
+
+/* ---- Service manager API (used by the console `service` command) ---- */
+
+int yam_service_count(void) { return (int)SERVICE_COUNT; }
+
+bool yam_service_get(int index, yam_service_info_t *out) {
+    if (!out || index < 0 || index >= (int)SERVICE_COUNT) return false;
+    out->autostart = g_services[index].autostart;
+    out->running   = g_services[index].running;
+    out->enabled   = yam_service_cfg_enabled(g_services[index].name, g_services[index].autostart);
+    usize n = strlen(g_services[index].name);
+    if (n >= YAM_SERVICE_NAME_MAX) n = YAM_SERVICE_NAME_MAX - 1;
+    memcpy(out->name, g_services[index].name, n);
+    out->name[n] = 0;
+    return true;
+}
+
+int yam_service_find(const char *name) {
+    if (!name) return -1;
+    for (int i = 0; i < (int)SERVICE_COUNT; i++)
+        if (strcmp(g_services[i].name, name) == 0) return i;
+    return -1;
+}
+
+int yam_service_start(const char *name) {
+    int idx = yam_service_find(name);
+    if (idx < 0) return -1;
+    if (g_services[idx].running) return -2;
+
+    task_t *t = sched_spawn(g_services[idx].name, service_trampoline,
+                            (void *)(usize)idx, 1);
+    if (!t) return -5;
+    g_services[idx].running = true;
+    g_service_task_id[idx] = t->id;
+    yam_service_cfg_set(g_services[idx].name, true);
+    return 0;
+}
+
+int yam_service_stop(const char *name) {
+    int idx = yam_service_find(name);
+    if (idx < 0) return -1;
+    /* The console cannot stop the console. */
+    if (strcmp(g_services[idx].name, "shell") == 0) return -4;
+    if (!g_services[idx].running) {
+        yam_service_cfg_set(g_services[idx].name, false);
+        return -3;
+    }
+
+    u64 id = g_service_task_id[idx];
+    if (id) sched_kill_task(id);
+    yam_service_cfg_set(g_services[idx].name, false);
+    /* Kernel services are cooperative: the flag is cleared by the trampoline
+     * if the task actually exits, so `service status` never lies. */
+    return 0;
+}
+
+int yam_service_restart(const char *name) {
+    int idx = yam_service_find(name);
+    if (idx < 0) return -1;
+    if (strcmp(g_services[idx].name, "shell") == 0) return -4;
+    if (g_services[idx].running) {
+        u64 id = g_service_task_id[idx];
+        if (id) sched_kill_task(id);
+        g_services[idx].running = false;
+        g_service_task_id[idx] = 0;
+    }
+    return yam_service_start(name);
+}
 
 /* ---- Service implementations ---- */
 
@@ -247,17 +330,54 @@ void init_task(void *arg) {
     kprintf_color(0xFF00DDFF, "[INIT] Mounting filesystems...\n");
     /* initrd is already mounted by vfs_init(), add more here */
 
-    /* Spawn autostart services */
-    for (usize i = 0; i < sizeof(g_services)/sizeof(g_services[0]); i++) {
-        if (g_services[i].autostart) {
-            kprintf_color(0xFF888888, "[INIT] Starting service: %s\n", g_services[i].name);
-            sched_spawn(g_services[i].name, g_services[i].fn, NULL, 1);
+    /* ---- Persistent config: hostname, accounts, service policy ---- */
+    kprintf_color(0xFF00DDFF, "[INIT] Loading %s ...\n", YAM_CFG_DIR);
+
+    char hostname[64];
+    if (yam_hostname_get(hostname, sizeof(hostname))) {
+        kprintf_color(0xFF00FF88, "[  OK  ] hostname: %s\n", hostname);
+    } else if (yam_hostname_set("yamkernel")) {
+        kprintf_color(0xFF888888, "[ INFO ] hostname: default 'yamkernel' written\n");
+    } else {
+        kprintf_color(0xFFFF3333, "[ FAIL ] hostname: cannot write %s\n", YAM_CFG_HOSTNAME);
+    }
+
+    if (!yam_accounts_exist()) {
+        /* First boot: seed root so the console is reachable at all. */
+        if (yam_account_set("root", "password", true))
+            kprintf_color(0xFFFFAA44,
+                          "[ WARN ] accounts: seeded root with the DEFAULT password "
+                          "'password' - change it with `passwd`\n");
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] accounts: cannot write %s\n", YAM_CFG_PASSWD);
+    } else {
+        yam_account_t acct[8];
+        int n = yam_account_list(acct, 8);
+        kprintf_color(0xFF00FF88, "[  OK  ] accounts: %d user(s) in %s\n", n, YAM_CFG_PASSWD);
+    }
+
+    /* Spawn autostart services; services.conf can disable one for next boot */
+    int started = 0;
+    for (usize i = 0; i < SERVICE_COUNT; i++) {
+        bool want = yam_service_cfg_enabled(g_services[i].name, g_services[i].autostart);
+        if (!want) {
+            kprintf_color(0xFF888888, "[ SKIP ] %s (disabled in services.conf)\n",
+                          g_services[i].name);
+            continue;
+        }
+        task_t *t = sched_spawn(g_services[i].name, service_trampoline, (void *)i, 1);
+        if (t) {
             g_services[i].running = true;
+            g_service_task_id[i] = t->id;
+            started++;
+            kprintf_color(0xFF00FF88, "[  OK  ] Started %s\n", g_services[i].name);
+        } else {
+            kprintf_color(0xFFFF3333, "[ FAIL ] Failed to start %s\n", g_services[i].name);
         }
     }
 
-    kprintf_color(0xFF00FF88, "[INIT] System ready — %lu services started\n",
-                  sizeof(g_services)/sizeof(g_services[0]));
+    kprintf_color(0xFF00FF88, "[INIT] System ready - %d/%lu services started\n",
+                  started, (u64)SERVICE_COUNT);
 
     /* Idle loop — PID 1 must never exit */
     for (;;) {
