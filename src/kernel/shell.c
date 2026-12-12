@@ -22,6 +22,10 @@
 #include "fs/vfs.h"
 #include "sched/wait.h"
 #include "lib/kdebug.h"
+#include "drivers/serial/serial.h"
+#include "sched/sched.h"
+#include "fs/elf.h"
+#include "os/services/installer/installer.h"
 #include <nexus/types.h>
 
 #define MAX_CMD_LEN 256
@@ -84,6 +88,24 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    net       "); kprintf_color(C_TEXT, "Networking stack status\n");
     kprintf_color(C_OK,      "    ipc       "); kprintf_color(C_TEXT, "Inter-Process Comm status\n");
     kprintf_color(C_OK,      "    fs        "); kprintf_color(C_TEXT, "Virtual Filesystem (VFS)\n\n");
+    kprintf_color(C_HEADER,  "  SESSION (server console)\n");
+    kprintf_color(C_OK,      "    login     "); kprintf_color(C_TEXT, "Log in: login [user] (prompts for password)\n");
+    kprintf_color(C_OK,      "    logout    "); kprintf_color(C_TEXT, "End the current console session\n");
+    kprintf_color(C_OK,      "    setup     "); kprintf_color(C_TEXT, "First boot: setup <computer> <user> <password>\n");
+    kprintf_color(C_OK,      "    whoami    "); kprintf_color(C_TEXT, "Current console user\n\n");
+    kprintf_color(C_HEADER,  "  FILES\n");
+    kprintf_color(C_OK,      "    ls [path] "); kprintf_color(C_TEXT, "List a directory\n");
+    kprintf_color(C_OK,      "    cat FILE  "); kprintf_color(C_TEXT, "Print a file\n");
+    kprintf_color(C_OK,      "    cd [path] "); kprintf_color(C_TEXT, "Change directory ('~' = your home)\n");
+    kprintf_color(C_OK,      "    pwd       "); kprintf_color(C_TEXT, "Print working directory\n");
+    kprintf_color(C_OK,      "    mkdir DIR "); kprintf_color(C_TEXT, "Create a directory\n");
+    kprintf_color(C_OK,      "    touch F   "); kprintf_color(C_TEXT, "Create an empty file\n");
+    kprintf_color(C_OK,      "    write F T "); kprintf_color(C_TEXT, "Write text T into file F\n");
+    kprintf_color(C_OK,      "    rm F      "); kprintf_color(C_TEXT, "Delete a file\n\n");
+    kprintf_color(C_HEADER,  "  PROCESS & PACKAGES\n");
+    kprintf_color(C_OK,      "    run PROG  "); kprintf_color(C_TEXT, "Spawn an ELF, e.g. run /bin/hello\n");
+    kprintf_color(C_OK,      "    sched     "); kprintf_color(C_TEXT, "Task lifetime & cleanup counters\n");
+    kprintf_color(C_OK,      "    install   "); kprintf_color(C_TEXT, "Package status / install <pkg>\n\n");
     kprintf_color(C_HEADER,  "  CONTROL & TERMINAL\n");
     kprintf_color(C_WARN,    "    reboot    "); kprintf_color(C_TEXT, "Restart the machine\n");
     kprintf_color(C_ERROR,   "    shutdown  "); kprintf_color(C_TEXT, "Power off (VM environments)\n");
@@ -563,6 +585,455 @@ static void cmd_fs(void) {
 }
 
 /* ============================================================================
+ * Server Console — user identity, profile, VFS commands (Phase 1)
+ * ============================================================================ */
+
+/* Console input multiplexer.
+ *
+ * The server console has two input sources that must behave as one:
+ *   - PS/2 keyboard  -> VTTY 0 on the framebuffer (local terminal)
+ *   - COM1 RX        -> QEMU -serial stdio / a real serial terminal
+ *
+ * Non-blocking by contract: returns -1 when nothing is pending. That matters
+ * because keyboard_get_char() blocks on `sti; hlt` until a key arrives, which
+ * would (a) hide serial input forever and (b) let this task re-occupy the CPU
+ * on every timer tick, starving the other services. */
+static int console_get_char(void) {
+    if (keyboard_has_key())
+        return (unsigned char)keyboard_get_char();
+    return serial_read_char();
+}
+
+#define YAM_PROFILE_PATH "/var/lib/yamos/system.pro"
+#define YAM_HOME_DIR     "/home"
+
+/* Console identity: the kernel shell is the primary server UI now, so it
+ * tracks the logged-in user like a real getty/login pair. */
+static char g_sh_user[64]     = "nobody";
+static char g_sh_hostname[64] = "yamkernel";
+static bool g_sh_logged_in    = false;
+static bool g_sh_admin        = false;
+
+/* File open flags (mirror libc fcntl.h values used by the syscall ABI) */
+#define SH_O_RDONLY 0x0000u
+#define SH_O_WRONLY 0x0001u
+#define SH_O_RDWR   0x0002u
+#define SH_O_CREAT  0x0040u
+#define SH_O_TRUNC  0x0200u
+
+/* ---- Profile store (same format the compositor wrote; CLI replaces GUI) ---- */
+static bool profile_lookup(const char *want_user, char *pass_out, usize pass_cap,
+                           bool *admin_out) {
+    int fd = sys_open(YAM_PROFILE_PATH, SH_O_RDONLY);
+    if (fd < 0) return false;
+
+    char buf[2048];
+    isize n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return false;
+    buf[n] = 0;
+
+    char line[256];
+    usize pos = 0;
+    for (isize i = 0; i <= n; i++) {
+        char c = buf[i];
+        if (c == '\n' || c == 0) {
+            line[pos] = 0;
+            if (strncmp(line, "user=", 5) == 0) {
+                /* user=NAME|PASS|DISPLAY|ADMIN */
+                char *name = line + 5;
+                char *p1 = strchr(name, '|');
+                if (p1) {
+                    *p1 = 0;
+                    char *pass = p1 + 1;
+                    char *p2 = strchr(pass, '|');
+                    char *admin_field = NULL;
+                    if (p2) {
+                        *p2 = 0;
+                        /* pass = PASS, p2+1 = DISPLAY|ADMIN */
+                        char *p3 = strchr(p2 + 1, '|');
+                        if (p3) admin_field = p3 + 1;
+                    }
+                    if (strcmp(name, want_user) == 0) {
+                        if (pass_out && pass_cap) {
+                            usize l = strlen(pass);
+                            if (l >= pass_cap) l = pass_cap - 1;
+                            memcpy(pass_out, pass, l);
+                            pass_out[l] = 0;
+                        }
+                        if (admin_out)
+                            *admin_out = (admin_field && strcmp(admin_field, "1") == 0);
+                        return true;
+                    }
+                }
+            }
+            pos = 0;
+        } else if (c != '\r' && pos + 1 < sizeof(line)) {
+            line[pos++] = c;
+        }
+    }
+    return false;
+}
+
+static void profile_read_computer(char *out, usize cap) {
+    int fd = sys_open(YAM_PROFILE_PATH, SH_O_RDONLY);
+    if (fd < 0) return;
+    char buf[512];
+    isize n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+    char line[256];
+    usize pos = 0;
+    for (isize i = 0; i <= n; i++) {
+        char c = buf[i];
+        if (c == '\n' || c == 0) {
+            line[pos] = 0;
+            if (strncmp(line, "computer=", 9) == 0) {
+                usize l = strlen(line + 9);
+                if (l >= cap) l = cap - 1;
+                memcpy(out, line + 9, l);
+                out[l] = 0;
+                return;
+            }
+            pos = 0;
+        } else if (c != '\r' && pos + 1 < sizeof(line)) {
+            line[pos++] = c;
+        }
+    }
+}
+
+/* Read one line from the console. echo_off hides password input. */
+static void console_read_line(char *buf, usize cap, bool echo_off) {
+    usize len = 0;
+    buf[0] = 0;
+    for (;;) {
+        int c = console_get_char();
+        if (c < 0) {
+            /* Give the other services a turn before halting: a plain hlt
+             * here would let this task re-occupy the CPU on every timer
+             * tick and starve the compositor / boot probes. */
+            sched_yield();
+            __asm__ volatile ("sti; hlt");
+            continue;
+        }
+        if (c == '\n' || c == '\r') {
+            kprintf("\n");
+            buf[len] = 0;
+            return;
+        }
+        if (c == '\b' || c == 0x7F) {
+            if (len > 0) {
+                len--;
+                buf[len] = 0;
+                if (!echo_off) kprintf("\b \b");
+            }
+            continue;
+        }
+        if (c >= ' ' && c <= '~' && len < cap - 1) {
+            buf[len++] = (char)c;
+            buf[len] = 0;
+            if (!echo_off) kprintf("%c", c);
+        }
+    }
+}
+
+static void cmd_login(char *args) {
+    char user[64];
+    if (args && *args) {
+        usize l = strlen(args);
+        if (l >= sizeof(user)) l = sizeof(user) - 1;
+        memcpy(user, args, l);
+        user[l] = 0;
+    } else {
+        kprintf_color(C_TEXT, "  login: ");
+        console_read_line(user, sizeof(user), false);
+        if (!user[0]) { kprintf_color(C_ERROR, "  login: no user\n"); return; }
+    }
+
+    char pass[64];
+    kprintf_color(C_TEXT, "  password: ");
+    console_read_line(pass, sizeof(pass), true);
+
+    bool admin = false;
+    char stored[64];
+    stored[0] = 0;
+    bool found = profile_lookup(user, stored, sizeof(stored), &admin);
+    if (!found) {
+        /* No persisted profile: honor the GUI bypass defaults so a fresh
+         * system is still reachable from the serial console. */
+        if ((strcmp(user, "root") == 0 && strcmp(pass, "password") == 0) ||
+            (strcmp(user, "guest") == 0 && strcmp(pass, "guest") == 0)) {
+            admin = (strcmp(user, "root") == 0);
+            found = true;
+            strcpy(stored, pass);   /* fallback credentials matched above */
+        }
+    }
+    if (found && strcmp(stored, pass) == 0) {
+        g_sh_logged_in = true;
+        g_sh_admin = admin;
+        usize l = strlen(user);
+        if (l >= sizeof(g_sh_user)) l = sizeof(g_sh_user) - 1;
+        memcpy(g_sh_user, user, l);
+        g_sh_user[l] = 0;
+        profile_read_computer(g_sh_hostname, sizeof(g_sh_hostname));
+        kprintf_color(C_OK, "  Login ok: %s@%s%s\n", user,
+                      g_sh_hostname[0] ? g_sh_hostname : "yamkernel",
+                      admin ? " (admin)" : "");
+        kprintf_color(C_DIM, "  [LOGIN] console login user='%s' admin=%d\n",
+                      user, admin ? 1 : 0);
+    } else {
+        kprintf_color(C_ERROR, "  Login incorrect\n");
+    }
+}
+
+static void cmd_logout(void) {
+    if (!g_sh_logged_in) {
+        kprintf_color(C_DIM, "  (not logged in)\n");
+        return;
+    }
+    g_sh_logged_in = false;
+    g_sh_admin = false;
+    strcpy(g_sh_user, "nobody");
+    strcpy(g_sh_hostname, "yamkernel");
+    kprintf_color(C_OK, "  Logged out.\n");
+}
+
+static void cmd_setup(char *args) {
+    /* setup <computer> <user> <password> — headless first-boot equivalent
+     * of the GUI setup wizard; writes the same persisted profile. */
+    char computer[64] = {0}, user[64] = {0}, pass[64] = {0};
+    char *p = args;
+    if (!p || !*p) {
+        kprintf_color(C_ERROR, "  usage: setup <computer> <user> <password>\n");
+        return;
+    }
+    char *fields[3] = {0, 0, 0};
+    int fc = 0;
+    while (*p && fc < 3) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        fields[fc++] = p;
+        while (*p && *p != ' ') p++;
+        if (*p) *p++ = 0;
+    }
+    if (fc != 3) {
+        kprintf_color(C_ERROR, "  usage: setup <computer> <user> <password>\n");
+        return;
+    }
+    usize l;
+    l = strlen(fields[0]); if (l >= sizeof(computer)) l = sizeof(computer) - 1;
+    memcpy(computer, fields[0], l); computer[l] = 0;
+    l = strlen(fields[1]); if (l >= sizeof(user)) l = sizeof(user) - 1;
+    memcpy(user, fields[1], l); user[l] = 0;
+    l = strlen(fields[2]); if (l >= sizeof(pass)) l = sizeof(pass) - 1;
+    memcpy(pass, fields[2], l); pass[l] = 0;
+
+    sys_mkdir("/var", 0755);
+    sys_mkdir("/var/lib", 0755);
+    sys_mkdir("/var/lib/yamos", 0755);
+    sys_mkdir(YAM_HOME_DIR, 0755);
+    char home[96];
+    ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, user);
+    sys_mkdir(home, 0755);
+
+    int fd = sys_open(YAM_PROFILE_PATH, SH_O_CREAT | SH_O_TRUNC | SH_O_WRONLY);
+    if (fd < 0) {
+        kprintf_color(C_ERROR, "  setup: cannot write %s\n", YAM_PROFILE_PATH);
+        return;
+    }
+    char buf[512];
+    usize pos = 0;
+    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos,
+                            "version=1\ncomputer=%s\nlogin=%s\ntime_offset=0\nwallpaper_mode=0\n",
+                            computer, user);
+    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos,
+                            "user=%s|%s|%s|1\n", user, pass, user);
+    isize written = sys_write(fd, buf, pos);
+    sys_close(fd);
+    if (written != (isize)pos) {
+        kprintf_color(C_ERROR, "  setup: write failed (%ld/%lu)\n", (long)written, (unsigned long)pos);
+        return;
+    }
+
+    g_sh_logged_in = true;
+    g_sh_admin = true;
+    strcpy(g_sh_user, user);
+    strcpy(g_sh_hostname, computer);
+    kprintf_color(C_OK, "  [SETUP] profile saved: %s users=1 bytes=%lu\n",
+                  YAM_PROFILE_PATH, (unsigned long)pos);
+    kprintf_color(C_OK, "  Logged in as %s@%s (admin)\n", user, computer);
+}
+
+/* ---- VFS commands (ported from the GUI terminal to the kernel shell) ---- */
+static void cmd_ls(const char *path) {
+    const char *p = (path && *path) ? path : ".";
+    if (strcmp(p, "~") == 0) {
+        char home[96];
+        ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, g_sh_user);
+        p = home;
+    }
+    vfs_dirent_t ent;
+    bool any = false;
+    for (u32 i = 0; i < 64; i++) {
+        if (sys_readdir(p, i, &ent) < 0) break;
+        /* kprintf has no left-align/width support for %s, so pad by hand —
+         * "%-24s" would be emitted literally and desync the varargs. */
+        usize len = strlen(ent.name);
+        kprintf_color(ent.is_dir ? C_HEADER : C_TEXT, "  %s%s",
+                      ent.is_dir ? "[d] " : "[f] ", ent.name);
+        for (usize pad = len; pad < 28; pad++) kprintf(" ");
+        kprintf_color(C_DIM, "%lu\n", (unsigned long)ent.size);
+        any = true;
+    }
+    if (!any) kprintf_color(C_DIM, "  (empty or not listable)\n");
+}
+
+static void cmd_cat(const char *path) {
+    if (!path || !*path) { kprintf_color(C_ERROR, "  cat: missing file operand\n"); return; }
+    char buf[513];
+    int fd = sys_open(path, SH_O_RDONLY);
+    if (fd < 0) { kprintf_color(C_ERROR, "  cat: cannot open %s\n", path); return; }
+    isize n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n < 0) { kprintf_color(C_ERROR, "  cat: read failed\n"); return; }
+    buf[n] = 0;
+    /* serial wants \r\n; kprintf already handles \n for both sinks */
+    kprintf_color(C_TEXT, "%s", buf);
+    if (n > 0 && buf[n - 1] != '\n') kprintf("\n");
+}
+
+static void cmd_mkdir(const char *path) {
+    if (!path || !*path) { kprintf_color(C_ERROR, "  mkdir: missing operand\n"); return; }
+    if (sys_mkdir(path, 0755) == 0) kprintf_color(C_OK, "  directory created: %s\n", path);
+    else kprintf_color(C_ERROR, "  mkdir: failed\n");
+}
+
+static void cmd_touch(const char *path) {
+    if (!path || !*path) { kprintf_color(C_ERROR, "  touch: missing file operand\n"); return; }
+    int fd = sys_open(path, SH_O_CREAT | SH_O_RDWR);
+    if (fd >= 0) { sys_close(fd); kprintf_color(C_OK, "  file ready: %s\n", path); }
+    else kprintf_color(C_ERROR, "  touch: failed\n");
+}
+
+static void cmd_rm(const char *path) {
+    if (!path || !*path) { kprintf_color(C_ERROR, "  rm: missing operand\n"); return; }
+    if (sys_unlink(path) == 0) kprintf_color(C_OK, "  deleted: %s\n", path);
+    else kprintf_color(C_ERROR, "  rm: failed\n");
+}
+
+static void cmd_write_file(char *args) {
+    if (!args || !*args) {
+        kprintf_color(C_ERROR, "  write: usage write <path> <text>\n");
+        return;
+    }
+    char *space = args;
+    while (*space && *space != ' ') space++;
+    if (!*space) { kprintf_color(C_ERROR, "  write: missing text\n"); return; }
+    *space++ = 0;
+    int fd = sys_open(args, SH_O_CREAT | SH_O_TRUNC | SH_O_WRONLY);
+    if (fd < 0) { kprintf_color(C_ERROR, "  write: open failed: %s\n", args); return; }
+    sys_write(fd, space, strlen(space));
+    sys_close(fd);
+    kprintf_color(C_OK, "  saved: %s (%lu bytes)\n", args, (unsigned long)strlen(space));
+}
+
+static void cmd_pwd(void) {
+    char cwd[256];
+    if (sys_getcwd(cwd, sizeof(cwd)) >= 0) kprintf_color(C_TEXT, "  %s\n", cwd);
+    else kprintf_color(C_ERROR, "  pwd: failed\n");
+}
+
+static void cmd_cd(const char *path) {
+    const char *p = (path && *path) ? path : "/";
+    if (strcmp(p, "~") == 0) {
+        char home[96];
+        ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, g_sh_user);
+        p = home;
+    }
+    if (sys_chdir(p) == 0) {
+        char cwd[256];
+        if (sys_getcwd(cwd, sizeof(cwd)) >= 0)
+            kprintf_color(C_DIM, "  cwd: %s\n", cwd);
+    } else {
+        kprintf_color(C_ERROR, "  cd: no such directory\n");
+    }
+}
+
+static void cmd_run(char *args) {
+    if (!args || !*args) { kprintf_color(C_ERROR, "  run: usage run /bin/hello [args]\n"); return; }
+    char *argv[16];
+    int argc = 0;
+    char *p = args;
+    while (*p && argc < 15) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        argv[argc++] = p;
+        while (*p && *p != ' ') p++;
+        if (*p) *p++ = 0;
+    }
+    argv[argc] = NULL;
+    const char *envp[] = {
+        "YAMOS_SHELL=console",
+        "PATH=/bin:/usr/local/bin:/opt/yamos/packages:/home/root/bin",
+        NULL
+    };
+    i64 pid = elf_spawn_resolved_argv_envp(argv[0], argc,
+                                           (const char *const *)argv, envp);
+    if (pid < 0) kprintf_color(C_ERROR, "  run: spawn failed: %s\n", argv[0]);
+    else kprintf_color(C_OK, "  spawned pid=%ld: %s\n", (long)pid, argv[0]);
+}
+
+static void cmd_sched(void) {
+    sched_info_t info;
+    sched_get_info(&info);
+    kprintf_color(C_HEADER, "  tasks: total=%u ready=%u running=%u blocked=%u\n",
+                  info.total_tasks, info.ready_tasks, info.running_tasks,
+                  info.blocked_tasks);
+    kprintf_color(C_TEXT,  "  lifetime: created=%lu forked=%lu threads=%lu reaped=%lu\n",
+                  (unsigned long)info.lifetime_tasks_created,
+                  (unsigned long)info.lifetime_processes_forked,
+                  (unsigned long)info.lifetime_threads_created,
+                  (unsigned long)info.lifetime_tasks_reaped);
+    kprintf_color(C_TEXT,  "  cleanup: stacks=%lu pml4=%lu vmas=%lu fds=%lu graph=%lu\n",
+                  (unsigned long)info.lifetime_kernel_stacks_freed,
+                  (unsigned long)info.lifetime_user_pml4s_destroyed,
+                  (unsigned long)info.lifetime_vma_lists_destroyed,
+                  (unsigned long)info.lifetime_fd_tables_closed,
+                  (unsigned long)info.lifetime_graph_nodes_destroyed);
+    kprintf_color(C_TEXT,  "  orphans: detached=%lu reaped=%lu\n",
+                  (unsigned long)info.lifetime_orphans_detached,
+                  (unsigned long)info.lifetime_detached_tasks_reaped);
+}
+
+static void cmd_installer_status(void) {
+    yam_installer_status_t st;
+    int rc = installer_status("kernel-net", &st);
+    if (rc < 0) {
+        kprintf_color(C_ERROR, "  installer: package database unavailable\n");
+        return;
+    }
+    kprintf_color(C_TEXT, "  %s: state=%u progress=%u%% missing=0x%x\n",
+                  st.display_name, st.state, st.progress, st.missing);
+    kprintf_color(C_DIM,  "  source: %s\n", st.official_url);
+    kprintf_color(C_DIM,  "  target: %s\n", st.install_path);
+    kprintf_color(st.missing ? C_ERROR : C_OK, "  %s: %s\n",
+                  st.missing ? "blocked" : "ready", st.message);
+}
+
+static void cmd_install_package(const char *package) {
+    if (!package || !*package) package = "kernel-net";
+    yam_installer_status_t st;
+    int rc = installer_request(package, &st);
+    kprintf_color(C_TEXT, "  %s: state=%u progress=%u%% missing=0x%x\n",
+                  st.display_name, st.state, st.progress, st.missing);
+    kprintf_color(st.missing || rc < 0 ? C_ERROR : C_OK,
+                  "  %s: %s\n", st.missing || rc < 0 ? "blocked" : "ready", st.message);
+    kprintf("  [INSTALLER] console install package='%s' rc=%d missing=0x%x\n",
+            package, rc, st.missing);
+}
+
+/* ============================================================================
  * Command Parser
  * ============================================================================ */
 static void parse_command(char *cmd) {
@@ -625,13 +1096,60 @@ static void parse_command(char *cmd) {
     } else if (strcmp(cmd, "ifconfig") == 0) {
         cmd_net();
     } else if (strcmp(cmd, "whoami") == 0) {
-        kprintf_color(C_OK, "  yam@kernel "); kprintf_color(C_DIM, "(capability-based, no UID)\n");
+        if (g_sh_logged_in) {
+            kprintf_color(C_OK, "  %s@%s", g_sh_user, g_sh_hostname);
+            kprintf_color(C_DIM, " (%s)\n", g_sh_admin ? "admin" : "standard user");
+        } else {
+            kprintf_color(C_OK, "  yam@kernel ");
+            kprintf_color(C_DIM, "(not logged in — capability-based, no UID)\n");
+        }
     } else if (strcmp(cmd, "ver") == 0 || strcmp(cmd, "version") == 0) {
         kprintf_color(C_VALUE, "  YamKernel 0.2.0\n");
     } else if (strcmp(cmd, "reboot") == 0 || strcmp(cmd, "restart") == 0) {
         cmd_reboot();
     } else if (strcmp(cmd, "shutdown") == 0) {
         cmd_shutdown();
+    /* ---- Server console: identity (Phase 1) ---- */
+    } else if (strcmp(cmd, "login") == 0) {
+        cmd_login(NULL);
+    } else if (strncmp(cmd, "login ", 6) == 0) {
+        cmd_login(cmd + 6);
+    } else if (strcmp(cmd, "logout") == 0) {
+        cmd_logout();
+    } else if (strncmp(cmd, "setup ", 6) == 0) {
+        cmd_setup(cmd + 6);
+    /* ---- Server console: VFS (ported from the GUI terminal) ---- */
+    } else if (strcmp(cmd, "ls") == 0) {
+        cmd_ls(".");
+    } else if (strncmp(cmd, "ls ", 3) == 0) {
+        cmd_ls(cmd + 3);
+    } else if (strncmp(cmd, "cat ", 4) == 0) {
+        cmd_cat(cmd + 4);
+    } else if (strncmp(cmd, "mkdir ", 6) == 0) {
+        cmd_mkdir(cmd + 6);
+    } else if (strncmp(cmd, "touch ", 6) == 0) {
+        cmd_touch(cmd + 6);
+    } else if (strncmp(cmd, "rm ", 3) == 0) {
+        cmd_rm(cmd + 3);
+    } else if (strncmp(cmd, "write ", 6) == 0) {
+        cmd_write_file(cmd + 6);
+    } else if (strcmp(cmd, "pwd") == 0) {
+        cmd_pwd();
+    } else if (strcmp(cmd, "cd") == 0) {
+        cmd_cd("/");
+    } else if (strncmp(cmd, "cd ", 3) == 0) {
+        cmd_cd(cmd + 3);
+    /* ---- Server console: process & package control ---- */
+    } else if (strncmp(cmd, "run ", 4) == 0) {
+        cmd_run(cmd + 4);
+    } else if (strcmp(cmd, "sched") == 0) {
+        cmd_sched();
+    } else if (strcmp(cmd, "installer status") == 0 || strcmp(cmd, "install status") == 0) {
+        cmd_installer_status();
+    } else if (strcmp(cmd, "install") == 0) {
+        cmd_install_package(NULL);
+    } else if (strncmp(cmd, "install ", 8) == 0) {
+        cmd_install_package(cmd + 8);
     } else {
         kprintf_color(C_ERROR, "  ✗ Unknown command: ");
         kprintf_color(C_VALUE, "'%s'", cmd);
@@ -661,27 +1179,40 @@ void shell_start(void) {
     kprintf_color(C_TEXT,    "  YamGraph-Powered x86_64 OS. Type ");
     kprintf_color(C_OK,      "help");
     kprintf_color(C_TEXT,    " for commands.\n");
+    kprintf_color(C_DIM,     "  Console: VTTY 0 (framebuffer) + COM1 serial mirror\n");
+    kprintf_color(C_TEXT,    "  First boot? ");
+    kprintf_color(C_OK,      "setup <computer> <user> <password>");
+    kprintf_color(C_TEXT,    " — or ");
+    kprintf_color(C_OK,      "login");
+    kprintf_color(C_TEXT,    "\n");
     kprintf_color(C_DIM,     "  --------------------------------------------------\n\n");
 
     for (;;) {
-        /* Styled prompt */
-        kprintf_color(C_OK, "  yam");
+        /* Styled prompt: getty-style user@host, '#' for an admin session */
+        kprintf_color(g_sh_logged_in ? C_OK : C_DIM, "  %s",
+                      g_sh_logged_in ? g_sh_user : "yam");
         kprintf_color(C_DIM, "@");
-        kprintf_color(C_HEADER, "kernel");
-        kprintf_color(C_TITLE, " ~ %% ");
+        kprintf_color(C_HEADER, "%s",
+                      g_sh_logged_in ? g_sh_hostname : "kernel");
+        kprintf_color(C_TITLE, " ~ ");
+        kprintf_color(C_TITLE, "%s", g_sh_admin ? "#" : "%");
+        kprintf_color(C_TITLE, " ");
         cmd_len = 0;
         cmd_buf[0] = 0;
         
         int history_idx = history_count; /* points to current 'empty' line initially */
 
         for (;;) {
-            char c = keyboard_get_char();
-            if (c == 0) { 
-                /* Hardware halt: Sleeps the CPU until an interrupt (like the keyboard) arrives.
-                 * This perfectly fixes the 100% CPU lockup when waiting for user input. */
+            int ci = console_get_char();
+            if (ci < 0) {
+                /* Sleep until the next interrupt, but yield first so the
+                 * console task does not starve the other services. */
+                sched_yield();
                 __asm__ volatile ("sti; hlt");
                 continue; 
             }
+            char c = (char)ci;
+            if (c == '\r') c = '\n';   /* serial terminals deliver CR, not LF */
 
             if (c == '\n') {
                 kprintf("\n");
@@ -741,8 +1272,9 @@ void shell_start(void) {
             } else if (c >= ' ' && c <= '~' && cmd_len < MAX_CMD_LEN - 1) {
                 cmd_buf[cmd_len++] = c;
                 cmd_buf[cmd_len] = 0;
-                /* Echo FAST */
-                fb_putchar(c, C_VALUE, C_BG);
+                /* Echo through kprintf so serial terminals see their typing
+                 * as well as the framebuffer VTTY 0. */
+                kprintf_color(C_VALUE, "%c", c);
             }
         }
 

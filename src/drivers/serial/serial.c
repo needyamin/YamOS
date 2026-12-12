@@ -31,3 +31,15 @@ void serial_write(const char *str) {
         serial_putchar(*str++);
     }
 }
+
+/* ---- Serial console input (RX) ----
+ * Polling-based receive for the server console: QEMU -serial stdio (or a
+ * real COM1 host) delivers typed characters to the UART FIFO; the shell
+ * polls the Line Status Register instead of using IRQs. */
+
+int serial_read_char(void) {
+    /* Bit 0 of LSR: data ready in receive buffer */
+    if (!(inb(SERIAL_COM1 + 5) & 0x01))
+        return -1;
+    return (int)inb(SERIAL_COM1);
+}

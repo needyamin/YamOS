@@ -14,4 +14,7 @@ void serial_init(void);
 void serial_putchar(char c);
 void serial_write(const char *str);
 
+/* Non-blocking RX for the server console: returns -1 if no data pending. */
+int serial_read_char(void);
+
 #endif /* _DRIVERS_SERIAL_H */

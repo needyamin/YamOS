@@ -1150,7 +1150,7 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     vfs_resolve_path(pathname, abs, sizeof(abs));
 
     if (strcmp(abs, "/") == 0) {
-        static const char *roots[] = { "dev", "home", "mnt", "opt", "proc", "tmp", "usr", "var" };
+        static const char *roots[] = { "bin", "dev", "etc", "home", "mnt", "opt", "proc", "tmp", "usr", "var" };
         if (index >= sizeof(roots) / sizeof(roots[0])) return -1;
         strncpy(out->name, roots[index], sizeof(out->name) - 1);
         out->is_dir = true;
@@ -1161,11 +1161,22 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     int midx = vfs_find_mount(abs, &rel);
     if (midx < 0) return -1;
     if (g_mounts[midx].type == FS_RAMFS) {
-        int rc = ramfs_readdir((ramfs_t *)g_mounts[midx].priv, rel, index, out);
+        /* ramfs nodes are keyed by path, but the key convention depends on how
+         * the volume was populated: files created through the VFS keep a
+         * mount-relative name ("t1" under /tmp), while initrd entries keep the
+         * absolute one ("/bin/hello"). Probe once, then list with whichever
+         * form this volume actually uses — otherwise subdirectories either
+         * look empty (rel) or lose their native children (abs). */
+        ramfs_t *fs = (ramfs_t *)g_mounts[midx].priv;
+        vfs_dirent_t probe;
+        const char *lookup = rel;
+        if (ramfs_readdir(fs, rel, 0, &probe) != 0 && strcmp(rel, abs) != 0)
+            lookup = abs;
+        int rc = ramfs_readdir(fs, lookup, index, out);
         if (rc == 0) return 0;
         u32 native_count = 0;
         vfs_dirent_t scratch;
-        while (ramfs_readdir((ramfs_t *)g_mounts[midx].priv, rel, native_count, &scratch) == 0) {
+        while (ramfs_readdir(fs, lookup, native_count, &scratch) == 0) {
             native_count++;
         }
         if (index >= native_count &&
@@ -1173,6 +1184,20 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
             return 0;
         }
         return -1;
+    }
+    if (g_mounts[midx].type == FS_INITRD) {
+        /* The initrd is a flat {full path, data, size} table mounted at "/",
+         * so directory listing has to be derived from the paths. */
+        initrd_entry_t e;
+        if (initrd_readdir_index(abs, index, &e) != 0) return -1;
+        const char *base = e.name;
+        for (const char *q = e.name; *q; q++) {
+            if (*q == '/') base = q + 1;
+        }
+        strncpy(out->name, base, sizeof(out->name) - 1);
+        out->size = e.size;
+        out->is_dir = e.is_dir;
+        return 0;
     }
     if (g_mounts[midx].type == FS_FAT32) {
         fat32_vol_t *vol = (fat32_vol_t *)g_mounts[midx].priv;

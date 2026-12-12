@@ -337,3 +337,123 @@ YamOS becomes powerful by becoming boringly correct at the Unix-like foundations
 exec, wait, fd lifetime, mmap, dynamic loading, signals, threads, TLS, and tests.
 The current code is moving in the right direction. The next intelligent move is
 to verify, close leaks, and turn the process ABI into a contract.
+
+===============================================================================
+SERVER PIVOT — PHASE 0 BASELINE (recorded 2026-12-12)
+===============================================================================
+
+Decision: the desktop GUI line is frozen at git tag `gui-freeze-v0.5`
+(commit 968a684). Future work follows plan.html (server pivot, phases 0-8).
+
+Working build environment (replaces the stale WSL/Ubuntu path in
+CODEX_MEMORY.txt, which no longer matches the repo location):
+
+  Docker image `yamos-build` (Dockerfile at build/Dockerfile, ubuntu 24.04):
+  make gcc libc6-dev nasm xorriso mtools qemu-system-x86 vim-common git
+  ca-certificates xxd python3 python3-jsonschema python3-jinja2
+
+  mbedTLS: v3.6.2 tag + framework submodule, vendored at
+  third_party/mbedtls (gitignored). Build recipe that produces
+  freestanding-linkable static libs:
+
+    make PYTHON=python3 CFLAGS='-O2 -fno-stack-protector -U_FORTIFY_SOURCE \
+         -D_FORTIFY_SOURCE=0' -C third_party/mbedtls/library -j4
+
+  Vendored mbedtls_config.h changes required for the -nostdlib kernel link:
+    - MBEDTLS_FS_IO            disabled (no fopen/fread/fclose in kernel)
+    - MBEDTLS_PSA_ITS_FILE_C   disabled (depends on FS_IO)
+    - MBEDTLS_PSA_CRYPTO_STORAGE_C disabled (native ITS path needs psa/error.h)
+    - MBEDTLS_PLATFORM_GMTIME_R_ALT  enabled (kernel port provides gmtime_r)
+    - MBEDTLS_ENTROPY_HARDWARE_ALT   enabled (kernel RDRAND poll)
+    - MBEDTLS_NO_PLATFORM_ENTROPY    enabled (no /dev/urandom)
+
+  Kernel source fix required by binutils >= 2.39: port I/O uses DX register
+  constraint ("d") instead of "Nd" immediates — pci.c and nexus/types.h.
+
+Phase 0 verification (docker run, bounded 120s QEMU boot, build/verify.log):
+
+  [INIT] Process ABI probe PASS pid=6 status=0x0 forked+6 created+7 reaped+7
+  [INIT] Orphan cleanup probe PASS pid=13 status=0x0
+         orphans_detached+1 detached_reaped+1
+  [EXEC_TEST] fork/exec PASS (6 loops); FD_CLOEXEC closed on exec
+  [WAYLAND] compositor heartbeat ran (frame ~3360) with 0 surfaces
+
+Artifacts: build/yamkernel.iso (17MB), yamkernel.elf (2.5MB), authd.elf,
+hello.elf, exec-test.elf, orphan-test.elf, yamos-fat32.disk (32MB).
+
+===============================================================================
+SERVER PIVOT — PHASE 1 (CONSOLE-FIRST) COMPLETE (recorded 2026-12-12)
+===============================================================================
+
+Scope: the kernel REPL became the primary server console. No GUI code was
+deleted (that is Phase 2) — this phase only makes the text console capable
+enough to replace it.
+
+What was actually broken in the half-finished tree (before this pass):
+  - `console_get_char()` was called but never defined -> kernel did not build
+    (`-Werror` also rejected the 14 unregistered static commands).
+  - All new commands (login/logout/setup/ls/cat/mkdir/touch/rm/write/cd/pwd/
+    run/sched/installer/install) were defined but never added to
+    parse_command(), so they were unreachable dead code.
+  - `serial_read_char()` existed but nothing polled it.
+  - `shell_start()` had zero callers: PID 1's "shell" service only wrote a
+    banner to six VTYs, so there was no interactive console at all.
+
+Fixes:
+  - src/drivers/serial/serial.c|h : non-blocking COM1 RX (LSR bit 0).
+  - src/kernel/shell.c :
+      * console_get_char() multiplexes PS/2 + COM1, non-blocking by contract.
+        It must NOT call blocking keyboard_get_char(): that call sits in
+        `sti; hlt` until a key arrives, which hides serial input forever and
+        lets the task re-occupy the CPU every timer tick (observed: compositor
+        heartbeats stopped, boot log froze at the prompt).
+      * idle path is `sched_yield(); sti; hlt` so services are not starved.
+      * dispatcher entries for every ported command; help sections SESSION /
+        FILES / PROCESS & PACKAGES; getty-style prompt user@host ('#' = admin).
+      * profile_lookup(): the 4th (admin) field was unreachable because the
+        earlier parse truncated the string before looking for it; the GUI
+        bypass path also compared an uninitialised buffer. Both fixed.
+      * echo now goes through kprintf so serial terminals see their typing.
+  - src/os/bin/init.c : init_shell_task() writes the VTTY 0 banner and then
+    enters shell_start(); the console task never returns.
+
+Bugs found while verifying the console (pre-existing, now fixed):
+  - kprintf had no '-' (left-align) flag: `%-24s` / `%-6lu` were emitted
+    literally AND desynced varargs (garbage sizes, e.g. 18446709988849183264).
+    Added left-align padding for d/u/x/X/s. This fixed `ls`, `mem`, `graph`,
+    `cpu` output.
+  - sys_readdir() had no FS_INITRD branch at all, so `ls /bin` and `ls /etc`
+    always reported "empty"; added initrd_readdir_index() and the branch.
+  - ramfs readdir used only the mount-relative path while initrd-created
+    nodes are keyed by absolute path; it now probes once and lists with the
+    convention the volume actually uses.
+  - root listing omitted bin/ and etc/, which do exist.
+
+Verification (docker `yamos-build`, `make verify-log`, 120s bounded boot):
+  [INIT] Process ABI probe PASS pid=6 status=0x0 forked+6 created+7 reaped+7
+  [INIT] Orphan cleanup probe PASS pid=13 status=0x0
+         orphans_detached+1 detached_reaped+1
+  [WAYLAND] 14 heartbeats (services not starved by the console task)
+  console banner present in build/verify.log ("Console: VTTY 0 ... COM1 mirror")
+
+Interactive proof over COM1 (qemu -serial unix socket, scripted session):
+  ls /            -> bin dev etc home mnt opt proc tmp usr var
+  ls /bin         -> hello 123960, exec-test 127904, orphan-test 122120
+  ls /etc         -> passwd 127, fstab 109, hostname 10, motd 106
+  cat /etc/motd   -> "Welcome to YamOS v0.4.0 ..."
+  setup yambox root secret123 -> profile written, logged in as root@yambox
+  logout; login root + secret123 -> Login ok: root@yambox (admin)
+  mkdir/write/ls/cat/rm under /tmp/work -> all correct
+  installer status -> kernel-net blocked on TCP connect validation (honest)
+
+Known issues NOT in Phase 1 scope (recorded, not hidden):
+  - `run /bin/hello` from the console fails with a PMM allocation failure even
+    with 362 MB "free" per the counters. The ELF loader asks pmm_alloc_page()
+    and gets "no cell": the free-page accounting and the buddy/DMA-zone state
+    disagree. Phase 2's gate depends on `run` working, so this must be fixed
+    before Phase 2 can be called done. Boot-time spawns still work.
+  - `ls /home` lists extra/duplicate entries for paths that are themselves
+    mount points (mount_child_at double counting). Cosmetic.
+  - CLI login reads system.pro directly instead of talking to authd over
+    YamGraph IPC, because authd auto-run is still disabled at boot
+    ("userspace stability mode"). Same store, same accounts, no IPC.

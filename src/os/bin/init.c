@@ -10,6 +10,7 @@
 #include "../../fs/initrd.h"
 #include "../../net/net.h"
 #include "../services/installer/installer.h"
+#include "../../kernel/shell.h"
 
 extern void dhcp_start(void);
 extern void vtty_init(void);
@@ -60,14 +61,16 @@ static void init_net_task(void *arg) {
 
 static void init_shell_task(void *arg) {
     (void)arg;
-    /* Write a shell prompt to each VTY */
-    for (int i = 0; i < 6; i++) {
-        const char *banner =
-            "\033[1;32mYamOS\033[0m v0.4.0 — Virtual Console\n"
-            "Type 'help' for available commands.\n\n"
-            "\033[1;34mroot@yamkernel\033[0m:\033[1;33m/\033[0m$ ";
-        vtty_write(i, banner, strlen(banner));
-    }
+    /* VTTY 0 is the server console. The interactive kernel REPL below owns
+     * this terminal; kprintf mirrors every byte to COM1, so the same session
+     * is reachable over `-serial stdio` (serial is the alternate console). */
+    const char *banner =
+        "\033[1;32mYamOS\033[0m v0.4.0 — Virtual Console\n"
+        "Type 'help' for available commands.\n\n";
+    vtty_write(0, banner, strlen(banner));
+
+    /* Never returns: this task is the console. */
+    shell_start();
 }
 
 static void init_process_abi_probe_task(void *arg) {

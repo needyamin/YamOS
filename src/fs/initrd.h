@@ -28,5 +28,9 @@ bool   initrd_is_dir(const char *path);
 /* List directory entries — fills out[] with up to max entries, returns count */
 int    initrd_readdir(const char *dirpath, initrd_entry_t *out, int max);
 
+/* Indexed variant used by VFS readdir: returns 0 and fills *out for the
+ * index-th direct child of dirpath, or -1 when the index is past the end. */
+int    initrd_readdir_index(const char *dirpath, u32 index, initrd_entry_t *out);
+
 /* Register an initrd entry (used during kernel init to add embedded files) */
 void   initrd_register(const char *path, void *data, usize size, bool is_dir);

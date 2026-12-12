@@ -111,3 +111,37 @@ int initrd_readdir(const char *dirpath, initrd_entry_t *out, int max) {
     (void)dirlen;
     return count;
 }
+
+int initrd_readdir_index(const char *dirpath, u32 index, initrd_entry_t *out) {
+    if (!dirpath || !out) return -1;
+
+    char norm[INITRD_NAME_MAX];
+    strncpy(norm, dirpath, INITRD_NAME_MAX - 1);
+    norm[INITRD_NAME_MAX - 1] = '\0';
+    usize nlen = strlen(norm);
+    if (nlen > 1 && norm[nlen - 1] == '/') norm[--nlen] = '\0';
+
+    u32 seen = 0;
+    for (int i = 0; i < g_entry_count; i++) {
+        const char *name = g_entries[i].name;
+        usize len = strlen(name);
+        if (len <= nlen) continue;
+        if (strncmp(name, norm, nlen) != 0) continue;
+        if (name[nlen] != '/') continue;
+
+        /* Direct children only: no further separator after this one. */
+        const char *rest = name + nlen + 1;
+        bool deeper = false;
+        for (const char *p = rest; *p; p++) {
+            if (*p == '/') { deeper = true; break; }
+        }
+        if (deeper) continue;
+
+        if (seen == index) {
+            *out = g_entries[i];
+            return 0;
+        }
+        seen++;
+    }
+    return -1;
+}

@@ -60,6 +60,12 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
 
         int width = -1;
         char pad = ' ';
+        bool left = false;
+        /* Left-align flag: %-24s pads on the right */
+        if (*fmt == '-') {
+            left = true;
+            fmt++;
+        }
         /* Optional field width (%2d %04x ...) */
         if (*fmt == '0' && fmt[1] >= '1' && fmt[1] <= '9') {
             pad = '0';
@@ -95,10 +101,13 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
                 else if (is_long) val = (i64)va_arg(ap, long);
                 else val = (i64)va_arg(ap, int);
                 len = int_to_str(tmp, val);
-                if (width > 0 && len < width) {
+                if (width > 0 && len < width && !left) {
                     for (int i = 0; i < width - len; i++) PUT(pad);
                 }
                 for (int i = 0; i < len; i++) PUT(tmp[i]);
+                if (width > 0 && len < width && left) {
+                    for (int i = 0; i < width - len; i++) PUT(' ');
+                }
                 break;
             }
             case 'u': {
@@ -107,10 +116,13 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
                 else if (is_long) val = (u64)va_arg(ap, unsigned long);
                 else val = (u64)(unsigned int)va_arg(ap, unsigned);
                 len = uint_to_str(tmp, val, 10, 0);
-                if (width > 0 && len < width) {
+                if (width > 0 && len < width && !left) {
                     for (int i = 0; i < width - len; i++) PUT(pad);
                 }
                 for (int i = 0; i < len; i++) PUT(tmp[i]);
+                if (width > 0 && len < width && left) {
+                    for (int i = 0; i < width - len; i++) PUT(' ');
+                }
                 break;
             }
             case 'x': {
@@ -119,10 +131,13 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
                 else if (is_long) val = (u64)va_arg(ap, unsigned long);
                 else val = (u64)(unsigned int)va_arg(ap, unsigned);
                 len = uint_to_str(tmp, val, 16, 0);
-                if (width > 0 && len < width) {
+                if (width > 0 && len < width && !left) {
                     for (int i = 0; i < width - len; i++) PUT(pad);
                 }
                 for (int i = 0; i < len; i++) PUT(tmp[i]);
+                if (width > 0 && len < width && left) {
+                    for (int i = 0; i < width - len; i++) PUT(' ');
+                }
                 break;
             }
             case 'X': {
@@ -131,10 +146,13 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
                 else if (is_long) val = (u64)va_arg(ap, unsigned long);
                 else val = (u64)(unsigned int)va_arg(ap, unsigned);
                 len = uint_to_str(tmp, val, 16, 1);
-                if (width > 0 && len < width) {
+                if (width > 0 && len < width && !left) {
                     for (int i = 0; i < width - len; i++) PUT(pad);
                 }
                 for (int i = 0; i < len; i++) PUT(tmp[i]);
+                if (width > 0 && len < width && left) {
+                    for (int i = 0; i < width - len; i++) PUT(' ');
+                }
                 break;
             }
             case 'p': {
@@ -149,7 +167,15 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
             case 's': {
                 const char *s = va_arg(ap, const char*);
                 if (!s) s = "(null)";
+                int slen = 0;
+                while (s[slen]) slen++;
+                if (width > 0 && slen < width && !left) {
+                    for (int i = 0; i < width - slen; i++) PUT(pad);
+                }
                 while (*s) PUT(*s++);
+                if (width > 0 && slen < width && left) {
+                    for (int i = 0; i < width - slen; i++) PUT(' ');
+                }
                 break;
             }
             case 'c': {
