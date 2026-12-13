@@ -126,6 +126,9 @@ SPID3R_SIMD_TEST_ELF := $(BUILD_DIR)/spid3r-simd-test.elf
 P2_XSAVE_TEST_ELF   := $(BUILD_DIR)/p2-xsave-test.elf
 P2_CONF_RUNNER_ELF  := $(BUILD_DIR)/p2-conformance-runner.elf
 P2_CONF_DISK        := $(BUILD_DIR)/p2-conformance.disk
+P3_WX_TEST_ELF      := $(BUILD_DIR)/p3-wx-test.elf
+P3_EXEC_ELF         := $(BUILD_DIR)/p3-exec.elf
+P3_TOOLCHAIN_DISK   := $(BUILD_DIR)/p3-toolchain.disk
 
 PAL_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
               -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse \
@@ -354,6 +357,21 @@ $(P2_CONF_RUNNER_ELF): src/os/apps/p2_conformance_runner.c src/os/apps/user.ld $
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p2_conformance_runner.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
+$(P3_WX_TEST_ELF): src/os/apps/p3_wx_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p3_wx_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(P3_EXEC_ELF): src/os/apps/p3_exec.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p3_exec.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(BUILD_DIR)/pal/spid3r_cli_entry.o: src/os/apps/spid3r_cli_entry.c
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
 # ---- Phase 2: YamOS PAL Sysroot & Spid3r Native Targets --------------------
 $(BUILD_DIR)/pal/%.o: $(PAL_DIR)/%.c
 	@mkdir -p $(dir $@)
@@ -379,7 +397,7 @@ $(PAL_LIB): $(PAL_OBJS)
 	ar rcs $@ $^
 	@echo "[PAL]  $@"
 
-sysroot-pal: $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+sysroot-pal: $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT) $(BUILD_DIR)/pal/spid3r_cli_entry.o
 	@echo "[SYSROOT] PAL ready in $(SYSROOT_DIR)/lib"
 
 # First-class Spid3r Ring-0 (.matrix --profile=kernel) and Ring-3 build rules
@@ -517,7 +535,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -544,6 +562,8 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(P1_GATE_TEST_ELF) $(ISO_DIR)/boot/p1-gate-torture.elf
 	cp $(P2_XSAVE_TEST_ELF) $(ISO_DIR)/boot/p2-xsave-test.elf
 	cp $(P2_CONF_RUNNER_ELF) $(ISO_DIR)/boot/p2-conformance-runner.elf
+	cp $(P3_WX_TEST_ELF) $(ISO_DIR)/boot/p3-wx-test.elf
+	cp $(P3_EXEC_ELF) $(ISO_DIR)/boot/p3-exec.elf
 	cp $(SPID3R_HELLO_ELF) $(ISO_DIR)/boot/spid3r-hello.elf
 	cp $(SPID3R_SVC_ELF) $(ISO_DIR)/boot/spid3r-svc.elf
 	cp $(SPID3R_IPC_TEST_ELF) $(ISO_DIR)/boot/spid3r-ipc-test.elf
@@ -695,6 +715,10 @@ verify-p1: $(KERNEL_ISO) $(DISK_IMG)
 verify-p2: $(KERNEL_ISO) $(DISK_IMG) $(P2_CONF_DISK)
 	@echo "[VERIFY] Running Phase 2 Spid3r PAL/Kernel/XSAVE/Conformance probes"
 	@python3 scripts/p2_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --conf-disk $(P2_CONF_DISK)
+
+verify-p3: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
+	@echo "[VERIFY] Running Phase 3 Self-Hosted Spid3r / Tier-1 JIT / binfmt / CLI probes"
+	@python3 scripts/p3_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 # Bounded serial-log verification for development/CI. Strict exit propagation
 # (zero || true masking) with JSON + JUnit XML output in build/.

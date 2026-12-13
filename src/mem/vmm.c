@@ -16,11 +16,34 @@
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
+#include "../nexus/graph.h"
 #include "../sched/sched.h"
 
 static u64 g_hhdm_offset = 0;
 static u64 g_next_kernel_stack = 0xFFFFE10000000000ULL;
 static spinlock_t g_kernel_vmm_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_MM, "kernel_vmm");
+static yam_node_id_t g_jit_cap_node = 0;
+
+void vmm_set_jit_cap_node(yam_node_id_t node_id) { g_jit_cap_node = node_id; }
+yam_node_id_t vmm_jit_cap_node(void) { return g_jit_cap_node; }
+
+static bool vmm_caller_has_jit_exec(task_t *t, mm_struct_t *mm) {
+    if (!t || !mm) return false;
+    if (mm->interp_text_start && t->syscall_rip >= mm->interp_text_start &&
+        t->syscall_rip < mm->interp_text_end) {
+        return true;
+    }
+    if (g_jit_cap_node == 0) return false;
+    if (t->graph_node != TASK_GRAPH_NODE_INVALID &&
+        yamgraph_has_permission(t->graph_node, g_jit_cap_node, YAM_PERM_EXEC)) {
+        return true;
+    }
+    if (t->tg_leader && t->tg_leader->graph_node != TASK_GRAPH_NODE_INVALID &&
+        yamgraph_has_permission(t->tg_leader->graph_node, g_jit_cap_node, YAM_PERM_EXEC)) {
+        return true;
+    }
+    return false;
+}
 
 /** Canonical kernel page-table root captured once during vmm_init (BSP CR3). */
 static u64 *g_kernel_pml4 = NULL;
@@ -1014,6 +1037,18 @@ static void unmap_range_batched_locked(mm_struct_t *mm, u64 vaddr, usize pages) 
 void *vmm_mm_mmap(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 flags) {
     if (!mm || !mm->pml4 || length == 0) return MAP_FAILED;
 
+    task_t *cur = sched_current();
+    if ((prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC)) {
+        kprintf_color(0xFFFF5555, "[SEC-AUDIT] W^X violation denied (mmap) pid=%lu prot=0x%x\n",
+                      cur ? cur->id : 0, prot);
+        return MAP_FAILED;
+    }
+    if ((prot & PROT_EXEC) && cur && cur->mm == mm && !vmm_caller_has_jit_exec(cur, mm)) {
+        kprintf_color(0xFFFF5555, "[SEC-AUDIT] JIT EXEC denied (mmap, missing YAM_PERM_EXEC) pid=%lu\n",
+                      cur->id);
+        return MAP_FAILED;
+    }
+
     usize pages = (length + PAGE_SIZE - 1) / PAGE_SIZE;
     usize size  = pages * PAGE_SIZE;
 
@@ -1127,9 +1162,30 @@ int sys_mprotect(void *addr, usize length, u32 prot) {
 
     task_t *t = sched_current();
     if (!t || !t->mm || !t->mm->pml4) return -1;
+    if ((prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC)) {
+        kprintf_color(0xFFFF5555, "[SEC-AUDIT] W^X violation denied (mprotect) pid=%lu prot=0x%x\n",
+                      t->id, prot);
+        return -1;
+    }
     mm_struct_t *mm = t->mm;
 
     vmm_mm_lock(mm);
+    if (prot & PROT_EXEC) {
+        bool already_all_exec = false;
+        for (vma_t *v = mm->vma_head; v; v = v->next) {
+            if (v->start <= vaddr && v->end >= vaddr + size && (v->prot & PROT_EXEC)) {
+                already_all_exec = true;
+                break;
+            }
+        }
+        if (!already_all_exec && !vmm_caller_has_jit_exec(t, mm)) {
+            vmm_mm_unlock(mm);
+            kprintf_color(0xFFFF5555,
+                          "[SEC-AUDIT] JIT EXEC denied (mprotect, missing YAM_PERM_EXEC) pid=%lu addr=0x%lx\n",
+                          t->id, vaddr);
+            return -1;
+        }
+    }
     bool touched = false;
     for (usize i = 0; i < pages; i++) {
         u64 va = vaddr + i * PAGE_SIZE;

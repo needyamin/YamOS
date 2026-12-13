@@ -1,0 +1,23 @@
+# YamOS — Strict Agent Rules & Spid3r Synchronization Policy
+
+This repository (`YamOS`, `c:\Users\needyamin\OneDrive\Desktop\YamOS`) tightly integrates with the **Spid3r** programming language toolchain (`C:\Users\needyamin\OneDrive\Desktop\spid3r`).
+
+## 1. Mandatory Spid3r Synchronization Rule (NON-NEGOTIABLE)
+
+Whenever you create, edit, move, or depend on any file inside `C:\Users\needyamin\OneDrive\Desktop\spid3r` from a YamOS task (for example compiler targets, runtime PAL hooks, stdlib bindings, diagnostics, JIT backends, selfhost modules, or `Cargo.toml` features), you MUST complete all four synchronization steps in the **same task**:
+
+1. **Update Spid3r's protection ledger (`ALWAYS`)**:
+   - Update `C:\Users\needyamin\OneDrive\Desktop\spid3r\AGENTS.md` (§0.3 counts, §0.4 YamOS protected integration surface, §3 unsafe allowlist if touched).
+   - Update `C:\Users\needyamin\OneDrive\Desktop\spid3r\.agents\rules\yamos-protected-surface.md` so every added/modified file, symbol, Cargo feature, CLI flag, env var, and exit code is explicitly marked **NEVER REMOVE OR BREAK**.
+2. **Keep Spid3r CI invariants green**:
+   - Keep every `unsafe` block inside `tools/ci/check_unsafe_safety.py`'s allowlist with a valid `// SAFETY:` comment, and keep `node tools/docs/verify_doc_claims.js` and `cargo check --no-default-features --all-targets` passing.
+3. **Keep `spid3r/master_plan.html` aware of YamOS contracts**:
+   - Update the protected YamOS contract section / relevant phase compatibility notes in `C:\Users\needyamin\OneDrive\Desktop\spid3r\master_plan.html` whenever YamOS adds or changes an API surface in `spid3r`, without removing or corrupting Spid3r's own roadmap tasks.
+4. **Verify before finishing**:
+   - Run `python tools/ci/check_unsafe_safety.py`, `cargo check --no-default-features --all-targets`, `cargo test --no-default-features --features jit-x86 --lib vm::jit_x86_64`, `cargo test --features native --test freestanding_cross`, and `cargo test --features native --test ffi` in `C:\Users\needyamin\OneDrive\Desktop\spid3r`.
+
+## 2. YamOS Engineering & Verification Invariants
+
+- **Strict no-fake-banners rule:** Never mask failing commands (`|| true`) or claim a test/gate passed without actually running it after the final code edit.
+- **Ring-0 purity:** Keep kernel code pure integer (`-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel`) and warning-free under `-Wall -Wextra -Werror -DYAM_LOCKDEP`.
+- **Single-purpose edits:** Do not auto-commit or push unless the user explicitly asks.

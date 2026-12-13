@@ -25,6 +25,7 @@
 #include "net/net.h"
 #include "net/net_socket.h"
 #include "mem/heap.h"
+#include "security/keyring.h"
 
 extern void syscall_entry(void);   /* in syscall.asm */
 
@@ -504,6 +505,63 @@ static i64 copy_from_user(void *dst, u64 usrc, usize len) {
     return 0;
 }
 
+#define SYS_IO_BOUNCE_MAX 65536u
+
+static i64 sys_read_user(int fd, u64 ubuf, usize count) {
+    if (count == 0) return sys_read(fd, NULL, 0);
+    if (!ubuf || ubuf < 0x1000ULL || ubuf + count <= ubuf ||
+        ubuf + count > 0x0000800000000000ULL) {
+        return -14;
+    }
+
+    usize want = count > SYS_IO_BOUNCE_MAX ? SYS_IO_BOUNCE_MAX : count;
+    u8 ksmall[1024];
+    u8 *kbuf = want <= sizeof(ksmall) ? ksmall : (u8 *)kmalloc(want);
+    if (!kbuf) return -12;
+
+    isize n = sys_read(fd, kbuf, want);
+    if (n > 0) {
+        if (copy_to_user(ubuf, kbuf, (usize)n) != 0) {
+            if (kbuf != ksmall) kfree(kbuf);
+            return -14;
+        }
+    }
+    if (kbuf != ksmall) kfree(kbuf);
+    return (i64)n;
+}
+
+static i64 sys_write_user(int fd, u64 ubuf, usize count) {
+    if (count == 0) return sys_write(fd, NULL, 0);
+    if (!ubuf || ubuf < 0x1000ULL || ubuf + count <= ubuf ||
+        ubuf + count > 0x0000800000000000ULL) {
+        return -14;
+    }
+
+    usize cap = count > SYS_IO_BOUNCE_MAX ? SYS_IO_BOUNCE_MAX : count;
+    u8 ksmall[1024];
+    u8 *kbuf = cap <= sizeof(ksmall) ? ksmall : (u8 *)kmalloc(cap);
+    if (!kbuf) return -12;
+
+    usize done = 0;
+    while (done < count) {
+        usize want = count - done;
+        if (want > cap) want = cap;
+        if (copy_from_user(kbuf, ubuf + done, want) != 0) {
+            if (kbuf != ksmall) kfree(kbuf);
+            return done > 0 ? (i64)done : -14;
+        }
+        isize n = sys_write(fd, kbuf, want);
+        if (n <= 0) {
+            if (kbuf != ksmall) kfree(kbuf);
+            return done > 0 ? (i64)done : (i64)n;
+        }
+        done += (usize)n;
+        if ((usize)n < want) break;
+    }
+    if (kbuf != ksmall) kfree(kbuf);
+    return (i64)done;
+}
+
 static i64 sys_getrlimit_user(int resource, u64 u_rlim) {
     if (!u_rlim) return -1;
     yam_rlimit_t rlim;
@@ -957,6 +1015,83 @@ static i64 sys_channel_create(u64 uname, u32 peer_node) {
     return (i64)chan->node_id;
 }
 
+static i64 sys_keyring_verify(u64 umsg, usize msg_len, u64 usig, u64 upub, u32 flags) {
+    if (!usig || msg_len > 4096 || (!umsg && msg_len > 0)) return -1;
+    u8 *msg = msg_len > 0 ? (u8 *)kmalloc(msg_len) : NULL;
+    if (msg_len > 0 && !msg) return -1;
+
+    u8 sig[ED25519_SIG_BYTES];
+    u8 pub[ED25519_PUBKEY_BYTES];
+    if (msg_len > 0 && copy_from_user(msg, umsg, msg_len) != 0) {
+        if (msg) kfree(msg);
+        return -1;
+    }
+    if (copy_from_user(sig, usig, sizeof(sig)) != 0) {
+        if (msg) kfree(msg);
+        return -1;
+    }
+    const u8 *pub_ptr = NULL;
+    if (upub) {
+        if (copy_from_user(pub, upub, sizeof(pub)) != 0) {
+            if (msg) kfree(msg);
+            return -1;
+        }
+        pub_ptr = pub;
+    }
+    task_t *cur = this_cpu()->current;
+    bool ok = keyring_verify_ed25519(msg, msg_len, sig, pub_ptr, flags);
+    if (msg) kfree(msg);
+    kprintf_color(ok ? 0xFF00FF88 : 0xFFFF5555,
+                  "[SEC-AUDIT] keyring Ed25519 verify %s pid=%lu len=%lu\n",
+                  ok ? "PASS" : "FAIL", cur ? cur->id : 0, (unsigned long)msg_len);
+    return ok ? 0 : -1;
+}
+
+static i64 sys_jit_cap(u64 op) {
+    task_t *cur = this_cpu()->current;
+    if (!cur || cur->graph_node == TASK_GRAPH_NODE_INVALID || cur->graph_node == 0) return -1;
+    yam_node_id_t jit_node = vmm_jit_cap_node();
+    if (jit_node == 0) return -1;
+
+    switch (op) {
+    case YAM_JIT_CAP_QUERY:
+        return yamgraph_has_permission(cur->graph_node, jit_node, YAM_PERM_EXEC) ? 1 : 0;
+    case YAM_JIT_CAP_GRANT:
+        if (cur->sec_flags & TASK_SEC_NO_JIT) {
+            kprintf_color(0xFFFF5555,
+                          "[SEC-AUDIT] JIT YAM_PERM_EXEC grant denied (sandboxed) pid=%lu\n",
+                          cur->id);
+            return -1;
+        }
+        if (yamgraph_has_permission(cur->graph_node, jit_node, YAM_PERM_EXEC)) return 1;
+        cur->jit_cap_edge = yamgraph_edge_link(cur->graph_node, jit_node, YAM_EDGE_DEPENDS,
+                                               YAM_PERM_EXEC);
+        if (cur->jit_cap_edge == 0) return -1;
+        kprintf_color(0xFF88DDFF,
+                      "[SEC-AUDIT] JIT YAM_PERM_EXEC granted pid=%lu edge=%lu\n",
+                      cur->id, (unsigned long)cur->jit_cap_edge);
+        return 1;
+    case YAM_JIT_CAP_REVOKE:
+        if (cur->jit_cap_edge != 0) {
+            yamgraph_edge_revoke(cur->jit_cap_edge);
+            cur->jit_cap_edge = 0;
+        }
+        kprintf_color(0xFF88DDFF, "[SEC-AUDIT] JIT YAM_PERM_EXEC revoked pid=%lu\n", cur->id);
+        return 0;
+    case YAM_JIT_CAP_LOCK_DENY:
+        if (cur->jit_cap_edge != 0) {
+            yamgraph_edge_revoke(cur->jit_cap_edge);
+            cur->jit_cap_edge = 0;
+        }
+        cur->sec_flags |= TASK_SEC_NO_JIT;
+        kprintf_color(0xFFFF8833, "[SEC-AUDIT] JIT locked denied (TASK_SEC_NO_JIT) pid=%lu\n",
+                      cur->id);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* ---- Threads & Signals ---- */
 
 /*
@@ -1280,8 +1415,8 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_SLEEPMS:  return sys_sleepms(a1);
     case SYS_OPEN:     return sys_open_user(a1, (u32)a2);
     case SYS_CLOSE:    return sys_close((int)a1);
-    case SYS_READ:     return sys_read((int)a1, (void *)a2, (usize)a3);
-    case SYS_WRITE_FD: return sys_write((int)a1, (const void *)a2, (usize)a3);
+    case SYS_READ:     return sys_read_user((int)a1, a2, (usize)a3);
+    case SYS_WRITE_FD: return sys_write_user((int)a1, a2, (usize)a3);
     case SYS_MMAP:     return (i64)(u64)sys_mmap((void *)a1, (usize)a2, (u32)a3, (u32)a4, (int)a5, (usize)a6);
     case SYS_MUNMAP:   return sys_munmap((void *)a1, (usize)a2);
     case SYS_PIPE:     return sys_pipe((int *)a1);
@@ -1363,6 +1498,8 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_GETRLIMIT:       return sys_getrlimit_user((int)a1, a2);
     case SYS_SETRLIMIT:       return sys_setrlimit_user((int)a1, a2);
     case SYS_ARCH_PRCTL:      return sys_arch_prctl((int)a1, a2);
+    case SYS_KEYRING_VERIFY:  return sys_keyring_verify(a1, (usize)a2, a3, a4, (u32)a5);
+    case SYS_JIT_CAP:         return sys_jit_cap(a1);
 
     default: return -1;
     }
@@ -1370,6 +1507,8 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
 
 void syscall_dispatch_frame(syscall_frame_t *frame) {
     if (!frame) return;
+    task_t *entry_cur = this_cpu()->current;
+    if (entry_cur) entry_cur->syscall_rip = frame->rcx;
     u64 nr = frame->rax;
     i64 ret = syscall_dispatch_inner(frame, nr, frame->rdi, frame->rsi,
                                      frame->rdx, frame->r10, frame->r8, frame->r9);

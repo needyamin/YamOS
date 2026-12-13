@@ -1,0 +1,61 @@
+// ymem - YamOS Physical & Page Memory Inspector (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn parse_kb_line(line: string, key: string) -> int {
+    if not line.starts_with(key) {
+        return -1;
+    }
+    let digits = "";
+    for ch in line {
+        if ch >= "0" and ch <= "9" {
+            digits += ch;
+        }
+    }
+    if digits == "" {
+        return -1;
+    }
+    return int(digits);
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let r = read_file("/proc/meminfo");
+    if r.is_err() {
+        eprint("error: cannot read /proc/meminfo\n");
+        return 1;
+    }
+    let raw = r.unwrap();
+    let total_kb = 0;
+    let free_kb = 0;
+    let avail_kb = 0;
+    for line in raw.split("\n") {
+        let t = parse_kb_line(line, "MemTotal:");
+        if t >= 0 { total_kb = t; }
+        let f = parse_kb_line(line, "MemFree:");
+        if f >= 0 { free_kb = f; }
+        let a = parse_kb_line(line, "MemAvailable:");
+        if a >= 0 { avail_kb = a; }
+    }
+    let used_kb = if total_kb >= free_kb { total_kb - free_kb } else { 0 };
+    if json_mode {
+        println(json_stringify(map(
+            "tool", "ymem",
+            "mem_total_kb", total_kb,
+            "mem_free_kb", free_kb,
+            "mem_used_kb", used_kb,
+            "mem_available_kb", avail_kb
+        )));
+        return 0;
+    }
+    println("MemTotal: " + string(total_kb) + " kB | MemUsed: " + string(used_kb) + " kB | MemFree: " + string(free_kb) + " kB");
+    return 0;
+}

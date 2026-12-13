@@ -152,3 +152,30 @@ int64_t yam_pal_rlimit_nofile(void) {
     if (syscall2(SYS_GETRLIMIT, YAM_RLIMIT_NOFILE, (uint64_t)(uintptr_t)&rl) != 0) return -1;
     return (int64_t)rl.rlim_cur;
 }
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int64_t yam_pal_keyring_verify(const char *msg, const char *sig_hex) {
+    if (!msg || !sig_hex) return -1;
+    uint8_t sig[64];
+    for (int i = 0; i < 64; i++) {
+        int hi = hex_nibble(sig_hex[2 * i]);
+        int lo = hex_nibble(sig_hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        sig[i] = (uint8_t)((hi << 4) | lo);
+    }
+    if (sig_hex[128] != '\0') return -1;
+    size_t len = 0;
+    while (msg[len]) len++;
+    return (int64_t)syscall5(SYS_KEYRING_VERIFY, (uint64_t)(uintptr_t)msg, (uint64_t)len,
+                             (uint64_t)(uintptr_t)sig, 0, YAM_KEYRING_FLAG_PINNED);
+}
+
+int64_t yam_pal_jit_cap(int64_t op) {
+    return (int64_t)syscall1(SYS_JIT_CAP, (uint64_t)op);
+}

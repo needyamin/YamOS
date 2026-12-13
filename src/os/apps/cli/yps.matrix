@@ -1,0 +1,65 @@
+// yps - YamOS Process Table Inspector (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn split_lines(s: string) -> list {
+    return s.split("\n");
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let total_tasks = sched_total_tasks();
+    let ticks = sched_ticks();
+    let raw = "";
+    let r = read_file("/proc/procs");
+    if r.is_ok() {
+        raw = r.unwrap();
+    } else {
+        eprint("error: cannot read /proc/procs\n");
+        return 1;
+    }
+
+    let procs = [];
+    for line in split_lines(raw) {
+        let t = line.trim();
+        if t == "" {
+            continue;
+        }
+        let cols = t.split("\t");
+        if cols.len() >= 6 {
+            procs.push(map(
+                "pid", cols[0],
+                "ppid", cols[1],
+                "state", cols[2],
+                "cpu", cols[3],
+                "ticks", cols[4],
+                "name", cols[5]
+            ));
+        }
+    }
+
+    if json_mode {
+        println(json_stringify(map(
+            "tool", "yps",
+            "total_tasks", total_tasks,
+            "ticks", ticks,
+            "count", procs.len(),
+            "procs", procs
+        )));
+        return 0;
+    }
+
+    println("PID\tPPID\tSTATE\tCPU\tTICKS\tNAME");
+    for p in procs {
+        println(p["pid"] + "\t" + p["ppid"] + "\t" + p["state"] + "\t" + p["cpu"] + "\t" + p["ticks"] + "\t" + p["name"]);
+    }
+    return 0;
+}

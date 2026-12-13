@@ -352,11 +352,14 @@ void kernel_main(void) {
     yam_node_id_t pmm_node = yamgraph_node_create(YAM_NODE_NAMESPACE, "pmm", NULL);
     yam_node_id_t vmm_node = yamgraph_node_create(YAM_NODE_NAMESPACE, "vmm", NULL);
     yam_node_id_t heap_node = yamgraph_node_create(YAM_NODE_NAMESPACE, "heap", NULL);
+    yam_node_id_t jit_node = yamgraph_node_create(YAM_NODE_NAMESPACE, "jit", NULL);
+    vmm_set_jit_cap_node(jit_node);
 
     /* Link kernel → subsystems */
     yamgraph_edge_link(0, pmm_node,  YAM_EDGE_OWNS, YAM_PERM_ALL);
     yamgraph_edge_link(0, vmm_node,  YAM_EDGE_OWNS, YAM_PERM_ALL);
     yamgraph_edge_link(0, heap_node, YAM_EDGE_OWNS, YAM_PERM_ALL);
+    yamgraph_edge_link(0, jit_node,  YAM_EDGE_OWNS, YAM_PERM_ALL);
 
     kprintf("[YAMGRAPH] Kernel subsystems registered: nodes=%u, edges=%u\n",
             yamgraph_node_count(), yamgraph_edge_count());
@@ -369,6 +372,10 @@ void kernel_main(void) {
     clock_self_test();
     pmm_self_test();
     yamgraph_self_test();
+    {
+        extern void keyring_self_test(void);
+        keyring_self_test();
+    }
     {
         extern i64 spid3r_kernel_selftest(i64 scratch_addr);
         volatile u64 sp_scratch = 0;

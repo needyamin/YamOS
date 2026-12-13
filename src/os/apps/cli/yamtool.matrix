@@ -1,0 +1,55 @@
+// yamtool - YamOS Kernel ABI & Toolchain Control Utility (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let os_name = os_info_name();
+    let kernel_name = os_info_kernel_name();
+    let abi_ver = os_info_abi_version();
+    let syscall_max = os_info_syscall_max();
+    let cpu_count = os_info_cpu_count();
+    let nofile = yamos_rlimit_nofile();
+    let jit_cap = yamos_jit_cap(0);
+
+    let proc_ver = "";
+    let vr = read_file("/proc/version");
+    if vr.is_ok() {
+        proc_ver = vr.unwrap().trim();
+    }
+    let uptime = "";
+    let ur = read_file("/proc/uptime");
+    if ur.is_ok() {
+        uptime = ur.unwrap().trim();
+    }
+    let manifest_present = is_file("/usr/lib/runtime-manifest.json");
+
+    if json_mode {
+        println(json_stringify(map(
+            "tool", "yamtool",
+            "os", os_name,
+            "kernel", kernel_name,
+            "abi_version", abi_ver,
+            "syscall_max", syscall_max,
+            "cpu_count", cpu_count,
+            "rlimit_nofile", nofile,
+            "jit_cap_exec", jit_cap,
+            "manifest_present", manifest_present,
+            "proc_version", proc_ver,
+            "uptime", uptime
+        )));
+        return 0;
+    }
+
+    println(os_name + " / " + kernel_name + " abi=" + string(abi_ver) + " syscalls=" + string(syscall_max) + " cpus=" + string(cpu_count));
+    println("proc_version=" + proc_ver);
+    return 0;
+}

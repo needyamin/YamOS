@@ -46,12 +46,10 @@ static char *g_default_env[] = {
 char **environ = g_default_env;
 
 void __yam_pal_init(uint64_t argc, char **argv, char **envp) {
-    (void)argc;
-    (void)argv;
     if (envp && envp[0]) environ = envp;
     __yam_pal_thread_init();
     for (void (**fn)(void) = __init_array_start; fn < __init_array_end; fn++) {
-        if (*fn) (*fn)();
+        if (*fn) ((void (*)(int, char **, char **))*fn)((int)argc, argv, envp);
     }
 }
 

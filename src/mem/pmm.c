@@ -31,6 +31,13 @@ static u64 hhdm_off = 0;
 static spinlock_t pmm_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_PMM, "pmm");
 static u16 last_used_cell = 0;
 
+/* Fast O(1) cache of 4 KiB pages carved in 1 MiB (256-page) slabs from the
+ * quad-tree so large workloads never exhaust CELL_POOL_SIZE with 4 KiB splits. */
+#define PMM_PAGE_CACHE_MARKER 0xFFFEu
+#define PMM_PAGE_CACHE_CAP    524288u
+static u32 g_page_cache[PMM_PAGE_CACHE_CAP];
+static u32 g_page_cache_top = 0;
+
 /* ---- Zone tracking ---- */
 static mem_zone_t zones[ZONE_COUNT];
 
@@ -255,6 +262,7 @@ void pmm_init(void *memmap_response, u64 hhdm_offset) {
     cell_count = 0;
     cell_free_list = 0xFFFF;
     last_used_cell = 0;
+    g_page_cache_top = 0;
     total_mem = 0;
     free_mem = 0;
     max_pfn = 0;
@@ -380,11 +388,11 @@ static void pmm_debug_dump_cells(u64 req_size) {
 
 /* ---- Core allocation (zone-aware internal) ---- */
 
-static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, bool zone_strict) {
+static u64 pmm_alloc_cell_locked(u64 count, mem_zone_type_t preferred_zone,
+                                 bool zone_strict, u64 *got_pages_out) {
     u64 req_size = count * PAGE_SIZE;
     u64 result = 0;
-
-    u64 f = spin_lock_irqsave(&pmm_lock);
+    u64 alloc_pages = 0;
 
     int max_pass = zone_strict ? 1 : 2;
     for (int pass = 0; pass < max_pass && !result; pass++) {
@@ -415,7 +423,7 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
 
             /* Account zone free_pages strictly on leaf CELL_FREE -> CELL_USED transition. */
             mem_zone_type_t z = phys_to_zone(result);
-            u64 alloc_pages = cells[found].size / PAGE_SIZE;
+            alloc_pages = cells[found].size / PAGE_SIZE;
             if (zones[z].free_pages < alloc_pages) {
                 kprintf_color(0xFFFF3333, "[PMM] [ FAIL ] zone %d free_pages underflow (%lu < %lu)\n",
                               (int)z, zones[z].free_pages, alloc_pages);
@@ -436,6 +444,68 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
 
             break;
         }
+    }
+
+    if (got_pages_out) *got_pages_out = alloc_pages;
+    return result;
+}
+
+static bool pmm_page_cache_refill_locked(mem_zone_type_t preferred_zone) {
+    static const u64 slab_sizes[5] = { 256, 64, 16, 4, 1 };
+    for (u32 s = 0; s < 5; s++) {
+        u64 got_pages = 0;
+        u64 base = pmm_alloc_cell_locked(slab_sizes[s], preferred_zone, false, &got_pages);
+        if (!base || got_pages == 0) continue;
+
+        u64 start_pfn = phys_to_pfn(base);
+        if (start_pfn + got_pages <= MAX_PHYS_PAGES &&
+            g_page_cache_top + got_pages <= PMM_PAGE_CACHE_CAP) {
+            mem_zone_type_t z = phys_to_zone(base);
+            free_mem += got_pages * PAGE_SIZE;
+            zones[z].free_pages += got_pages;
+            if (zones[z].alloc_count > 0) zones[z].alloc_count--;
+
+            for (u64 p = got_pages; p > 0; p--) {
+                u64 pfn = start_pfn + (p - 1);
+                page_array[pfn].cell_idx = PMM_PAGE_CACHE_MARKER;
+                page_array[pfn].refcount = 0;
+                page_array[pfn].flags &= ~PAGE_FLAG_RESERVED;
+                page_array[pfn].order = 0;
+                g_page_cache[g_page_cache_top++] = (u32)pfn;
+            }
+            return true;
+        }
+
+        if (slab_sizes[s] == 1 && got_pages == 1 && start_pfn < MAX_PHYS_PAGES) {
+            return false;
+        }
+    }
+    return false;
+}
+
+static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, bool zone_strict) {
+    u64 req_size = count * PAGE_SIZE;
+    u64 result = 0;
+
+    u64 f = spin_lock_irqsave(&pmm_lock);
+
+    if (count == 1 && !zone_strict) {
+        if (g_page_cache_top == 0) {
+            (void)pmm_page_cache_refill_locked(preferred_zone);
+        }
+        if (g_page_cache_top > 0) {
+            u64 pfn = (u64)g_page_cache[--g_page_cache_top];
+            result = pfn_to_phys(pfn);
+            page_array[pfn].refcount = 1;
+            page_array[pfn].flags &= ~PAGE_FLAG_RESERVED;
+            page_array[pfn].order = 0;
+            if (free_mem >= PAGE_SIZE) free_mem -= PAGE_SIZE;
+            mem_zone_type_t z = phys_to_zone(result);
+            if (zones[z].free_pages > 0) zones[z].free_pages--;
+            zones[z].alloc_count++;
+        }
+    } else {
+        result = pmm_alloc_cell_locked(count, preferred_zone, zone_strict, NULL);
     }
 
     spin_unlock_irqrestore(&pmm_lock, f);
@@ -481,6 +551,23 @@ void pmm_free_pages(u64 phys_addr, u64 count) {
 
     u16 match = 0xFFFF;
     u64 lookup_pfn = phys_to_pfn(phys_addr);
+    if (lookup_pfn < MAX_PHYS_PAGES && page_array[lookup_pfn].cell_idx == PMM_PAGE_CACHE_MARKER) {
+        if (page_array[lookup_pfn].refcount > 1) {
+            page_array[lookup_pfn].refcount--;
+            spin_unlock_irqrestore(&pmm_lock, f);
+            return;
+        }
+        page_array[lookup_pfn].refcount = 0;
+        page_array[lookup_pfn].flags = 0;
+        page_array[lookup_pfn].owner = 0;
+        if (g_page_cache_top < PMM_PAGE_CACHE_CAP) {
+            g_page_cache[g_page_cache_top++] = (u32)lookup_pfn;
+            free_mem += PAGE_SIZE;
+            zones[phys_to_zone(phys_addr)].free_pages += 1;
+        }
+        spin_unlock_irqrestore(&pmm_lock, f);
+        return;
+    }
     if (lookup_pfn < MAX_PHYS_PAGES) {
         u16 hint = page_array[lookup_pfn].cell_idx;
         if (hint < cell_count && cells[hint].base == phys_addr && cells[hint].state == CELL_USED) {
@@ -707,6 +794,26 @@ bool pmm_audit_zones(void) {
                 ok = false;
                 break;
             }
+        }
+    }
+    if (ok) {
+        for (u32 c = 0; c < g_page_cache_top; c++) {
+            u64 pfn = (u64)g_page_cache[c];
+            if (pfn >= MAX_PHYS_PAGES ||
+                page_array[pfn].cell_idx != PMM_PAGE_CACHE_MARKER ||
+                page_array[pfn].refcount != 0) {
+                ok = false;
+                break;
+            }
+            mem_zone_type_t cz = phys_to_zone(pfn_to_phys(pfn));
+            if (leaf_used[cz] == 0 || sum_used_bytes < PAGE_SIZE) {
+                ok = false;
+                break;
+            }
+            leaf_used[cz]--;
+            leaf_free[cz]++;
+            sum_used_bytes -= PAGE_SIZE;
+            sum_free_bytes += PAGE_SIZE;
         }
     }
     u64 rep_free_bytes = free_mem;

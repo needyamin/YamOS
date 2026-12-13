@@ -1,0 +1,55 @@
+// ylog - YamOS Kernel & System Log Reader (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let source = "/var/log/kernel.log";
+    let content = "";
+    let r = read_file("/var/log/kernel.log");
+    if r.is_ok() and r.unwrap().trim() != "" {
+        content = r.unwrap();
+    } else {
+        source = "/proc/version";
+        let vr = read_file("/proc/version");
+        if vr.is_ok() {
+            content = vr.unwrap();
+        }
+        let ur = read_file("/proc/uptime");
+        if ur.is_ok() {
+            content += "uptime: " + ur.unwrap();
+        }
+    }
+
+    let lines = [];
+    for line in content.split("\n") {
+        let t = line.trim();
+        if t != "" {
+            lines.push(t);
+        }
+    }
+    let tail_start = if lines.len() > 32 { lines.len() - 32 } else { 0 };
+    let recent = lines.slice(tail_start, lines.len());
+
+    if json_mode {
+        println(json_stringify(map(
+            "tool", "ylog",
+            "source", source,
+            "total_lines", lines.len(),
+            "lines", recent
+        )));
+        return 0;
+    }
+    for l in recent {
+        println(l);
+    }
+    return 0;
+}

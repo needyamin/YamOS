@@ -239,10 +239,14 @@ void *mmap64(void *addr, size_t len, int prot, int flags, int fd, int64_t offset
                                    (uint64_t)(uint32_t)prot, (uint64_t)(uint32_t)flags,
                                    (uint64_t)(int64_t)fd, (uint64_t)offset);
     if (rc == -1) {
-        *__errno_location() = PAL_ENOMEM;
+        *__errno_location() = ((prot & 0x4) != 0) ? PAL_EPERM : PAL_ENOMEM;
         return (void *)(intptr_t)-1;
     }
     return (void *)(uintptr_t)rc;
+}
+
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, int64_t offset) {
+    return mmap64(addr, len, prot, flags, fd, offset);
 }
 
 int munmap(void *addr, size_t len) {
@@ -258,7 +262,7 @@ int mprotect(void *addr, size_t len, int prot) {
     int rc = (int)syscall3(SYS_MPROTECT, (uint64_t)(uintptr_t)addr, (uint64_t)len,
                            (uint64_t)(uint32_t)prot);
     if (rc < 0) {
-        *__errno_location() = PAL_EINVAL;
+        *__errno_location() = (rc == -1) ? PAL_EPERM : PAL_EINVAL;
         return -1;
     }
     return 0;

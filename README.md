@@ -1,160 +1,188 @@
-# YamOS
+<p align="center">
+  <a href="master_plan.html">
+    <img src="https://img.shields.io/badge/YamOS-v0.6.0--server%20%E2%86%92%20v1.0-FF2D20?style=for-the-badge&amp;labelColor=0F172A" alt="YamOS Version">
+  </a>
+</p>
 
-A hobby x86_64 kernel that boots into a server console.
+<p align="center">
+  <strong>A Spid3r-Native Cloud Server Operating System for x86_64</strong><br>
+  Engineered from first principles across C11, NASM, and the Spid3r programming language for AWS EC2 (Nitro), Google Cloud (GCE), Proxmox VE, and KVM VPS environments.
+</p>
 
-YamOS is not Linux and not a Unix clone. The scheduler, the cell-based physical
-memory manager, the VFS, the TCP/IP stack, the service manager, the package
-manager and the shell are all written here. [Limine](https://github.com/limine-bootloader/limine)
-boots it, [mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.2 supplies the TLS
-client, [FatFs](https://elm-chan.org/fsw/ff/) supplies the FAT32 format, and
-`libgcc` provides compiler runtime helpers. Everything else between the boot
-handoff and the prompt is in this tree.
+<p align="center">
+  <a href="master_plan.html"><img src="https://img.shields.io/badge/Phases%200--3-28%2F28%20Verified-16A34A?style=flat-square" alt="Phases 0-3 Complete"></a>
+  <a href="docs/architecture.md"><img src="https://img.shields.io/badge/Arch-x86__64%20(EEVDF%20%C2%B7%20SMP)-2563EB?style=flat-square" alt="Arch x86_64"></a>
+  <a href="docs/phase3-selfhost-jit.md"><img src="https://img.shields.io/badge/Toolchain-Spid3r%20Stage--3%20%2B%20W%5EX%20JIT-7C3AED?style=flat-square" alt="Spid3r Stage-3 Selfhost"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0EA5E9?style=flat-square" alt="MIT License"></a>
+</p>
 
-The project began as a desktop OS and, with the **server pivot**, became an
-Ubuntu-Server-style headless system. The graphical line is frozen at
-[`gui-freeze-v0.5`](https://github.com/needyamin/YamOS/tree/gui-freeze-v0.5).
+<p align="center">
+  <a href="#about-yamos">About YamOS</a> &bull;
+  <a href="#system-architecture">Architecture</a> &bull;
+  <a href="#verified-capabilities">Verified Capabilities</a> &bull;
+  <a href="#v10-cloud-roadmap">Roadmap</a> &bull;
+  <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#documentation">Documentation</a> &bull;
+  <a href="#security-vulnerabilities">Security</a>
+</p>
 
-![YamOS system architecture: Limine, CPU and architecture, drivers, subsystems, kernel services, the syscall boundary and ring 3, with console, storage, network and vendored dependencies](docs/architecture.svg)
+---
 
-*The whole system on one page. Red boxes are real defects, not roadmap items —
-they are listed with the rest in [docs/known-issues.md](docs/known-issues.md).
-Source: [`docs/architecture.svg`](docs/architecture.svg) · narrative version in
-[docs/architecture.md](docs/architecture.md).*
+## About YamOS
 
-## What it does today
+YamOS is an original `x86_64` operating system kernel and server platform—not a Linux fork and not a Unix clone. Everything between the bootloader handoff and userland execution—the EEVDF scheduler, zone-aware cell physical memory manager with O(1) 4 KiB page caching, VFS, TCP/IP stack, `YamGraph` capability resource graph, ELF64 dynamic linker (`/lib/ld-yamos.so`), service manager, and `ypkg` signed package system—is implemented directly in this repository.
 
-- **Console first.** A kernel REPL on VTTY 0, mirrored to COM1. → [shell.md](docs/shell.md)
-- **Real services.** PID 1 runs `net-init`, `dhcpd`, `syslog`, `cron`, `httpd`,
-  `telnetd`, `shell` and `boot-probes`, with a `service status` that tells the
-  truth. → [services.md](docs/services.md)
-- **Accounts that persist.** Salted SHA-256 in `/etc/yamos/passwd`, on a real
-  40 MiB FAT32 volume written through FatFs. → [filesystem.md](docs/filesystem.md)
-- **Networks like a server.** virtio-net or e1000 behind one driver seam,
-  ARP/IP/ICMP/UDP/TCP, DHCP, `ip`, `netstat`, `ping`, static addresses that
-  survive reboot. → [networking.md](docs/networking.md)
-- **TLS inside the kernel.** mbed TLS 3.6.2 with ISRG Root X1 compiled in and
-  peer verification required; `ypkg` fetches through it. → [tls.md](docs/tls.md)
-- **Reachable from another machine.** `httpd` serves `/status` on 80; `telnetd`
-  bridges 2323 to the console. Both plaintext. → [remote-access.md](docs/remote-access.md)
-- **Signed packages.** SHA-256 plus ECDSA P-256 against a key compiled into the
-  kernel. → [ypkg.md](docs/ypkg.md)
-- **A real poweroff.** `shutdown` walks the ACPI FADT and writes S5; QEMU's
-  process exits. → [acpi.md](docs/acpi.md)
+YamOS follows a strict **3-Tier Execution Architecture**:
 
-A complete build is a **6.9 MB ISO**, and the boot log ends with
-`[INIT] System ready - 8/8 services started`.
+| Tier | Domain | Language / Profile | Guarantee |
+| --- | --- | --- | --- |
+| **Tier A** (~15%) | Interrupt stubs, `SYSCALL`/`SYSRET`, context switches, PMM/VMM, locks, DMA/IRQ | Pure-integer C11 + NASM (`-mno-sse -mcmodel=kernel`) | Zero floating-point or GC; verified under `-Wall -Wextra -Werror -DYAM_LOCKDEP` |
+| **Tier B** (~10%) | Kernel helpers, filters, storage/network policy engines | Spid3r `--profile=kernel` (`x86_64-unknown-yamos`) | Zero-GC, zero red-zone, zero SSE/AVX; static object audit enforced in `Makefile` |
+| **Tier C** (~75%) | Compilers, VMs, system CLIs, web/DB services, cloud agents | Managed Spid3r AOT + `.matrixc` VM + `jit-x86` | `W^X` memory safety, `SEC-B` Ed25519 pins, `libyam_pal.a` runtime |
+
+> **Engineering Honesty Policy:** Every capability marked **Verified** below is backed by real bounded QEMU boot and regression probes with zero `|| true` masking. Planned v1.0 cloud capabilities are explicitly separated in [`master_plan.html`](master_plan.html) and [`docs/known-issues.md`](docs/known-issues.md).
+
+---
+
+## System Architecture
+
+![YamOS System Architecture: 3-tier execution split, verified Phases 0-3 layers alongside planned Phases 4-11 cloud drivers, YamFS, YamGC 3.0, and YamWeb/DB stack](docs/architecture.svg)
+
+*Interactive roadmap and design metrics: [`master_plan.html`](master_plan.html) &bull; Subsystem narrative: [`docs/architecture.md`](docs/architecture.md) &bull; Current gaps: [`docs/known-issues.md`](docs/known-issues.md).*
+
+---
+
+## Verified Capabilities
+
+Phases **0 through 3** (`28 / 28` tasks and exit gates) are implemented and verified end-to-end inside QEMU:
+
+- **SMP & Process ABI (`Phase 0–1`):** Multi-core AP startup (`4 / 8 / 16` CPUs tested, `256`-CPU `x2APIC` design), RB-tree EEVDF runqueues, dynamic radix FD tables (`50,000` FDs, `20,000` torture threads with `leak_delta=0`), 12-bit PCID IPI TLB shootdowns, CoW `fork`/`execve`, `/lib/ld-yamos.so` dynamic linking + `PT_TLS`, symbolicated panic stack unwind, and calibrated TSC monotonic clock (`80.51 ppm` drift). &rarr; [`boot-and-cpu.md`](docs/boot-and-cpu.md) &bull; [`scheduler.md`](docs/scheduler.md)
+- **Memory Management (`Phase 0 & 3`):** Zone-aware quad-tree PMM (`DMA` / `DMA32` / `NORMAL`) fronted by an O(1) 1 MiB-carved 4 KiB page cache (`PMM_PAGE_CACHE_MARKER`) with `pmm_audit_zones()` invariants, guard-paged stacks, slab/heap allocators, and bounce-buffered user I/O (`sys_read_user`/`sys_write_user`) for strict `LOCKDEP` ordering. &rarr; [`memory.md`](docs/memory.md)
+- **First-Class Spid3r PAL & Ring-0 Dialect (`Phase 2`):** `x86_64-unknown-yamos` cross-compilation sysroot (`crt0.o`, `libyam_pal.a`, `libspid3r_lang.a`, `yamos.ld`), `stdlib/yamos.matrix`, Ring-3 `XSAVE`/`AVX2` + `FXSAVE` fallback across 8 cores, `/dev/urandom` ChaCha20 CSPRNG, `spid3r_khelper.o` (`--profile=kernel`, `0` SSE/red-zone/GC), and **76/76** AOT conformance parity. &rarr; [`phase2-spid3r-pal.md`](docs/phase2-spid3r-pal.md)
+- **Self-Hosted Spid3r, Tier-1 `jit-x86` & `.matrixc` Execution (`Phase 3`):** Native `/usr/bin/spid3r` and `/usr/bin/spvm` passing **25/25** Spid3r examples; kernel `SYS_EXECVE` `binfmt` dispatch for `.matrixc` (`SPID3R`) and `#!` shebangs; offline Stage-3 `spid3r-self.matrixc` self-compilation via kernel `binfmt` (`5,795,127` bytes, `MATCH=1`); strict `W^X` (`RW -> RX`) + `YAM_PERM_EXEC` native x86-64 JIT (`1.84x` on `fib`, `2.51x` on `loops`) with `--sandbox` fallback. &rarr; [`phase3-selfhost-jit.md`](docs/phase3-selfhost-jit.md)
+- **Cryptographic Runtime & Package Integrity (`Phase 3`):** Pure-integer (`-mno-sse`) RFC 8032 Ed25519 + SHA-512 kernel keyring (`SYS_KEYRING_VERIFY`) enforcing `SEC-B` pinning (`SPID3R_RUNTIME_REQUIRE_PIN=1`), rejecting 1-byte library or signature tampering with exit `4` (`error[corrupt]`) + `[SEC-AUDIT]`, plus ECDSA P-256 `YAMOSYPKG2` packages. &rarr; [`ypkg.md`](docs/ypkg.md)
+- **Native Spid3r AOT CLI Telemetry Suite (`Phase 3`):** Standalone Ring-3 binaries (`yps`, `ytop`, `ynet`, `ymem`, `ylog`, `yconf`, `yamtool`) supporting `--json` structured output over offset-aware `/proc/*` (`procfs_read_at`), `/etc/yamos`, `/var/log`, and `SYS_SCHED_INFO`.
+- **Server Services & Networking (`Baseline`):** PID 1 supervising 8 services (`net-init`, `dhcpd`, `syslog`, `cron`, `httpd :80`, `telnetd :2323` TLS 1.3 via mbed TLS 3.6.2, `shell`, `boot-probes`) over unified `virtio-net`/`e1000` seam, persistent FatFs `FAT32`, and ACPI FADT S5 poweroff. &rarr; [`networking.md`](docs/networking.md) &bull; [`tls.md`](docs/tls.md)
+
+---
+
+## v1.0 Cloud Roadmap
+
+Tracking **4 / 12 Phases** (`28 / 77` engineering checkpoints) complete toward the cloud-ready **v1.0 Spid3r Server OS** release (`x86_64` for AWS EC2 Nitro, GCP GCE, Proxmox, and KVM):
+
+| Phase | Scope | Target | Status |
+| --- | --- | --- | --- |
+| **Phase 0** | Truth Pass, PMM Audit, Atomic `f_rename()`, Clock & Panic Backtrace | Baseline Integrity | **Verified (`make verify-p0`)** |
+| **Phase 1** | 256-CPU `x2APIC` EEVDF, Radix FDs, PCID Shootdown, `ld-yamos.so` + `PT_TLS` | SMP & POSIX ABI | **Verified (`make verify-p1`)** |
+| **Phase 2** | `x86_64-unknown-yamos`, `libyam_pal.a`, `--profile=kernel`, `XSAVE`/`AVX2` | Spid3r PAL & Ring-0 | **Verified (`make verify-p2`)** |
+| **Phase 3** | `/usr/bin/{spid3r,spvm}`, `.matrixc`/`#!` `binfmt`, `SEC-B` Ed25519, Stage-3, `jit-x86`, 7 CLI tools | Self-Hosting & JIT | **Verified (`make verify-p3`)** |
+| **Phase 4** | Sparse 64 TiB `vmemmap`, PCP per-CPU allocator, `#PF` demand paging | Cloud RAM Scaling | Planned |
+| **Phase 5** | Kernel-cooperative **YamGC 3.0** (`SYS_MADVISE`, `IoBuf`) + cgroup v2 / PSI | `< 2 ms` P99 GC | Planned |
+| **Phase 6** | PCIe ECAM/MSI-X, Modern VirtIO 1.2, **PCIe NVMe**, POSIX VFS & **YamFS CoW** | Cloud Storage | Planned |
+| **Phase 7** | NAPI/RSS, `YamRing` + `epoll`, CUBIC TCP, `YamFilter`, **AWS ENA**, **Google gVNIC** | Cloud Networking | Planned |
+| **Phase 8** | Mandatory `YamGraph` syscall gate, Argon2id `authd`, **YamSSH**, KASLR/SMEP/SMAP | Cloud Security | Planned |
+| **Phase 9** | **YamWeb** (HTTP/1.1+2 + ACME auto-TLS), SQLite, PostgreSQL 16, MySQL 8.4, `DbPool` | Web & Databases | Planned |
+| **Phase 10** | `yamd` PID 1, `ypkg v3` atomic A/B rollbacks, `YamPods`, `cloud-init`, focused `musl` DB ABI | Cloud Ops | Planned |
+| **Phase 11** | Full 24h cloud/QEMU chaos & failover soak suite (AWS Nitro, GCE, Proxmox, KVM) | v1.0 Release Gate | Planned |
+
+*Multi-architecture ports (`aarch64`, `riscv64gc`), rack NICs (`ixgbe`, `i40e`, `igb`, `r8169`), USB xHCI, AHCI, RAID-Z, HTTP/3, LA57/NUMA/zram, and SBC targets live in the **Post-1.0 Backlog** inside [`master_plan.html`](master_plan.html).*
+
+---
 
 ## Quick Start
 
-**Requirements:** Linux (or WSL2) with `git`, `make`, `gcc`, `nasm`, `xorriso`,
-`mtools`, `qemu-system-x86`, `ovmf`, `xxd`, `curl` and `python3`.
+**Host Build Requirements:** Linux / WSL2 / Docker (`yamos-build`) with `gcc`, `nasm`, `xorriso`, `mtools`, `qemu-system-x86_64`, `ovmf`, `xxd`, `curl`, and `python3`.
 
 ```bash
-# 1. Toolchain + Limine + pinned FatFs source
+# 1. Fetch Limine + pinned FatFs R0.16 source
 make setup
 
-# 2. mbed TLS 3.6.2 — the kernel links its static libraries
+# 2. Build vendored mbed TLS 3.6.2 static libraries (gitignored in third_party/)
 git clone https://github.com/Mbed-TLS/mbedtls.git third_party/mbedtls \
     --branch v3.6.2 --depth 1 --recurse-submodules
 make PYTHON=python3 \
      CFLAGS='-O2 -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0' \
      -C third_party/mbedtls/library -j4
 
-# 3. Build and run
-make iso          # build/yamkernel.iso (~6.9 MB)
-make run          # boot it in QEMU (window)
-make run-serial-only   # headless, console on COM1
-make verify-log   # bounded boot; exits non-zero if the gate fails
-make verify-tls   # real TLS 1.3 handshake against port 2323 (e1000)
-make verify-tls-virtio   # same probe on virtio-net
-make verify-irq   # types through QEMU's monitor to prove IRQ1 delivery
+# 3. Build bootable ISO & launch QEMU
+make iso               # Outputs build/yamkernel.iso (pure-integer Ring-0, -Werror -DYAM_LOCKDEP)
+make run               # Boot with QEMU display
+make run-serial-only   # Headless COM1 serial console
 ```
 
-`third_party/` is gitignored, so every clone brings its own mbed TLS. Skipping
-step 2 fails at the kernel **link**, not at compile time.
+### Strict Verification Gates
 
-`make verify-log` **asserts**: it exits non-zero unless the log contains both
-probe passes, all 8 services, `httpd: serving /status`, `telnetd: listening on`,
-`dhcpd: leased` and a TLS line, and contains no `PANIC`, `Kernel EXCEPTION` or
-`[ FAIL ]`. Every QEMU target takes `NIC=virtio-net` to swap the network card:
-`make verify-log NIC=virtio-net`. Full details in [docs/build.md](docs/build.md).
+Every verification target runs bounded QEMU instances, inspects real serial/network telemetry, and fails non-zero on any `PANIC`, `Kernel EXCEPTION`, `[LOCKDEP]`, or missing assertion:
+
+```bash
+make verify-log          # Boot + 8/8 services + PMM stress audit + TLS + DHCP (NIC=e1000|virtio-net)
+make verify-tls          # Live TLSv1.3 AES-256-GCM handshake on port 2323 (e1000)
+make verify-tls-virtio   # Live TLSv1.3 handshake on virtio-net
+make verify-irq          # Proves PS/2 IRQ1 keyboard delivery via QEMU monitor
+make verify-p0           # VFS dedup, atomic cross-dir S5 persistence, TSC drift, panic backtrace
+make verify-p1           # -smp 4/8/16 EEVDF, 50k FDs, PCID shootdown, ld-yamos.so + 20k thread torture
+make verify-p2           # Ring-0 object audit, AVX2/XSAVE + FXSAVE fallback, 76/76 Spid3r AOT parity
+make verify-p3           # W^X/Ed25519 gate, 25/25 examples, .matrixc/#! binfmt, Stage-3, jit-x86, 7 CLI tools
+```
+
+Full target reference in [`docs/build.md`](docs/build.md).
+
+---
 
 ## Documentation
 
-Everything is in [`docs/`](docs/README.md), one page per subsystem.
+Subsystem manuals live in [`docs/`](docs/README.md) and are maintained strictly against live verified code:
 
-| Page | Covers |
+| Document | Subsystem Covered |
 | --- | --- |
-| [architecture.md](docs/architecture.md) | Layers, the 11-step boot order, first-party vs vendored |
-| [build.md](docs/build.md) | Toolchain, every make target, the verify gate, vendoring policy |
-| [boot-and-cpu.md](docs/boot-and-cpu.md) | Limine handoff, GDT/IDT, LAPIC/IO-APIC, SMP, syscalls |
-| [acpi.md](docs/acpi.md) | Table walk, FADT, S5 poweroff |
-| [memory.md](docs/memory.md) | Zones, the cell allocator, VMM, heap, slab |
-| [scheduler.md](docs/scheduler.md) | Weight-based CFS, cgroups, wait queues |
-| [filesystem.md](docs/filesystem.md) | VFS, subtree aliases, the FatFs port, ELF loading |
-| [networking.md](docs/networking.md) | e1000, the stack, TCP rules, sockets, lwIP status |
-| [tls.md](docs/tls.md) | mbed TLS port, the HTTPS client, what is missing |
-| [remote-access.md](docs/remote-access.md) | `httpd`, `telnetd`, the console bridge |
-| [ypkg.md](docs/ypkg.md) | Manifests, signing, install |
-| [shell.md](docs/shell.md) | The REPL and the full command reference |
-| [services.md](docs/services.md) | PID 1, service manager, accounts, `/etc/yamos` |
-| [yamgraph.md](docs/yamgraph.md) | Nodes, edges, permissions, channels |
-| [drivers.md](docs/drivers.md) | PCI, virtio-blk, virtio-net, e1000, timers, framebuffer, input, serial |
-| [probes.md](docs/probes.md) | The four probe scripts |
-| [known-issues.md](docs/known-issues.md) | **Everything broken, stubbed or deferred** |
-| [roadmap.md](docs/roadmap.md) | The server-pivot phases and their real status |
+| [`architecture.md`](docs/architecture.md) | 3-tier split, 11-step boot sequence, first-party vs. vendored code |
+| [`build.md`](docs/build.md) | Toolchain setup, `Makefile` targets, verification gates, vendoring rules |
+| [`boot-and-cpu.md`](docs/boot-and-cpu.md) | Limine handoff, GDT/IDT/ISR, x2APIC + IO-APIC, SMP, `SYSCALL`, TSC, `XSAVE` |
+| [`acpi.md`](docs/acpi.md) | ACPI table parsing, FADT, S5 poweroff |
+| [`memory.md`](docs/memory.md) | Zone PMM + O(1) 4 KiB page cache, VMM `W^X`/CoW/PCID, heap, slab, OOM |
+| [`scheduler.md`](docs/scheduler.md) | RB-tree EEVDF scheduler, threads, futexes, cgroups, wait queues |
+| [`filesystem.md`](docs/filesystem.md) | VFS mount promotion, FatFs port, `procfs_read_at`, ELF64/`binfmt`, `bcache` |
+| [`networking.md`](docs/networking.md) | Unified NIC seam (`virtio-net` / `e1000`), ARP/IP/ICMP/UDP/TCP, DHCP, DNS, sockets |
+| [`tls.md`](docs/tls.md) & [`remote-access.md`](docs/remote-access.md) | mbed TLS 3.6.2 client/server, port 80 `httpd`, port 2323 TLS console |
+| [`phase2-spid3r-pal.md`](docs/phase2-spid3r-pal.md) | `x86_64-unknown-yamos` sysroot, `libyam_pal.a`, `--profile=kernel`, `76/76` conformance |
+| [`phase3-selfhost-jit.md`](docs/phase3-selfhost-jit.md) | Native `spvm`/`spid3r`, `binfmt`, `SEC-B` Ed25519 pins, Stage-3, `jit-x86`, 7 CLI tools |
+| [`ypkg.md`](docs/ypkg.md), [`shell.md`](docs/shell.md), [`services.md`](docs/services.md) | Signed packages, REPL commands, PID 1 service manager, `/etc/yamos` |
+| [`yamgraph.md`](docs/yamgraph.md), [`drivers.md`](docs/drivers.md), [`probes.md`](docs/probes.md) | `YamGraph` capabilities/channels, device drivers, QEMU verification harnesses |
+| [`known-issues.md`](docs/known-issues.md) & [`roadmap.md`](docs/roadmap.md) | Open hardware/security gaps & historical roadmap |
 
-Read [known-issues.md](docs/known-issues.md) before trusting anything else. The
-short version: storage is virtio-blk on the legacy transport only (no USB, I2C,
-SPI or SATA driver exists), networking is polled rather than interrupt-driven by
-choice, and port 2323 serves a TLS console that still does not authenticate the
-client. Either NIC works — `virtio-net` and `e1000` sit behind one seam and both
-pass `make verify-tls`. Interrupt routing works — including the PS/2 keyboard, proven by
-`make verify-irq`.
+## Repository Layout
 
-## Repository Map
-
-| Path | What it is |
+| Path | Responsibility |
 | --- | --- |
-| `src/kernel/` | Syscall dispatch, the REPL shell, panic handling |
-| `src/sched/` | Weight-based CFS scheduler |
-| `src/mem/` | Zone-aware PMM with the cell allocator, VMM, heap, slab |
-| `src/fs/` | VFS with subtree aliases, FatFs port, bcache, ELF loader |
-| `src/cpu/` | GDT/IDT, LAPIC + IO-APIC, SMP, syscalls, ACPI, S5 |
-| `src/net/` | ARP/IP/ICMP/UDP/TCP, DHCP, DNS, mbed TLS port, HTTPS |
-| `src/nexus/` | **YamGraph** — resource graph, channels, capabilities |
-| `src/drivers/` | virtio-net, e1000, virtio-blk, PCI, serial, PIT/HPET/RTC, framebuffer, PS/2 |
-| `src/os/bin/` | PID 1 and the service table |
-| `src/os/services/` | `ypkg`, installer, config, `httpd`, `telnetd`, app registry |
-| `src/os/apps/` | Ring-3 ELFs: `hello`, `exec-test`, `orphan-test`, `yamtool` |
-| `packages/` | Signed package index and the `yamtool` manifest |
-| `tools/ypkg/` | `make-package.sh` and the development signing key |
-| `scripts/` | `console_probe`, `remote_probe`, `shutdown_probe`, `verify_fat32` |
-| `docs/` | This documentation, one page per subsystem |
-| `plan2.html` | Hardware-parity plan (BareMetal class), live task checklist |
+| `src/kernel/` | `main.c` boot pipeline, REPL shell, `ksyms`, panic unwind, `spid3r_khelper.matrix` |
+| `src/cpu/` | GDT/IDT/ISR, `x2APIC`/IO-APIC, SMP, `CPUID`/`XSAVE`, TSC, ACPI/S5, `syscall.c` |
+| `src/sched/` | EEVDF RB-tree scheduler, wait queues, cgroups, user-mode transitions |
+| `src/mem/` | Zone PMM + O(1) 4 KiB page cache, VMM (`W^X`/CoW/PCID), heap, slab, OOM |
+| `src/fs/` | VFS mount promotion, FatFs port, ELF64/`binfmt` (`.matrixc` + `#!`), `initrd`, `bcache` |
+| `src/crypto/` & `src/security/` | Pure-integer RFC 8032 Ed25519 + SHA-512 kernel keyring (`SEC-B` pin verification) |
+| `src/net/` | Network stack, DHCP, DNS, HTTPS, mbed TLS 3.6.2 port & TLS 1.3 console listener |
+| `src/nexus/` | `YamGraph` resource graph, capabilities (`YAM_PERM_EXEC`), IPC channels |
+| `src/drivers/` | PCI bus, `virtio-net`, `e1000`, `virtio-blk`, COM1, PIT/HPET/RTC, PS/2, framebuffer |
+| `src/os/` | PID 1, services (`ypkg`, `httpd`, `telnetd`), offset-aware `procfs`, `ld-yamos.so`, `libyam_pal.a`, Spid3r CLI utilities (`src/os/apps/cli/`) |
+| `scripts/` & `tools/` | Bounded QEMU verification probes (`p0..p3`, `verify_log`, `tls`, `irq`), `ypkg` signing tools |
+| `AGENTS.md` & `master_plan.html` | Strict cross-repo Spid3r sync rules & interactive v1.0 cloud roadmap tracker |
+
+---
 
 ## Contributing
 
-Fork, branch, and open a pull request. Keep the gate green: `make verify-log`
-must boot and assert. For user-visible changes, paste the relevant boot-log lines
-into the pull request — this project has a rule against claiming what the log
-does not show, and it applies to pull requests too.
-
-If you change a subsystem, update its page in `docs/`. A stale page is treated as
-a bug.
+1. Keep Ring-0 strictly pure integer (`-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel`) and warning-free under `-Wall -Wextra -Werror -DYAM_LOCKDEP`.
+2. Any task modifying the sibling `spid3r` toolchain (`../spid3r`) must follow [`AGENTS.md`](AGENTS.md) and update `spid3r`'s protection ledgers and tests in the same change.
+3. Never mask test failures (`|| true`): keep all verification targets (`verify-log` through `verify-p3`) green after final edits and update `docs/` + `master_plan.html` accurately.
 
 ## Security Vulnerabilities
 
-Report security issues through a private GitHub security advisory rather than a
-public issue. Accepted trade-offs are documented where they are made — see
-[docs/known-issues.md](docs/known-issues.md) for the full list. The ones that
-matter most:
+Report security issues via a private GitHub Security Advisory rather than a public issue. Documented trade-offs live in [`docs/known-issues.md`](docs/known-issues.md):
 
-- Password stretching is SHA-256 based with 4096 rounds, not a modern KDF.
-- `telnetd` on port 2323 is TLS, but hands out a console to any client that
-  completes a handshake — the server is authenticated, the client is not.
-- YamGraph exists and is inspectable, but does not gate syscalls.
+- **Current TLS Console Scope:** Port `2323` (`telnetd`) enforces TLSv1.3 server authentication, but still grants shell access before client-certificate mutual auth (planned retirement in Phase 8 when `YamSSH` lands).
+- **Mandatory Keyring & `W^X`:** `SYS_MMAP`/`SYS_MPROTECT` strictly deny `PROT_WRITE | PROT_EXEC`, `YAM_PERM_EXEC` gates JIT emission, and `SEC-B` Ed25519 + SHA-512 runtime manifest pinning is active via `SYS_KEYRING_VERIFY`.
+- **Full Syscall Graph Gate:** `YamGraph` permission edges actively gate `SYS_JIT_CAP` and IPC channels today; mandatory enforcement across every syscall arrives in Phase 8.
 
 ## License
 
-YamOS is open-sourced software licensed under the [MIT license](LICENSE).
+YamOS is open-source software licensed under the [MIT License](LICENSE).

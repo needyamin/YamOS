@@ -105,6 +105,11 @@ typedef struct task {
 
     /* YamGraph */
     u32           graph_node;
+    u64           jit_cap_edge;
+    u64           syscall_rip;
+    u32           sec_flags;
+
+#define TASK_SEC_NO_JIT (1u << 0)
 
     /* Thread group & POSIX robustness / signals */
     u64           tls_base;      /* FS base for thread-local storage */
@@ -215,6 +220,7 @@ void    sched_set_ai_hint(task_t *t, u8 hint);
 u64     sched_task_count(void);
 void    sched_print_stats(void);
 void    sched_get_info(sched_info_t *out);
+usize   sched_format_procs(char *buf, usize cap);
 
 /* ASM */
 void    context_switch(u64 *old_rsp, u64 new_rsp);

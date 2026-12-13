@@ -18,7 +18,7 @@
 #include "../nexus/graph.h"
 
 /* ---- Mount Table ---- */
-#define VFS_MAX_MOUNTS 16
+#define VFS_MAX_MOUNTS 24
 
 typedef enum { FS_NONE=0, FS_INITRD, FS_FAT32, FS_DEVFS, FS_PROCFS, FS_RAMFS } fs_type_e;
 
@@ -29,7 +29,7 @@ typedef enum { FS_NONE=0, FS_INITRD, FS_FAT32, FS_DEVFS, FS_PROCFS, FS_RAMFS } f
 #define VFS_O_APPEND 0x0400
 
 #define RAMFS_MAX_FILES 128
-#define RAMFS_MAX_DATA  (16 * 1024 * 1024)
+#define RAMFS_MAX_DATA  (32 * 1024 * 1024)
 
 typedef struct {
     char name[192];
@@ -227,6 +227,7 @@ extern isize devfs_read(const char *path, void *buf, usize count, usize offset);
 extern isize devfs_write(const char *path, const void *buf, usize count);
 extern bool  devfs_exists(const char *path);
 extern isize procfs_read(const char *path, void *buf, usize count);
+extern isize procfs_read_at(const char *path, void *buf, usize count, usize offset);
 
 /* ---- Mount point resolution ---- */
 
@@ -589,6 +590,28 @@ static void vfs_promote_etc_yamos_to_block(vfs_mount_t *source) {
             source->block_dev ? source->block_dev->name : "(unknown)");
 }
 
+static void vfs_promote_usr_tree_to_block(vfs_mount_t *source) {
+    if (!source || source->type != FS_FAT32 || !source->priv) return;
+    fatfs_vol_t *vol = (fatfs_vol_t *)source->priv;
+    fatfs_fileinfo_t fi;
+    if (!fatfs_lookup(vol, "/usr/bin", &fi) || !fi.is_dir) return;
+
+    if (vfs_replace_mount_with_block_alias("/usr/bin", source, "/usr/bin")) {
+        kprintf("[VFS] Promoted /usr/bin to FAT32 volume %s (subdir /usr/bin)\n",
+                source->block_dev ? source->block_dev->name : "(unknown)");
+    }
+    if (fatfs_lookup(vol, "/usr/lib", &fi) && fi.is_dir &&
+        vfs_replace_mount_with_block_alias("/usr/lib", source, "/usr/lib")) {
+        kprintf("[VFS] Promoted /usr/lib to FAT32 volume %s (subdir /usr/lib)\n",
+                source->block_dev ? source->block_dev->name : "(unknown)");
+    }
+    if (fatfs_lookup(vol, "/usr/share", &fi) && fi.is_dir &&
+        vfs_replace_mount_with_block_alias("/usr/share", source, "/usr/share")) {
+        kprintf("[VFS] Promoted /usr/share to FAT32 volume %s (subdir /usr/share)\n",
+                source->block_dev ? source->block_dev->name : "(unknown)");
+    }
+}
+
 static void vfs_mount_block_devices(void) {
     u8 sector[512];
     char mount_point[32];
@@ -643,6 +666,7 @@ static void vfs_mount_block_devices(void) {
         vfs_promote_var_to_block(g_primary_block_fat32_mount);
         vfs_promote_usr_local_to_block(g_primary_block_fat32_mount);
         vfs_promote_etc_yamos_to_block(g_primary_block_fat32_mount);
+        vfs_promote_usr_tree_to_block(g_primary_block_fat32_mount);
     }
 }
 
@@ -931,7 +955,7 @@ static isize vfs_do_read(int mount_idx, const char *rel_path, void *buf, usize c
         case FS_DEVFS:
             return devfs_read(rel_path, buf, count, offset);
         case FS_PROCFS:
-            return procfs_read(rel_path, buf, count);
+            return procfs_read_at(rel_path, buf, count, offset);
         case FS_RAMFS:
             return ramfs_read((ramfs_t *)m->priv, rel_path, buf, count, offset);
         default:
@@ -968,7 +992,9 @@ static bool procfs_exists(const char *path) {
            strcmp(path, "meminfo") == 0 ||
            strcmp(path, "version") == 0 ||
            strcmp(path, "uptime") == 0 ||
-           strcmp(path, "loadavg") == 0;
+           strcmp(path, "loadavg") == 0 ||
+           strcmp(path, "procs") == 0 ||
+           strcmp(path, "net") == 0;
 }
 
 static bool vfs_path_exists_for_open(int mount_idx, const char *rel_path) {
@@ -1806,7 +1832,7 @@ static int sys_stat_unlocked(const char *pathname, yam_stat_t *out) {
     }
     if (m->type == FS_PROCFS) {
         if (!procfs_exists(rel)) return -1;
-        char tmp[768];
+        char tmp[2048];
         isize n = procfs_read(rel, tmp, sizeof(tmp));
         vfs_fill_stat(out, YAM_S_IFREG | YAM_S_IRUSR, n > 0 ? n : 0, 4000);
         return 0;

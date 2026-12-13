@@ -1,0 +1,71 @@
+// yconf - YamOS /etc/yamos Configuration Inspector (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let files = [];
+    let entries = map();
+
+    let candidates = ["/etc/yamos/system.conf", "/etc/yamos/net.conf"];
+    let dr = list_dir("/etc/yamos");
+    if dr.is_ok() {
+        for name in dr.unwrap() {
+            let full = "/etc/yamos/" + name;
+            if is_file(full) {
+                files.push(full);
+            }
+        }
+    }
+    if files.len() == 0 {
+        for c in candidates {
+            if is_file(c) {
+                files.push(c);
+            }
+        }
+    }
+
+    for fpath in files {
+        let rr = read_file(fpath);
+        if rr.is_ok() {
+            let kv = map();
+            for line in rr.unwrap().split("\n") {
+                let t = line.trim();
+                if t == "" or t.starts_with("#") {
+                    continue;
+                }
+                let eq = t.index_of("=");
+                if eq > 0 {
+                    let k = t.slice(0, eq).trim();
+                    let v = t.slice(eq + 1, t.len()).trim();
+                    kv[k] = v;
+                }
+            }
+            entries[fpath] = kv;
+        }
+    }
+
+    if json_mode {
+        println(json_stringify(map(
+            "tool", "yconf",
+            "dir", "/etc/yamos",
+            "files", files,
+            "config", entries
+        )));
+        return 0;
+    }
+
+    for fpath in files {
+        println("[" + fpath + "]");
+        println(json_stringify(entries[fpath]));
+    }
+    return 0;
+}

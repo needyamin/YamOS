@@ -92,6 +92,15 @@
 #define SYS_SETRLIMIT         99
 #define SYS_ARCH_PRCTL        100
 #define SYS_CHANNEL_CREATE    101
+#define SYS_KEYRING_VERIFY    102
+#define SYS_JIT_CAP           103
+
+#define YAM_JIT_CAP_QUERY     0
+#define YAM_JIT_CAP_GRANT     1
+#define YAM_JIT_CAP_REVOKE    2
+#define YAM_JIT_CAP_LOCK_DENY 3
+
+#define YAM_KEYRING_FLAG_PINNED 1u
 
 #define YAM_RLIMIT_NOFILE     7
 

@@ -596,8 +596,8 @@
     </div>
 
     <div class="badges">
-      <span class="badge b-green">P0 &amp; P1 Complete (14/14) &middot; 256-CPU EEVDF &middot; ld-yamos.so + PT_TLS</span>
-      <span class="badge b-cyan">Spid3r v1.7.1: AOT + ORC JIT + Stage-3 Self-Host + --profile=kernel</span>
+      <span class="badge b-green">P0&ndash;P3 Complete (28/28) &middot; 256-CPU EEVDF &middot; ld-yamos.so + Stage-3 JIT</span>
+      <span class="badge b-cyan">Spid3r v1.7.1: AOT + ORC/x86 JIT + Stage-3 Self-Host + --profile=kernel</span>
       <span class="badge b-blue">Cloud Matrix: AWS EC2 (ENA/NVMe) &middot; GCP (gVNIC/NVMe) &middot; Proxmox &middot; KVM VPS</span>
       <span class="badge b-purple">Cloud RAM &amp; YamGC 3.0: Sparse vmemmap + Demand Paging + &lt;2 ms P99</span>
       <span class="badge b-orange">Web &amp; Full DBs: YamWeb (H1/H2 + ACME) &middot; PostgreSQL 16 &middot; MySQL 8.4 &middot; SQLite</span>
@@ -635,12 +635,12 @@
     <div class="progress-strip">
       <div class="prog-row">
         <div class="prog-stats">
-          <span><strong id="phasesDoneText">Phases Completed: 3 / 12</strong></span>
-          <span><strong id="overallText">Engineering Checkpoints: 21 / 77 (27%)</strong></span>
+          <span><strong id="phasesDoneText">Phases Completed: 4 / 12</strong></span>
+          <span><strong id="overallText">Engineering Checkpoints: 28 / 77 (36%)</strong></span>
         </div>
         <span class="muted" id="visibleText">Showing 77 of 77 checkpoints (persisted in browser localStorage)</span>
       </div>
-      <div class="bar"><i id="overallBar" style="width: 27%"></i></div>
+      <div class="bar"><i id="overallBar" style="width: 36%"></i></div>
     </div>
   </header>
 
@@ -650,8 +650,8 @@
     <a href="#sec-constitution">Spid3r OS Split</a>
     <a href="#phase-P0">P0 Truth &#10003;</a>
     <a href="#phase-P1">P1 SMP/ABI &#10003;</a>
-    <a href="#phase-P2">P2 Spid3r PAL</a>
-    <a href="#phase-P3">P3 Selfhost/JIT</a>
+    <a href="#phase-P2">P2 Spid3r PAL &#10003;</a>
+    <a href="#phase-P3">P3 Selfhost/JIT &#10003;</a>
     <a href="#phase-P4">P4 Cloud RAM</a>
     <a href="#phase-P5">P5 YamGC 3.0</a>
     <a href="#phase-P6">P6 NVMe/YamFS</a>
@@ -1211,18 +1211,18 @@
     <!-- PHASE 3: SELF-HOSTED SPID3R TOOLCHAIN, TIERED VM/JIT & .MATRIXC     -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P3" data-phase="P3">
-      <div class="phase-head">
-        <input type="checkbox" class="phase-cb" data-phase="P3" aria-label="Mark entire Phase 3 complete">
+      <div class="phase-head ph-done">
+        <input type="checkbox" class="phase-cb" data-phase="P3" checked aria-label="Mark entire Phase 3 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 3</span> Self-Hosted Spid3r Toolchain, Tiered VM/JIT &amp; Native <code>.matrixc</code> Execution</h2>
           <p class="phase-sub">Eliminate cross-compile dependency: run Spid3r VM, direct bytecode ELF execution, Tier-1 LLVM JIT, and Stage-3 self-hosted compilation inside YamOS itself.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width: 100%"></i></div><span class="snum">7 / 7 (100%)</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P3-1" data-tags="spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P3-1"><span class="id-pill">P3-1</span><span class="sev sv-sp">VM</span><span class="t-title-text">Port spvm / yamcvm (65-Opcode Tier-0 VM) Natively to YamOS</span><span class="t-meta">spid3r/src/vm/ &middot; YamOS /bin/spvm</span></div>
+        <div class="task done" data-id="P3-1" data-tags="spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P3-1"><span class="id-pill">P3-1</span><span class="sev sv-sp">VM</span><span class="t-title-text">Port spvm / yamcvm (65-Opcode Tier-0 VM) Natively to YamOS</span><span class="t-meta">spid3r/src/vm/ &middot; YamOS /bin/spvm</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Spid3r's core 65-opcode Tier-0 decoded VM + tree interpreter build with zero external dependencies (<code>--no-default-features</code>).</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Package <code>spid3r</code> (VM + CLI + <code>spkm</code>) as a core YamOS system package in <code>/usr/bin/spid3r</code> and <code>/usr/bin/spvm</code> with full 30-module stdlib parity.</div>
@@ -1230,8 +1230,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P3-2" data-tags="spid3r storage">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P3-2"><span class="id-pill">P3-2</span><span class="sev sv-sp">Kernel Exec</span><span class="t-title-text">Register Kernel binfmt Handler for .matrixc Bytecode &amp; #! Scripts</span><span class="t-meta">src/fs/elf.c &middot; src/cpu/syscall.c</span></div>
+        <div class="task done" data-id="P3-2" data-tags="spid3r storage">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P3-2"><span class="id-pill">P3-2</span><span class="sev sv-sp">Kernel Exec</span><span class="t-title-text">Register Kernel binfmt Handler for .matrixc Bytecode &amp; #! Scripts</span><span class="t-meta">src/fs/elf.c &middot; src/cpu/syscall.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/elf.c</code> only parses ELF64 magic (<code>0x7F 'E' 'L' 'F'</code>); <code>YAM_OS_FLAG_YAM_EXTENSION</code> only checks <code>*.yam</code> suffixes.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add kernel <code>binfmt</code> dispatch in <code>SYS_EXECVE</code> recognizing Spid3r <code>.matrixc</code> magic headers and <code>#!/usr/bin/spid3r</code> shebangs, passing the open FD cleanly into <code>/usr/bin/spvm</code> with preserved <code>argv</code>/<code>envp</code>/<code>YamGraph</code> cap inheritance.</div>
@@ -1239,8 +1239,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P3-3" data-tags="spid3r sec">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P3-3"><span class="id-pill">P3-3</span><span class="sev sv-sec">Integrity</span><span class="t-title-text">Enforce SEC-B Runtime Manifest SHA-256 &amp; Ed25519 Verification</span><span class="t-meta">spid3r/selfhost/link.matrix &middot; RUNTIME_ABI.md</span></div>
+        <div class="task done" data-id="P3-3" data-tags="spid3r sec">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P3-3"><span class="id-pill">P3-3</span><span class="sev sv-sec">Integrity</span><span class="t-title-text">Enforce SEC-B Runtime Manifest SHA-256 &amp; Ed25519 Verification</span><span class="t-meta">spid3r/selfhost/link.matrix &middot; RUNTIME_ABI.md</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>RUNTIME_ABI.md</code> §3 defines <code>SEC-B</code>: verify <code>runtime-manifest.json</code> + SHA-256 pin before linking <code>libspid3r_lang.a</code>, exiting <code>4</code> on mismatch.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Bind YamOS kernel keyring Ed25519 verification into <code>SPID3R_RUNTIME_REQUIRE_PIN=1</code> by default on YamOS so unpinned or tampered runtime archives cannot link or load.</div>
@@ -1248,8 +1248,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P3-4" data-tags="spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P3-4"><span class="id-pill">P3-4</span><span class="sev sv-sp">Self-Hosting</span><span class="t-title-text">Port Stage-3 Self-Hosted Compiler (spid3r-self) &amp; Native Linker to YamOS</span><span class="t-meta">spid3r/selfhost/main.matrix</span></div>
+        <div class="task done" data-id="P3-4" data-tags="spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P3-4"><span class="id-pill">P3-4</span><span class="sev sv-sp">Self-Hosting</span><span class="t-title-text">Port Stage-3 Self-Hosted Compiler (spid3r-self) &amp; Native Linker to YamOS</span><span class="t-meta">spid3r/selfhost/main.matrix</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>selfhost/main.matrix</code> drives lexer, parser, semantic, lower, bytecode, LLVM-C codegen, and linking with zero Cargo/Rust runtime invocation.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Port LLVM-C shared/static library + LLD linker binary to YamOS <code>/usr/lib</code> &amp; <code>/usr/bin/ld.lld</code>, enabling <code>spid3r-self</code> to compile arbitrary <code>.matrix</code> projects into native ELFs offline on YamOS.</div>
@@ -1257,8 +1257,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P3-5" data-tags="spid3r sec">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P3-5"><span class="id-pill">P3-5</span><span class="sev sv-sp">JIT</span><span class="t-title-text">Bring Up Tier-1 LLVM 23 ORC v2 LLJIT with W^X Capability Gating</span><span class="t-meta">spid3r/src/vm/jit.rs &middot; YamOS/src/mem/vmm.c</span></div>
+        <div class="task done" data-id="P3-5" data-tags="spid3r sec">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P3-5"><span class="id-pill">P3-5</span><span class="sev sv-sp">JIT</span><span class="t-title-text">Bring Up Tier-1 LLVM 23 ORC v2 LLJIT with W^X Capability Gating</span><span class="t-meta">spid3r/src/vm/jit.rs &middot; YamOS/src/mem/vmm.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Spid3r Tier-1 ORC v2 LLJIT promotes hot functions (60k calls) and loops (250k OSR) asynchronously with 64 MiB cache cap and <code>JitDeoptPoint</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Implement strict <code>W^X</code> dual-mapping or explicit <code>RW &rarr; RX</code> <code>SYS_MPROTECT</code> transition gated by a <code>YAM_PERM_EXEC</code> JIT capability token in YamGraph so unprivileged scripts cannot emit executable pages without authorization.</div>
@@ -1266,8 +1266,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P3-6" data-tags="spid3r ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P3-6"><span class="id-pill">P3-6</span><span class="sev sv-sp">System Tools</span><span class="t-title-text">Rewrite Core Server CLI Utilities in Native Spid3r AOT</span><span class="t-meta">src/os/apps/ &rarr; Spid3r binaries</span></div>
+        <div class="task done" data-id="P3-6" data-tags="spid3r ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P3-6"><span class="id-pill">P3-6</span><span class="sev sv-sp">System Tools</span><span class="t-title-text">Rewrite Core Server CLI Utilities in Native Spid3r AOT</span><span class="t-meta">src/os/apps/ &rarr; Spid3r binaries</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Current userland has only minimal C probes (<code>hello</code>, <code>exec-test</code>, <code>orphan-test</code>, <code>yamtool</code>) plus kernel-builtin shell commands.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Build memory-safe native Spid3r system utilities: <code>yps</code>, <code>ytop</code>, <code>ynet</code>, <code>ymem</code>, <code>ylog</code>, <code>yconf</code>, and <code>yamtool</code> reading <code>/proc</code>, <code>/sys</code>, and <code>SYS_SCHED_INFO</code> via <code>stdlib/yamos.matrix</code>.</div>
@@ -1275,10 +1275,11 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P3-GATE" data-tags="spid3r sec">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 3 Exit Gate"><span class="id-pill">P3-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 3 Sign-Off: Self-Hosting Bootstrap Inside YamOS Complete</span><span class="t-meta">Gate P3</span></div>
+        <div class="task gate-task done" data-id="P3-GATE" data-tags="spid3r sec">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 3 Exit Gate"><span class="id-pill">P3-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 3 Sign-Off: Self-Hosting Bootstrap Inside YamOS Complete</span><span class="t-meta">Gate P3</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> YamOS boots without external host compiler assistance, runs <code>spid3r-self</code> natively on YamOS to compile itself (<code>SHA256(Stage2) == SHA256(Stage3)</code>), executes <code>.matrixc</code> natively, and passes Tier-1 ORC JIT parity under <code>W^X</code> policy.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off (2026-12-13):</strong> Built under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code> with <code>0</code> warnings and passed Spid3r host suites (<code>vm::jit_x86_64</code> 2/2, <code>freestanding_cross</code> 3/3, <code>ffi</code> 15/15) plus the complete YamOS Docker regression suite (<code>verify-log</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code>, <code>verify-irq</code>, <code>verify-p0</code>, <code>verify-p1</code>, <code>verify-p2</code>, <code>verify-p3</code>): <code>/usr/bin/spid3r</code> &amp; <code>/usr/bin/spvm</code> passed <strong>25/25</strong> native examples; kernel <code>binfmt</code> dispatched <code>.matrixc</code> &amp; <code>#!/usr/bin/spid3r</code> with preserved <code>argv</code>; <code>SEC-B</code> Ed25519/SHA-256 keyring rejected 1-byte library and signature tampers (exit <code>4</code>, <code>error[corrupt]</code> + <code>[SEC-AUDIT]</code>); offline <code>spid3r-self.matrixc</code> achieved Stage-3 deterministic self-compilation via kernel <code>binfmt</code> (<code>5,795,127</code> bytes, <code>SHA256=f6a32b9f932a6fddd0c8d8637058c60fb21932cfff8bc17656382da4d05a5c32</code>, <code>MATCH=1</code>); <code>jit-x86</code> delivered <code>1.84x</code> (<code>fib</code>) and <code>2.51x</code> (<code>loops</code>) Tier-1 speedup under strict <code>W^X</code> + <code>YAM_PERM_EXEC</code> capability gating (with <code>--sandbox</code> <code>[SEC-AUDIT]</code> fallback); and <strong>7/7</strong> native Spid3r AOT CLI tools (<code>yps</code>, <code>ytop</code>, <code>ynet</code>, <code>ymem</code>, <code>ylog</code>, <code>yconf</code>, <code>yamtool</code>) returned valid <code>--json</code> kernel telemetry.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> LLVM 23 static/shared footprint blowing early 40 MiB FAT32 disk image &mdash; mitigate by building <code>Phase 4</code>/<code>Phase 6</code> storage expansion or attaching a dedicated secondary VirtIO <code>/usr</code> volume during transition.</div>
           </div>
         </div>

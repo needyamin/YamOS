@@ -648,7 +648,7 @@ static so_obj_t *map_so_object(const char *path, int global, int startup_pinned)
 
     usize map_span = (usize)(max_va - min_va);
     i64 mapped = raw_sys6(SYS_MMAP, 0, (u64)map_span,
-                          PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE, (u64)-1, 0);
+                          PROT_READ | PROT_WRITE, MAP_PRIVATE, (u64)-1, 0);
     if (mapped == -1 || mapped == 0) {
         raw_sys1(SYS_CLOSE, (u64)fd);
         set_dlerror("mmap failed mapping shared object");

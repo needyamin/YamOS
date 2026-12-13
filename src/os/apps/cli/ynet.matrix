@@ -1,0 +1,40 @@
+// ynet - YamOS Network Interface & Counter Inspector (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let r = read_file("/proc/net");
+    if r.is_err() {
+        eprint("error: cannot read /proc/net\n");
+        return 1;
+    }
+    let raw = r.unwrap().trim();
+    let kv = map();
+    for tok in raw.split(" ") {
+        let eq = tok.index_of("=");
+        if eq > 0 {
+            let k = tok.slice(0, eq);
+            let v = tok.slice(eq + 1, tok.len());
+            kv[k] = v;
+        }
+    }
+    let os_ver = os_info_name();
+    if json_mode {
+        kv["tool"] = "ynet";
+        kv["os"] = os_ver;
+        kv["raw"] = raw;
+        println(json_stringify(kv));
+        return 0;
+    }
+    println(raw);
+    return 0;
+}

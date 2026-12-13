@@ -1,0 +1,58 @@
+// ytop - YamOS Kernel & Scheduler Live Monitor (Native Spid3r AOT CLI)
+import "yamos";
+
+fn has_json_flag() -> bool {
+    for a in args() {
+        if a == "--json" {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn read_or(path: string, fallback: string) -> string {
+    let r = read_file(path);
+    if r.is_ok() {
+        return r.unwrap().trim();
+    }
+    return fallback;
+}
+
+fn main() -> int {
+    let json_mode = has_json_flag();
+    let detected = sched_detected_cpus();
+    let schedulable = sched_schedulable_cpus();
+    let tasks = sched_total_tasks();
+    let ticks = sched_ticks();
+    let uptime = read_or("/proc/uptime", "0.00 0.00");
+    let meminfo = read_or("/proc/meminfo", "");
+    let loadavg = read_or("/proc/loadavg", "");
+    let procs_raw = read_or("/proc/procs", "");
+
+    if json_mode {
+        let up_parts = uptime.split(" ");
+        let up_sec = if up_parts.len() > 0 { up_parts[0] } else { "0.00" };
+        let proc_count = 0;
+        for l in procs_raw.split("\n") {
+            if l.trim() != "" {
+                proc_count += 1;
+            }
+        }
+        println(json_stringify(map(
+            "tool", "ytop",
+            "detected_cpus", detected,
+            "schedulable_cpus", schedulable,
+            "total_tasks", tasks,
+            "active_procs", proc_count,
+            "ticks", ticks,
+            "uptime_sec", up_sec,
+            "loadavg", loadavg,
+            "meminfo", meminfo
+        )));
+        return 0;
+    }
+
+    println("ytop: cpus=" + string(schedulable) + "/" + string(detected) + " tasks=" + string(tasks) + " ticks=" + string(ticks) + " uptime=" + uptime);
+    println(meminfo);
+    return 0;
+}

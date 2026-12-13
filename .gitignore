@@ -37,6 +37,8 @@ serial.log
 qemu.log
 debug.log
 verify.log
+__pycache__/
+*.pyc
 
 # Cursor / agent local state
 .cursor/

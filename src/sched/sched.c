@@ -1326,6 +1326,8 @@ i64 sys_fork(u64 syscall_resume_rsp) {
         sched_destroy_task_resources(child, child->mm != NULL, false, true);
         return -1;
     }
+    child->sec_flags = parent->sec_flags;
+    child->jit_cap_edge = 0;
 
     if (!sched_fork_arm_child(child, parent, syscall_resume_rsp)) {
         sched_destroy_task_resources(child, child->mm != NULL, false, true);
@@ -1508,6 +1510,34 @@ void sched_get_info(sched_info_t *out) {
     }
 }
 
+usize sched_format_procs(char *buf, usize cap) {
+    if (!buf || cap == 0) return 0;
+    usize used = 0;
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    for (u32 b = 0; b < PID_HASH_BUCKETS && used + 1 < cap; b++) {
+        for (task_t *t = g_pid_hash[b]; t && used + 1 < cap; t = t->pid_hash_next) {
+            const char *st = "R";
+            if (t->state == TASK_BLOCKED) st = "S";
+            else if (t->state == TASK_ZOMBIE) st = "Z";
+            else if (t->state == TASK_STOPPED) st = "T";
+            else if (t->state == TASK_READY) st = "W";
+            else if (t->state == TASK_DEAD) continue;
+            u64 ppid = t->parent ? t->parent->id : 0;
+            int n = ksnprintf(buf + used, cap - used, "%lu\t%lu\t%s\t%u\t%lu\t%s\n",
+                              t->id, ppid, st, t->cpu, t->ticks, t->name);
+            if (n <= 0) break;
+            if ((usize)n >= cap - used) {
+                used = cap - 1;
+                break;
+            }
+            used += (usize)n;
+        }
+    }
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
+    buf[used] = 0;
+    return used;
+}
+
 /* ---- Kernel threads (User-space threads) ---- */
 task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg, u64 tls_base) {
     task_t *parent = sched_current();
@@ -1586,6 +1616,8 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
         sched_destroy_task_resources(child, child->mm != NULL, false, true);
         return NULL;
     }
+    child->sec_flags = parent->sec_flags;
+    child->jit_cap_edge = 0;
 
     /* Set up stack frame for enter_user_mode (IF=0 across switch; iretq restores 0x202) */
     u64 *sp = (u64 *)(child->stack + SCHED_STACK_SIZE);

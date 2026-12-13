@@ -275,6 +275,16 @@ static u8 *elf_read_whole_file(const char *path, usize *out_size) {
   }
 
   usize cap = 65536;
+  yam_stat_t st;
+  if (sys_fstat(fd, &st) == 0 && st.size > 0) {
+    usize exact = (usize)st.size;
+    if (exact > 32u * 1024u * 1024u) {
+      kprintf_color(0xFFFF3333, "[ELF] file '%s' too large (%lu bytes)\n", path, exact);
+      sys_close(fd);
+      return NULL;
+    }
+    cap = exact + 64u;
+  }
   usize size = 0;
   u8 *buf = (u8 *)kmalloc(cap);
   if (!buf) {
@@ -285,7 +295,7 @@ static u8 *elf_read_whole_file(const char *path, usize *out_size) {
   for (;;) {
     if (size == cap) {
       usize new_cap = cap * 2;
-      if (new_cap > 4 * 1024 * 1024) {
+      if (new_cap > 32 * 1024 * 1024) {
         kprintf_color(0xFFFF3333, "[ELF] file '%s' too large\n", path);
         kfree(buf);
         sys_close(fd);
@@ -811,6 +821,8 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
 
   mm->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
   mm->brk_current = mm->brk_start;
+  mm->interp_text_start = interp_load_base;
+  mm->interp_text_end = elf_align_up(elf_max_load_end(ieh, interp_buf, interp_bias), PAGE_SIZE);
   out->mm = mm;
   out->entry = interp_bias + ieh->e_entry;
   out->rsp = user_rsp;
@@ -1000,6 +1012,8 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
 
       mm->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
       mm->brk_current = mm->brk_start;
+      mm->interp_text_start = interp_load_base;
+      mm->interp_text_end = elf_align_up(elf_max_load_end(ieh, interp_buf, interp_bias), PAGE_SIZE);
 
       task_t *t = sched_spawn(name, elf_user_entry_ldso, ba, 2);
       if (!t) {
@@ -1142,18 +1156,147 @@ static bool path_has_slash(const char *path) {
     return false;
 }
 
+#define BINFMT_MAX_ARGS  16
+#define BINFMT_MAX_DEPTH 4
+
+static bool binfmt_magic_is_matrixc(const u8 *buf, usize len) {
+    return buf && len >= 6 &&
+           buf[0] == 'S' && buf[1] == 'P' && buf[2] == 'I' &&
+           buf[3] == 'D' && buf[4] == '3' && buf[5] == 'R';
+}
+
+static bool binfmt_magic_is_shebang(const u8 *buf, usize len) {
+    return buf && len >= 3 && buf[0] == '#' && buf[1] == '!';
+}
+
 static bool elf_path_has_magic(const char *path) {
-    u8 magic[4];
+    u8 magic[6];
     int fd = sys_open(path, 0);
     if (fd < 0) return false;
     isize n = sys_read(fd, magic, sizeof(magic));
     sys_close(fd);
-    if (n != (isize)sizeof(magic)) return false;
-    u32 value = (u32)magic[0] |
-                ((u32)magic[1] << 8) |
-                ((u32)magic[2] << 16) |
-                ((u32)magic[3] << 24);
-    return value == ELF_MAGIC;
+    if (n < 3) return false;
+    if (binfmt_magic_is_shebang(magic, (usize)n)) return true;
+    if (n >= 6 && binfmt_magic_is_matrixc(magic, (usize)n)) return true;
+    if (n >= 4) {
+        u32 value = (u32)magic[0] |
+                    ((u32)magic[1] << 8) |
+                    ((u32)magic[2] << 16) |
+                    ((u32)magic[3] << 24);
+        if (value == ELF_MAGIC) return true;
+    }
+    return false;
+}
+
+static bool elf_resolve_executable(const char *name, char *out, usize out_cap);
+
+static bool binfmt_resolve_spvm(char *out, usize out_cap) {
+    static const char *cands[] = {
+        "/usr/bin/spvm",
+        "/mnt/vd0/usr/bin/spvm",
+        "/usr/bin/spid3r",
+        "/mnt/vd0/usr/bin/spid3r",
+        "/bin/spvm",
+        "/bin/spid3r",
+    };
+    for (u32 i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (elf_resolve_executable(cands[i], out, out_cap)) return true;
+    }
+    return false;
+}
+
+/* Parse a `#!<interp>[ <opt_arg>]\n` or `SPID3R` (.matrixc) header into new argv[].
+ * Returns 1 if rewritten cleanly (interp_out populated), 0 if plain ELF/other, -1 on error. */
+static int binfmt_try_rewrite(const char *script_path, const u8 *buf, usize size,
+                              int argc, const char *const argv[],
+                              char *interp_out, usize interp_cap,
+                              char *arg1_out, usize arg1_cap,
+                              const char *out_argv[BINFMT_MAX_ARGS + 1],
+                              int *out_argc) {
+    if (!script_path || !buf || size == 0) return 0;
+    if (binfmt_magic_is_matrixc(buf, size)) {
+        char spvm_path[256];
+        if (!binfmt_resolve_spvm(spvm_path, sizeof(spvm_path))) {
+            kprintf_color(0xFFFF3333, "[BINFMT] .matrixc handler (/usr/bin/spvm) not found for '%s'\n", script_path);
+            return -1;
+        }
+        strncpy(interp_out, spvm_path, interp_cap - 1);
+        interp_out[interp_cap - 1] = 0;
+        strncpy(arg1_out, "exec", arg1_cap - 1);
+        arg1_out[arg1_cap - 1] = 0;
+
+        int n = 0;
+        out_argv[n++] = interp_out;
+        out_argv[n++] = arg1_out;
+        out_argv[n++] = script_path;
+        if (argc > 1 && n < BINFMT_MAX_ARGS) {
+            out_argv[n++] = "--";
+        }
+        for (int i = 1; i < argc && n < BINFMT_MAX_ARGS; i++) {
+            out_argv[n++] = argv[i];
+        }
+        out_argv[n] = NULL;
+        *out_argc = n;
+        kprintf_color(0xFF88DDFF, "[BINFMT] dispatch .matrixc '%s' -> %s exec\n", script_path, interp_out);
+        return 1;
+    }
+
+    if (binfmt_magic_is_shebang(buf, size)) {
+        usize pos = 2;
+        while (pos < size && pos < 256 && (buf[pos] == ' ' || buf[pos] == '\t')) pos++;
+        usize start = pos;
+        while (pos < size && pos < 256 && buf[pos] != ' ' && buf[pos] != '\t' &&
+               buf[pos] != '\r' && buf[pos] != '\n' && buf[pos] != '\0') {
+            pos++;
+        }
+        usize ilen = pos - start;
+        if (ilen == 0 || ilen >= interp_cap) return -1;
+        memcpy(interp_out, buf + start, ilen);
+        interp_out[ilen] = 0;
+
+        while (pos < size && pos < 256 && (buf[pos] == ' ' || buf[pos] == '\t')) pos++;
+        arg1_out[0] = 0;
+        if (pos < size && pos < 256 && buf[pos] != '\r' && buf[pos] != '\n' && buf[pos] != '\0') {
+            usize astart = pos;
+            while (pos < size && pos < 256 && buf[pos] != '\r' && buf[pos] != '\n' && buf[pos] != '\0') {
+                pos++;
+            }
+            while (pos > astart && (buf[pos - 1] == ' ' || buf[pos - 1] == '\t')) pos--;
+            usize alen = pos - astart;
+            if (alen > 0) {
+                if (alen >= arg1_cap) alen = arg1_cap - 1;
+                memcpy(arg1_out, buf + astart, alen);
+                arg1_out[alen] = 0;
+            }
+        }
+
+        char resolved_interp[256];
+        if (!elf_resolve_executable(interp_out, resolved_interp, sizeof(resolved_interp))) {
+            /* Fallback: map /usr/bin/<name> onto /mnt/vd0/usr/bin/<name> if mounted there */
+            const char *base = elf_basename(interp_out);
+            char alt[256];
+            ksnprintf(alt, sizeof(alt), "/mnt/vd0/usr/bin/%s", base);
+            if (!elf_resolve_executable(alt, resolved_interp, sizeof(resolved_interp))) {
+                kprintf_color(0xFFFF3333, "[BINFMT] shebang interpreter '%s' not found\n", interp_out);
+                return -1;
+            }
+        }
+        strncpy(interp_out, resolved_interp, interp_cap - 1);
+        interp_out[interp_cap - 1] = 0;
+
+        int n = 0;
+        out_argv[n++] = interp_out;
+        if (arg1_out[0] && n < BINFMT_MAX_ARGS) out_argv[n++] = arg1_out;
+        if (n < BINFMT_MAX_ARGS) out_argv[n++] = script_path;
+        for (int i = 1; i < argc && n < BINFMT_MAX_ARGS; i++) {
+            out_argv[n++] = argv[i];
+        }
+        out_argv[n] = NULL;
+        *out_argc = n;
+        kprintf_color(0xFF88DDFF, "[BINFMT] dispatch #! '%s' -> %s\n", script_path, interp_out);
+        return 1;
+    }
+    return 0;
 }
 
 /*
@@ -1175,6 +1318,8 @@ static bool try_elf_candidate_path(const char *path, char *out, usize out_cap) {
 static bool elf_resolve_executable(const char *name, char *out, usize out_cap) {
     static const char *search_dirs[] = {
         "/bin",
+        "/usr/bin",
+        "/mnt/vd0/usr/bin",
         "/usr/local/bin",
         "/opt/yamos/apps",
         "/opt/yamos/packages",
@@ -1183,8 +1328,15 @@ static bool elf_resolve_executable(const char *name, char *out, usize out_cap) {
     if (!name || !*name || !out || out_cap == 0) return false;
     out[0] = 0;
 
-    if (path_has_slash(name))
-        return try_elf_candidate_path(name, out, out_cap);
+    if (path_has_slash(name)) {
+        if (try_elf_candidate_path(name, out, out_cap)) return true;
+        if (strncmp(name, "/usr/bin/", 9) == 0) {
+            char alt[256];
+            ksnprintf(alt, sizeof(alt), "/mnt/vd0%s", name);
+            if (try_elf_candidate_path(alt, out, out_cap)) return true;
+        }
+        return false;
+    }
 
     for (u32 i = 0; i < sizeof(search_dirs) / sizeof(search_dirs[0]); i++) {
         char candidate[256];
@@ -1206,52 +1358,9 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
                              const char *const envp[]) {
     if (!path || !*path) return -1;
 
-    int fd = sys_open(path, 0);
-    if (fd < 0) {
-        kprintf("[ELF] spawn path='%s' open failed\n", path);
-        return -1;
-    }
-
-    usize cap = 65536;
-    usize size = 0;
-    u8 *buf = (u8 *)kmalloc(cap);
-    if (!buf) {
-        sys_close(fd);
-        return -1;
-    }
-
-    for (;;) {
-        if (size == cap) {
-            usize new_cap = cap * 2;
-            if (new_cap > 4 * 1024 * 1024) {
-                kprintf("[ELF] spawn path='%s' too large cap=%lu\n", path, cap);
-                kfree(buf);
-                sys_close(fd);
-                return -1;
-            }
-            u8 *next = (u8 *)kmalloc(new_cap);
-            if (!next) {
-                kfree(buf);
-                sys_close(fd);
-                return -1;
-            }
-            memcpy(next, buf, size);
-            kfree(buf);
-            buf = next;
-            cap = new_cap;
-        }
-
-        isize n = sys_read(fd, buf + size, cap - size);
-        if (n < 0) {
-            kprintf("[ELF] spawn path='%s' read failed\n", path);
-            kfree(buf);
-            sys_close(fd);
-            return -1;
-        }
-        if (n == 0) break;
-        size += (usize)n;
-    }
-    sys_close(fd);
+    char cur_path[256];
+    strncpy(cur_path, path, sizeof(cur_path) - 1);
+    cur_path[sizeof(cur_path) - 1] = 0;
 
     const char *fallback[1];
     if (argc <= 0 || !argv) {
@@ -1259,12 +1368,48 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
         argv = fallback;
         argc = 1;
     }
-    i64 pid = elf_spawn_argv_envp(buf, size, elf_basename(path), argc, argv, envp);
-    kfree(buf);
-    if (pid >= 0) {
-        kprintf("[ELF] spawn path='%s' -> pid=%ld bytes=%lu\n", path, pid, size);
+
+    for (int depth = 0; depth < BINFMT_MAX_DEPTH; depth++) {
+        usize size = 0;
+        u8 *buf = elf_read_whole_file(cur_path, &size);
+        if (!buf) return -1;
+
+        char interp_buf[256];
+        char arg1_buf[128];
+        const char *next_argv[BINFMT_MAX_ARGS + 1];
+        int next_argc = 0;
+        int rw = binfmt_try_rewrite(cur_path, buf, size, argc, argv,
+                                    interp_buf, sizeof(interp_buf),
+                                    arg1_buf, sizeof(arg1_buf),
+                                    next_argv, &next_argc);
+        if (rw < 0) {
+            kfree(buf);
+            return -1;
+        }
+        if (rw > 0) {
+            kfree(buf);
+            /* Copy rewritten script/interp argv across one final direct step */
+            usize interp_sz = 0;
+            u8 *ibuf = elf_read_whole_file(interp_buf, &interp_sz);
+            if (!ibuf) return -1;
+            i64 pid = elf_spawn_argv_envp(ibuf, interp_sz, elf_basename(interp_buf),
+                                          next_argc, next_argv, envp);
+            kfree(ibuf);
+            if (pid >= 0) {
+                kprintf("[ELF] spawn path='%s' (via %s) -> pid=%ld bytes=%lu\n",
+                        cur_path, interp_buf, pid, interp_sz);
+            }
+            return pid;
+        }
+
+        i64 pid = elf_spawn_argv_envp(buf, size, elf_basename(cur_path), argc, argv, envp);
+        kfree(buf);
+        if (pid >= 0) {
+            kprintf("[ELF] spawn path='%s' -> pid=%ld bytes=%lu\n", cur_path, pid, size);
+        }
+        return pid;
     }
-    return pid;
+    return -1;
 }
 
 i64 elf_spawn_resolved_argv_envp(const char *name, int argc,
@@ -1300,13 +1445,13 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
         return -1;
     }
 
-    const char *exec_argv[17];
+    const char *exec_argv[BINFMT_MAX_ARGS + 1];
     if (argc <= 0 || !argv) {
         exec_argv[0] = resolved;
         exec_argv[1] = NULL;
         argc = 1;
     } else {
-        int capped = argc > 16 ? 16 : argc;
+        int capped = argc > BINFMT_MAX_ARGS ? BINFMT_MAX_ARGS : argc;
         exec_argv[0] = resolved;
         for (int i = 1; i < capped; i++) exec_argv[i] = argv[i];
         exec_argv[capped] = NULL;
@@ -1316,6 +1461,34 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     usize size = 0;
     u8 *buf = elf_read_whole_file(resolved, &size);
     if (!buf) return -1;
+
+    char script_copy[256];
+    strncpy(script_copy, resolved, sizeof(script_copy) - 1);
+    script_copy[sizeof(script_copy) - 1] = 0;
+
+    char interp_buf2[256];
+    char arg1_buf[128];
+    const char *rewritten_argv[BINFMT_MAX_ARGS + 1];
+    int rewritten_argc = 0;
+    const char *const *final_argv = exec_argv;
+    int final_argc = argc;
+    int rw = binfmt_try_rewrite(script_copy, buf, size, argc, exec_argv,
+                                interp_buf2, sizeof(interp_buf2),
+                                arg1_buf, sizeof(arg1_buf),
+                                rewritten_argv, &rewritten_argc);
+    if (rw < 0) {
+        kfree(buf);
+        return -1;
+    }
+    if (rw > 0) {
+        kfree(buf);
+        strncpy(resolved, interp_buf2, sizeof(resolved) - 1);
+        resolved[sizeof(resolved) - 1] = 0;
+        buf = elf_read_whole_file(resolved, &size);
+        if (!buf) return -1;
+        final_argv = rewritten_argv;
+        final_argc = rewritten_argc;
+    }
 
     const elf64_ehdr_t *ehdr = (const elf64_ehdr_t *)(void *)buf;
     const bool has_interp =
@@ -1327,10 +1500,10 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     elf_exec_image_t img;
     i64 rc = has_interp
                  ? elf_prepare_dynamic_image(buf, size, elf_basename(resolved),
-                                             argc, exec_argv, envp, resolved,
+                                             final_argc, final_argv, envp, resolved,
                                              &img)
                  : elf_prepare_static_image(buf, size, elf_basename(resolved),
-                                            argc, exec_argv, envp, &img);
+                                            final_argc, final_argv, envp, &img);
     if (rc < 0) {
         kfree(buf);
         return rc;

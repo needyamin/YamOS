@@ -79,6 +79,8 @@ typedef struct mm_struct {
     u16             pcid;
     u64             active_cpus[4];
     u64             loaded_cpus[4];
+    u64             interp_text_start;
+    u64             interp_text_end;
     spinlock_t      lock;
 } mm_struct_t;
 
@@ -116,6 +118,8 @@ u64   vmm_virt_hhdm_to_phys(void *virt);
 
 /* mmap / munmap / mprotect / brk syscalls */
 void *vmm_mm_mmap(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 flags);
+void  vmm_set_jit_cap_node(yam_node_id_t node_id);
+yam_node_id_t vmm_jit_cap_node(void);
 void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offset);
 int   sys_munmap(void *addr, usize length);
 int   sys_mprotect(void *addr, usize length, u32 prot);
