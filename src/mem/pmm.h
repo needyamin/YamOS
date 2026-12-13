@@ -59,6 +59,7 @@ typedef struct page {
     u32             flags;          /* PAGE_FLAG_* bitmask */
     u16             zone;           /* Which zone this page belongs to */
     u16             order;          /* Allocation order (0 = single page) */
+    u16             cell_idx;       /* Owning cell index for O(1) free */
     yam_node_id_t   owner;          /* Owning YamGraph node (0 = kernel) */
     struct page    *lru_next;       /* LRU list forward */
     struct page    *lru_prev;       /* LRU list backward */
@@ -72,7 +73,7 @@ typedef enum {
     CELL_RESERVED= 3,
 } cell_state_t;
 
-#define CELL_POOL_SIZE 16384
+#define CELL_POOL_SIZE 65530
 
 typedef struct cell {
     u64           base;

@@ -27,7 +27,7 @@ CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
           -Wall -Wextra -Werror -O2 -g \
           -Isrc/include -Isrc
 
-KERNEL_CFLAGS := $(CFLAGS) -DYAM_KERNEL \
+KERNEL_CFLAGS := $(CFLAGS) -DYAM_KERNEL -DYAM_LOCKDEP \
                  -Ithird_party/mbedtls/include \
                  -Ithird_party/fatfs/source -Isrc/fs/fatfs_port \
                  -MMD -MP
@@ -131,21 +131,45 @@ ORPHAN_TEST_ELF := $(BUILD_DIR)/orphan-test.elf
 RENAME_TEST_ELF := $(BUILD_DIR)/rename-test.elf
 CLOCK_TEST_ELF  := $(BUILD_DIR)/clock-test.elf
 YAMTOOL_ELF := $(BUILD_DIR)/yamtool.elf
+LDSO_SO     := $(BUILD_DIR)/ld-yamos.so
+LIBC_SO     := $(BUILD_DIR)/libc.so
+LIBYAMTEST_SO := $(BUILD_DIR)/libyamtest.so
+LIBYAMPLUG_SO := $(BUILD_DIR)/libyamplug.so
+DYN_TEST_ELF  := $(BUILD_DIR)/dyn-test.elf
+P1_SMP_TEST_ELF  := $(BUILD_DIR)/p1-smp-test.elf
+P1_FD_TEST_ELF   := $(BUILD_DIR)/p1-fd-test.elf
+P1_TLB_TEST_ELF  := $(BUILD_DIR)/p1-tlb-test.elf
+P1_PROC_TEST_ELF := $(BUILD_DIR)/p1-proc-test.elf
+P1_GATE_TEST_ELF := $(BUILD_DIR)/p1-gate-torture.elf
 # User-space libc
 LIBC_DIR := src/os/lib/libc
-LIBC_SRCS := $(LIBC_DIR)/stdio.c $(LIBC_DIR)/stdlib.c $(LIBC_DIR)/string.c $(LIBC_DIR)/ctype.c $(LIBC_DIR)/posix.c $(LIBC_DIR)/time.c $(LIBC_DIR)/wchar.c $(LIBC_DIR)/pthread.c $(LIBC_DIR)/signal.c
+LIBC_SRCS := $(LIBC_DIR)/stdio.c $(LIBC_DIR)/stdlib.c $(LIBC_DIR)/string.c $(LIBC_DIR)/ctype.c $(LIBC_DIR)/posix.c $(LIBC_DIR)/time.c $(LIBC_DIR)/wchar.c $(LIBC_DIR)/pthread.c $(LIBC_DIR)/signal.c $(LIBC_DIR)/dlfcn.c
 LIBC_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(LIBC_SRCS))
+LIBC_PIC_OBJS := $(patsubst src/os/lib/libc/%.c,$(BUILD_DIR)/os/lib/libc_pic/%.o,$(LIBC_SRCS))
+CRT1_OBJ := $(BUILD_DIR)/os/lib/ldso/crt1.o
+LDSO_START_OBJ := $(BUILD_DIR)/os/lib/ldso/start.o
+LDSO_C_OBJ := $(BUILD_DIR)/os/lib/ldso/ldso.o
 
 USER_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
                -fno-pie -fno-pic -no-pie -static -m64 -march=x86-64 -msse2 -mfpmath=sse \
                -mno-red-zone -O2 -g \
                -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc
 
+USER_PIC_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
+                   -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse \
+                   -mno-red-zone -O2 -g \
+                   -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc
+
+USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
+                   -fPIE -m64 -march=x86-64 -msse2 -mfpmath=sse \
+                   -mno-red-zone -O2 -g \
+                   -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc
+
 # ============================================================================
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 debug iso setup
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -223,6 +247,77 @@ $(BUILD_DIR)/os/lib/libc/%.o: $(SRC_DIR)/os/lib/libc/%.c
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 	@echo "[LIBC] $<"
 
+$(BUILD_DIR)/os/lib/libc_pic/%.o: $(SRC_DIR)/os/lib/libc/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -c $< -o $@
+	@echo "[LIBC-PIC] $<"
+
+$(CRT1_OBJ): src/os/lib/ldso/crt1.asm
+	@mkdir -p $(dir $@)
+	$(AS) -f elf64 $< -o $@
+	@echo "[CRT1] $<"
+
+$(LDSO_START_OBJ): src/os/lib/ldso/start.asm
+	@mkdir -p $(dir $@)
+	$(AS) -f elf64 $< -o $@
+	@echo "[LDSO-ASM] $<"
+
+$(LDSO_C_OBJ): src/os/lib/ldso/ldso.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -Wall -Wextra -Werror -c $< -o $@
+	@echo "[LDSO-CC] $<"
+
+$(LDSO_SO): $(LDSO_START_OBJ) $(LDSO_C_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) -shared -nostdlib -Wl,-e,_dl_start_asm -Wl,-Bsymbolic -Wl,--hash-style=both -Wl,-soname,ld-yamos.so -o $@ $^
+	@echo "[LDSO] $@"
+
+$(LIBC_SO): $(LIBC_PIC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) -shared -nostdlib -Wl,--hash-style=both -Wl,-soname,libc.so -o $@ $^
+	@echo "[LIBC-SO] $@"
+
+$(LIBYAMTEST_SO): src/os/apps/libyamtest.c $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -shared -nostdlib -L$(BUILD_DIR) -lc -Wl,--hash-style=both -Wl,-soname,libyamtest.so -o $@ src/os/apps/libyamtest.c
+	@echo "[SO]   $@"
+
+$(LIBYAMPLUG_SO): src/os/apps/libyamplug.c $(LIBC_SO)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_PIC_CFLAGS) -shared -nostdlib -L$(BUILD_DIR) -lc -Wl,--hash-style=both -Wl,-soname,libyamplug.so -o $@ src/os/apps/libyamplug.c
+	@echo "[SO]   $@"
+
+$(DYN_TEST_ELF): $(CRT1_OBJ) src/os/apps/dyn_test.c $(LIBYAMTEST_SO) $(LIBC_SO)
+	@mkdir -p $(dir $@) $(BUILD_DIR)/os/apps
+	$(CC) $(USER_PIE_CFLAGS) -c src/os/apps/dyn_test.c -o $(BUILD_DIR)/os/apps/dyn_test.o
+	$(CC) -pie -nostdlib -L$(BUILD_DIR) $(CRT1_OBJ) $(BUILD_DIR)/os/apps/dyn_test.o -lyamtest -lc -Wl,-dynamic-linker,/lib/ld-yamos.so -Wl,--hash-style=both -o $@
+	@echo "[DYN]  $@"
+
+$(P1_SMP_TEST_ELF): src/os/apps/p1_smp_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p1_smp_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(P1_FD_TEST_ELF): src/os/apps/p1_fd_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p1_fd_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(P1_TLB_TEST_ELF): src/os/apps/p1_tlb_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p1_tlb_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(P1_PROC_TEST_ELF): src/os/apps/p1_proc_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p1_proc_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(P1_GATE_TEST_ELF): src/os/apps/p1_gate_torture.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p1_gate_torture.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
 # ============================================================================
 #  Host Tools & Resources
 # ============================================================================
@@ -291,7 +386,7 @@ $(DISK_IMG):
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -306,6 +401,16 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(ORPHAN_TEST_ELF) $(ISO_DIR)/boot/orphan-test.elf
 	cp $(RENAME_TEST_ELF) $(ISO_DIR)/boot/rename-test.elf
 	cp $(CLOCK_TEST_ELF) $(ISO_DIR)/boot/clock-test.elf
+	cp $(LDSO_SO) $(ISO_DIR)/boot/ld-yamos.so
+	cp $(LIBC_SO) $(ISO_DIR)/boot/libc.so
+	cp $(LIBYAMTEST_SO) $(ISO_DIR)/boot/libyamtest.so
+	cp $(LIBYAMPLUG_SO) $(ISO_DIR)/boot/libyamplug.so
+	cp $(DYN_TEST_ELF) $(ISO_DIR)/boot/dyn-test.elf
+	cp $(P1_SMP_TEST_ELF) $(ISO_DIR)/boot/p1-smp-test.elf
+	cp $(P1_FD_TEST_ELF) $(ISO_DIR)/boot/p1-fd-test.elf
+	cp $(P1_TLB_TEST_ELF) $(ISO_DIR)/boot/p1-tlb-test.elf
+	cp $(P1_PROC_TEST_ELF) $(ISO_DIR)/boot/p1-proc-test.elf
+	cp $(P1_GATE_TEST_ELF) $(ISO_DIR)/boot/p1-gate-torture.elf
 	
 	# Copy limine config
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
@@ -445,6 +550,10 @@ verify-p0: $(KERNEL_ISO) $(DISK_IMG)
 verify-p0-drift: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running 60s wall-clock drift probe"
 	@python3 scripts/p0_probe.py --only drift --drift-seconds 60
+
+verify-p1: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 1 SMP/FD/TLB/Proc/Dyn/Gate probes"
+	@python3 scripts/p1_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Bounded serial-log verification for development/CI. Strict exit propagation
 # (zero || true masking) with JSON + JUnit XML output in build/.

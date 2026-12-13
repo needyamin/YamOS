@@ -7,6 +7,7 @@
 #define _MEM_VMM_H
 
 #include <nexus/types.h>
+#include "../lib/spinlock.h"
 
 /* Page table flags */
 #define VMM_FLAG_PRESENT    (1ULL << 0)
@@ -47,6 +48,8 @@
 #define VMA_FLAG_COW        0x20   /* Created by fork — CoW semantics */
 #define VMA_FLAG_HUGEPAGE   0x40   /* Use 2MB huge pages */
 
+#define VMM_SIGTRAMP_VADDR  0x00007FFFFFFFE000ULL
+
 struct file;
 struct task;
 
@@ -60,17 +63,38 @@ typedef struct vma {
     struct vma  *next;
 } vma_t;
 
+typedef struct mm_struct {
+    u64            *pml4;
+    u64             pml4_phys;
+    vma_t          *vma_head;
+    u64             brk_start;
+    u64             brk_current;
+    u64             mmap_next;
+    u64             tls_template_vaddr;
+    usize           tls_template_filesz;
+    usize           tls_template_memsz;
+    usize           tls_template_align;
+    volatile u32    mm_users;
+    volatile u32    mm_count;
+    u16             pcid;
+    u64             active_cpus[4];
+    u64             loaded_cpus[4];
+    spinlock_t      lock;
+} mm_struct_t;
+
 /* Initialize VMM with the HHDM offset from Limine */
 void vmm_init(u64 hhdm_offset);
 
 /* Map a virtual page to physical page */
 bool vmm_map_page(u64 *pml4, u64 virt, u64 phys, u64 flags);
+bool vmm_map_page_noshot(u64 *pml4, u64 virt, u64 phys, u64 flags);
 
 /* Map a 2MB huge page */
 bool vmm_map_huge_page(u64 *pml4, u64 virt, u64 phys, u64 flags);
 
 /* Unmap a virtual page */
 void vmm_unmap_page(u64 *pml4, u64 virt);
+void vmm_unmap_page_noshot(u64 *pml4, u64 virt);
 
 /* Get physical address for a virtual address */
 u64  vmm_virt_to_phys(u64 *pml4, u64 virt);
@@ -91,6 +115,7 @@ void *vmm_phys_to_virt(u64 phys);
 u64   vmm_virt_hhdm_to_phys(void *virt);
 
 /* mmap / munmap / mprotect / brk syscalls */
+void *vmm_mm_mmap(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 flags);
 void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offset);
 int   sys_munmap(void *addr, usize length);
 int   sys_mprotect(void *addr, usize length, u32 prot);
@@ -110,11 +135,25 @@ u64 *vmm_fork_address_space(u64 *src_pml4);
 u64 *vmm_create_user_pml4(void);
 void vmm_destroy_user_pml4(u64 *pml4);
 
+/* Refcounted address space (mm_struct) lifecycle */
+mm_struct_t *vmm_mm_create(void);
+mm_struct_t *vmm_mm_get(mm_struct_t *mm);
+void         vmm_mm_put(mm_struct_t *mm);
+mm_struct_t *vmm_mm_fork(mm_struct_t *src_mm);
+void         vmm_switch_mm(mm_struct_t *old_mm, mm_struct_t *new_mm);
+void         vmm_mm_lock(mm_struct_t *mm);
+void         vmm_mm_unlock(mm_struct_t *mm);
+void         vmm_destroy_vma_list(vma_t **head);
+
 /* TLB management */
 void vmm_flush_tlb_page(u64 virt);
 void vmm_flush_tlb_all(void);
 void vmm_shootdown_page(u64 virt);
 void vmm_shootdown_all(void);
+void vmm_shootdown_mm_page(mm_struct_t *mm, u64 virt);
+void vmm_shootdown_mm_range(mm_struct_t *mm, u64 start, u64 end, bool flush_all);
+void vmm_shootdown_mm_all(mm_struct_t *mm);
+void vmm_service_tlb_shootdown_ipi(void);
 
 /* Kernel stacks with unmapped guard pages on both ends */
 void *vmm_alloc_kernel_stack(usize usable_size);

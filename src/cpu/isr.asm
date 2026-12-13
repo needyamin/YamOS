@@ -105,6 +105,7 @@ ISR_NOERR 47   ; Secondary ATA (IRQ 15)
 ; Local APIC software vectors
 ; ============================================================================
 ISR_NOERR 240  ; TLB shootdown IPI
+ISR_NOERR 241  ; Reschedule wakeup IPI
 
 ; ============================================================================
 ; Common ISR handler — saves registers, calls C, restores registers

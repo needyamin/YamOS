@@ -13,11 +13,11 @@
 
 static char tx_ring[RC_TX_RING];
 static u32  tx_head, tx_tail;
-static spinlock_t tx_lock = SPINLOCK_INIT;
+static spinlock_t tx_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE_SUB, "rc_tx");
 
 static char rx_ring[RC_RX_RING];
 static u32  rx_head, rx_tail;
-static spinlock_t rx_lock = SPINLOCK_INIT;
+static spinlock_t rx_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE_SUB, "rc_rx");
 
 /* Exactly one of these describes the live session. g_rc_fd is the stage A
  * plaintext socket; g_tr is the stage C transport (TLS). Both are written by

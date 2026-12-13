@@ -12,15 +12,27 @@
 
 /* ---- Internal futex helpers ------------------------------------------------ */
 
-#define FUTEX_WAIT  0
-#define FUTEX_WAKE  1
-
 static inline void futex_wait(volatile int *addr, int expected) {
-    syscall4(SYS_FUTEX, (u64)(usize)addr, FUTEX_WAIT, (u64)(unsigned)expected, 0);
+    syscall6(SYS_FUTEX, (u64)(usize)addr, FUTEX_WAIT, (u64)(unsigned)expected, 0, 0, 0);
+}
+
+static inline int futex_wait_abstime(volatile int *addr, int expected,
+                                     const struct timespec *abstime) {
+    yam_timespec_t yts;
+    u64 ts_ptr = 0;
+    if (abstime) {
+        yts.tv_sec = abstime->tv_sec;
+        yts.tv_nsec = abstime->tv_nsec;
+        ts_ptr = (u64)(usize)&yts;
+    }
+    return (int)(i64)syscall6(SYS_FUTEX, (u64)(usize)addr,
+                              FUTEX_WAIT_BITSET | FUTEX_CLOCK_REALTIME,
+                              (u64)(unsigned)expected, ts_ptr, 0,
+                              FUTEX_BITSET_MATCH_ANY);
 }
 
 static inline void futex_wake(volatile int *addr, int count) {
-    syscall4(SYS_FUTEX, (u64)(usize)addr, FUTEX_WAKE, (u64)(unsigned)count, 0);
+    syscall6(SYS_FUTEX, (u64)(usize)addr, FUTEX_WAKE, (u64)(unsigned)count, 0, 0, 0);
 }
 
 /* ---- TLS block (stored at FS base) ----------------------------------------
@@ -32,13 +44,35 @@ static inline void futex_wake(volatile int *addr, int count) {
  * -------------------------------------------------------------------------*/
 #define PTHREAD_KEYS_MAX_IMPL 128
 
-typedef struct {
+typedef struct tls_block {
     struct tls_block  *self;          /* offset 0: must be first */
+    void             **dtv;           /* offset 8: dynamic thread vector */
     u64                tid;           /* kernel thread id */
     void              *specific[PTHREAD_KEYS_MAX_IMPL]; /* pthread_key values */
     int                cancelled;
-    int                _pad;
+    int                detached;
+    void              *stack_base;
+    size_t             stack_size;
+    void              *retval;
+    void              *tls_alloc;
+    size_t             tls_alloc_size;
+    struct tls_block  *next;
 } tls_block_t;
+
+__attribute__((weak)) void *__yam_ldso_alloc_thread_tls(usize tcb_size, void **out_alloc, usize *out_alloc_sz);
+__attribute__((weak)) void  __yam_ldso_free_thread_tls(void *alloc, usize alloc_sz);
+
+static volatile int g_tls_reg_lock = 0;
+static tls_block_t *g_tls_reg_head = NULL;
+
+static inline void tls_reg_lock(void) {
+    while (__atomic_test_and_set(&g_tls_reg_lock, __ATOMIC_ACQUIRE))
+        __asm__ volatile("pause");
+}
+
+static inline void tls_reg_unlock(void) {
+    __atomic_clear(&g_tls_reg_lock, __ATOMIC_RELEASE);
+}
 
 /* Global key destructor table */
 static void (*key_dtors[PTHREAD_KEYS_MAX_IMPL])(void *);
@@ -74,21 +108,40 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                    void *(*start_routine)(void *), void *arg) {
     (void)attr;
 
-    /* Allocate stack */
-    size_t stack_size = 256 * 1024; /* 256 KB */
-    void *stack = malloc(stack_size);
-    if (!stack) return ENOMEM;
+    /* Allocate stack via mmap so pthread_join returns 100% of pages to kernel */
+    size_t stack_size = 64 * 1024; /* 64 KB demand-paged user stack */
+    i64 mapped = (i64)syscall6(SYS_MMAP, 0, (u64)stack_size, 0x3 /* RW */,
+                               0x22 /* MAP_PRIVATE|MAP_ANONYMOUS */, (u64)-1, 0);
+    if (mapped == -1 || mapped == 0) return ENOMEM;
+    void *stack = (void *)(usize)mapped;
 
-    /* TLS block lives at top of the stack region (before the actual stack) */
-    tls_block_t *tls = (tls_block_t *)malloc(sizeof(tls_block_t));
-    if (!tls) { free(stack); return ENOMEM; }
+    tls_block_t *tls = NULL;
+    void *tls_alloc = NULL;
+    usize tls_alloc_sz = 0;
+    if (__yam_ldso_alloc_thread_tls) {
+        tls = (tls_block_t *)__yam_ldso_alloc_thread_tls(sizeof(tls_block_t),
+                                                         &tls_alloc, &tls_alloc_sz);
+        if (!tls) { syscall2(SYS_MUNMAP, (u64)mapped, (u64)stack_size); return ENOMEM; }
+    } else {
+        tls = (tls_block_t *)malloc(sizeof(tls_block_t));
+        if (!tls) { syscall2(SYS_MUNMAP, (u64)mapped, (u64)stack_size); return ENOMEM; }
+        tls->dtv = NULL;
+    }
     for (int i = 0; i < PTHREAD_KEYS_MAX_IMPL; i++) tls->specific[i] = NULL;
-    tls->self      = tls;
-    tls->cancelled = 0;
+    tls->self           = tls;
+    tls->tid            = 0;
+    tls->cancelled      = 0;
+    tls->detached       = 0;
+    tls->stack_base     = stack;
+    tls->stack_size     = stack_size;
+    tls->retval         = NULL;
+    tls->tls_alloc      = tls_alloc;
+    tls->tls_alloc_size = tls_alloc_sz;
+    tls->next           = NULL;
 
     /* Thread bootstrap args */
     thread_bootstrap_t *bs = (thread_bootstrap_t *)malloc(sizeof(thread_bootstrap_t));
-    if (!bs) { free(tls); free(stack); return ENOMEM; }
+    if (!bs) { free(tls); syscall2(SYS_MUNMAP, (u64)mapped, (u64)stack_size); return ENOMEM; }
     bs->func = start_routine;
     bs->arg  = arg;
     bs->tls  = tls;
@@ -103,30 +156,66 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                        (u64)(usize)bs,
                        (u64)(usize)tls);
     if (tid < 0) {
-        free(bs); free(tls); free(stack);
+        free(bs); free(tls);
+        syscall2(SYS_MUNMAP, (u64)mapped, (u64)stack_size);
         return EAGAIN;
     }
 
     tls->tid = (u64)tid;
+    tls_reg_lock();
+    tls->next = g_tls_reg_head;
+    g_tls_reg_head = tls;
+    tls_reg_unlock();
+
     if (thread) *thread = (pthread_t)(usize)tid;
     return 0;
 }
 
 /* ---- pthread_join / detach -------------------------------------------------*/
 int pthread_join(pthread_t thread, void **value_ptr) {
-    (void)value_ptr;
-    int status;
-    syscall3(SYS_WAITPID, (u64)(usize)thread, (u64)(usize)&status, 0);
+    int status = 0;
+    i64 rc = (i64)syscall3(SYS_WAITPID, (u64)(usize)thread, (u64)(usize)&status, 0);
+    if (rc < 0) return EINVAL;
+
+    tls_block_t *found = NULL;
+    tls_reg_lock();
+    tls_block_t **pp = &g_tls_reg_head;
+    while (*pp) {
+        if ((*pp)->tid == (u64)(usize)thread) {
+            found = *pp;
+            *pp = found->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    tls_reg_unlock();
+
+    if (found) {
+        if (value_ptr) *value_ptr = found->retval;
+        if (found->stack_base && found->stack_size) {
+            syscall2(SYS_MUNMAP, (u64)(usize)found->stack_base, (u64)found->stack_size);
+        }
+        if (found->tls_alloc && __yam_ldso_free_thread_tls) {
+            __yam_ldso_free_thread_tls(found->tls_alloc, found->tls_alloc_size);
+        } else {
+            free(found);
+        }
+    } else if (value_ptr) {
+        *value_ptr = NULL;
+    }
     return 0;
 }
 
 int pthread_detach(pthread_t thread) {
     (void)thread;
-    return 0; /* threads are always detachable in current model */
+    return 0; /* detached cleanup deferred to process exit_group */
 }
 
 void pthread_exit(void *retval) {
-    (void)retval;
+    tls_block_t *tls = tls_self();
+    if (tls && (u64)(usize)tls >= 0x1000ULL && (u64)(usize)tls < 0x0000800000000000ULL) {
+        tls->retval = retval;
+    }
     syscall1(SYS_THREAD_EXIT, 0);
     __builtin_unreachable();
 }
@@ -229,8 +318,13 @@ int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
 
 int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
                             const struct timespec *abstime) {
-    (void)abstime;
-    return pthread_cond_wait(cond, mutex); /* timeout not yet enforced */
+    if (!abstime) return pthread_cond_wait(cond, mutex);
+    volatile int *seq = (volatile int *)&cond->__x;
+    int val = __atomic_load_n((int *)seq, __ATOMIC_ACQUIRE);
+    pthread_mutex_unlock(mutex);
+    int rc = futex_wait_abstime(seq, val, abstime);
+    pthread_mutex_lock(mutex);
+    return (rc == -ETIMEDOUT) ? ETIMEDOUT : 0;
 }
 
 int pthread_cond_signal(pthread_cond_t *cond) {

@@ -5,10 +5,34 @@
  * ============================================================================ */
 #include "pipe.h"
 #include "../fs/vfs.h"
+#include "../fs/poll.h"
 #include "../mem/heap.h"
+#include "../mem/pmm.h"
+#include "../mem/slab.h"
+#include "../mem/vmm.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
 #include "../sched/sched.h"
+
+static kmem_cache_t *g_pipe_cache = NULL;
+
+static pipe_t *pipe_alloc_obj(void) {
+    if (!g_pipe_cache) {
+        g_pipe_cache = kmem_cache_create("pipe_t", sizeof(pipe_t), 16);
+    }
+    if (g_pipe_cache) return (pipe_t *)kmem_cache_alloc(g_pipe_cache);
+    return (pipe_t *)kmalloc(sizeof(pipe_t));
+}
+
+static void pipe_free_obj(pipe_t *p) {
+    if (!p) return;
+    if (p->buf) {
+        pmm_free_page(vmm_virt_hhdm_to_phys(p->buf));
+        p->buf = NULL;
+    }
+    if (g_pipe_cache) kmem_cache_free(g_pipe_cache, p);
+    else kfree(p);
+}
 
 /* ---- Pipe File Operations ---- */
 
@@ -32,9 +56,11 @@ static isize pipe_read(file_t *file, void *buf, usize count) {
     /* Read as much as available */
     usize to_read = count < p->count ? count : p->count;
     u8 *dst = (u8 *)buf;
-    for (usize i = 0; i < to_read; i++) {
-        dst[i] = p->buf[p->read_pos];
-        p->read_pos = (p->read_pos + 1) % PIPE_BUF_SIZE;
+    if (p->buf) {
+        for (usize i = 0; i < to_read; i++) {
+            dst[i] = p->buf[p->read_pos];
+            p->read_pos = (p->read_pos + 1) % PIPE_BUF_SIZE;
+        }
     }
     p->count -= to_read;
 
@@ -50,6 +76,17 @@ static isize pipe_write(file_t *file, const void *buf, usize count) {
     if (!p) return -1;
 
     u64 flags = spin_lock_irqsave(&p->lock);
+
+    /* Lazy ring page allocation on first write */
+    if (!p->buf && count > 0) {
+        spin_unlock_irqrestore(&p->lock, flags);
+        u64 page_phys = pmm_alloc_page();
+        if (!page_phys) return -1;
+        void *page_va = vmm_phys_to_virt(page_phys);
+        flags = spin_lock_irqsave(&p->lock);
+        if (!p->buf) p->buf = (u8 *)page_va;
+        else pmm_free_page(page_phys);
+    }
 
     /* Block until space is available */
     while (p->count >= PIPE_BUF_SIZE) {
@@ -81,23 +118,35 @@ static isize pipe_write(file_t *file, const void *buf, usize count) {
 static int pipe_poll_read(file_t *file) {
     pipe_t *p = (pipe_t *)file->private_data;
     if (!p) return 0;
-    return (p->count > 0 || p->writers_open == 0) ? 1 : 0;
+    u64 flags = spin_lock_irqsave(&p->lock);
+    int ev = 0;
+    if (p->count > 0) ev |= POLLIN;
+    if (p->writers_open == 0) ev |= POLLHUP | POLLIN;
+    spin_unlock_irqrestore(&p->lock, flags);
+    return ev;
 }
 
 static int pipe_poll_write(file_t *file) {
     pipe_t *p = (pipe_t *)file->private_data;
     if (!p) return 0;
-    return (p->count < PIPE_BUF_SIZE || p->readers_open == 0) ? 1 : 0;
+    u64 flags = spin_lock_irqsave(&p->lock);
+    int ev = 0;
+    if (p->readers_open == 0) ev |= POLLERR | POLLHUP;
+    else if (p->count < PIPE_BUF_SIZE) ev |= POLLOUT;
+    spin_unlock_irqrestore(&p->lock, flags);
+    return ev;
 }
 
 static int pipe_close_read(file_t *file) {
     pipe_t *p = (pipe_t *)file->private_data;
     if (p) {
-        p->readers_open--;
+        u64 flags = spin_lock_irqsave(&p->lock);
+        if (p->readers_open > 0) p->readers_open--;
+        bool free_now = (p->readers_open == 0 && p->writers_open == 0);
+        spin_unlock_irqrestore(&p->lock, flags);
+
         wq_wake_all(&p->writers);
-        if (p->readers_open == 0 && p->writers_open == 0) {
-            kfree(p);
-        }
+        if (free_now) pipe_free_obj(p);
     }
     return 0;
 }
@@ -105,11 +154,13 @@ static int pipe_close_read(file_t *file) {
 static int pipe_close_write(file_t *file) {
     pipe_t *p = (pipe_t *)file->private_data;
     if (p) {
-        p->writers_open--;
+        u64 flags = spin_lock_irqsave(&p->lock);
+        if (p->writers_open > 0) p->writers_open--;
+        bool free_now = (p->readers_open == 0 && p->writers_open == 0);
+        spin_unlock_irqrestore(&p->lock, flags);
+
         wq_wake_all(&p->readers);
-        if (p->readers_open == 0 && p->writers_open == 0) {
-            kfree(p);
-        }
+        if (free_now) pipe_free_obj(p);
     }
     return 0;
 }
@@ -132,42 +183,46 @@ static file_operations_t pipe_write_fops = {
 
 /* ---- Public API ---- */
 int sys_pipe(int fds[2]) {
-    pipe_t *p = (pipe_t *)kmalloc(sizeof(pipe_t));
+    pipe_t *p = pipe_alloc_obj();
     if (!p) return -1;
     memset(p, 0, sizeof(*p));
-    p->lock = (spinlock_t)SPINLOCK_INIT;
+    spin_init_ranked(&p->lock, LOCK_RANK_PIPE, "pipe");
     wq_init(&p->readers);
     wq_init(&p->writers);
     p->readers_open = 1;
     p->writers_open = 1;
 
     /* Create read-end file */
-    file_t *rf = (file_t *)kmalloc(sizeof(file_t));
-    if (!rf) { kfree(p); return -1; }
-    memset(rf, 0, sizeof(*rf));
+    file_t *rf = vfs_file_alloc();
+    if (!rf) { pipe_free_obj(p); return -1; }
     rf->fops = &pipe_read_fops;
     rf->private_data = p;
     rf->ref_count = 1;
+    rf->mount_idx = -1;
 
     /* Create write-end file */
-    file_t *wf = (file_t *)kmalloc(sizeof(file_t));
-    if (!wf) { kfree(rf); kfree(p); return -1; }
-    memset(wf, 0, sizeof(*wf));
+    file_t *wf = vfs_file_alloc();
+    if (!wf) { vfs_file_release(rf); return -1; }
     wf->fops = &pipe_write_fops;
     wf->private_data = p;
     wf->ref_count = 1;
+    wf->mount_idx = -1;
 
     int rfd = fd_alloc(rf);
+    if (rfd < 0) {
+        vfs_file_release(wf);
+        vfs_file_release(rf);
+        return -1;
+    }
     int wfd = fd_alloc(wf);
-    if (rfd < 0 || wfd < 0) {
-        if (rfd >= 0) fd_free(rfd);
-        if (wfd >= 0) fd_free(wfd);
-        kfree(rf); kfree(wf); kfree(p);
+    if (wfd < 0) {
+        fd_free(rfd);
+        vfs_file_release(wf);
+        vfs_file_release(rf);
         return -1;
     }
 
     fds[0] = rfd;
     fds[1] = wfd;
-    kprintf_color(0xFF00FF88, "[PIPE] Created: read=fd%d, write=fd%d\n", rfd, wfd);
     return 0;
 }

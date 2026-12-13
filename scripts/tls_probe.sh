@@ -72,7 +72,9 @@ trap cleanup EXIT
 # telnetd opens the port before DHCP finishes, so wait for an address rather
 # than for the listen line: forwarding to a guest with no IP goes nowhere.
 for _ in $(seq 1 240); do
-    grep -q "dhcpd: leased" "$LOG" 2>/dev/null && break
+    if grep -q "dhcpd: leased" "$LOG" 2>/dev/null && grep -q "Clock probe PASS" "$LOG" 2>/dev/null; then
+        break
+    fi
     if ! kill -0 "$QEMU_PID" 2>/dev/null; then
         echo "[TLS-PROBE] qemu exited during boot"
         exit 1
@@ -97,7 +99,7 @@ fi
 # --- 1. a real client completes a verified handshake -------------------------
 # s_client writes the session summary (protocol, cipher, verify result) to
 # stdout and only the certificate-chain trace to stderr, so both are checked.
-( printf 'ver\n'; sleep 3 ) | timeout 30 openssl s_client \
+( sleep 1; printf 'ver\n'; sleep 5 ) | timeout 30 openssl s_client \
     -connect 127.0.0.1:2323 \
     -servername yamos.local \
     -CAfile "$CERT" \

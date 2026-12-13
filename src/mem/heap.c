@@ -78,7 +78,7 @@ static u64 heap_size = 0;
  * against these: a page table inside the heap is silently overwritten by
  * heap traffic and takes down whatever mapping it backed (observed as an
  * apic_eoi() page fault on the LAPIC window). */
-#define HEAP_MAX_REGIONS 16
+#define HEAP_MAX_REGIONS 48
 static u64 heap_region_phys[HEAP_MAX_REGIONS][2];
 static u32 heap_region_count = 0;
 
@@ -102,7 +102,7 @@ bool heap_phys_contains(u64 phys) {
         if (phys >= heap_region_phys[i][0] && phys < heap_region_phys[i][1]) return true;
     return false;
 }
-static spinlock_t heap_lock = SPINLOCK_INIT;
+static spinlock_t heap_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_HEAP, "heap");
 
 /* Statistics */
 static u64 stat_alloc_count = 0;
@@ -248,7 +248,7 @@ void heap_init(void) {
     /* Initialize bucket locks */
     for (int i = 0; i < BUCKET_COUNT; i++) {
         buckets[i] = NULL;
-        spin_init(&bucket_locks[i]);
+        spin_init_ranked(&bucket_locks[i], LOCK_RANK_HEAP_BUCKET, "heap_bucket");
     }
 
     kprintf_color(0xFF00FF88, "[HEAP] Initialized: %lu KB at 0x%lx (bucket alloc enabled)\n",

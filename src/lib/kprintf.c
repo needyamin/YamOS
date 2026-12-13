@@ -11,6 +11,7 @@
 #include "../drivers/video/framebuffer.h"
 #include "kdebug.h"
 #include "klog.h"
+#include "spinlock.h"
 #include "../net/remote_console.h"
 
 /* ---- Number to string conversion ---- */
@@ -269,6 +270,12 @@ int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap) {
 /* ---- Public API ---- */
 
 static u32 g_kprintf_color = FB_COLOR_WHITE;
+static spinlock_t g_kprintf_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE, "kprintf");
+
+void kprintf_panic_unlock(void) {
+    __atomic_clear(&g_kprintf_lock.locked, __ATOMIC_RELEASE);
+    fb_panic_unlock();
+}
 
 /* Single emit path: console (serial + framebuffer), then the kernel ring that
  * backs `dmesg` and /var/log/messages. klog_append() is a no-op while the
@@ -276,11 +283,13 @@ static u32 g_kprintf_color = FB_COLOR_WHITE;
  * A remote console client (phase 7) is mirrored here too — rc_sink_write only
  * queues bytes, it never touches the network stack from this context. */
 static void kprintf_emit(const char *buf, u32 color) {
+    u64 f = spin_lock_irqsave(&g_kprintf_lock);
     serial_write(buf);
     fb_write(buf, color);
     rc_sink_write(buf);
     kdebug_push_raw(buf);
     klog_append(buf);
+    spin_unlock_irqrestore(&g_kprintf_lock, f);
 }
 
 void kprintf(const char *fmt, ...) {

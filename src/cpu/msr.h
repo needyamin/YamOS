@@ -26,9 +26,12 @@
 #define CR4_OSXMMEXCPT (1ULL << 10)
 #define CR4_UMIP  (1ULL << 11)
 #define CR4_FSGSBASE   (1ULL << 16)
+#define CR4_PCIDE      (1ULL << 17)
 #define CR4_OSXSAVE    (1ULL << 18)
 #define CR4_SMEP  (1ULL << 20)
 #define CR4_SMAP  (1ULL << 21)
+
+#define CR3_NOFLUSH    (1ULL << 63)
 
 ALWAYS_INLINE u64 rdmsr(u32 msr) {
     u32 lo, hi;

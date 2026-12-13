@@ -31,6 +31,7 @@ void fb_set_cursor(u32 col, u32 row);
 void fb_scroll(void);
 void fb_put_pixel(u32 x, u32 y, u32 color);
 void fb_enable_text(bool enable);
+void fb_panic_unlock(void);
 
 /* Current framebuffer dimensions in characters */
 u32  fb_get_cols(void);

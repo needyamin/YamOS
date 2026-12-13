@@ -33,11 +33,15 @@ context_switch:
 ; context_switch's popfq+6 pops+ret lands here. Stack may not be 16-aligned
 ; for `call rax`, so we force-align it.
 extern task_exit
+extern sched_finish_switch
 global task_trampoline
 task_trampoline:
-    pop  rdi               ; arg
-    pop  rax               ; entry
-    and  rsp, -16          ; align stack for SysV ABI
+    pop  rbx               ; arg (callee-saved across sched_finish_switch)
+    pop  r12               ; entry (callee-saved across sched_finish_switch)
+    and  rsp, -16          ; align stack for SysV ABI (rsp % 16 == 0 before call)
+    call sched_finish_switch
+    mov  rdi, rbx
+    mov  rax, r12
     sti
     call rax
     call task_exit         ; If task returns, exit properly instead of hlt
@@ -48,7 +52,12 @@ task_trampoline:
 
 global context_switch_user_thread_stub
 context_switch_user_thread_stub:
-    pop  rdi               ; arg
+    pop  r12               ; arg; RSP now points directly at IRETQ frame
+    mov  rbx, rsp          ; preserve exact IRETQ frame pointer
+    and  rsp, -16          ; align for C call
+    call sched_finish_switch
+    mov  rsp, rbx          ; restore exact IRETQ frame
+    mov  rdi, r12
     swapgs                 ; Kernel -> User GS_BASE
     xor  rax, rax
     xor  rbx, rbx

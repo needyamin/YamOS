@@ -5,6 +5,15 @@
 #include "errno.h"
 #include "unistd.h"
 
+__attribute__((naked)) static void __yam_sigreturn_trampoline(void) {
+    __asm__ volatile(
+        "mov %0, %%rax\n\t"
+        "syscall\n\t"
+        :
+        : "i"(SYS_SIGRETURN)
+    );
+}
+
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact) {
     yam_sigaction_t yact, yold;
     yam_sigaction_t *pact = NULL;
@@ -13,8 +22,10 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
     if (act) {
         yact.sa_handler = (u64)act->sa_handler;
         yact.sa_mask = (u64)act->sa_mask;
-        yact.sa_flags = (u32)act->sa_flags;
+        yact.sa_flags = (u32)act->sa_flags | SA_RESTORER;
+        yact._pad = 0;
         yact.sa_sigaction = (u64)act->sa_sigaction;
+        yact.sa_restorer = (u64)__yam_sigreturn_trampoline;
         pact = &yact;
     }
     
@@ -80,4 +91,41 @@ int sigdelset(sigset_t *set, int signum) {
     }
     errno = EINVAL;
     return -1;
+}
+
+int sigprocmask(int how, const sigset_t *set, sigset_t *oldset) {
+    u64 kset = 0, kold = 0;
+    if (set) kset = (u64)*set;
+    i64 rc = (i64)syscall3(SYS_SIGPROCMASK, (u64)how,
+                           set ? (u64)&kset : 0,
+                           oldset ? (u64)&kold : 0);
+    if (rc < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (oldset) *oldset = (sigset_t)kold;
+    return 0;
+}
+
+int sigaltstack(const stack_t *ss, stack_t *old_ss) {
+    yam_stack_t yss, yold;
+    if (ss) {
+        yss.ss_sp = (u64)ss->ss_sp;
+        yss.ss_flags = ss->ss_flags;
+        yss._pad = 0;
+        yss.ss_size = (u64)ss->ss_size;
+    }
+    i64 rc = (i64)syscall2(SYS_SIGALTSTACK,
+                           ss ? (u64)&yss : 0,
+                           old_ss ? (u64)&yold : 0);
+    if (rc < 0) {
+        errno = (int)(-rc);
+        return -1;
+    }
+    if (old_ss) {
+        old_ss->ss_sp = (void *)(usize)yold.ss_sp;
+        old_ss->ss_flags = yold.ss_flags;
+        old_ss->ss_size = (usize)yold.ss_size;
+    }
+    return 0;
 }

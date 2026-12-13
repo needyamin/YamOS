@@ -12,7 +12,7 @@
 #define KLOG_O_CREAT  0x0040u
 #define KLOG_O_TRUNC  0x0200u
 #define KLOG_O_WRONLY 0x0001u
-#define KLOG_MAX_CPUS 16u
+#define KLOG_MAX_CPUS 256u
 
 typedef struct {
     volatile u64 seq;

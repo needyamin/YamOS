@@ -5,7 +5,7 @@
 #pragma once
 #include <nexus/types.h>
 
-#define INITRD_MAX_FILES  64
+#define INITRD_MAX_FILES  128
 #define INITRD_NAME_MAX   128
 
 typedef struct {

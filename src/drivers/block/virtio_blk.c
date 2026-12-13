@@ -7,6 +7,7 @@
 #include "../bus/pci.h"
 #include "../../lib/kprintf.h"
 #include "../../lib/string.h"
+#include "../../lib/spinlock.h"
 #include "../../mem/pmm.h"
 #include "../../mem/vmm.h"
 
@@ -61,6 +62,7 @@ typedef struct {
 
 static virtio_blk_dev_t g_vblk[VIRTIO_BLK_MAX_DEVICES];
 static u32 g_vblk_count;
+static spinlock_t g_vblk_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_VBLK, "virtio_blk");
 
 static u64 align_up_u64(u64 value, u64 align) {
     return (value + align - 1) & ~(align - 1);
@@ -107,6 +109,7 @@ static int vblk_submit(virtio_blk_dev_t *d, u32 type, u64 lba, u32 count, void *
     u64 byte_count = (u64)count * d->sector_size;
     if (byte_count > VIRTIO_BLK_BOUNCE_BYTES) return -1;
 
+    u64 flags = spin_lock_irqsave(&g_vblk_lock);
     d->req_hdr->type = type;
     d->req_hdr->reserved = 0;
     d->req_hdr->sector = (lba * d->sector_size) / 512;
@@ -141,13 +144,18 @@ static int vblk_submit(virtio_blk_dev_t *d, u32 type, u64 lba, u32 count, void *
         if (d->used->idx != d->used_seen_idx) {
             d->used_seen_idx = d->used->idx;
             (void)inb(d->io_base + VIRTIO_PCI_ISR);
-            if (*d->req_status != VIRTIO_BLK_S_OK) return -1;
+            if (*d->req_status != VIRTIO_BLK_S_OK) {
+                spin_unlock_irqrestore(&g_vblk_lock, flags);
+                return -1;
+            }
             if (type == VIRTIO_BLK_T_IN) memcpy(buf, d->bounce, byte_count);
+            spin_unlock_irqrestore(&g_vblk_lock, flags);
             return 0;
         }
         __asm__ volatile ("pause");
     }
 
+    spin_unlock_irqrestore(&g_vblk_lock, flags);
     kprintf("[VBLK] request timeout name=%s type=%u lba=%lu count=%u\n",
             d->name, type, lba, count);
     return -1;

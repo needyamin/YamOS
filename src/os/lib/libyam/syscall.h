@@ -77,17 +77,62 @@
 #define SYS_FCNTL             93
 #define SYS_EXECVE            94
 
+/* Phase 1 SMP / POSIX scaling */
+#define SYS_EXIT_GROUP        95
+#define SYS_SET_ROBUST_LIST   96
+#define SYS_SIGALTSTACK       97
+#define SYS_GETRLIMIT         98
+#define SYS_SETRLIMIT         99
+#define SYS_ARCH_PRCTL        100
+
+#define YAM_RLIMIT_NOFILE     7
+
+#ifndef YAM_ARCH_PRCTL_DEFINED
+#define YAM_ARCH_PRCTL_DEFINED
+#define YAM_ARCH_SET_FS       0x1002
+#define YAM_ARCH_GET_FS       0x1003
+#endif
+
+#ifndef YAM_RLIMIT_T_DEFINED
+#define YAM_RLIMIT_T_DEFINED
+typedef struct {
+    u64 rlim_cur;
+    u64 rlim_max;
+} yam_rlimit_t;
+#endif
+
 #define YAM_OS_FLAG_VFS_SPAWN    (1u << 7)
 #define YAM_OS_FLAG_THREADS      (1u << 8)
 #define YAM_OS_FLAG_NONBLOCK_IO  (1u << 9)
 #define YAM_OS_FLAG_PTHREAD_ABI  (1u << 10)  /* futex-backed mutex/cond/keys live */
 #define YAM_OS_FLAG_SIGNALS      (1u << 11)  /* sigaction/sigprocmask wired */
 
-/* Futex operation codes */
-#define FUTEX_WAIT  0
-#define FUTEX_WAKE  1
-#define FUTEX_WAKE_PRIVATE  128
-#define FUTEX_WAIT_PRIVATE  129
+#ifndef YAM_FUTEX_OPS_DEFINED
+#define YAM_FUTEX_OPS_DEFINED
+#define FUTEX_WAIT            0
+#define FUTEX_WAKE            1
+#define FUTEX_REQUEUE         3
+#define FUTEX_CMP_REQUEUE     4
+#define FUTEX_WAIT_BITSET     9
+#define FUTEX_WAKE_BITSET     10
+#define FUTEX_PRIVATE_FLAG    128
+#define FUTEX_CLOCK_REALTIME  256
+#define FUTEX_WAIT_PRIVATE    (FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
+#define FUTEX_WAKE_PRIVATE    (FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+#define FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFU
+#define FUTEX_OWNER_DIED      0x40000000U
+#define FUTEX_TID_MASK        0x3FFFFFFFU
+
+typedef struct {
+    u64 next;
+} yam_robust_list_t;
+
+typedef struct {
+    yam_robust_list_t list;
+    i64 futex_offset;
+    u64 list_op_pending;
+} yam_robust_list_head_t;
+#endif
 
 #ifndef YAM_STAT_T_DEFINED
 #define YAM_STAT_T_DEFINED
@@ -114,8 +159,49 @@ typedef struct {
     u64 sa_handler;
     u64 sa_mask;
     u32 sa_flags;
+    u32 _pad;
     u64 sa_sigaction;
+    u64 sa_restorer;
 } yam_sigaction_t;
+#endif
+
+#ifndef YAM_UCONTEXT_T_DEFINED
+#define YAM_UCONTEXT_T_DEFINED
+typedef struct {
+    u64 ss_sp;
+    i32 ss_flags;
+    u32 _pad;
+    u64 ss_size;
+} yam_stack_t;
+
+typedef struct {
+    i32 si_signo;
+    i32 si_errno;
+    i32 si_code;
+    i32 _pad;
+    u64 si_pid;
+    u64 si_addr;
+} yam_siginfo_t;
+
+typedef struct {
+    u64 r8, r9, r10, r11, r12, r13, r14, r15;
+    u64 rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp;
+    u64 rip, rflags, oldmask, _pad;
+} yam_mcontext_t;
+
+typedef struct {
+    u64            uc_flags;
+    u64            uc_link;
+    yam_stack_t    uc_stack;
+    yam_mcontext_t uc_mcontext;
+    u64            uc_sigmask;
+} yam_ucontext_t;
+
+typedef struct {
+    u64            pretcode;
+    yam_siginfo_t  info;
+    yam_ucontext_t uc;
+} yam_sigframe_t;
 #endif
 
 #ifndef YAM_TIMESPEC_T_DEFINED
@@ -124,6 +210,36 @@ typedef struct {
     i64 tv_sec;
     i64 tv_nsec;
 } yam_timespec_t;
+#endif
+
+#ifndef YAM_SCHED_INFO_T_DEFINED
+#define YAM_SCHED_INFO_T_DEFINED
+typedef struct {
+    u32 detected_cpus;
+    u32 schedulable_cpus;
+    u32 total_tasks;
+    u32 ready_tasks;
+    u32 blocked_tasks;
+    u32 running_tasks;
+    u64 total_switches;
+    u64 ticks;
+    u64 rq_load[16];
+    u32 rq_ready[16];
+    u32 x2apic_enabled;
+    u32 pcid_enabled;
+    u64 lifetime_tasks_created;
+    u64 lifetime_processes_forked;
+    u64 lifetime_threads_created;
+    u64 lifetime_tasks_reaped;
+    u64 lifetime_task_objects_freed;
+    u64 lifetime_kernel_stacks_freed;
+    u64 lifetime_user_pml4s_destroyed;
+    u64 lifetime_vma_lists_destroyed;
+    u64 lifetime_fd_tables_closed;
+    u64 lifetime_graph_nodes_destroyed;
+    u64 lifetime_orphans_detached;
+    u64 lifetime_detached_tasks_reaped;
+} yam_sched_info_t;
 #endif
 
 #define YAM_CLOCK_REALTIME  0

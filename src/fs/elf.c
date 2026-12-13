@@ -9,6 +9,7 @@
 #include "../mem/heap.h"
 #include "../sched/sched.h"
 #include "vfs.h"
+#include "../cpu/msr.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 
@@ -29,66 +30,67 @@ extern void enter_user_mode_ldso(u64 rip, u64 rsp) NORETURN;
 /* Per-process bootstrap: switch to its page table and jump to user mode */
 typedef struct {
     u64 entry;
-    u64 *pml4;
+    mm_struct_t *mm;
     u64 stack_top;
     u64 argc;
     u64 argv;
     u64 envp;
+    u64 tls_base;
 } elf_bootstrap_arg_t;
 
 typedef struct {
     u64 entry;
-    u64 *pml4;
+    mm_struct_t *mm;
     u64 stack_top;
 } elf_ldso_bootstrap_arg_t;
 
 static void elf_user_entry(void *arg) {
     elf_bootstrap_arg_t *ba = (elf_bootstrap_arg_t *)arg;
     u64 entry = ba->entry;
-    u64 *pml4 = ba->pml4;
+    mm_struct_t *mm = ba->mm;
     u64 stack_top = ba->stack_top;
     u64 argc = ba->argc;
     u64 argv = ba->argv;
     u64 envp = ba->envp;
+    u64 tls_base = ba->tls_base;
 
-    kprintf("[ELF] Transitioning to user mode: entry=0x%lx, pml4=0x%lx\n", entry, (u64)pml4);
+    static u32 elf_entry_logs = 0;
+    if (__atomic_fetch_add(&elf_entry_logs, 1, __ATOMIC_RELAXED) < 16) {
+        kprintf("[ELF] Transitioning to user mode: entry=0x%lx, pml4=0x%lx\n",
+                entry, (u64)(mm ? mm->pml4 : NULL));
+    }
 
-    /* Assign the user pml4 to this task so the scheduler will reload CR3 */
     task_t *self = sched_current();
-    self->pml4 = pml4;
-
-    /* Manually load CR3 now — we're about to drop to Ring 3 */
-    u64 phys = vmm_virt_hhdm_to_phys(pml4);
-    __asm__ volatile("mov %0, %%cr3" :: "r"(phys) : "memory");
+    mm_struct_t *old_mm = self->mm;
+    self->mm = mm;
+    self->tls_base = tls_base;
+    wrmsr(MSR_FS_BASE, tls_base);
+    vmm_switch_mm(old_mm, mm);
 
     kfree(ba);
-
-    /*
-     * SysV x86_64 functions enter with RSP % 16 == 8, matching the state after
-     * a call pushes a return address. User ELFs use _start as a C function
-     * today, so enter with that ABI shape or compiler-emitted aligned SSE
-     * stores can fault.
-     */
     enter_user_mode(entry, stack_top, argc, argv, envp);
 }
 
 static void elf_user_entry_ldso(void *arg) {
     elf_ldso_bootstrap_arg_t *ba = (elf_ldso_bootstrap_arg_t *)arg;
     u64 entry = ba->entry;
-    u64 *pml4 = ba->pml4;
+    mm_struct_t *mm = ba->mm;
     u64 stack_top = ba->stack_top;
 
-    kprintf("[ELF] Transitioning to ld.so: entry=0x%lx, pml4=0x%lx\n", entry,
-            (u64)pml4);
+    static u32 elf_ldso_logs = 0;
+    if (__atomic_fetch_add(&elf_ldso_logs, 1, __ATOMIC_RELAXED) < 16) {
+        kprintf("[ELF] Transitioning to ld.so: entry=0x%lx, pml4=0x%lx\n",
+                entry, (u64)(mm ? mm->pml4 : NULL));
+    }
 
     task_t *self = sched_current();
-    self->pml4 = pml4;
-
-    u64 phys = vmm_virt_hhdm_to_phys(pml4);
-    __asm__ volatile("mov %0, %%cr3" :: "r"(phys) : "memory");
+    mm_struct_t *old_mm = self->mm;
+    self->mm = mm;
+    self->tls_base = 0;
+    wrmsr(MSR_FS_BASE, 0);
+    vmm_switch_mm(old_mm, mm);
 
     kfree(ba);
-
     enter_user_mode_ldso(entry, stack_top);
 }
 
@@ -505,6 +507,10 @@ static u64 build_initial_stack_ldso(u64 *pml4, const char *name, int argc,
   aux[aw++] = AT_NULL;
   aux[aw++] = 0;
 
+  u64 argc_slot_val = (argc <= 0) ? 1 : (u64)argc;
+  u64 ptr_slots = 1ULL + argc_slot_val + 1ULL + (u64)envc + 1ULL;
+  if ((ptr_slots & 1ULL) != 0) sp -= 8;
+
   usize aux_bytes = (usize)aw * sizeof(u64);
   sp -= aux_bytes;
   if (!copy_to_user_mapping(pml4, sp, aux, aux_bytes)) return 0;
@@ -517,9 +523,7 @@ static u64 build_initial_stack_ldso(u64 *pml4, const char *name, int argc,
   u64 argv_user = sp;
   if (!copy_pointer_vector(pml4, argv_user, argc, arg_ptrs)) return 0;
 
-  if ((sp & 0xFULL) != 8) sp -= 8;
-
-  u64 argc_slot_val = (argc <= 0) ? 1 : (u64)argc;
+  sp -= sizeof(u64);
   if (!elf_write_u64_user(pml4, sp, argc_slot_val)) return 0;
 
   return sp;
@@ -544,15 +548,57 @@ static bool allocate_user_stack(u64 *user_pml4) {
 }
 
 typedef struct {
-  u64 *pml4;
+  mm_struct_t *mm;
   u64 entry;
   u64 rsp;
   u64 argc;
   u64 argv;
   u64 envp;
   u64 brk_start;
+  u64 tls_base;
   bool ldso_entry;
 } elf_exec_image_t;
+
+static bool elf_setup_static_tls(mm_struct_t *mm, const elf64_ehdr_t *ehdr,
+                                 const u8 *base, usize file_size, u64 load_bias,
+                                 u64 *tls_base_out) {
+  *tls_base_out = 0;
+  const elf64_phdr_t *tls_ph = elf_find_phdr(ehdr, base, PT_TLS);
+  if (!tls_ph || tls_ph->p_memsz == 0) return true;
+  if (tls_ph->p_offset + tls_ph->p_filesz > file_size ||
+      tls_ph->p_filesz > tls_ph->p_memsz) {
+    return false;
+  }
+
+  usize align = (usize)tls_ph->p_align;
+  if (align < 16) align = 16;
+  usize static_sz = ((usize)tls_ph->p_memsz + align - 1) & ~(align - 1);
+  usize tcb_sz = 2048;
+  usize map_sz = (static_sz + tcb_sz + PAGE_SIZE - 1) & ~(usize)(PAGE_SIZE - 1);
+
+  void *region = vmm_mm_mmap(mm, NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+  if (region == MAP_FAILED) return false;
+
+  u64 base_va = (u64)region;
+  u64 tcb = base_va + static_sz;
+  u64 tdata_va = tcb - (u64)static_sz;
+
+  mm->tls_template_vaddr = load_bias + tls_ph->p_vaddr;
+  mm->tls_template_filesz = (usize)tls_ph->p_filesz;
+  mm->tls_template_memsz = (usize)tls_ph->p_memsz;
+  mm->tls_template_align = align;
+
+  if (tls_ph->p_filesz > 0) {
+    if (!copy_to_user_mapping(mm->pml4, tdata_va, base + tls_ph->p_offset,
+                              (usize)tls_ph->p_filesz)) {
+      return false;
+    }
+  }
+  if (!elf_write_u64_user(mm->pml4, tcb, tcb)) return false;
+
+  *tls_base_out = tcb;
+  return true;
+}
 
 static i64 elf_prepare_static_image(const void *file_data, usize file_size,
                                     const char *name, int argc,
@@ -586,27 +632,34 @@ static i64 elf_prepare_static_image(const void *file_data, usize file_size,
     return -1;
   }
 
-  u64 *user_pml4 = vmm_create_user_pml4();
-  if (!user_pml4) {
-    kprintf_color(0xFFFF3333, "[ELF] exec: failed to create user PML4\n");
+  mm_struct_t *mm = vmm_mm_create();
+  if (!mm) {
+    kprintf_color(0xFFFF3333, "[ELF] exec: failed to create user mm\n");
     return -1;
   }
+  u64 *user_pml4 = mm->pml4;
 
   u64 load_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
   if (!elf_map_pt_loads(user_pml4, ehdr, base, load_bias)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     return -1;
   }
 
   u64 load_base = load_bias + elf_min_load_vaddr(ehdr, base);
   if (!elf_apply_relocations(user_pml4, ehdr, base, file_size, load_base,
                              load_bias)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
+    return -1;
+  }
+
+  u64 tls_base = 0;
+  if (!elf_setup_static_tls(mm, ehdr, base, file_size, load_bias, &tls_base)) {
+    vmm_mm_put(mm);
     return -1;
   }
 
   if (!allocate_user_stack(user_pml4)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     return -1;
   }
 
@@ -615,18 +668,21 @@ static i64 elf_prepare_static_image(const void *file_data, usize file_size,
   u64 user_rsp = build_initial_stack(user_pml4, name, argc, argv, envp,
                                      &argv_user, &envp_user);
   if (!user_rsp) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     return -1;
   }
 
-  out->pml4 = user_pml4;
+  mm->brk_start = elf_align_up(elf_max_load_end(ehdr, base, load_bias),
+                               PAGE_SIZE) + PAGE_SIZE;
+  mm->brk_current = mm->brk_start;
+  out->mm = mm;
   out->entry = load_bias + ehdr->e_entry;
   out->rsp = user_rsp;
   out->argc = (argc <= 0) ? 1 : (argc > 16 ? 16 : (u64)argc);
   out->argv = argv_user;
   out->envp = envp_user;
-  out->brk_start = elf_align_up(elf_max_load_end(ehdr, base, load_bias),
-                                PAGE_SIZE) + PAGE_SIZE;
+  out->brk_start = mm->brk_start;
+  out->tls_base = tls_base;
   out->ldso_entry = false;
   return 0;
 }
@@ -692,32 +748,26 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
     return -1;
   }
 
-  u64 *user_pml4 = vmm_create_user_pml4();
-  if (!user_pml4) {
+  mm_struct_t *mm = vmm_mm_create();
+  if (!mm) {
     kfree(interp_buf);
     return -1;
   }
+  u64 *user_pml4 = mm->pml4;
 
   u64 main_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
   if (!elf_map_pt_loads(user_pml4, ehdr, base, main_bias)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
 
-  u64 main_load_base = main_bias + elf_min_load_vaddr(ehdr, base);
-  if (!elf_apply_relocations(user_pml4, ehdr, base, file_size,
-                             main_load_base, main_bias)) {
-    vmm_destroy_user_pml4(user_pml4);
-    kfree(interp_buf);
-    return -1;
-  }
-
+  /* Leave main ELF relocations (GLOB_DAT, JUMP_SLOT, TLS, etc.) for ld-yamos.so. */
   u64 max_main = elf_max_load_end(ehdr, base, main_bias);
   u64 interp_bias = elf_align_up(max_main + ELF_INTERP_GAP_BYTES, PAGE_SIZE);
 
   if (!elf_map_pt_loads(user_pml4, ieh, interp_buf, interp_bias)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
@@ -726,20 +776,20 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
   u64 interp_load_base = interp_bias + interp_min;
   if (!elf_apply_relocations(user_pml4, ieh, interp_buf, interp_sz,
                              interp_load_base, interp_bias)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
 
   u64 at_phdr = 0;
   if (!elf_phdr_runtime_addr(ehdr, base, main_bias, &at_phdr)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
 
   if (!allocate_user_stack(user_pml4)) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
@@ -749,18 +799,20 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
       ehdr->e_phentsize, ehdr->e_phnum, main_bias + ehdr->e_entry,
       interp_load_base);
   if (!user_rsp) {
-    vmm_destroy_user_pml4(user_pml4);
+    vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
 
-  out->pml4 = user_pml4;
+  mm->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
+  mm->brk_current = mm->brk_start;
+  out->mm = mm;
   out->entry = interp_bias + ieh->e_entry;
   out->rsp = user_rsp;
   out->argc = (argc <= 0) ? 1 : (argc > 16 ? 16 : (u64)argc);
   out->argv = 0;
   out->envp = 0;
-  out->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
+  out->brk_start = mm->brk_start;
   out->ldso_entry = true;
 
   kprintf_color(0xFF88DDFF,
@@ -804,8 +856,12 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
 
     const u8 *base = (const u8 *)file_data;
 
-    kprintf_color(0xFF00DDFF, "[ELF] Loading '%s': entry=0x%lx, %u program headers\n",
-                  name, ehdr->e_entry, ehdr->e_phnum);
+    static u32 elf_spawn_logs = 0;
+    bool log_this = (__atomic_fetch_add(&elf_spawn_logs, 1, __ATOMIC_RELAXED) < 16);
+    if (log_this) {
+        kprintf_color(0xFF00DDFF, "[ELF] Loading '%s': entry=0x%lx, %u program headers\n",
+                      name, ehdr->e_entry, ehdr->e_phnum);
+    }
 
     char interp_path[256];
     interp_path[0] = 0;
@@ -846,25 +902,26 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
         return -1;
       }
 
-      u64 *user_pml4 = vmm_create_user_pml4();
-      if (!user_pml4) {
-        kprintf_color(0xFFFF3333, "[ELF] Failed to create user PML4\n");
+      mm_struct_t *mm = vmm_mm_create();
+      if (!mm) {
+        kfree(interp_buf);
+        return -1;
+      }
+      u64 *user_pml4 = mm->pml4;
+
+      u64 main_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
+      if (!elf_map_pt_loads(user_pml4, ehdr, base, main_bias)) {
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
 
-      if (!elf_map_pt_loads(user_pml4, ehdr, base, 0)) {
-        vmm_destroy_user_pml4(user_pml4);
-        kfree(interp_buf);
-        return -1;
-      }
-
-      u64 max_main = elf_max_load_end(ehdr, base, 0);
+      u64 max_main = elf_max_load_end(ehdr, base, main_bias);
       u64 interp_bias =
           elf_align_up(max_main + ELF_INTERP_GAP_BYTES, PAGE_SIZE);
 
       if (!elf_map_pt_loads(user_pml4, ieh, interp_buf, interp_bias)) {
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
@@ -875,7 +932,7 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       if (!elf_apply_relocations(user_pml4, ieh, interp_buf, interp_sz,
                                  interp_load_base, interp_bias)) {
         kprintf_color(0xFFFF3333, "[ELF] interpreter relocation failed\n");
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
@@ -883,23 +940,25 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       u64 interp_entry = interp_bias + ieh->e_entry;
 
       u64 at_phdr = 0;
-      if (!elf_phdr_runtime_addr(ehdr, base, 0, &at_phdr)) {
+      if (!elf_phdr_runtime_addr(ehdr, base, main_bias, &at_phdr)) {
         kprintf_color(0xFFFF3333, "[ELF] AT_PHDR: program headers not in PT_LOAD\n");
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
 
-      kprintf_color(0xFF88DDFF,
-                    "[ELF] PT_INTERP '%s' mapped at bias 0x%lx entry=0x%lx\n",
-                    interp_path, interp_bias, interp_entry);
+      if (log_this) {
+        kprintf_color(0xFF88DDFF,
+                      "[ELF] PT_INTERP '%s' mapped at bias 0x%lx entry=0x%lx\n",
+                      interp_path, interp_bias, interp_entry);
+      }
 
       for (u32 i = 0; i < USER_STACK_PAGES; i++) {
         u64 va = USER_STACK_BASE + i * PAGE_SIZE;
         u64 phys = pmm_alloc_page();
         if (!phys) {
           kprintf_color(0xFFFF3333, "[ELF] OOM allocating user stack\n");
-          vmm_destroy_user_pml4(user_pml4);
+          vmm_mm_put(mm);
           kfree(interp_buf);
           return -1;
         }
@@ -908,15 +967,17 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
                      VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE |
                          VMM_FLAG_NX);
       }
-      kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-              USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+      if (log_this) {
+        kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
+                USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+      }
 
       u64 user_rsp = build_initial_stack_ldso(
           user_pml4, name, argc, argv, envp, name, at_phdr, ehdr->e_phentsize,
-          ehdr->e_phnum, ehdr->e_entry, interp_load_base);
+          ehdr->e_phnum, main_bias + ehdr->e_entry, interp_load_base);
       if (!user_rsp) {
         kprintf_color(0xFFFF3333, "[ELF] Failed to build ld.so initial stack\n");
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
@@ -924,52 +985,63 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       elf_ldso_bootstrap_arg_t *ba =
           (elf_ldso_bootstrap_arg_t *)kmalloc(sizeof(*ba));
       if (!ba) {
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
       ba->entry = interp_entry;
-      ba->pml4 = user_pml4;
+      ba->mm = mm;
       ba->stack_top = user_rsp;
+
+      mm->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
+      mm->brk_current = mm->brk_start;
 
       task_t *t = sched_spawn(name, elf_user_entry_ldso, ba, 2);
       if (!t) {
         kfree(ba);
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         kfree(interp_buf);
         return -1;
       }
-      t->pml4 = user_pml4;
-      t->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
-      t->brk_current = t->brk_start;
 
-      kprintf_color(0xFF00FF88,
-                    "[ELF] User process '%s' spawned via ld.so (id=%lu "
-                    "interp_entry=0x%lx)\n",
-                    name, t->id, interp_entry);
+      if (log_this) {
+        kprintf_color(0xFF00FF88,
+                      "[ELF] User process '%s' spawned via ld.so (id=%lu "
+                      "interp_entry=0x%lx)\n",
+                      name, t->id, interp_entry);
+      }
       kfree(interp_buf);
       return (i64)t->id;
     }
 
     /* ---- Create isolated user address space ---- */
-    u64 *user_pml4 = vmm_create_user_pml4();
-    if (!user_pml4) {
-        kprintf_color(0xFFFF3333, "[ELF] Failed to create user PML4\n");
+    mm_struct_t *mm = vmm_mm_create();
+    if (!mm) {
+        kprintf_color(0xFFFF3333, "[ELF] Failed to create user mm\n");
         return -1;
     }
+    u64 *user_pml4 = mm->pml4;
 
+    u64 load_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
     /* ---- Load PT_LOAD segments ---- */
-    if (!elf_map_pt_loads(user_pml4, ehdr, base, 0)) {
+    if (!elf_map_pt_loads(user_pml4, ehdr, base, load_bias)) {
         kprintf_color(0xFFFF3333, "[ELF] Failed to map ELF segments\n");
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         return -1;
     }
 
-    u64 load_base = elf_min_load_vaddr(ehdr, base);
-    if (!elf_apply_relocations(user_pml4, ehdr, base, file_size, load_base, 0)) {
+    u64 load_base = load_bias + elf_min_load_vaddr(ehdr, base);
+    if (!elf_apply_relocations(user_pml4, ehdr, base, file_size, load_base, load_bias)) {
       kprintf_color(0xFFFF3333, "[ELF] relocation failed\n");
-      vmm_destroy_user_pml4(user_pml4);
+      vmm_mm_put(mm);
       return -1;
+    }
+
+    u64 tls_base = 0;
+    if (!elf_setup_static_tls(mm, ehdr, base, file_size, load_bias, &tls_base)) {
+        kprintf_color(0xFFFF3333, "[ELF] static PT_TLS setup failed\n");
+        vmm_mm_put(mm);
+        return -1;
     }
 
     /* ---- Allocate user stack; adjacent pages stay unmapped as guards ---- */
@@ -978,14 +1050,16 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
         u64 phys = pmm_alloc_page();
         if (!phys) {
             kprintf_color(0xFFFF3333, "[ELF] OOM allocating user stack\n");
-            vmm_destroy_user_pml4(user_pml4);
+            vmm_mm_put(mm);
             return -1;
         }
         memset(vmm_phys_to_virt(phys), 0, PAGE_SIZE);
         vmm_map_page(user_pml4, va, phys, VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE | VMM_FLAG_NX);
     }
-    kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-            USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+    if (log_this) {
+        kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
+                USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+    }
 
     u64 argv_user = 0;
     u64 envp_user = 0;
@@ -993,38 +1067,43 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
                                        &argv_user, &envp_user);
     if (!user_rsp) {
         kprintf_color(0xFFFF3333, "[ELF] Failed to build initial user stack\n");
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         return -1;
     }
 
     /* ---- Spawn the user task ---- */
     elf_bootstrap_arg_t *ba = (elf_bootstrap_arg_t *)kmalloc(sizeof(elf_bootstrap_arg_t));
     if (!ba) {
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         return -1;
     }
-    ba->entry = ehdr->e_entry;
-    ba->pml4  = user_pml4;
+    ba->entry = load_bias + ehdr->e_entry;
+    ba->mm    = mm;
     ba->stack_top = user_rsp;
     ba->argc = (argc <= 0) ? 1 : (argc > 16 ? 16 : (u64)argc);
     ba->argv = argv_user;
     ba->envp = envp_user;
-    kprintf("[ELF] handoff argc=%lu argv=0x%lx envp=0x%lx rsp=0x%lx\n",
-            ba->argc, ba->argv, ba->envp, ba->stack_top);
+    ba->tls_base = tls_base;
+    if (log_this) {
+        kprintf("[ELF] handoff argc=%lu argv=0x%lx envp=0x%lx rsp=0x%lx\n",
+                ba->argc, ba->argv, ba->envp, ba->stack_top);
+    }
+
+    mm->brk_start = elf_align_up(elf_max_load_end(ehdr, base, load_bias), PAGE_SIZE) +
+                    PAGE_SIZE;
+    mm->brk_current = mm->brk_start;
 
     task_t *t = sched_spawn(name, elf_user_entry, ba, 2);
     if (!t) {
         kfree(ba);
-        vmm_destroy_user_pml4(user_pml4);
+        vmm_mm_put(mm);
         return -1;
     }
-    t->pml4 = user_pml4;
-    t->brk_start = elf_align_up(elf_max_load_end(ehdr, base, 0), PAGE_SIZE) +
-                   PAGE_SIZE;
-    t->brk_current = t->brk_start;
 
-    kprintf_color(0xFF00FF88, "[ELF] User process '%s' spawned (id=%lu entry=0x%lx)\n",
-                  name, t->id, ehdr->e_entry);
+    if (log_this) {
+        kprintf_color(0xFF00FF88, "[ELF] User process '%s' spawned (id=%lu entry=0x%lx)\n",
+                      name, t->id, ehdr->e_entry);
+    }
     return (i64)t->id;
 }
 
@@ -1254,7 +1333,7 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
 
     task_t *cur = sched_current();
     if (!cur) {
-        vmm_destroy_user_pml4(img.pml4);
+        vmm_mm_put(img.mm);
         kfree(buf);
         return -1;
     }
@@ -1263,34 +1342,44 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
         kprintf_color(0xFFFFAA33,
                       "[ELF] exec blocked from non-leader thread pid=%lu tgid=%lu\n",
                       cur->id, cur->thread_group);
-        vmm_destroy_user_pml4(img.pml4);
+        vmm_mm_put(img.mm);
         kfree(buf);
         return -38;
     }
 
-    u64 *old_pml4 = cur->pml4;
-    cur->pml4 = img.pml4;
-    vmm_destroy_task_vmas(cur);
-    cur->brk_start = img.brk_start;
-    cur->brk_current = img.brk_start;
+    mm_struct_t *old_mm = cur->mm;
+    cur->mm = img.mm;
     cur->signal_pending = 0;
     cur->sig_mask = 0;
-    for (u32 i = 0; i < 32; i++) cur->sig_handlers[i] = NULL;
+    cur->pending_kill = 0;
+    cur->robust_list_head = 0;
+    cur->robust_list_len = 0;
+    cur->sigaltstack_sp = 0;
+    cur->sigaltstack_size = 0;
+    cur->sigaltstack_flags = 2; /* SS_DISABLE */
+    cur->on_sigaltstack = 0;
+    for (u32 i = 0; i < 32; i++) {
+        cur->sig_handlers[i] = NULL;
+        memset(&cur->sig_actions[i], 0, sizeof(cur->sig_actions[i]));
+    }
     vfs_task_close_cloexec_fds(cur);
-    cur->tls_base = 0;
+    cur->tls_base = img.tls_base;
     cur->thread_group = 0;
     memset(cur->name, 0, sizeof(cur->name));
     strncpy(cur->name, elf_basename(resolved), sizeof(cur->name) - 1);
 
-    u64 phys = vmm_virt_hhdm_to_phys(img.pml4);
-    __asm__ volatile("mov %0, %%cr3" :: "r"(phys) : "memory");
-    if (old_pml4 && old_pml4 != img.pml4) {
-        vmm_destroy_user_pml4(old_pml4);
+    vmm_switch_mm(old_mm, cur->mm);
+    wrmsr(MSR_FS_BASE, cur->tls_base);
+    if (old_mm && old_mm != cur->mm) {
+        vmm_mm_put(old_mm);
     }
 
-    kprintf_color(0xFF00FF88,
-                  "[ELF] execve '%s' pid=%lu entry=0x%lx rsp=0x%lx argc=%lu\n",
-                  resolved, cur->id, img.entry, img.rsp, img.argc);
+    static u32 elf_exec_logs = 0;
+    if (__atomic_fetch_add(&elf_exec_logs, 1, __ATOMIC_RELAXED) < 16) {
+        kprintf_color(0xFF00FF88,
+                      "[ELF] execve '%s' pid=%lu entry=0x%lx rsp=0x%lx argc=%lu\n",
+                      resolved, cur->id, img.entry, img.rsp, img.argc);
+    }
     kfree(buf);
     if (img.ldso_entry)
         enter_user_mode_ldso(img.entry, img.rsp);

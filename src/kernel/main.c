@@ -127,6 +127,45 @@ void *g_orphan_test_module = NULL; usize g_orphan_test_module_size = 0;
 void *g_rename_test_module = NULL; usize g_rename_test_module_size = 0;
 void *g_clock_test_module = NULL; usize g_clock_test_module_size = 0;
 
+typedef struct {
+    char  initrd_path[128];
+    void *addr;
+    usize size;
+} boot_initrd_mod_t;
+
+#define MAX_EXTRA_BOOT_MODS 32
+boot_initrd_mod_t g_extra_boot_mods[MAX_EXTRA_BOOT_MODS];
+usize g_extra_boot_mod_count = 0;
+
+static void register_extra_boot_module(const char *path, void *addr, usize size) {
+    if (!path || !addr || !size || g_extra_boot_mod_count >= MAX_EXTRA_BOOT_MODS) return;
+    const char *base = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/') base = p + 1;
+    }
+    usize blen = strlen(base);
+    if (blen < 4) return;
+    boot_initrd_mod_t *m = &g_extra_boot_mods[g_extra_boot_mod_count];
+    memset(m, 0, sizeof(*m));
+    if (blen > 3 && strcmp(base + blen - 3, ".so") == 0) {
+        if (5 + blen >= sizeof(m->initrd_path)) return;
+        memcpy(m->initrd_path, "/lib/", 5);
+        memcpy(m->initrd_path + 5, base, blen + 1);
+    } else if (blen > 4 && strcmp(base + blen - 4, ".elf") == 0) {
+        usize stem = blen - 4;
+        if (5 + stem >= sizeof(m->initrd_path)) return;
+        memcpy(m->initrd_path, "/bin/", 5);
+        memcpy(m->initrd_path + 5, base, stem);
+        m->initrd_path[5 + stem] = '\0';
+    } else {
+        return;
+    }
+    m->addr = addr;
+    m->size = size;
+    g_extra_boot_mod_count++;
+    KINFO("MODULE", "    -> queued %s @ %p", m->initrd_path, addr);
+}
+
 /* ============================================================================
  * Boot Banner
  * ============================================================================ */
@@ -226,6 +265,8 @@ void kernel_main(void) {
                 g_clock_test_module = mod->address;
                 g_clock_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched CLOCK TEST APP @ %p", g_clock_test_module);
+            } else {
+                register_extra_boot_module(mod->path, mod->address, mod->size);
             }
         }
     } else {
@@ -368,6 +409,7 @@ void kernel_main(void) {
         apic_timer_start(100);
         sched_enable();
     }
+    smp_signal_sched_ready();
 
     /* No splash spinner: the headless build boots straight to the text console. */
     __asm__ volatile ("sti");

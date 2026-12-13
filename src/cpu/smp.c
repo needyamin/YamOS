@@ -14,8 +14,9 @@
 #include <limine.h>
 
 static u32 g_smp_cpu_count = 1;
-static u32 g_smp_sched_cpu_count = 1;
+static volatile u32 g_smp_sched_cpu_count = 1;
 static volatile u32 g_aps_booted = 0;
+static volatile u32 g_smp_sched_ready = 0;
 
 /* Entry point for Application Processors (APs) provided by Limine.
  * APs enter here in 64-bit long mode, paging enabled (Limine's page table),
@@ -43,18 +44,42 @@ static void ap_trampoline(struct limine_smp_info *info) {
 
     /* 6. Enable LAPIC for this core */
     apic_init_local();
-    
+
     /* 6.5. Enable SYSCALL instruction (EFER.SCE) on this core */
     syscall_init();
-    
-    /* Signal BSP that we are up */
-    __sync_fetch_and_add(&g_aps_booted, 1);
 
-    /* The scheduler still uses CPU0's run queue in several paths. Keep APs
-       online for CPU feature setup, but do not run tasks there yet. */
+    /* Signal BSP that early CPU setup is up */
+    __atomic_fetch_add(&g_aps_booted, 1, __ATOMIC_ACQ_REL);
+
+    /* Wait until BSP initializes scheduler & LAPIC timer calibration */
+    while (!__atomic_load_n(&g_smp_sched_ready, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile ("pause");
+    }
+
+    /* 7. Activate AP scheduling + per-AP preemption timer */
+    sched_init_ap(cpu_id);
+    apic_timer_start_ap(100);
+    __atomic_fetch_add(&g_smp_sched_cpu_count, 1, __ATOMIC_ACQ_REL);
+
+    kprintf_color(0xFF00FF88, "[SMP] AP cpu=%u apic=%u entering scheduler loop\n",
+                  cpu_id, apic_id);
+
     for (;;) {
+        sched_yield();
         __asm__ volatile ("sti; hlt");
     }
+}
+
+void smp_signal_sched_ready(void) {
+    __atomic_store_n(&g_smp_sched_ready, 1, __ATOMIC_RELEASE);
+    u32 expected = __atomic_load_n(&g_smp_cpu_count, __ATOMIC_ACQUIRE);
+    for (u64 spin = 0; spin < 50000000ULL; spin++) {
+        if (__atomic_load_n(&g_smp_sched_cpu_count, __ATOMIC_ACQUIRE) >= expected)
+            break;
+        __asm__ volatile ("pause");
+    }
+    kprintf_color(0xFF00FF88, "[SMP] Scheduler domain active: %u/%u CPU(s) online.\n",
+                  smp_sched_cpu_count(), smp_cpu_count());
 }
 
 void smp_init(struct limine_smp_response *smp_resp) {
@@ -67,44 +92,41 @@ void smp_init(struct limine_smp_response *smp_resp) {
     kprintf_color(0xFF00FF88, "[SMP] Limine detected %u CPUs. BSP LAPIC ID: %u\n", 
                   smp_resp->cpu_count, smp_resp->bsp_lapic_id);
 
-    /* The BSP is CPU 0 in our logic, Limine's `cpus` array includes the BSP.
-     * We iterate through all CPUs and start the APs. */
+    /* Assign BSP logical ID 0 first, then map remaining APs sequentially to 1..N-1. */
+    u32 next_ap_id = 1;
     for (u32 i = 0; i < smp_resp->cpu_count; i++) {
         struct limine_smp_info *cpu = smp_resp->cpus[i];
-
-        /* Skip the BSP, it's already running! */
         if (cpu->lapic_id == smp_resp->bsp_lapic_id) {
-            /* We can assign CPU ID 0 to BSP */
             cpu->processor_id = 0;
             continue;
         }
+        cpu->processor_id = next_ap_id++;
+    }
 
-        /* Assign logical ID based on index */
-        cpu->processor_id = i;
-
-        /* Tell Limine to wake up the AP */
+    for (u32 i = 0; i < smp_resp->cpu_count; i++) {
+        struct limine_smp_info *cpu = smp_resp->cpus[i];
+        if (cpu->lapic_id == smp_resp->bsp_lapic_id) continue;
         cpu->goto_address = ap_trampoline;
     }
 
-    /* Wait for all APs to boot */
+    /* Wait for all APs to complete early init */
     u32 expected_aps = smp_resp->cpu_count - 1;
-    while (g_aps_booted < expected_aps) {
+    while (__atomic_load_n(&g_aps_booted, __ATOMIC_ACQUIRE) < expected_aps) {
         __asm__ volatile ("pause");
     }
 
-    kprintf_color(0xFF00FF88, "[SMP] All %u Application Processors booted and parked.\n", g_aps_booted);
-    kprintf_color(0xFFFFDD00, "[SMP] Scheduler domain: %u/%u CPU(s) enabled. AP task scheduling stays disabled until per-CPU address-space switching is audited.\n",
-                  g_smp_sched_cpu_count, g_smp_cpu_count);
+    kprintf_color(0xFF00FF88, "[SMP] All %u Application Processors booted (awaiting sched start).\n",
+                  __atomic_load_n(&g_aps_booted, __ATOMIC_ACQUIRE));
 }
 
 u32 smp_cpu_count(void) { 
-    return g_smp_cpu_count; 
+    return __atomic_load_n(&g_smp_cpu_count, __ATOMIC_ACQUIRE);
 }
 
 u32 smp_sched_cpu_count(void) {
-    return g_smp_sched_cpu_count;
+    return __atomic_load_n(&g_smp_sched_cpu_count, __ATOMIC_ACQUIRE);
 }
 
 bool smp_scheduler_active(void) {
-    return g_smp_sched_cpu_count > 1;
+    return smp_sched_cpu_count() > 1;
 }

@@ -48,6 +48,7 @@ void initrd_init(void) {
     initrd_register("/",             NULL, 0, true);
     initrd_register("/bin",          NULL, 0, true);
     initrd_register("/etc",          NULL, 0, true);
+    initrd_register("/lib",          NULL, 0, true);
     initrd_register("/dev",          NULL, 0, true);
     initrd_register("/proc",         NULL, 0, true);
     initrd_register("/tmp",          NULL, 0, true);

@@ -2,10 +2,12 @@
 #define _LIBC_SYS_RESOURCE_H
 
 #include <sys/time.h>
+#include "../libyam/syscall.h"
 
 #define RUSAGE_SELF 0
 #define PRIO_PROCESS 0
 #define RLIMIT_CORE 4
+#define RLIMIT_NOFILE 7
 #define RLIM_INFINITY ((unsigned long)-1)
 
 typedef unsigned long rlim_t;
@@ -59,17 +61,20 @@ static inline int getrusage(int who, struct rusage *usage) {
 }
 
 static inline int getrlimit(int resource, struct rlimit *rlim) {
-    (void)resource;
     if (!rlim) return -1;
-    rlim->rlim_cur = 0;
-    rlim->rlim_max = RLIM_INFINITY;
+    yam_rlimit_t yr;
+    if ((long)syscall2(SYS_GETRLIMIT, (u64)resource, (u64)&yr) < 0) return -1;
+    rlim->rlim_cur = (rlim_t)yr.rlim_cur;
+    rlim->rlim_max = (rlim_t)yr.rlim_max;
     return 0;
 }
 
 static inline int setrlimit(int resource, const struct rlimit *rlim) {
-    (void)resource;
-    (void)rlim;
-    return 0;
+    if (!rlim) return -1;
+    yam_rlimit_t yr;
+    yr.rlim_cur = (u64)rlim->rlim_cur;
+    yr.rlim_max = (u64)rlim->rlim_max;
+    return (int)(long)syscall2(SYS_SETRLIMIT, (u64)resource, (u64)&yr);
 }
 
 static inline int getpriority(int which, int who) {

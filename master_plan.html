@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YamOS 1.0 × Spid3r — Independent Server Operating System Master Engineering Roadmap</title>
-<meta name="description" content="Phased, code-verified master engineering roadmap transforming YamOS v0.6.0-server (a954ec6) into a multi-terabyte, kernel-cooperative YamGC 3.0, multi-architecture Server OS powered by Spid3r v1.7.1 (fbc9c3c).">
+<title>YamOS 1.0 × Spid3r — Cloud-Native x86_64 Server OS Master Engineering Roadmap</title>
+<meta name="description" content="Phased, code-verified master engineering roadmap transforming YamOS v0.6.0-server + Phase 1 SMP/ABI into a cloud-ready x86_64 Server OS powered by Spid3r v1.7.1 for AWS EC2 Nitro, Google Cloud GCE, Proxmox VE, and KVM VPS.">
 <script>
 (function () {
   try {
@@ -578,10 +578,10 @@
   <header class="hero">
     <div class="hero-top">
       <div>
-        <div class="eyebrow">Master Engineering Roadmap &middot; YamOS v0.6.0-server (a954ec6) &times; Spid3r v1.7.1 (fbc9c3c)</div>
-        <h1>YamOS 1.0 &times; Spid3r — Independent Server Operating System Master Plan</h1>
+        <div class="eyebrow">Master Engineering Roadmap &middot; YamOS v0.6.0-server + P0/P1 Complete &times; Spid3r v1.7.1</div>
+        <h1>YamOS 1.0 &times; Spid3r — Cloud-Native x86_64 Server OS Master Plan</h1>
         <p class="sub">
-          Phased, code-verified engineering blueprint evolving <strong>YamOS</strong> from an experimental x86_64 hobby kernel into a fully independent, multi-architecture, carrier-grade Server OS with <strong>Spid3r</strong> (<code>.matrix</code> / <code>.mt</code>) as its primary systems, control-plane, and web-hosting language &mdash; engineered for <strong>64 TiB+ huge memory</strong>, <strong>kernel-cooperative YamGC 3.0</strong>, <strong>extreme overload survival</strong>, <strong>mandatory YamGraph capability enforcement</strong>, <strong>Ubuntu Server operational parity</strong>, and <strong>x86_64 / aarch64 / riscv64gc</strong> hardware independence.
+          Phased, code-verified engineering blueprint evolving <strong>YamOS</strong> (with <strong>Phase 0 &amp; Phase 1 complete</strong>: full SMP, dynamic process tables, futexes, and <code>/lib/ld-yamos.so</code>) into a focused, 100% cloud-ready <strong>x86_64 Server OS</strong> for <strong>AWS EC2 (Nitro)</strong>, <strong>Google Cloud (GCE)</strong>, <strong>Proxmox VE</strong>, and <strong>KVM VPS</strong> &mdash; powered by <strong>Spid3r</strong> (<code>.matrix</code> / <code>.mt</code>) across three execution tiers, sparse <code>vmemmap</code> huge memory, kernel-cooperative <strong>YamGC 3.0</strong>, <strong>YamFS</strong>, <strong>YamWeb</strong>, and full native <strong>SQLite / PostgreSQL 16 / MySQL 8.4</strong> hosting.
         </p>
       </div>
       <div class="toolbar">
@@ -596,51 +596,51 @@
     </div>
 
     <div class="badges">
-      <span class="badge b-blue">YamOS Baseline: v0.6.0-server &middot; 8/8 Services &middot; 6.9 MB ISO</span>
-      <span class="badge b-cyan">Spid3r Language: v1.7.1 &middot; 4 Backends &middot; LLVM 23.1 &middot; 310 Natives</span>
-      <span class="badge b-purple">Huge RAM: Sparse vmemmap + LA57 + NUMA + MGLRU + zram</span>
-      <span class="badge b-green">YamGC 3.0: Card-Table + Concurrent CSR + Kernel Pressure Channel</span>
-      <span class="badge b-orange">Security: Mandatory YamGraph Capabilities + Argon2id + YamSSH</span>
-      <span class="badge b-pink">13 Phases (P0&ndash;P12) &middot; 78 Engineering Tasks &middot; 13 Exit Gates</span>
+      <span class="badge b-green">P0 &amp; P1 Complete (14/14) &middot; 256-CPU EEVDF &middot; ld-yamos.so + PT_TLS</span>
+      <span class="badge b-cyan">Spid3r v1.7.1: AOT + ORC JIT + Stage-3 Self-Host + --profile=kernel</span>
+      <span class="badge b-blue">Cloud Matrix: AWS EC2 (ENA/NVMe) &middot; GCP (gVNIC/NVMe) &middot; Proxmox &middot; KVM VPS</span>
+      <span class="badge b-purple">Cloud RAM &amp; YamGC 3.0: Sparse vmemmap + Demand Paging + &lt;2 ms P99</span>
+      <span class="badge b-orange">Web &amp; Full DBs: YamWeb (H1/H2 + ACME) &middot; PostgreSQL 16 &middot; MySQL 8.4 &middot; SQLite</span>
+      <span class="badge b-pink">12 v1.0 Phases (P0&ndash;P11) &middot; 65 Tasks &middot; 12 Exit Gates (+ Post-1.0 Backlog)</span>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi">
         <div class="k">Physical RAM Ceiling</div>
-        <div class="v loss">4 GiB &rarr; <span class="win">64 TiB+</span></div>
-        <div class="d">Remove static <code>MAX_PHYS_PAGES</code> (1M pages) &amp; 16K <code>u16</code> cell pool via sparse <code>vmemmap</code> + LA57</div>
+        <div class="v loss">4 GiB &rarr; <span class="win">64 TiB (4-Level vmemmap)</span></div>
+        <div class="d">Sparse 2 MiB <code>vmemmap</code>, 32-bit buddy + PCP, <code>#PF</code> demand paging &amp; page cache (LA57/NUMA/zram Post-1.0)</div>
       </div>
       <div class="kpi">
-        <div class="k">SMP &amp; Process Scale</div>
-        <div class="v loss">1 CPU / 128 FDs &rarr; <span class="win">256+ Cores / 1M+ FDs</span></div>
-        <div class="d">Activate APs, x2APIC, intrusive EEVDF runqueues, dynamic FD tables &amp; IPI TLB shootdown</div>
+        <div class="k">SMP &amp; Process Scale (P1 &#10003;)</div>
+        <div class="v win">1 CPU / 128 FDs &rarr; 256 Cores / 1M+ FDs</div>
+        <div class="d">Verified AP scheduling, x2APIC, RB-tree EEVDF, radix FDs, 12-bit PCID shootdown &amp; <code>/lib/ld-yamos.so</code></div>
       </div>
       <div class="kpi">
         <div class="k">YamGC 3.0 &amp; Overload</div>
         <div class="v warn">Arena / 25 ms &rarr; <span class="win">128+ GiB / &lt; 2 ms P99</span></div>
-        <div class="d">Card-table Gen-0 barriers, concurrent CSR mark, <code>SYS_MADVISE</code> &amp; PSI cgroup throttling</div>
+        <div class="d">Card-table Gen-0 barriers, concurrent CSR mark, <code>IoBuf</code>, <code>SYS_MADVISE</code> &amp; PSI cgroup throttling</div>
       </div>
       <div class="kpi">
-        <div class="k">Spid3r OS Ownership</div>
-        <div class="v warn">0% &rarr; <span class="win">~85% OS Codebase</span></div>
-        <div class="d">Ring-0 <code>--profile=kernel</code> (zero-GC) + Ring-3 <code>yamd</code>, <code>YamWeb</code>, <code>YamSSH</code>, <code>ypkg</code>, <code>YamPods</code></div>
+        <div class="k">Web &amp; Full DB Stack</div>
+        <div class="v warn">HTTP/1.0 &rarr; <span class="win">YamWeb + PG16 / MySQL 8.4</span></div>
+        <div class="d">~85% Spid3r OS ownership + HTTP/1.1+2, ACME auto-TLS, SQLite, PostgreSQL 16, MySQL 8.4 &amp; <code>DbPool</code></div>
       </div>
       <div class="kpi">
-        <div class="k">ISA &amp; Hardware Matrix</div>
-        <div class="v warn">x86_64 QEMU &rarr; <span class="win">x86_64 + ARM64 + RISC-V</span></div>
-        <div class="d">Modern VirtIO 1.2, PCIe NVMe, YamFS CoW B+tree, 10/100GbE &amp; SBC GPIO/I2C/SPI</div>
+        <div class="k">Cloud Target Matrix</div>
+        <div class="v warn">QEMU Legacy &rarr; <span class="win">AWS + GCP + Proxmox + VPS</span></div>
+        <div class="d">Modern VirtIO 1.2 (<code>blk</code>/<code>scsi</code>/<code>net</code>), PCIe NVMe, AWS ENA, Google gVNIC, <code>YamFS</code> CoW &amp; <code>cloud-init</code></div>
       </div>
     </div>
 
     <div class="progress-strip">
       <div class="prog-row">
         <div class="prog-stats">
-          <span><strong id="phasesDoneText">Phases Completed: 0 / 13</strong></span>
-          <span><strong id="overallText">Engineering Checkpoints: 0 / 91 (0%)</strong></span>
+          <span><strong id="phasesDoneText">Phases Completed: 2 / 12</strong></span>
+          <span><strong id="overallText">Engineering Checkpoints: 14 / 77 (18%)</strong></span>
         </div>
-        <span class="muted" id="visibleText">Showing 91 of 91 checkpoints (persisted in browser localStorage)</span>
+        <span class="muted" id="visibleText">Showing 77 of 77 checkpoints (persisted in browser localStorage)</span>
       </div>
-      <div class="bar"><i id="overallBar"></i></div>
+      <div class="bar"><i id="overallBar" style="width: 18%"></i></div>
     </div>
   </header>
 
@@ -648,19 +648,19 @@
     <a href="#sec-baseline">Baseline Audit</a>
     <a href="#sec-diagrams">Architecture SVGs</a>
     <a href="#sec-constitution">Spid3r OS Split</a>
-    <a href="#phase-P0">P0 Truth</a>
-    <a href="#phase-P1">P1 SMP/ABI</a>
+    <a href="#phase-P0">P0 Truth &#10003;</a>
+    <a href="#phase-P1">P1 SMP/ABI &#10003;</a>
     <a href="#phase-P2">P2 Spid3r PAL</a>
     <a href="#phase-P3">P3 Selfhost/JIT</a>
-    <a href="#phase-P4">P4 Huge RAM</a>
+    <a href="#phase-P4">P4 Cloud RAM</a>
     <a href="#phase-P5">P5 YamGC 3.0</a>
-    <a href="#phase-P6">P6 Storage/YamFS</a>
-    <a href="#phase-P7">P7 Net/YamRing</a>
+    <a href="#phase-P6">P6 NVMe/YamFS</a>
+    <a href="#phase-P7">P7 Cloud Net</a>
     <a href="#phase-P8">P8 Security</a>
-    <a href="#phase-P9">P9 Web Hosting</a>
-    <a href="#phase-P10">P10 Ubuntu/Pods</a>
-    <a href="#phase-P11">P11 Multi-Arch</a>
-    <a href="#phase-P12">P12 HW &amp; 1.0-LTS</a>
+    <a href="#phase-P9">P9 Web &amp; DBs</a>
+    <a href="#phase-P10">P10 Ops &amp; Pods</a>
+    <a href="#phase-P11">P11 Cloud 1.0-LTS</a>
+    <a href="#sec-backlog">Post-1.0 Backlog</a>
     <a href="#sec-slo">SLO Matrix</a>
   </nav>
 
@@ -668,16 +668,16 @@
     <button class="fbtn active" data-filter="all" type="button">All</button>
     <button class="fbtn" data-filter="foundation" type="button">P0 Foundation</button>
     <button class="fbtn" data-filter="spid3r" type="button">Spid3r &amp; Compiler</button>
-    <button class="fbtn" data-filter="ram" type="button">Huge RAM &amp; YamGC</button>
+    <button class="fbtn" data-filter="ram" type="button">Cloud RAM &amp; YamGC</button>
     <button class="fbtn" data-filter="overload" type="button">Overload &amp; SMP</button>
-    <button class="fbtn" data-filter="storage" type="button">Storage &amp; VFS</button>
-    <button class="fbtn" data-filter="net" type="button">Net &amp; Web Hosting</button>
+    <button class="fbtn" data-filter="storage" type="button">Storage &amp; YamFS</button>
+    <button class="fbtn" data-filter="net" type="button">Cloud Net &amp; Web</button>
     <button class="fbtn" data-filter="sec" type="button">Security &amp; YamGraph</button>
-    <button class="fbtn" data-filter="ubuntu" type="button">Ubuntu Parity</button>
-    <button class="fbtn" data-filter="arch" type="button">Multi-Arch &amp; Hardware</button>
+    <button class="fbtn" data-filter="ubuntu" type="button">Cloud Ops &amp; DBs</button>
+    <button class="fbtn" data-filter="arch" type="button">Cloud Drivers &amp; Images</button>
     <button class="fbtn" data-filter="todo" type="button">Remaining Only</button>
     <button class="fbtn" data-filter="done" type="button">Completed</button>
-    <input class="search-box" id="searchBox" type="search" aria-label="Search phases, files, symbols, or checkpoints" placeholder="Search ID, file, symbol (e.g. vmemmap, YamGC, NVMe)...">
+    <input class="search-box" id="searchBox" type="search" aria-label="Search phases, files, symbols, or checkpoints" placeholder="Search ID, file, symbol (e.g. vmemmap, ENA, gVNIC, PostgreSQL)...">
   </div>
 
   <main id="main-content">
@@ -693,37 +693,37 @@
 
       <div class="grid-2">
         <div>
-          <h3>1A. YamOS v0.6.0-server Verified Capabilities &amp; Hard Limits</h3>
+          <h3>1A. YamOS Verified State (Post-P0 &amp; P1) &amp; Cloud v1.0 Blockers</h3>
           <div class="table-wrap">
             <table class="matrix">
               <thead>
-                <tr><th>Subsystem &amp; Files</th><th>Verified State Today</th><th>Production Blocker</th></tr>
+                <tr><th>Subsystem &amp; Files</th><th>Verified State Today (P0 + P1 &#10003;)</th><th>Remaining Cloud v1.0 Blocker</th></tr>
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>Boot &amp; CPU</strong><br><code>src/kernel/main.c</code>, <code>src/cpu/{acpi,apic,smp}.c</code></td>
-                  <td>Limine boot, <code>-mno-sse -mno-red-zone -mcmodel=kernel</code>, MADT Type 2 ISO override fixed (IRQ0&rarr;GSI2, IRQ1&rarr;GSI1), LAPIC 100 Hz timer, ACPI FADT S5 poweroff.</td>
-                  <td class="loss">APs park at boot (<code>1/2 CPU</code> active); <code>MAX_CPUS=8</code>; 10 ms <code>pit_uptime_ms()</code> tick; x86_64 only; no MCFG ECAM or MSI-X.</td>
+                  <td><strong>Boot, CPU &amp; SMP</strong><br><code>src/cpu/{acpi,apic,smp,tsc}.c</code></td>
+                  <td class="win">Limine x86_64, MADT ISO/x2APIC (<code>ACPI_MAX_CPUS=256</code>), full AP scheduling, calibrated HPET/TSC clock (<code>3.06 ppm</code>), lockdep-verified spinlocks, ACPI S5 poweroff.</td>
+                  <td class="warn">Periodic 100 Hz LAPIC tick only; needs tickless <code>NO_HZ</code>, <code>kvm-clock</code> paravirt, PCIe MCFG ECAM, and MSI/MSI-X vector routing.</td>
                 </tr>
                 <tr>
-                  <td><strong>Memory &amp; OOM</strong><br><code>src/mem/{pmm.h,pmm.c,vmm.h,heap.c,oom.c}</code></td>
-                  <td>Quad-tree cell PMM (DMA/DMA32/Normal), 4-level x86_64 VMM (CoW, 2 MiB <code>VMM_FLAG_HUGE</code>, NX), <code>kmemalign</code>/bucket heap &amp; slab caches.</td>
-                  <td class="loss"><code>MAX_PHYS_PAGES = 1M</code> caps RAM at <strong>4 GiB</strong>; <code>CELL_POOL_SIZE=16384</code> (<code>u16</code>); <code>HEAP_MAX_REGIONS=16</code> (304 MiB); no demand paging/swap/NUMA; <code>oom_kill_worst()</code> only logs.</td>
+                  <td><strong>Memory &amp; OOM</strong><br><code>src/mem/{pmm.h,pmm.c,vmm.c,heap.c}</code></td>
+                  <td class="win">Refcounted <code>mm_struct</code>, 12-bit PCID pool, synchronous IPI TLB shootdown, CoW + lazy <code>MAP_ANONYMOUS</code>, VMA-split <code>mprotect</code>, <code>CELL_POOL_SIZE=65530</code> + O(1) free.</td>
+                  <td class="loss"><code>MAX_PHYS_PAGES=1M</code> caps RAM at <strong>4 GiB</strong>; quad-tree global <code>pmm_lock</code>; fixed heap regions; missing sparse <code>vmemmap</code>, PCP, and file page cache.</td>
                 </tr>
                 <tr>
-                  <td><strong>Scheduler &amp; ABI</strong><br><code>src/sched/{sched.h,cgroup.c}</code>, <code>src/kernel/api/syscall.h</code></td>
-                  <td><code>SYS_MAX=95</code>, weight CFS, <code>fork</code>/<code>execve</code>/<code>waitpid</code>, minimal <code>PT_INTERP</code>, futex &amp; orphan cleanup counters in <code>SYS_SCHED_INFO</code>.</td>
-                  <td class="warn"><code>runqueue_t.tasks[256]</code>, <code>fd_table[128]</code>, <code>MAX_CHILDREN=32</code>; <code>cgroup.c</code> limits not enforced in PMM/sched; incomplete <code>PT_TLS</code> &amp; dynamic relocs.</td>
+                  <td><strong>Scheduler &amp; ELF64 ABI</strong><br><code>src/sched/*</code>, <code>src/fs/{vfs,elf}.c</code>, <code>src/os/lib/ldso/</code></td>
+                  <td class="win"><code>SYS_MAX=101</code>, intrusive RB-tree EEVDF + work stealing (2,048 tasks/16 vCPUs), 2-level radix FDs (50k+ FDs), <code>exit_group</code>, 256-bucket futex + robust list, POSIX sigframes, <code>/lib/ld-yamos.so</code> + <code>PT_TLS</code>.</td>
+                  <td class="warn"><code>cgroup.c</code> limits not yet wired to PSI/OOM reaper; <code>libc</code> needs <code>musl</code>-grade POSIX C/C++ parity for PostgreSQL 16 &amp; MySQL 8.4.</td>
                 </tr>
                 <tr>
                   <td><strong>Storage &amp; VFS</strong><br><code>src/fs/{vfs.c,bcache.c}</code>, <code>src/fs/fatfs_port/</code></td>
-                  <td><code>FS_INITRD</code>, <code>FS_RAMFS</code>, <code>FS_DEVFS</code>, <code>FS_PROCFS</code>, <code>FS_FAT32</code> (ChaN FatFs R0.16p2 on 40 MiB <code>80,628</code>-cluster legacy <code>virtio-blk</code>).</td>
-                  <td class="loss"><code>disable-modern=on</code> legacy VirtIO; no NVMe/AHCI/journaling/POSIX ACLs; <code>sys_rename()</code> copies via heap; <code>mount_child_at</code> duplicates entries.</td>
+                  <td>VFS mount dedup verified, atomic <code>f_rename()</code> + zero-copy FatFs R0.16p2 on legacy <code>virtio-blk</code>.</td>
+                  <td class="loss"><code>disable-modern=on</code> legacy VirtIO; no PCIe NVMe or Modern VirtIO 1.2 (<code>blk</code>/<code>scsi</code>); no POSIX ACLs/locks or crash-safe <code>YamFS</code> CoW B+tree.</td>
                 </tr>
                 <tr>
-                  <td><strong>Net, Services &amp; Sec</strong><br><code>src/net/*</code>, <code>src/nexus/*</code>, <code>src/os/bin/init.c</code></td>
-                  <td><code>net_interface_t</code> seam (<code>virtio-net</code> + <code>e1000</code>), custom TCP/IPv4, mbed TLS 3.6.2 (<code>ypkg</code> + port 2323 TLS), 8-service table, <code>YAMOSYPKG2</code> ECDSA P-256.</td>
-                  <td class="loss">Polled RX; IPv4 only; port 2323 unauthenticated (<code>MBEDTLS_SSL_VERIFY_NONE</code>); 4096-round SHA-256 passwd; unstarted <code>authd.c</code>; YamGraph does not gate syscalls.</td>
+                  <td><strong>Net, Services &amp; Cloud Sec</strong><br><code>src/net/*</code>, <code>src/nexus/*</code>, <code>src/os/bin/init.c</code></td>
+                  <td><code>e1000</code> + <code>virtio-net</code> seam, IPv4, mbed TLS 3.6.2 (<code>ypkg</code> + TLS 1.3 console verified on both NICs).</td>
+                  <td class="loss">Polled RX; no AWS ENA or Google gVNIC; unauthenticated port 2323 <code>telnetd</code>; ambient UID 0 (YamGraph passive); no <code>yamd</code>, <code>YamWeb</code>, DBs, or <code>cloud-init</code>.</td>
                 </tr>
               </tbody>
             </table>
@@ -775,11 +775,11 @@
     <!-- =================================================================== -->
     <section class="card" id="sec-diagrams">
       <h2>2. Target Architecture Diagrams</h2>
-      <p class="muted">Three architectural views defining the Ring-0/Ring-3 Spid3r boundary, huge-memory + YamGC 3.0 feedback loop, and 13-phase critical path.</p>
+      <p class="muted">Three architectural views defining the x86_64 cloud Ring-0/Ring-3 Spid3r boundary, huge-memory + YamGC 3.0 feedback loop, and 12-phase critical path.</p>
 
-      <h3>2A. YamOS 1.0 &times; Spid3r Full-Stack Server OS Architecture</h3>
+      <h3>2A. YamOS 1.0 &times; Spid3r Cloud-Native Server OS Architecture</h3>
       <div class="svg-wrap">
-        <svg viewBox="0 0 1120 350" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="YamOS 1.0 and Spid3r layered architecture diagram">
+        <svg viewBox="0 0 1120 350" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="YamOS 1.0 and Spid3r cloud-native architecture diagram">
           <defs>
             <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/>
@@ -789,64 +789,64 @@
 
           <!-- Ring 3 Layer -->
           <rect x="20" y="16" width="1080" height="82" rx="10" fill="rgba(63,185,80,0.10)" stroke="#3fb950" stroke-width="1.5"/>
-          <text x="34" y="37" fill="#3fb950" font-size="12" font-weight="700" font-family="ui-monospace, monospace">RING 3 &mdash; MANAGED SPID3R AOT / JIT / WASM32 SERVER PLANE (YamGC 3.0 + YamGraph Capability Subgraphs)</text>
+          <text x="34" y="37" fill="#3fb950" font-size="12" font-weight="700" font-family="ui-monospace, monospace">RING 3 &mdash; MANAGED SPID3R AOT / JIT + CLOUD DB STACK (YamGC 3.0 + musl-Grade DB Runtime + YamGraph Capabilities)</text>
           <rect x="34" y="48" width="150" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
           <text x="109" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">yamd (PID 1)</text>
           <text x="109" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">DAG &middot; cgroups &middot; watchdog</text>
 
           <rect x="196" y="48" width="170" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
-          <text x="281" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">YamWeb + Wasm Edge</text>
-          <text x="281" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">H1/H2/H3 &middot; ACME &middot; DbPool</text>
+          <text x="281" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">YamWeb Hosting</text>
+          <text x="281" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">H1/H2 &middot; ACME &middot; Workers</text>
 
-          <rect x="378" y="48" width="150" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
-          <text x="453" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">authd + YamSSH</text>
-          <text x="453" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">Argon2id &middot; Ed25519 &middot; SFTP</text>
+          <rect x="378" y="48" width="176" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
+          <text x="466" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">PostgreSQL 16 &middot; MySQL 8.4</text>
+          <text x="466" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">SQLite &middot; DbPool &middot; Snapshots</text>
 
-          <rect x="540" y="48" width="170" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
-          <text x="625" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">YamPods + Linux ABI</text>
-          <text x="625" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">OCI &middot; veth &middot; CoW rootfs</text>
+          <rect x="566" y="48" width="150" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
+          <text x="641" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">authd + YamSSH</text>
+          <text x="641" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">Argon2id &middot; Ed25519 &middot; SFTP</text>
 
-          <rect x="722" y="48" width="178" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
-          <text x="811" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">ypkg v3 + spkm + spid3r-self</text>
-          <text x="811" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">A/B Atomic OS &middot; Stage-3 AOT</text>
+          <rect x="728" y="48" width="170" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
+          <text x="813" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">YamPods + cloud-init</text>
+          <text x="813" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">EC2/GCE/NoCloud &middot; veth</text>
 
-          <rect x="912" y="48" width="174" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
-          <text x="999" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">User Drivers (IOMMU)</text>
-          <text x="999" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">10/100GbE &middot; USB &middot; SBC</text>
+          <rect x="910" y="48" width="176" height="38" rx="7" fill="rgba(20,28,43,0.9)" stroke="#3fb950"/>
+          <text x="998" y="65" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">ypkg v3 + spkm + spid3r-self</text>
+          <text x="998" y="79" text-anchor="middle" fill="#98a8c4" font-size="10">A/B YamFS &middot; Stage-3 AOT</text>
 
           <!-- PAL / ABI Boundary -->
           <rect x="20" y="112" width="1080" height="42" rx="8" fill="rgba(88,166,255,0.12)" stroke="#58a6ff" stroke-width="1.5"/>
-          <text x="560" y="131" text-anchor="middle" fill="#58a6ff" font-size="12" font-weight="700" font-family="ui-monospace, monospace">YAMGRAPH CAPABILITY SYSCALL BOUNDARY &amp; libspid3r_lang YamOS PAL</text>
+          <text x="560" y="131" text-anchor="middle" fill="#58a6ff" font-size="12" font-weight="700" font-family="ui-monospace, monospace">YAMGRAPH CAPABILITY SYSCALL BOUNDARY &middot; ld-yamos.so + PT_TLS &middot; libspid3r_lang PAL</text>
           <text x="560" y="146" text-anchor="middle" fill="#e6edf7" font-size="10.5">YamRing (io_uring) &middot; epoll &middot; SYS_MADVISE &middot; YAM_NODE_MEMORY Pressure Events &middot; ELF64 / .matrixc binfmt &middot; SEC-B Pins</text>
 
           <!-- Ring 0 Hybrid Layer -->
           <rect x="20" y="168" width="1080" height="96" rx="10" fill="rgba(167,139,250,0.10)" stroke="#a78bfa" stroke-width="1.5"/>
-          <text x="34" y="189" fill="#a78bfa" font-size="12" font-weight="700" font-family="ui-monospace, monospace">RING 0 &mdash; HYBRID MICRO-SUBSTRATE (TIER A: ASM/C Hard-Realtime Core + TIER B: Freestanding Zero-GC Spid3r --profile=kernel)</text>
+          <text x="34" y="189" fill="#a78bfa" font-size="12" font-weight="700" font-family="ui-monospace, monospace">RING 0 &mdash; HYBRID MICRO-SUBSTRATE (TIER A: x86_64 ASM/C Core + TIER B: Freestanding Zero-GC Spid3r --profile=kernel)</text>
 
           <rect x="34" y="200" width="248" height="52" rx="7" fill="rgba(20,28,43,0.9)" stroke="#a78bfa"/>
-          <text x="158" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">Tier A: ASM/C Core</text>
-          <text x="158" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">Boot &middot; ISR/IRQ &middot; Context Switch &middot; MMU/LA57</text>
+          <text x="158" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">Tier A: x86_64 ASM/C Core</text>
+          <text x="158" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">Boot &middot; x2APIC/NO_HZ &middot; MMU &middot; Lockdep</text>
 
           <rect x="294" y="200" width="260" height="52" rx="7" fill="rgba(20,28,43,0.9)" stroke="#39c5cf"/>
-          <text x="424" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">Huge RAM, NUMA &amp; EEVDF</text>
-          <text x="424" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">Sparse vmemmap (64 TiB) &middot; PCP &middot; MGLRU &middot; PSI</text>
+          <text x="424" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">Cloud Huge-RAM &amp; EEVDF</text>
+          <text x="424" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">Sparse vmemmap &middot; PCP &middot; PSI &middot; PCID</text>
 
           <rect x="566" y="200" width="260" height="52" rx="7" fill="rgba(20,28,43,0.9)" stroke="#39c5cf"/>
           <text x="696" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">Tier B: Zero-GC Spid3r Kernel</text>
           <text x="696" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">YamGraph Monitor &middot; YamFS CoW &middot; YamFilter</text>
 
           <rect x="838" y="200" width="248" height="52" rx="7" fill="rgba(20,28,43,0.9)" stroke="#39c5cf"/>
-          <text x="962" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">High-Speed I/O &amp; Drivers</text>
-          <text x="962" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">VirtIO 1.2 &middot; NVMe MQ &middot; NAPI/RSS &middot; WireGuard</text>
+          <text x="962" y="220" text-anchor="middle" fill="#e6edf7" font-size="11.5" font-weight="700">Cloud Paravirt &amp; NVMe Drivers</text>
+          <text x="962" y="236" text-anchor="middle" fill="#98a8c4" font-size="10">VirtIO 1.2 &middot; NVMe MQ &middot; AWS ENA &middot; GCE gVNIC</text>
 
-          <!-- Hardware / HAL -->
+          <!-- Hardware / Cloud Targets -->
           <rect x="20" y="278" width="1080" height="56" rx="10" fill="rgba(244,114,182,0.10)" stroke="#f472b6" stroke-width="1.5"/>
-          <text x="560" y="300" text-anchor="middle" fill="#f472b6" font-size="12" font-weight="700" font-family="ui-monospace, monospace">MULTI-ARCH HAL (src/arch/*) &amp; HARDWARE TARGETS</text>
-          <text x="560" y="319" text-anchor="middle" fill="#e6edf7" font-size="11">x86_64 (Xeon/EPYC, x2APIC, VT-d/AMD-Vi, LA57) &middot; aarch64 (Cloud/RPi5/RK3588, GICv3, PSCI, SMMUv3) &middot; riscv64gc (Sv48/57, AIA, OpenSBI)</text>
+          <text x="560" y="300" text-anchor="middle" fill="#f472b6" font-size="12" font-weight="700" font-family="ui-monospace, monospace">x86_64 CLOUD HYPERVISOR &amp; PROVIDER MATRIX (v1.0 PRIMARY TARGET)</text>
+          <text x="560" y="319" text-anchor="middle" fill="#e6edf7" font-size="11">AWS EC2 Nitro (ENA + NVMe) &middot; Google Cloud GCE (gVNIC + VirtIO-SCSI/NVMe) &middot; Proxmox VE (QEMU/KVM + VirtIO 1.2) &middot; KVM VPS (cloud-init NoCloud)</text>
         </svg>
       </div>
 
-      <h3>2B. Multi-Terabyte Memory, Kernel-Cooperative YamGC 3.0 &amp; Overload Control Loop</h3>
+      <h3>2B. Cloud Huge-Memory, Kernel-Cooperative YamGC 3.0 &amp; Overload Control Loop</h3>
       <div class="svg-wrap">
         <svg viewBox="0 0 1120 225" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Huge memory, YamGC 3.0, and overload feedback loop">
           <defs>
@@ -856,13 +856,13 @@
           </defs>
           <rect x="20" y="18" width="245" height="186" rx="10" fill="rgba(167,139,250,0.10)" stroke="#a78bfa" stroke-width="1.5"/>
           <text x="142" y="42" text-anchor="middle" fill="#a78bfa" font-size="12" font-weight="700">1. Kernel Huge-RAM Substrate</text>
-          <text x="34" y="66" fill="#e6edf7" font-size="11">&bull; Sparse vmemmap (up to 64 TiB)</text>
-          <text x="34" y="86" fill="#e6edf7" font-size="11">&bull; NUMA SRAT/SLIT node zones</text>
-          <text x="34" y="106" fill="#e6edf7" font-size="11">&bull; Lockless Per-CPU Page Caches</text>
-          <text x="34" y="126" fill="#e6edf7" font-size="11">&bull; 2 MiB / 1 GiB HugePages (LA57)</text>
-          <text x="34" y="146" fill="#e6edf7" font-size="11">&bull; MGLRU + LZ4 zram + NVMe swap</text>
+          <text x="34" y="66" fill="#e6edf7" font-size="11">&bull; Sparse vmemmap (64 TiB 4-level)</text>
+          <text x="34" y="86" fill="#e6edf7" font-size="11">&bull; 32-bit Buddy + Lockless PCP</text>
+          <text x="34" y="106" fill="#e6edf7" font-size="11">&bull; #PF Demand Paging + 2 MiB Huge</text>
+          <text x="34" y="126" fill="#e6edf7" font-size="11">&bull; Unified Radix File Page Cache</text>
+          <text x="34" y="146" fill="#e6edf7" font-size="11">&bull; Unbounded vmalloc + SLUB</text>
           <text x="34" y="166" fill="#98a8c4" font-size="10.5">Tracks cgroup v2 &amp; zone watermarks</text>
-          <text x="34" y="184" fill="#98a8c4" font-size="10.5">Emit PSI /proc/pressure/* telemetry</text>
+          <text x="34" y="184" fill="#98a8c4" font-size="10.5">Emits PSI /proc/pressure/* telemetry</text>
 
           <line x1="265" y1="82" x2="312" y2="82" stroke="#39c5cf" stroke-width="2" marker-end="url(#arr2)"/>
           <line x1="312" y1="142" x2="265" y2="142" stroke="#39c5cf" stroke-width="2" marker-end="url(#arr2)"/>
@@ -893,44 +893,42 @@
         </svg>
       </div>
 
-      <h3>2C. 13-Phase Engineering Critical Path (P0 &rarr; P12)</h3>
+      <h3>2C. 12-Phase Cloud v1.0 Critical Path (P0 &rarr; P11)</h3>
       <div class="svg-wrap">
-        <svg viewBox="0 0 1120 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="13 phase critical path dependency graph">
+        <svg viewBox="0 0 1120 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="12 phase cloud critical path dependency graph">
           <defs>
             <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="#98a8c4"/>
             </marker>
           </defs>
           <!-- Row 1: Core Kernel & Spid3r -->
-          <rect x="14" y="16" width="120" height="44" rx="7" fill="rgba(248,81,73,0.14)" stroke="#f85149"/><text x="74" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P0 Truth Pass</text><text x="74" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">Bugs &amp; Clock/CI</text>
-          <line x1="134" y1="38" x2="160" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="163" y="16" width="125" height="44" rx="7" fill="rgba(240,136,62,0.14)" stroke="#f0883e"/><text x="225" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P1 SMP &amp; ABI</text><text x="225" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">APs, FDs, ELF/TLS</text>
-          <line x1="288" y1="38" x2="314" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="317" y="16" width="132" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff"/><text x="383" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P2 Spid3r PAL</text><text x="383" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">Triple &amp; kernel-prof</text>
-          <line x1="449" y1="38" x2="475" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="478" y="16" width="132" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff"/><text x="544" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P3 Selfhost/JIT</text><text x="544" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">spvm, .matrixc, ORC</text>
-          <line x1="610" y1="38" x2="636" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="639" y="16" width="138" height="44" rx="7" fill="rgba(167,139,250,0.14)" stroke="#a78bfa"/><text x="708" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P4 Huge RAM</text><text x="708" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">vmemmap, NUMA, MGLRU</text>
-          <line x1="777" y1="38" x2="803" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="806" y="16" width="145" height="44" rx="7" fill="rgba(57,197,207,0.14)" stroke="#39c5cf"/><text x="878" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P5 YamGC 3.0 &amp; PSI</text><text x="878" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">100G+ Heap &amp; Cgroups</text>
-          <line x1="951" y1="38" x2="977" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="980" y="16" width="126" height="44" rx="7" fill="rgba(210,153,34,0.14)" stroke="#d29922"/><text x="1043" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P6 Storage/YamFS</text><text x="1043" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">NVMe, VirtIO 1.2, ext4</text>
+          <rect x="14" y="16" width="150" height="44" rx="7" fill="rgba(63,185,80,0.18)" stroke="#3fb950" stroke-width="2"/><text x="89" y="35" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="700">P0 Truth &#10003;</text><text x="89" y="50" text-anchor="middle" fill="#e6edf7" font-size="9.5">Bugs, Clock, Strict CI</text>
+          <line x1="164" y1="38" x2="192" y2="38" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <rect x="195" y="16" width="155" height="44" rx="7" fill="rgba(63,185,80,0.18)" stroke="#3fb950" stroke-width="2"/><text x="272" y="35" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="700">P1 SMP/ABI &#10003;</text><text x="272" y="50" text-anchor="middle" fill="#e6edf7" font-size="9.5">APs, FDs, ld-yamos.so</text>
+          <line x1="350" y1="38" x2="378" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <rect x="381" y="16" width="160" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff"/><text x="461" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P2 Spid3r PAL</text><text x="461" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">Triple &amp; --profile=kernel</text>
+          <line x1="541" y1="38" x2="569" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <rect x="572" y="16" width="160" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff"/><text x="652" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P3 Selfhost/JIT</text><text x="652" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">spvm, .matrixc, ORC JIT</text>
+          <line x1="732" y1="38" x2="760" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <rect x="763" y="16" width="158" height="44" rx="7" fill="rgba(167,139,250,0.14)" stroke="#a78bfa"/><text x="842" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P4 Cloud RAM</text><text x="842" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">vmemmap, PCP, PageCache</text>
+          <line x1="921" y1="38" x2="949" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <rect x="952" y="16" width="154" height="44" rx="7" fill="rgba(57,197,207,0.14)" stroke="#39c5cf"/><text x="1029" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P5 YamGC 3.0 &amp; PSI</text><text x="1029" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">100G+ Heap &amp; Cgroups</text>
 
           <!-- Connector down -->
-          <path d="M 1043 60 L 1043 76 L 74 76 L 74 90" fill="none" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <path d="M 1029 60 L 1029 76 L 89 76 L 89 90" fill="none" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
 
-          <!-- Row 2: Networking, Security, Hosting, Ubuntu, Multi-Arch, LTS -->
-          <rect x="14" y="92" width="160" height="44" rx="7" fill="rgba(210,153,34,0.14)" stroke="#d29922"/><text x="94" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P7 Net &amp; YamRing</text><text x="94" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">IPv6, BBR, NAPI, WG</text>
+          <!-- Row 2: Cloud Storage, Cloud Net, Security, Web+DBs, Ops, Cloud Release -->
+          <rect x="14" y="92" width="160" height="44" rx="7" fill="rgba(210,153,34,0.14)" stroke="#d29922"/><text x="94" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P6 NVMe &amp; YamFS</text><text x="94" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">VirtIO 1.2, NVMe, YamFS</text>
           <line x1="174" y1="114" x2="198" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="201" y="92" width="165" height="44" rx="7" fill="rgba(240,136,62,0.14)" stroke="#f0883e"/><text x="283" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P8 YamGraph &amp; Sec</text><text x="283" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">Cap Gate, Argon2id, SSH</text>
+          <rect x="201" y="92" width="165" height="44" rx="7" fill="rgba(210,153,34,0.14)" stroke="#d29922"/><text x="283" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P7 Cloud Net</text><text x="283" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">ENA, gVNIC, CUBIC, YamRing</text>
           <line x1="366" y1="114" x2="390" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="393" y="92" width="165" height="44" rx="7" fill="rgba(63,185,80,0.14)" stroke="#3fb950"/><text x="475" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P9 YamWeb Hosting</text><text x="475" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">H1-3, ACME, Wasm, DBs</text>
+          <rect x="393" y="92" width="165" height="44" rx="7" fill="rgba(240,136,62,0.14)" stroke="#f0883e"/><text x="475" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P8 YamGraph &amp; Sec</text><text x="475" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">Cap Gate, Argon2id, SSH</text>
           <line x1="558" y1="114" x2="582" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="585" y="92" width="168" height="44" rx="7" fill="rgba(63,185,80,0.14)" stroke="#3fb950"/><text x="669" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P10 Ubuntu &amp; Pods</text><text x="669" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">yamd, ypkg v3, Linux ABI</text>
+          <rect x="585" y="92" width="168" height="44" rx="7" fill="rgba(63,185,80,0.14)" stroke="#3fb950"/><text x="669" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P9 Web &amp; Full DBs</text><text x="669" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">H1/H2, ACME, PG16, MySQL</text>
           <line x1="753" y1="114" x2="777" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="780" y="92" width="155" height="44" rx="7" fill="rgba(244,114,182,0.14)" stroke="#f472b6"/><text x="857" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P11 Multi-Arch HAL</text><text x="857" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">x86_64, ARM64, RISC-V</text>
-          <line x1="935" y1="114" x2="959" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="962" y="92" width="144" height="44" rx="7" fill="rgba(63,185,80,0.22)" stroke="#3fb950" stroke-width="2"/><text x="1034" y="111" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="700">P12 HW &amp; 1.0-LTS</text><text x="1034" y="126" text-anchor="middle" fill="#e6edf7" font-size="9.5">NIC/RAID/SBC &amp; 72h Soak</text>
+          <rect x="780" y="92" width="160" height="44" rx="7" fill="rgba(63,185,80,0.14)" stroke="#3fb950"/><text x="860" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P10 Ops &amp; YamPods</text><text x="860" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">yamd, musl DBs, cloud-init</text>
+          <line x1="940" y1="114" x2="960" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
+          <rect x="963" y="92" width="143" height="44" rx="7" fill="rgba(63,185,80,0.22)" stroke="#3fb950" stroke-width="2"/><text x="1034" y="111" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="700">P11 Cloud 1.0-LTS</text><text x="1034" y="126" text-anchor="middle" fill="#e6edf7" font-size="9.5">AWS/GCP/PVE &amp; 24h Soak</text>
         </svg>
       </div>
     </section>
@@ -961,7 +959,7 @@
         <div class="box">
           <div class="lbl">Tier C &mdash; Managed YamGC 3.0 Spid3r Ring-3 (~65%)</div>
           <ul class="tight">
-            <li><strong>Scope:</strong> PID 1 <code>yamd</code>, <code>authd</code>, <code>YamSSH</code>, <code>YamWeb</code>, <code>ypkg</code>/<code>spkm</code>, <code>yamctl</code> containers, <code>ysh</code>, IOMMU user-space drivers, hosted web/DB services.</li>
+            <li><strong>Scope:</strong> PID 1 <code>yamd</code>, <code>authd</code>, <code>YamSSH</code>, <code>YamWeb</code>, <code>ypkg</code>/<code>spkm</code>, <code>yamctl</code> (<code>YamPods</code>), <code>ysh</code>, <code>cloud-init</code>, and hosted web + database services (<code>PostgreSQL 16</code>, <code>MySQL 8.4</code>, <code>SQLite</code>, <code>DbPool</code>).</li>
             <li><strong>Invariants:</strong> Full <code>YamGC 3.0</code> + <code>IoBuf</code> off-heap zero-copy buffers + Tier-1 ORC JIT + cooperative <code>YAM_NODE_MEMORY</code> pressure trimming.</li>
           </ul>
         </div>
@@ -976,18 +974,18 @@
     <!-- PHASE 0: TOY-KERNEL TRUTH PASS & BUG REMEDIATION                    -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P0" data-phase="P0">
-      <div class="phase-head ph-red">
-        <input type="checkbox" class="phase-cb" data-phase="P0" aria-label="Mark entire Phase 0 complete">
+      <div class="phase-head ph-red ph-done">
+        <input type="checkbox" class="phase-cb" data-phase="P0" checked aria-label="Mark entire Phase 0 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 0</span> Toy-Kernel Truth Pass, Bug Remediation &amp; Deterministic CI Gates</h2>
           <p class="phase-sub">Eliminate silent data-loss bugs, DMA accounting drift, coarse 10 ms timekeeping, and exit-code-masked CI probes before scaling the kernel.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width: 100%"></i></div><span class="snum">7 / 7 (100%)</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P0-1" data-tags="foundation ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P0-1"><span class="id-pill">P0-1</span><span class="sev sv-p0">P0 Bug</span><span class="t-title-text">Fix DMA Zone free_pages Split-Parent Double-Counting &amp; Add Boot Invariant</span><span class="t-meta">src/mem/pmm.c</span></div>
+        <div class="task done" data-id="P0-1" data-tags="foundation ram">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P0-1"><span class="id-pill">P0-1</span><span class="sev sv-p0">P0 Bug</span><span class="t-title-text">Fix DMA Zone free_pages Split-Parent Double-Counting &amp; Add Boot Invariant</span><span class="t-meta">src/mem/pmm.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/memory.md</code> &amp; <code>docs/known-issues.md</code> confirm <code>ZONE_DMA</code> <code>free_pages</code> double-counts split parents in <code>src/mem/pmm.c</code>, making <code>mem</code> report optimistic free memory.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Account zone <code>free_pages</code> exclusively on leaf transitions (<code>CELL_FREE &harr; CELL_USED</code>), never summing intermediate <code>CELL_SPLIT</code> parents. Add <code>pmm_audit_zones()</code> checking sum of leaf free bytes equals reported zone totals.</div>
@@ -995,8 +993,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P0-2" data-tags="foundation storage">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P0-2"><span class="id-pill">P0-2</span><span class="sev sv-p0">P0 Bug</span><span class="t-title-text">Replace Heap-Buffered sys_rename() with Atomic f_rename()</span><span class="t-meta">src/fs/fatfs_port/fatfs.c</span></div>
+        <div class="task done" data-id="P0-2" data-tags="foundation storage">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P0-2"><span class="id-pill">P0-2</span><span class="sev sv-p0">P0 Bug</span><span class="t-title-text">Replace Heap-Buffered sys_rename() with Atomic f_rename()</span><span class="t-meta">src/fs/fatfs_port/fatfs.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>CODEX_MEMORY.txt</code> &amp; <code>docs/known-issues.md</code> flag <code>sys_rename()</code> reading the whole file into <code>kmalloc</code>, failing on files larger than the heap and risking data loss between write and unlink.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Expose <code>fatfs_rename()</code> wrapping FatFs R0.16 <code>f_rename()</code> inside <code>src/fs/fatfs_port/fatfs.c</code>, wire <code>SYS_RENAME</code> / <code>SYS_RENAMEAT</code> in <code>src/fs/vfs.c</code>, and flush via <code>vfs_flush_block_mount()</code>.</div>
@@ -1004,8 +1002,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P0-3" data-tags="foundation storage">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P0-3"><span class="id-pill">P0-3</span><span class="sev sv-p0">P0 Bug</span><span class="t-title-text">Fix mount_child_at Duplicate Directory Entries in VFS</span><span class="t-meta">src/fs/vfs.c</span></div>
+        <div class="task done" data-id="P0-3" data-tags="foundation storage">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P0-3"><span class="id-pill">P0-3</span><span class="sev sv-p0">P0 Bug</span><span class="t-title-text">Fix mount_child_at Duplicate Directory Entries in VFS</span><span class="t-meta">src/fs/vfs.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/known-issues.md</code> documents that <code>mount_child_at</code> double-counts paths that are also mount points, causing <code>ls</code> to emit duplicate entries.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Deduplicate synthetic mount-point children against backing directory entries by canonical child name inside <code>sys_readdir()</code> and preserve mount-over-directory precedence cleanly.</div>
@@ -1013,8 +1011,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P0-4" data-tags="foundation">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P0-4"><span class="id-pill">P0-4</span><span class="sev sv-p0">Diagnostics</span><span class="t-title-text">Upgrade kprintf Precision Specifiers &amp; Symbolicated Panic Unwinder</span><span class="t-meta">src/lib/kprintf.c &middot; src/kernel/</span></div>
+        <div class="task done" data-id="P0-4" data-tags="foundation">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P0-4"><span class="id-pill">P0-4</span><span class="sev sv-p0">Diagnostics</span><span class="t-title-text">Upgrade kprintf Precision Specifiers &amp; Symbolicated Panic Unwinder</span><span class="t-meta">src/lib/kprintf.c &middot; src/kernel/</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/known-issues.md</code> notes <code>kprintf</code> prints literal <code>%.8s</code> because precision specifiers are unimplemented; kernel panics lack symbol names.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Implement full width/precision formatting (<code>%.Ns</code>, <code>%016lx</code>), per-CPU lockless staging for <code>klog</code>, and an RBP frame-pointer unwinder resolving embedded ELF <code>.symtab</code> symbols on panic/<code>#PF</code>.</div>
@@ -1022,8 +1020,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P0-5" data-tags="foundation overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P0-5"><span class="id-pill">P0-5</span><span class="sev sv-p0">Timing</span><span class="t-title-text">Calibrate Invariant TSC + HPET Nanosecond Monotonic Clocksource</span><span class="t-meta">src/cpu/tsc.c &middot; src/drivers/timer/</span></div>
+        <div class="task done" data-id="P0-5" data-tags="foundation overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P0-5"><span class="id-pill">P0-5</span><span class="sev sv-p0">Timing</span><span class="t-title-text">Calibrate Invariant TSC + HPET Nanosecond Monotonic Clocksource</span><span class="t-meta">src/cpu/tsc.c &middot; src/drivers/timer/</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/known-issues.md</code> confirms <code>pit_uptime_ms()</code> advances in coarse 10 ms LAPIC timer steps, making latency probes report <code>&lt;1ms</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Check CPUID invariant TSC (<code>0x80000007:EDX[8]</code>), calibrate TSC frequency against HPET/ACPI PM timer at boot, and back <code>SYS_CLOCK_GETTIME</code> (<code>CLOCK_MONOTONIC</code> &amp; <code>CLOCK_REALTIME</code>) with sub-100 ns precision.</div>
@@ -1031,8 +1029,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P0-6" data-tags="foundation">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P0-6"><span class="id-pill">P0-6</span><span class="sev sv-p0">CI Gate</span><span class="t-title-text">Remove || true Masking in Makefile Probes &amp; Emit Structured Test Reports</span><span class="t-meta">Makefile &middot; scripts/*.py</span></div>
+        <div class="task done" data-id="P0-6" data-tags="foundation">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P0-6"><span class="id-pill">P0-6</span><span class="sev sv-p0">CI Gate</span><span class="t-title-text">Remove || true Masking in Makefile Probes &amp; Emit Structured Test Reports</span><span class="t-meta">Makefile &middot; scripts/*.py</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>CODEX_MEMORY.txt</code> warns the <code>make verify-log</code> recipe uses <code>|| true</code> before log grep; failures must fail loudly without manual inspection.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Enforce strict non-zero exit propagation across <code>verify-log</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code>, and <code>verify-irq</code>, and emit machine-readable JSON/JUnit summaries into <code>build/</code>.</div>
@@ -1040,10 +1038,11 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P0-GATE" data-tags="foundation ram storage overload">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 0 Exit Gate"><span class="id-pill">P0-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 0 Sign-Off: Zero Known Silent Bugs &amp; Strict Probe Suite Green (10/10)</span><span class="t-meta">Gate P0</span></div>
+        <div class="task gate-task done" data-id="P0-GATE" data-tags="foundation ram storage overload">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 0 Exit Gate"><span class="id-pill">P0-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 0 Sign-Off: Zero Known Silent Bugs &amp; Strict Probe Suite Green (10/10)</span><span class="t-meta">Gate P0</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> <code>make verify-log</code>, <code>make verify-tls</code>, <code>make verify-tls-virtio</code>, <code>make verify-irq</code>, and new PMM/rename/VFS/clock probes pass 10/10 consecutive runs with <code>0</code> compiler warnings under <code>-Werror</code> and <code>0</code> PANIC/EXCEPTION lines.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off (2026-12-13):</strong> <code>make clean &amp;&amp; make iso</code> passed with <code>0</code> warnings under <code>-Werror</code>; deliberate failure injection exited non-zero (<code>INJECT_EXIT=2</code>); 60-second wall-clock drift measured <code>3.06 ppm</code> (<code>HPET</code> 100 MHz, <code>10 ns</code>); <code>make verify-log</code>, <code>make verify-tls</code>, <code>make verify-tls-virtio</code>, <code>make verify-irq</code>, and <code>make verify-p0</code> passed <strong>10/10</strong> consecutive runs with structured JSON + JUnit XML reports in <code>build/report-*.{json,xml}</code>.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> TSC calibration drift on virtualized CPUs lacking CPUID leaf <code>0x15</code> &mdash; mitigate by cross-checking HPET main counter over a 20 ms window and falling back to HPET MMIO reads if invariant TSC is absent.</div>
           </div>
         </div>
@@ -1054,18 +1053,18 @@
     <!-- PHASE 1: FULL MULTI-CORE SMP, DYNAMIC PROCESS TABLES & ELF64 ABI    -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P1" data-phase="P1">
-      <div class="phase-head ph-orange">
-        <input type="checkbox" class="phase-cb" data-phase="P1" aria-label="Mark entire Phase 1 complete">
+      <div class="phase-head ph-orange ph-done">
+        <input type="checkbox" class="phase-cb" data-phase="P1" checked aria-label="Mark entire Phase 1 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 1</span> Full Multi-Core SMP, Dynamic Process Tables &amp; Complete ELF64/POSIX Thread ABI</h2>
           <p class="phase-sub">Wake parked Application Processors, break fixed 8-CPU / 128-FD / 256-task tables, add IPI TLB shootdowns, and complete dynamic ELF/TLS execution.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width: 100%"></i></div><span class="snum">7 / 7 (100%)</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P1-1" data-tags="overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P1-1"><span class="id-pill">P1-1</span><span class="sev sv-p0">SMP</span><span class="t-title-text">Audit Per-CPU CR3/GSBASE &amp; Activate AP Task Scheduling</span><span class="t-meta">src/cpu/{percpu.c,smp.c} &middot; src/sched/sched.c</span></div>
+        <div class="task done" data-id="P1-1" data-tags="overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P1-1"><span class="id-pill">P1-1</span><span class="sev sv-p0">SMP</span><span class="t-title-text">Audit Per-CPU CR3/GSBASE &amp; Activate AP Task Scheduling</span><span class="t-meta">src/cpu/{percpu.c,smp.c} &middot; src/sched/sched.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>plan2.html</code> confirms APs boot and park while <code>Scheduler domain: 1/2 CPU(s) enabled</code> pins all tasks onto BSP CPU 0.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Verify per-CPU <code>KERNEL_GS_BASE</code>, TSS RSP0 stacks, IST panic stacks, and CR3 switching inside <code>context_switch()</code>. Arm per-AP LAPIC timers and enable scheduling on every online core.</div>
@@ -1073,8 +1072,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P1-2" data-tags="overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P1-2"><span class="id-pill">P1-2</span><span class="sev sv-p0">Scheduler</span><span class="t-title-text">Add x2APIC (256+ CPUs) &amp; Dynamic Intrusive EEVDF Runqueues</span><span class="t-meta">src/cpu/apic.c &middot; src/sched/sched.h</span></div>
+        <div class="task done" data-id="P1-2" data-tags="overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P1-2"><span class="id-pill">P1-2</span><span class="sev sv-p0">Scheduler</span><span class="t-title-text">Add x2APIC (256+ CPUs) &amp; Dynamic Intrusive EEVDF Runqueues</span><span class="t-meta">src/cpu/apic.c &middot; src/sched/sched.h</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/sched/sched.h</code> hardcodes <code>MAX_CPUS = 8</code> and fixed array <code>runqueue_t.tasks[256]</code>, blocking large server topologies and >256 runnable tasks per core.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Support x2APIC MSR mode (32-bit APIC IDs, <code>MAX_CPUS = 256</code> dynamically allocated per-CPU descriptors) and replace <code>tasks[256]</code> with intrusive red-black EEVDF trees + hierarchical work-stealing load balancer.</div>
@@ -1082,8 +1081,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P1-3" data-tags="overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P1-3"><span class="id-pill">P1-3</span><span class="sev sv-ram">Scale</span><span class="t-title-text">Replace Static fd_table[128] &amp; MAX_CHILDREN=32 with Slab Dynamic Tables</span><span class="t-meta">src/sched/sched.h &middot; src/fs/vfs.c</span></div>
+        <div class="task done" data-id="P1-3" data-tags="overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P1-3"><span class="id-pill">P1-3</span><span class="sev sv-ram">Scale</span><span class="t-title-text">Replace Static fd_table[128] &amp; MAX_CHILDREN=32 with Slab Dynamic Tables</span><span class="t-meta">src/sched/sched.h &middot; src/fs/vfs.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>task_t</code> embeds fixed <code>struct file *fd_table[128]</code>, <code>u32 fd_flags[128]</code>, and <code>children[MAX_CHILDREN=32]</code>, capping open sockets/files far below server requirements.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Extract refcounted <code>files_struct</code> (2-level radix/open-addressing FD array scaling cleanly to <code>1,048,576+</code> FDs with <code>RLIMIT_NOFILE</code>) and intrusive doubly-linked sibling/child lists with RCU-safe lookup.</div>
@@ -1091,8 +1090,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P1-4" data-tags="ram overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P1-4"><span class="id-pill">P1-4</span><span class="sev sv-ram">MMU</span><span class="t-title-text">Synchronous Cross-CPU IPI TLB Shootdown &amp; 12-Bit PCID Tagging</span><span class="t-meta">src/mem/vmm.c &middot; src/cpu/apic.c</span></div>
+        <div class="task done" data-id="P1-4" data-tags="ram overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P1-4"><span class="id-pill">P1-4</span><span class="sev sv-ram">MMU</span><span class="t-title-text">Synchronous Cross-CPU IPI TLB Shootdown &amp; 12-Bit PCID Tagging</span><span class="t-meta">src/mem/vmm.c &middot; src/cpu/apic.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>plan2.html</code> flags TLB shootdown as un-audited for SMP: unmapping or CoW-splitting a page on CPU 0 risks stale TLB translations on CPU 1.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Track per-<code>mm_struct</code> active CPU mask; implement batched IPI TLB shootdown vector using <code>INVPCID</code> / CR3 PCIDs (preserving kernel global mappings across context switches) with deadlock-safe IRQ wait.</div>
@@ -1100,8 +1099,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P1-5" data-tags="overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P1-5"><span class="id-pill">P1-5</span><span class="sev sv-sp">ABI</span><span class="t-title-text">Complete Thread-Group Teardown, Robust Futex &amp; POSIX Signal Frames</span><span class="t-meta">src/sched/sched.c &middot; src/cpu/syscall.c</span></div>
+        <div class="task done" data-id="P1-5" data-tags="overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P1-5"><span class="id-pill">P1-5</span><span class="sev sv-sp">ABI</span><span class="t-title-text">Complete Thread-Group Teardown, Robust Futex &amp; POSIX Signal Frames</span><span class="t-meta">src/sched/sched.c &middot; src/cpu/syscall.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>CODEX_MEMORY.txt</code> notes shared thread address spaces are retained conservatively and full thread-group ownership/teardown + full signals are pending.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add atomic <code>mm_struct</code> refcounting (`mm_users`/`mm_count`), <code>exit_group()</code> killing sibling threads cleanly, full <code>SYS_FUTEX</code> (WAIT/WAKE/REQUEUE/BITSET), and full user <code>ucontext_t</code> + <code>sigaltstack</code> signal delivery.</div>
@@ -1109,8 +1108,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P1-6" data-tags="spid3r overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P1-6"><span class="id-pill">P1-6</span><span class="sev sv-sp">ELF64</span><span class="t-title-text">Complete PT_INTERP, PT_TLS &amp; Ship First-Party ld-yamos.so</span><span class="t-meta">src/fs/elf.c &middot; src/os/lib/</span></div>
+        <div class="task done" data-id="P1-6" data-tags="spid3r overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P1-6"><span class="id-pill">P1-6</span><span class="sev sv-sp">ELF64</span><span class="t-title-text">Complete PT_INTERP, PT_TLS &amp; Ship First-Party ld-yamos.so</span><span class="t-meta">src/fs/elf.c &middot; src/os/lib/</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>CODEX_MEMORY.txt</code> notes <code>PT_INTERP</code> maps main + interpreter with <code>auxv</code>, but needs more relocations, <code>PT_TLS</code> program-header support, and real dynamic-linker tests.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Implement static/dynamic <code>PT_TLS</code> allocation (`FS_BASE` per thread), <code>R_X86_64_{RELATIVE,GLOB_DAT,JUMP_SLOT,64,TPOFF64}</code>, <code>.init_array</code>/<code>.fini_array</code>, and build <code>/lib/ld-yamos.so</code> supporting <code>dlopen</code>/<code>dlsym</code>.</div>
@@ -1118,10 +1117,11 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P1-GATE" data-tags="overload ram spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 1 Exit Gate"><span class="id-pill">P1-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 1 Sign-Off: Multi-Core SMP Stress &amp; Zero Resource Leak Certification</span><span class="t-meta">Gate P1</span></div>
+        <div class="task gate-task done" data-id="P1-GATE" data-tags="overload ram spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 1 Exit Gate"><span class="id-pill">P1-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 1 Sign-Off: Multi-Core SMP Stress &amp; Zero Resource Leak Certification</span><span class="t-meta">Gate P1</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> Under <code>-smp 8</code> and <code>-smp 16</code>, 20 consecutive runs of 1,000-thread + <code>fork</code>/<code>execve</code> + dynamic-ELF + CoW-<code>mmap</code> torture finish with 0 crashes and exact 0-delta leak counters in <code>SYS_SCHED_INFO</code>.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off (2026-12-13):</strong> Built under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code> with <code>0</code> warnings and passed all suites (<code>make verify-log</code>, <code>make verify-tls</code>, <code>make verify-tls-virtio</code>, <code>make verify-irq</code>, <code>make verify-p0</code>, <code>make verify-p1</code>): <code>-smp 4</code> passed <code>DYN_TEST PASS</code>, <code>P1_FD_TEST PASS</code> (<code>50000</code> FDs, <code>1000</code> procs), and <code>P1_PROC_TEST PASS</code>; <code>-smp 8</code> passed <code>P1_SMP_TEST PASS</code> (<code>cpus=8 threads=128</code>), <code>P1_TLB_TEST PASS</code> (<code>ops=100000 cows=64</code>), and <code>P1_GATE_TORTURE PASS</code> (<code>cycles=20 threads_total=20000 leak_delta=0</code> in <code>12.5s</code>); <code>-smp 16</code> passed <code>P1_SMP_TEST PASS</code> (<code>cpus=16 threads=2048</code> in <code>3.5s</code>) and <code>P1_GATE_TORTURE PASS</code> (<code>cycles=20 threads_total=20000 leak_delta=0</code> in <code>15.0s</code>) with 0 crashes and 0 lockdep assertions.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Probabilistic lock-ordering deadlocks between <code>runqueue.lock</code>, <code>pmm_lock</code>, and IPI shootdown wait &mdash; mitigate with strict lock hierarchy enforcement and lockdep-style debug assertions in CI builds.</div>
           </div>
         </div>
@@ -1285,77 +1285,59 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 4: MULTI-TERABYTE HUGE MEMORY, NUMA, DEMAND PAGING & MGLRU    -->
+    <!-- PHASE 4: CLOUD HUGE-RAM SUBSYSTEM, DEMAND PAGING & FILE PAGE CACHE  -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P4" data-phase="P4">
       <div class="phase-head ph-purple">
         <input type="checkbox" class="phase-cb" data-phase="P4" aria-label="Mark entire Phase 4 complete">
         <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 4</span> Multi-Terabyte Huge-Memory Subsystem, NUMA, Demand Paging &amp; Unified Page Cache</h2>
-          <p class="phase-sub">Smash the 4 GiB static page_array cap and 16K cell pool: scale physical memory to 64 TiB+ with sparse vmemmap, LA57, NUMA zones, MGLRU, and LZ4 zram.</p>
+          <h2 class="phase-title"><span class="id-pill">PHASE 4</span> Cloud Huge-RAM Subsystem (64 TiB 4-Level <code>vmemmap</code>), Buddy/PCP &amp; Demand Paging</h2>
+          <p class="phase-sub">Smash the 4 GiB static page_array cap cleanly for x86_64 cloud instances: sparse 2 MiB vmemmap, 32-bit buddy + lockless Per-CPU Page Caches, #PF demand paging, and unified file page cache (LA57, NUMA &amp; zram/swap moved to Post-1.0).</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 5</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
         <div class="task" data-id="P4-1" data-tags="ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-1"><span class="id-pill">P4-1</span><span class="sev sv-ram">Huge RAM</span><span class="t-title-text">Replace 4 GiB Static page_array with Sparse 2 MiB-Mapped vmemmap (64 TiB+)</span><span class="t-meta">src/mem/pmm.h &middot; src/mem/pmm.c</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-1"><span class="id-pill">P4-1</span><span class="sev sv-ram">Huge RAM</span><span class="t-title-text">Replace 4 GiB Static page_array with Sparse 2 MiB-Mapped vmemmap (Up to 64 TiB PA)</span><span class="t-meta">src/mem/pmm.h &middot; src/mem/pmm.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/mem/pmm.h:55</code> defines <code>MAX_PHYS_PAGES (1024 * 1024)</code> statically in <code>.bss</code>, hard-capping usable RAM descriptors at <strong>4 GiB</strong> and bloating kernel image size.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Design a compact 64-byte cache-line-aligned <code>page_t</code> (with atomic refcount, flags, NUMA nid, LRU links, slab/compound metadata) mapped lazily in a sparse virtual <code>VMEMMAP_BASE</code> region backed by 2 MiB huge pages only for populated physical memory ranges from Limine/UEFI memmap.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Design a compact 64-byte cache-line-aligned <code>page_t</code> (with atomic refcount, flags, LRU links, slab/compound metadata) mapped lazily in a sparse virtual <code>VMEMMAP_BASE</code> region backed by 2 MiB huge pages only for populated physical memory ranges from Limine/UEFI memmap (4-level paging up to 64 TiB physical RAM).</div>
             <div class="box"><div class="lbl">Verification Metric</div>Boot with sparse high-PFN physical map entries up to <code>4 TiB</code>+ (and QEMU <code>-m 64G</code>): <code>pfn_to_page(pfn)</code> resolves in O(1) arithmetic with zero wasted <code>.bss</code> on memory holes.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P4-2" data-tags="ram overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-2"><span class="id-pill">P4-2</span><span class="sev sv-ram">Allocator</span><span class="t-title-text">Replace 16K u16 Cell Pool with 32-Bit Slab Buddy + Per-CPU Page Caches (PCP)</span><span class="t-meta">src/mem/pmm.c</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-2"><span class="id-pill">P4-2</span><span class="sev sv-ram">Allocator</span><span class="t-title-text">Replace Quad-Tree Cell Pool with 32-Bit Slab Buddy + Per-CPU Page Caches (PCP)</span><span class="t-meta">src/mem/pmm.c</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>CELL_POOL_SIZE = 16384</code> with <code>u16</code> parent/children indices (`src/mem/pmm.h:75`) and a single global <code>pmm_lock</code> stall multi-core allocation and exhaust under fragmentation.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Migrate to order-0..order-11 (4 KiB .. 8 MiB, plus 1 GiB gigapage pools) per-zone binary buddy free-lists backed by <code>page_t</code> descriptors + lockless <strong>Per-CPU Page-Frame Caches (PCP)</strong> batching order-0/order-2 allocations per core.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>64-thread concurrent <code>mmap</code>/<code>munmap</code> benchmark achieves linear scaling across cores with <code>0</code> lock contention on fast-path page faults.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>CELL_POOL_SIZE = 65530</code> with <code>u16</code> parent/children indices (<code>src/mem/pmm.h:76</code>) and a single global <code>pmm_lock</code> stall high-concurrency multi-core allocation.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Migrate to order-0..order-11 (4 KiB .. 8 MiB, plus 2 MiB/1 GiB huge pools) per-zone 32-bit binary buddy free-lists backed by <code>page_t</code> descriptors + lockless <strong>Per-CPU Page-Frame Caches (PCP)</strong> batching order-0/order-2 allocations per core.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>64-thread concurrent <code>mmap</code>/<code>munmap</code> benchmark achieves linear scaling across cores with <code>0</code> global lock contention on fast-path page faults.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P4-3" data-tags="ram arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-3"><span class="id-pill">P4-3</span><span class="sev sv-ram">NUMA</span><span class="t-title-text">Parse ACPI SRAT/SLIT &amp; Implement Per-Node NUMA Zones + Zonelists</span><span class="t-meta">src/cpu/acpi.c &middot; src/mem/pmm.c</span></div>
+        <div class="task" data-id="P4-3" data-tags="ram">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-3"><span class="id-pill">P4-3</span><span class="sev sv-ram">Demand Paging</span><span class="t-title-text">Full #PF Demand Paging, Zero-Page CoW, 2 MiB HugePages &amp; Unbounded vmalloc/SLUB</span><span class="t-meta">src/mem/{vmm.c,heap.c,slab.c}</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/cpu/acpi.c</code> parses FADT/MADT only; multi-socket servers allocate cross-socket blindly without NUMA locality.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Parse ACPI <code>SRAT</code> (CPU &amp; memory proximity domains) and <code>SLIT</code> (latency matrix), construct <code>pg_data_t</code> per NUMA node with distance-ordered fallback zonelists, and add <code>SYS_SET_MEMPOLICY</code> / <code>SYS_MBIND</code>.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Under QEMU 2-node/4-node NUMA topology, >98% of thread page faults allocate from the running CPU's local node.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>MAP_ANONYMOUS</code> faults lazily, but guard-page stack auto-growth and <code>MAP_HUGETLB</code> are absent, and <code>src/mem/heap.c</code> still uses bounded expansion regions.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Wire shared read-only zero-page anonymous reads, CoW promotion, guard-page stack auto-expansion, explicit <code>MAP_HUGETLB</code> (2 MiB huge pages for large Spid3r/PG16 shared buffers), and replace fixed heap regions with unbounded virtual <code>vmalloc</code> + per-CPU SLUB magazine caches.</div>
+            <div class="box"><div class="lbl">Verification Metric</div><code>mmap(16 GiB, MAP_ANONYMOUS)</code> completes in &lt;10 &mu;s sharing 1 zero page until written; touching sparse offsets faults in only touched pages.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P4-4" data-tags="ram arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-4"><span class="id-pill">P4-4</span><span class="sev sv-ram">LA57 / HugeTLB</span><span class="t-title-text">Support x86_64 LA57 (5-Level Paging) + 2 MiB / 1 GiB HugePages</span><span class="t-meta">src/mem/vmm.c &middot; src/boot/</span></div>
+        <div class="task" data-id="P4-4" data-tags="ram storage overload">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-4"><span class="id-pill">P4-4</span><span class="sev sv-ram">Page Cache</span><span class="t-title-text">Unified Radix File Page Cache, Async Writeback &amp; Clean Page Reclaim</span><span class="t-meta">src/mem/reclaim.c &middot; src/fs/bcache.c</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/mem/vmm.c</code> is hardcoded to 4-level paging (48-bit VA / 256 TiB limit) and lacks 1 GiB PDPT huge pages or Transparent Huge Pages (THP).</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Detect CPUID <code>LA57</code> + Limine 5-level paging flag at boot to support 57-bit VA (128 PiB VA / 4 PiB PA); implement <code>MAP_HUGETLB</code> (2 MiB &amp; 1 GiB) and automatic THP promotion/splitting for large Spid3r/DB heaps.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Allocate and fault a <code>32 GiB</code> 1 GiB/2 MiB hugepage arena with &lt;1% TLB miss overhead and clean CoW/munmap split-down.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P4-5" data-tags="ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-5"><span class="id-pill">P4-5</span><span class="sev sv-ram">Demand Paging</span><span class="t-title-text">True #PF Demand Paging, Zero-Page CoW &amp; Unbounded vmalloc Kernel Heap</span><span class="t-meta">src/mem/{vmm.c,heap.c,slab.c}</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/memory.md</code> notes zero demand paging (eager map-time backing), and <code>src/mem/heap.c:81</code> caps tracked heap regions at <code>HEAP_MAX_REGIONS=16</code> (304 MiB).</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Wire <code>vmm_handle_page_fault()</code> for shared global zero-page anonymous reads, lazy page allocation on write, guard-page stack auto-expansion, and replace fixed heap regions with unbounded virtual <code>vmalloc</code> + per-CPU SLUB magazine caches.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>mmap(16 GiB, MAP_ANONYMOUS)</code> completes in &lt;10 &mu;s using 1 zero page until touched; touching sparse offsets faults in only touched pages.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P4-6" data-tags="ram storage overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-6"><span class="id-pill">P4-6</span><span class="sev sv-ram">Reclaim &amp; Swap</span><span class="t-title-text">Unified Radix Page Cache, Multi-Gen LRU (MGLRU) &amp; LZ4 zram + Swap</span><span class="t-meta">src/mem/reclaim.c &middot; src/fs/bcache.c</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/bcache.c</code> caches raw disk sectors only; there is no unified page cache, no background page reclaim daemon (<code>kswapd</code>), and no swap.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Build XArray/radix-tree unified file Page Cache (`address_space`), asynchronous writeback daemons, <strong>Multi-Generational LRU (MGLRU)</strong> aging/eviction across clean file &amp; anonymous pages, plus in-RAM <strong>LZ4 compressed <code>zram</code></strong> and swapfile/NVMe swap-out/swap-in.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Running a 12 GiB memory workload inside an 8 GiB RAM VM swaps cold anonymous pages smoothly to <code>zram</code> + NVMe swap with zero OOM or hang.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/bcache.c</code> caches raw disk blocks only; there is no unified mmap/file page cache (`address_space`) or clean file-page eviction under pressure.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Build an XArray/radix-tree unified file Page Cache (`address_space`), asynchronous dirty-page writeback daemons, and active/inactive clean file-page eviction under cloud memory pressure (swapless cloud profile; multi-socket NUMA, LA57, and <code>zram</code>/swap deferred to Post-1.0).</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Database/file workloads hit &gt;95% page cache hit rates and cleanly evict cold file pages under memory squeeze with <code>0</code> OOM stalls.</div>
           </div></div>
         </div>
 
         <div class="task gate-task" data-id="P4-GATE" data-tags="ram overload">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 4 Exit Gate"><span class="id-pill">P4-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 4 Sign-Off: 64 GiB Live QEMU + 4 TiB Sparse PFN + MGLRU/zram Verification</span><span class="t-meta">Gate P4</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 4 Exit Gate"><span class="id-pill">P4-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 4 Sign-Off: 64 GiB Live QEMU + 4 TiB Sparse PFN &amp; Page Cache Verification</span><span class="t-meta">Gate P4</span></div>
           <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Boot QEMU with <code>-m 64G -numa node,cpus=0-3 -numa node,cpus=4-7</code> (plus simulated 4 TiB sparse high-PFN memmap), fault 48 GiB across NUMA nodes + trigger MGLRU/zram reclaim under pressure with <code>0</code> allocator errors or deadlocks.</div>
+            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Boot QEMU with <code>-m 64G</code> (plus simulated 4 TiB sparse high-PFN memmap), fault 48 GiB across concurrent threads + trigger clean page-cache reclaim under pressure with <code>0</code> allocator errors, lockdep violations, or deadlocks.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Page-table allocation storm exhausting kernel memory during massive sparse <code>mmap</code> &mdash; mitigate by charging page-table pages to the owning cgroup and enforcing per-process VMA/commit limits.</div>
           </div>
         </div>
@@ -1441,16 +1423,16 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 6: ENTERPRISE STORAGE DRIVERS, NVME, YAMFS & EXT4             -->
+    <!-- PHASE 6: CLOUD STORAGE DRIVERS (NVME, VIRTIO 1.2) & YAMFS COW       -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P6" data-phase="P6">
       <div class="phase-head ph-yellow">
         <input type="checkbox" class="phase-cb" data-phase="P6" aria-label="Mark entire Phase 6 complete">
         <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 6</span> Enterprise Storage (VirtIO 1.2, NVMe, AHCI) &amp; Crash-Safe <code>YamFS</code> / ext4</h2>
-          <p class="phase-sub">Graduate beyond 40 MiB legacy FAT32: build PCIe ECAM + MSI-X, modern VirtIO 1.2, multi-queue NVMe, ext4 journaling, and a CoW B+tree server filesystem in Spid3r.</p>
+          <h2 class="phase-title"><span class="id-pill">PHASE 6</span> Cloud Storage (VirtIO 1.2, VirtIO-SCSI, PCIe NVMe) &amp; Crash-Safe <code>YamFS</code></h2>
+          <p class="phase-sub">Graduate beyond 40 MiB legacy FAT32: build PCIe ECAM + MSI-X, modern VirtIO 1.2 (blk + scsi for Proxmox/GCE/KVM), multi-queue PCIe NVMe (AWS Nitro/GCP), and YamFS CoW B+tree (AHCI, ext4 &amp; RAID-Z moved to Post-1.0).</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 6</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
@@ -1459,138 +1441,129 @@
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>plan2.html</code> Phase 4 documents legacy <code>0xCF8</code>/<code>0xCFC</code> PCI config only (no extended capabilities past <code>0xFF</code>) and no MSI-X allocation.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Map ACPI <code>MCFG</code> 4 KiB-per-device ECAM windows, keep <code>0xCF8</code> fallback, and build an MSI/MSI-X vector allocator routing device queue interrupts directly to target LAPIC cores.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>PCIe AER capability (&gt; <code>0x100</code>) reads cleanly at boot and MSI-X vectors fire on NVMe / VirtIO queues with 0 shared IRQ collisions.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>PCIe capabilities (&gt; <code>0x100</code>) read cleanly at boot and MSI-X vectors fire on NVMe / VirtIO / ENA / gVNIC queues with 0 shared IRQ collisions.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P6-2" data-tags="storage arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-2"><span class="id-pill">P6-2</span><span class="sev sv-arch">VirtIO 1.2</span><span class="t-title-text">Shared Modern VirtIO 1.2 PCI Transport &amp; Retire disable-modern=on</span><span class="t-meta">src/drivers/virtio/ &middot; Makefile</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-2"><span class="id-pill">P6-2</span><span class="sev sv-arch">VirtIO 1.2</span><span class="t-title-text">Modern VirtIO 1.2 PCI Transport (virtio-blk + virtio-scsi) &amp; Retire disable-modern=on</span><span class="t-meta">src/drivers/virtio/ &middot; Makefile</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>plan2.html</code> Phase 5 notes <code>virtio-blk</code> and <code>virtio-net</code> force <code>disable-modern=on</code> in every QEMU invocation.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Parse <code>VIRTIO_PCI_CAP_{COMMON,NOTIFY,ISR,DEVICE}_CFG</code>, factor a shared VirtIO 1.2 MMIO/PCI transport with 64-bit feature negotiation + MSI-X per queue, port <code>virtio_blk</code> &amp; <code>virtio_net</code>, add <code>virtio_scsi</code>, and delete <code>disable-modern=on</code>.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>All QEMU verification targets boot cleanly with modern VirtIO 1.0+ devices and MSI-X interrupts enabled.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>Makefile</code> and test scripts force <code>disable-modern=on</code> on legacy VirtIO; GCE persistent disks rely on multi-queue <code>virtio-scsi</code> and Proxmox/KVM VPS use Modern <code>virtio-blk</code>.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Parse <code>VIRTIO_PCI_CAP_{COMMON,NOTIFY,ISR,DEVICE}_CFG</code>, factor a shared VirtIO 1.2 transport with 64-bit feature negotiation + MSI-X per queue, port <code>virtio_blk</code> &amp; <code>virtio_net</code>, add <code>virtio_scsi</code> (for GCE Persistent Disks &amp; Proxmox SCSI), and delete <code>disable-modern=on</code>.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>All QEMU/Proxmox/GCE disk targets boot cleanly with Modern VirtIO 1.2 <code>virtio-blk</code> and <code>virtio-scsi</code> + MSI-X interrupts enabled.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P6-3" data-tags="storage arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-3"><span class="id-pill">P6-3</span><span class="sev sv-arch">NVMe / AHCI</span><span class="t-title-text">Lockless Multi-Queue PCIe NVMe + AHCI/SATA Drivers &amp; GPT Partitions</span><span class="t-meta">src/drivers/block/{nvme.c,ahci.c,gpt.c}</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-3"><span class="id-pill">P6-3</span><span class="sev sv-arch">Cloud NVMe</span><span class="t-title-text">Lockless Multi-Queue PCIe NVMe 1.4/2.0 Driver &amp; CRC32 GPT Partitions</span><span class="t-meta">src/drivers/block/{nvme.c,gpt.c}</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/known-issues.md</code> confirms AHCI was removed in plan2 Phase 0 and NVMe does not exist yet; storage is legacy <code>virtio-blk</code> only.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Write a lockless per-CPU SQ/CQ <strong>NVMe 1.4/2.0</strong> driver (PRP/SGL scatter-gather DMA, TRIM/Dataset Management, FUA/Flush), a tested <strong>AHCI</strong> driver, and a protective-MBR + CRC32-verified <strong>GPT</strong> partition scanner.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>QEMU <code>-drive if=none,id=nvme0 -device nvme</code> &amp; AHCI disks discover GPT partitions and sustain &gt;250k IOPS on 4 KiB random reads.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>AWS EC2 Nitro instances expose all EBS volumes and instance store as PCIe NVMe devices, and GCE high-IOPS SSDs attach via NVMe; YamOS currently lacks an NVMe driver.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Write a lockless per-CPU SQ/CQ <strong>NVMe 1.4/2.0</strong> driver (PRP/SGL scatter-gather DMA, TRIM/Dataset Management, FUA/Flush, AWS Nitro EBS namespace handling) plus a protective-MBR &amp; CRC32-verified <strong>GPT</strong> partition scanner.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>QEMU <code>-drive if=none,id=nvme0 -device nvme</code> and AWS EC2/GCE NVMe volumes discover GPT partitions cleanly and sustain &gt;250k IOPS on 4 KiB random reads.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P6-4" data-tags="storage">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-4"><span class="id-pill">P6-4</span><span class="sev sv-p0">Scope</span><span class="t-title-text">Restrict FatFs R0.16 (FAT32) to /boot/efi &amp; Removable Media Only</span><span class="t-meta">src/fs/{vfs.c,fatfs_port/}</span></div>
+        <div class="task" data-id="P6-4" data-tags="storage ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-4"><span class="id-pill">P6-4</span><span class="sev sv-p0">POSIX VFS</span><span class="t-title-text">Full POSIX VFS Semantics (Locks, Symlinks, Perms) &amp; Scope FatFs to /boot/efi</span><span class="t-meta">src/fs/{vfs.c,fatfs_port/}</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/filesystem.md</code> explains FAT32 currently backs <code>/home</code>, <code>/var</code>, <code>/usr/local</code>, <code>/etc/yamos</code> on a pinned 40 MiB volume, lacking permissions, symlinks, journaling, and &gt;4 GiB files.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Demote FatFs R0.16 exclusively to EFI System Partition (<code>/boot/efi</code>) and hotplugged USB drives while keeping <code>scripts/verify_fat32.py</code> guard for ESP images.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Server root mounts onto native POSIX-capable filesystems while <code>/boot/efi</code> retains verified UEFI FAT32 bootability.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/vfs.c</code> lacks symlinks, hardlinks, POSIX ownership/mode bits, file locking (<code>flock</code>/<code>fcntl</code>), and <code>fsync</code> barriers required by PostgreSQL/MySQL; FAT32 currently holds <code>/home</code> and <code>/etc/yamos</code>.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Add full POSIX VFS inode/dentry abstractions (uid/gid/mode, symlinks, hardlinks, xattrs, advisory <code>flock</code>/<code>fcntl</code> byte-range locks, strict <code>fsync</code>/<code>fdatasync</code>) and demote FatFs R0.16 exclusively to the EFI System Partition (<code>/boot/efi</code>).</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Server root mounts onto native POSIX storage with verified <code>flock</code>/<code>fcntl</code> database locking while <code>/boot/efi</code> retains verified UEFI bootability.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P6-5" data-tags="storage ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-5"><span class="id-pill">P6-5</span><span class="sev sv-sp">POSIX FS</span><span class="t-title-text">Implement ext4 + JBD2 Metadata Journaling &amp; Full POSIX VFS Semantics</span><span class="t-meta">src/fs/{vfs.c,ext4/}</span></div>
+        <div class="task" data-id="P6-5" data-tags="storage spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-5"><span class="id-pill">P6-5</span><span class="sev sv-sp">YamFS CoW</span><span class="t-title-text">Build YamFS: Single Crash-Safe CoW B+Tree Server Filesystem in Spid3r</span><span class="t-meta">src/fs/yamfs/ (Spid3r --profile=kernel)</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/vfs.c</code> lacks symlinks, hardlinks, POSIX ownership/mode bits, file locking (`flock`/`fcntl`), and crash-safe journaling.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Add full POSIX VFS inode/dentry abstractions (uid/gid/mode, ACLs, symlinks, hardlinks, xattrs, advisory locks) and implement an <strong>ext4</strong> driver (extents, HTree dirs, JBD2 journal replay) for Linux disk interoperability.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>An <code>ext4</code> disk formatted on Ubuntu (<code>mkfs.ext4</code>) mounts read/write in YamOS, passes <code>fsck.ext4 -f</code> back on Linux with 0 errors.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P6-6" data-tags="storage spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-6"><span class="id-pill">P6-6</span><span class="sev sv-sp">YamFS</span><span class="t-title-text">Build YamFS: CoW B+Tree Checksummed Server Filesystem in Spid3r</span><span class="t-meta">src/fs/yamfs/ (Spid3r --profile=kernel)</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>YamOS has no native crash-safe, snapshot-capable server filesystem for atomic OS upgrades and container layers.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement <strong>YamFS</strong> in freestanding zero-GC Spid3r + C block I/O seam: Copy-on-Write B+trees, superblock transaction generations, CRC32C/BLAKE3 data+metadata checksums, inline Zstd/LZ4 compression, &gt;16 TiB files, and O(1) subvolume snapshots/clones.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>yamfs snapshot create</code> &amp; CoW clone complete in &lt;1 ms; deliberate bit-flip on disk sector is detected by checksum mismatch instead of silent corruption.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>YamOS needs one crash-safe, snapshot-capable server filesystem instead of split maintenance across multiple filesystems (<code>ext4</code>, AHCI, and RAID-Z deferred to Post-1.0).</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement <strong>YamFS</strong> in freestanding zero-GC Spid3r + C block I/O seam: Copy-on-Write B+trees, superblock transaction generations, CRC32C data+metadata checksums, inline LZ4 compression, &gt;16 TiB files, direct I/O for DB WAL, and O(1) subvolume snapshots/clones.</div>
+            <div class="box"><div class="lbl">Verification Metric</div><code>yamfs snapshot create</code> &amp; CoW clone complete in &lt;1 ms; deliberate sector bit-flip triggers checksum error instead of silent corruption.</div>
           </div></div>
         </div>
 
         <div class="task gate-task" data-id="P6-GATE" data-tags="storage spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 6 Exit Gate"><span class="id-pill">P6-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 6 Sign-Off: Power-Loss Crash-Consistency &amp; NVMe Performance Gate</span><span class="t-meta">Gate P6</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 6 Exit Gate"><span class="id-pill">P6-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 6 Sign-Off: Power-Loss Crash-Consistency &amp; NVMe / VirtIO-SCSI Gate</span><span class="t-meta">Gate P6</span></div>
           <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Hard-kill QEMU (<code>SIGKILL</code>) repeatedly mid-write during 10,000 concurrent database/file updates on NVMe <code>YamFS</code> and <code>ext4</code>: reboot recovery completes in <code>&lt; 1 s</code> with <code>0</code> corrupted files, intact checksums, and working atomic snapshot rollback.</div>
-            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Write-barrier reordering on virtual/real NVMe caches breaking CoW superblock atomicity &mdash; mitigate with explicit NVMe Flush commands before and after superblock root pointer flip.</div>
+            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Hard-kill QEMU (<code>SIGKILL</code>) repeatedly mid-write during 10,000 concurrent database/file updates on NVMe &amp; VirtIO-SCSI <code>YamFS</code>: reboot recovery completes in <code>&lt; 1 s</code> with <code>0</code> corrupted files, intact checksums, and working atomic snapshot rollback.</div>
+            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Write-barrier reordering on virtual/cloud NVMe caches breaking CoW superblock atomicity &mdash; mitigate with explicit NVMe Flush / VirtIO FLUSH commands before and after superblock root pointer flip.</div>
           </div>
         </div>
       </div>
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 7: CARRIER-GRADE DUAL-STACK NETWORKING, YAMRING & WIREGUARD   -->
+    <!-- PHASE 7: CLOUD NETWORKING (VIRTIO-NET, ENA, GVNIC) & YAMRING        -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P7" data-phase="P7">
       <div class="phase-head ph-yellow">
         <input type="checkbox" class="phase-cb" data-phase="P7" aria-label="Mark entire Phase 7 complete">
         <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 7</span> Carrier-Grade Dual-Stack Networking, <code>YamRing</code> Async I/O &amp; Firewall/VPN</h2>
-          <p class="phase-sub">Upgrade from single-CPU polled IPv4 to interrupt/NAPI multi-queue IPv4+IPv6, CUBIC/BBRv2 TCP, SYN cookies, io_uring-class YamRing, YamFilter, and WireGuard.</p>
+          <h2 class="phase-title"><span class="id-pill">PHASE 7</span> Cloud Networking (<code>VirtIO-net</code>, AWS <code>ENA</code>, Google <code>gVNIC</code>), <code>YamRing</code> &amp; <code>YamFilter</code></h2>
+          <p class="phase-sub">Upgrade from single-CPU polled IPv4 to cloud paravirtual NICs, NAPI/RSS, hardened IPv4 TCP (CUBIC + SYN cookies), epoll/YamRing, and YamFilter (IPv6, VLANs, BBRv2 &amp; WireGuard moved to Post-1.0).</p>
         </div>
         <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
         <div class="task" data-id="P7-1" data-tags="net">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-1"><span class="id-pill">P7-1</span><span class="sev sv-net">Dual-Stack</span><span class="t-title-text">Full IPv4 + IPv6 Dual-Stack, Loopback (lo), VLANs, Bridges &amp; veth</span><span class="t-meta">src/net/{ip.c,ip6.c,net.c}</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-1"><span class="id-pill">P7-1</span><span class="sev sv-net">Cloud IPv4</span><span class="t-title-text">Multi-Interface IPv4 Routing, Loopback (lo), L2 Bridges &amp; Container veth</span><span class="t-meta">src/net/{ip.c,net.c}</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/networking.md</code> shows IPv4-only custom stack with single global <code>g_net_iface</code> and no loopback, VLANs, bridges, or container veth interfaces.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Support multi-interface routing tables (LPM prefix trie), network namespaces, <code>lo</code> loopback (zero-copy memory path), <strong>IPv6</strong> (NDP, SLAAC, DHCPv6, ICMPv6), 802.1Q VLANs, L2 bridges, and <code>veth</code> pairs.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Multi-homed VM passes IPv4 + IPv6 ping/HTTP routing, bridges two <code>YamPods</code> <code>veth</code> namespaces, and reaches 127.0.0.1 / ::1 cleanly.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/networking.md</code> shows single global <code>g_net_iface</code> IPv4 stack without loopback (<code>127.0.0.1</code>), bridges, or container <code>veth</code> pairs.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Support multi-interface LPM routing tables, network namespaces, zero-copy <code>lo</code> loopback (critical for local DBs/sockets), L2 software bridges, and <code>veth</code> pairs (IPv6 dual-stack &amp; 802.1Q VLANs deferred to Post-1.0).</div>
+            <div class="box"><div class="lbl">Verification Metric</div>VM routes multi-NIC cloud traffic cleanly, reaches local PostgreSQL/MySQL on <code>127.0.0.1</code>, and bridges isolated <code>YamPods</code> <code>veth</code> pairs.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P7-2" data-tags="net overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-2"><span class="id-pill">P7-2</span><span class="sev sv-net">NAPI / RSS</span><span class="t-title-text">Hybrid MSI-X Interrupt + Bounded NAPI Poll &amp; Multi-Queue RSS</span><span class="t-meta">src/net/net.c &middot; src/drivers/net/</span></div>
+        <div class="task" data-id="P7-2" data-tags="net arch">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-2"><span class="id-pill">P7-2</span><span class="sev sv-arch">Cloud NICs</span><span class="t-title-text">Cloud NIC Trio: Multi-Queue VirtIO-net, AWS ENA (Nitro) &amp; Google gVNIC (GCE)</span><span class="t-meta">src/drivers/net/{virtio_net.c,ena.c,gvnic.c}</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/networking.md</code> notes RX is purely polled via <code>net_poll()</code> with <code>VNET_RX_DEPTH</code> re-entrancy guard; high packet rates either burn 100% CPU or drop under poll lag.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement <strong>NAPI</strong> (interrupt triggers softirq poll with bounded 64-packet budget per CPU; re-arms MSI-X when drained) + hardware <strong>RSS</strong> Toeplitz flow hashing across per-CPU NIC RX/TX queues.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>1M pps packet flood does not livelock CPU cores; SSH/console responsiveness remains &lt;5 ms under full RX saturation.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>YamOS only ships polled legacy <code>virtio-net</code> and <code>e1000</code>, which cannot attach networking on AWS EC2 Nitro (<code>ENA</code>) or Google Cloud (<code>gVNIC</code>).</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement Modern multi-queue <strong>VirtIO-net</strong> (Proxmox/KVM VPS), native <strong>AWS ENA</strong> (Admin AQ + multi-queue TX/RX + TSO/CSUM offloads for Nitro), and native <strong>Google gVNIC</strong> (AdminQ + DQO/GQI ring queues for GCE) with cloud jumbo/MTU support.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>QEMU Modern VirtIO-net, mock/hardware ENA (<code>1d0f:ec20</code>), and gVNIC (<code>1ae0:0042</code>) initialize MSI-X queues, acquire DHCP leases, and pass TCP traffic cleanly.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P7-3" data-tags="net overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-3"><span class="id-pill">P7-3</span><span class="sev sv-net">TCP / BBR</span><span class="t-title-text">Upgrade TCP: Window Scaling, SACK, CUBIC/BBRv2, SYN Cookies &amp; SO_REUSEPORT</span><span class="t-meta">src/net/tcp.c</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-3"><span class="id-pill">P7-3</span><span class="sev sv-net">NAPI / RSS</span><span class="t-title-text">Hybrid MSI-X Interrupt + Bounded NAPI Poll &amp; Multi-Queue Toeplitz RSS</span><span class="t-meta">src/net/net.c &middot; src/drivers/net/</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/net/tcp.c</code> uses a fixed 500 ms retransmission timer, small receive ring window, no SACK/CUBIC/BBR, and no SYN flood protection.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Add RFC 7323 Window Scaling, SACK, PAWS/Timestamps, ECN, pluggable <strong>CUBIC</strong> and <strong>BBRv2</strong> congestion control, stateless cryptographic <strong>SYN cookies</strong> under backlog pressure, and sharded <code>SO_REUSEPORT</code> accept queues.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Single TCP flow saturates 10 Gbps link over high-BDP WAN emulation (50 ms RTT); 1M SYN/s flood leaves legitimate connections unblocked.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>docs/networking.md</code> notes RX is purely polled via <code>net_poll()</code>; high packet rates either burn 100% CPU or drop under poll lag.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement <strong>NAPI</strong> (MSI-X interrupt triggers softirq poll with bounded 64-packet budget per CPU; re-arms MSI-X when drained) + hardware <strong>RSS</strong> flow hashing across per-CPU NIC RX/TX queues.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>1M pps packet flood does not livelock CPU cores; SSH/console responsiveness remains &lt;5 ms under full RX saturation.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P7-4" data-tags="net overload spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-4"><span class="id-pill">P7-4</span><span class="sev sv-net">YamRing</span><span class="t-title-text">Implement epoll + YamRing (io_uring-Style) Zero-Copy Async I/O Syscalls</span><span class="t-meta">src/fs/poll.c &middot; src/ipc/yamring.c</span></div>
+        <div class="task" data-id="P7-4" data-tags="net overload">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-4"><span class="id-pill">P7-4</span><span class="sev sv-net">TCP Hardening</span><span class="t-title-text">Upgrade TCP: Window Scaling, SACK, CUBIC, SYN Cookies &amp; SO_REUSEPORT</span><span class="t-meta">src/net/tcp.c</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/poll.c</code> exposes only O(N) <code>SYS_POLL</code> and <code>SYS_SELECT</code>, causing massive syscall and FD-scanning overhead at 10k+ connections.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement O(1) edge/level-triggered <strong><code>epoll</code></strong> plus <strong><code>YamRing</code></strong> (shared Ring-0/Ring-3 Submission Queue &amp; Completion Queue lockless ring buffers for batched async accept/recv/send/disk I/O + zero-copy <code>SYS_SENDFILE</code>).</div>
-            <div class="box"><div class="lbl">Verification Metric</div>100,000 idle keep-alive sockets consume &lt;1% CPU in <code>YamRing</code> wait and dispatch bursts with 10x fewer syscalls than <code>poll()</code>.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>src/net/tcp.c</code> uses a fixed 500 ms retransmission timer, small receive ring window, no SACK/CUBIC, and no SYN flood protection.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Add RFC 7323 Window Scaling, SACK, PAWS/Timestamps, <strong>CUBIC</strong> congestion control, stateless cryptographic <strong>SYN cookies</strong> under backlog pressure, and sharded <code>SO_REUSEPORT</code> accept queues (BBRv2 deferred to Post-1.0).</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Single TCP flow saturates 10 Gbps cloud link over high-BDP WAN emulation; 1M SYN/s flood leaves legitimate connections unblocked.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P7-5" data-tags="net spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-5"><span class="id-pill">P7-5</span><span class="sev sv-sp">Spid3r I/O</span><span class="t-title-text">Bind Spid3r stdlib/net.rs &amp; eventloop.rs Directly to YamRing + IoBuf</span><span class="t-meta">spid3r/src/stdlib/{net.rs,eventloop.rs}</span></div>
+        <div class="task" data-id="P7-5" data-tags="net overload spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-5"><span class="id-pill">P7-5</span><span class="sev sv-sp">YamRing</span><span class="t-title-text">Implement epoll + YamRing (io_uring-Style) &amp; Bind Spid3r net.rs / eventloop.rs</span><span class="t-meta">src/fs/poll.c &middot; src/ipc/yamring.c &middot; spid3r/src/stdlib/</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Spid3r exposes <code>event_loop_run</code>, <code>on_readable</code>, <code>tcp_send_file</code>, and <code>ws_*</code> in <code>src/stdlib/</code>, currently backed by standard blocking/poll host primitives.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Wire Spid3r's reactor and <code>Scheduler</code> directly onto YamOS <code>YamRing</code> SQE/CQE batches, <code>SO_REUSEPORT</code> per-core accept loops, and zero-copy <code>IoBuf</code> + <code>SYS_SENDFILE</code>.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Spid3r HTTP/WS echo &amp; static file benchmark scales linearly across 16 cores without heap allocation churn.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/poll.c</code> exposes only O(N) <code>SYS_POLL</code> and <code>SYS_SELECT</code>, creating syscall overhead at 10k+ connections; Spid3r eventloop awaits native async batching.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement O(1) edge/level-triggered <strong><code>epoll</code></strong> + <strong><code>YamRing</code></strong> lockless SQE/CQE ring buffers for batched async accept/recv/send/disk I/O + zero-copy <code>SYS_SENDFILE</code>, and bind Spid3r <code>net.rs</code> / <code>eventloop.rs</code> + <code>IoBuf</code> directly onto them.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>100,000 idle keep-alive sockets consume &lt;1% CPU in <code>YamRing</code> wait and scale linearly across 16 cores with 10x fewer syscalls than <code>poll()</code>.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P7-6" data-tags="net sec spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-6"><span class="id-pill">P7-6</span><span class="sev sv-sec">Firewall / VPN</span><span class="t-title-text">Ship YamFilter Stateful Firewall/NAT, Userspace TLS &amp; Native WireGuard</span><span class="t-meta">src/net/yamfilter/ &middot; yfw</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P7-6"><span class="id-pill">P7-6</span><span class="sev sv-sec">YamFilter / TLS</span><span class="t-title-text">Ship Userspace TLS Termination &amp; YamFilter Stateful Firewall / NAT / Rate-Limit</span><span class="t-meta">src/net/yamfilter/ &middot; yfw</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>TLS 1.3 currently runs inside Ring-0 (mbed TLS 3.6.2 in kernel space); there is no packet firewall, NAT, DDoS rate-limiter, or encrypted VPN mesh.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Move TLS termination out of Ring-0 into unprivileged Ring-3 Spid3r workers; build <strong>YamFilter</strong> (stateful conntrack, NAT/masquerade for <code>YamPods</code>, per-IP token-bucket DDoS rules in Spid3r <code>--profile=kernel</code>) + native <strong>WireGuard</strong> tunnel driver.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>yfw</code> drops spoofed/flooded traffic at wire speed; two YamOS nodes establish an encrypted WireGuard mesh tunnel across QEMU user/socket nets.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>TLS 1.3 currently runs inside Ring-0 (mbed TLS 3.6.2 in kernel space); there is no packet firewall, NAT, or DDoS rate-limiter.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Move TLS termination out of Ring-0 into unprivileged Ring-3 Spid3r workers; build <strong>YamFilter</strong> (stateful conntrack, NAT/masquerade for <code>YamPods</code>, per-IP token-bucket DDoS rules in Spid3r <code>--profile=kernel</code>) (WireGuard VPN deferred to Post-1.0).</div>
+            <div class="box"><div class="lbl">Verification Metric</div><code>yfw</code> drops spoofed/flooded traffic at wire speed and masquerades <code>YamPods</code> container subnets cleanly without Ring-0 TLS exposure.</div>
           </div></div>
         </div>
 
         <div class="task gate-task" data-id="P7-GATE" data-tags="net overload spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 7 Exit Gate"><span class="id-pill">P7-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 7 Sign-Off: 100k Concurrent Sockets + 10 Gbps &amp; SYN-Flood Gate</span><span class="t-meta">Gate P7</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 7 Exit Gate"><span class="id-pill">P7-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 7 Sign-Off: 100k Concurrent Sockets, Cloud NIC Matrix &amp; SYN-Flood Gate</span><span class="t-meta">Gate P7</span></div>
           <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Sustain <code>100,000+</code> concurrent keep-alive TCP connections and <code>10+ Gbps</code> <code>YamRing</code>/<code>sendfile</code> throughput in KVM/QEMU while absorbing a <code>1M SYN/s</code> flood via SYN cookies + <code>YamFilter</code> with <code>&lt; 5%</code> legitimate latency impact.</div>
-            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Re-entrant ARP/route deadlock similar to the historical <code>e1000_rx_lock</code> bug &mdash; mitigate by enforcing lock-free RX ring handoff into deferred TX queues and lockless RCU route lookup.</div>
+            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Sustain <code>100,000+</code> concurrent keep-alive TCP connections and <code>10+ Gbps</code> <code>YamRing</code>/<code>sendfile</code> throughput across VirtIO-net/ENA/gVNIC paths while absorbing a <code>1M SYN/s</code> flood via SYN cookies + <code>YamFilter</code> with <code>&lt; 5%</code> legitimate latency impact.</div>
+            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Re-entrant ARP/route deadlock under concurrent NAPI polling &mdash; mitigate by enforcing lock-free RX ring handoff into deferred TX queues and RCU route lookups.</div>
           </div>
         </div>
       </div>
@@ -1675,25 +1648,25 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 9: FIRST-CLASS SPID3R WEB HOSTING ENGINE (YAMWEB) & DBs       -->
+    <!-- PHASE 9: SPID3R WEB HOSTING (YAMWEB) & FULL NATIVE DATABASE STACK   -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P9" data-phase="P9">
       <div class="phase-head ph-green">
         <input type="checkbox" class="phase-cb" data-phase="P9" aria-label="Mark entire Phase 9 complete">
         <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 9</span> First-Class Spid3r Web Hosting Engine (<code>YamWeb</code>), Wasm Edge &amp; Databases</h2>
-          <p class="phase-sub">Turn YamOS into an out-of-the-box cloud web hosting platform: HTTP/1.1+2+3, ACME auto-HTTPS, web.matrix worker pools, wasm32 edge isolates, and PostgreSQL/MySQL.</p>
+          <h2 class="phase-title"><span class="id-pill">PHASE 9</span> Spid3r Web Hosting Engine (<code>YamWeb</code>) &amp; Full Database Stack (SQLite, PostgreSQL 16, MySQL 8.4)</h2>
+          <p class="phase-sub">Turn YamOS into an out-of-the-box cloud web &amp; database platform: HTTP/1.1+2, ACME auto-HTTPS, web.matrix worker pools, SQLite, PostgreSQL 16, MySQL 8.4/MariaDB &amp; DbPool (HTTP/3 QUIC &amp; Wasm Edge moved to Post-1.0).</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 6</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
         <div class="task" data-id="P9-1" data-tags="net spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-1"><span class="id-pill">P9-1</span><span class="sev sv-net">YamWeb</span><span class="t-title-text">Build YamWeb: High-Concurrency HTTP/1.1, HTTP/2 &amp; HTTP/3 (QUIC) Server</span><span class="t-meta">Spid3r AOT + YamRing + SO_REUSEPORT</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-1"><span class="id-pill">P9-1</span><span class="sev sv-net">YamWeb</span><span class="t-title-text">Build YamWeb: High-Concurrency HTTP/1.1 &amp; HTTP/2 Server + L7 Reverse Proxy</span><span class="t-meta">Spid3r AOT + YamRing + SO_REUSEPORT</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/os/services/httpd/httpd.c</code> is a tiny plaintext HTTP/1.0 demo serving <code>/status</code> on port 80. Spid3r already ships <code>stdlib/http.matrix</code> &amp; <code>web.matrix</code>.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Build <strong>YamWeb</strong> in native Spid3r AOT over <code>YamRing</code> + per-core <code>SO_REUSEPORT</code> loops: HTTP/1.1 keep-alive, HTTP/2 multiplexing, HTTP/3 (QUIC), zero-copy <code>sendfile</code> static caching (ETag/gzip/brotli), and L7 reverse-proxy load balancer.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>h2load</code> &amp; <code>wrk</code> benchmark sustains 50k+ RPS over TLS 1.3 and saturates 10 Gbps NIC on static cached assets.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Build <strong>YamWeb</strong> in native Spid3r AOT over <code>YamRing</code> + per-core <code>SO_REUSEPORT</code> loops: HTTP/1.1 keep-alive, HTTP/2 multiplexing, zero-copy <code>sendfile</code> static caching (ETag/gzip), and L7 reverse-proxy load balancer (HTTP/3 QUIC moved to Post-1.0).</div>
+            <div class="box"><div class="lbl">Verification Metric</div><code>h2load</code> &amp; <code>wrk</code> benchmark sustains 50k+ RPS over TLS 1.3 and saturates 10 Gbps cloud NIC on static cached assets.</div>
           </div></div>
         </div>
 
@@ -1710,42 +1683,33 @@
           <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-3"><span class="id-pill">P9-3</span><span class="sev sv-sp">App Hosting</span><span class="t-title-text">Native Spid3r App Worker Pools, WebSockets, SSE &amp; FastCGI Gateways</span><span class="t-meta">spid3r/stdlib/{web,middleware,session,fastcgi}.matrix</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Spid3r provides <code>web_app()</code>, <code>middleware.matrix</code>, <code>session.matrix</code>, <code>fastcgi.matrix</code>, and <code>ws_*</code> WebSocket natives.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Add pre-fork / multi-worker process supervision in YamWeb with socket-passing zero-downtime rolling reloads, per-site cgroup + YamGraph sandbox isolation, and FastCGI upstream pools for legacy apps.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Add pre-fork / multi-worker process supervision in YamWeb with socket-passing zero-downtime rolling reloads, per-site cgroup + YamGraph sandbox isolation, and FastCGI pools (<code>spid3r.wasm</code> edge workers deferred to Post-1.0).</div>
             <div class="box"><div class="lbl">Verification Metric</div>Triggering zero-downtime reload under continuous 10k RPS load completes with <code>0</code> HTTP 5xx or reset errors.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P9-4" data-tags="spid3r net sec">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-4"><span class="id-pill">P9-4</span><span class="sev sv-sp">Wasm Edge</span><span class="t-title-text">Multi-Tenant spid3r.wasm (wasm32) Budgeted Edge Worker Engine</span><span class="t-meta">spid3r/src/{wasm.rs,budget.rs}</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Spid3r compiles to <code>spid3r.wasm</code> (<code>wasm32</code>) and enforces deterministic step/memory limits via <code>src/budget.rs</code>.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Host an in-process Wasm isolate runtime inside YamWeb edge workers for untrusted tenant HTTP handlers with sub-millisecond cold start, strict CPU/RAM budgets, and capability-gated fetch/KV bindings.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Runaway infinite-loop or memory-allocating tenant Wasm worker terminates deterministically at budget cap without affecting co-hosted tenants.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P9-5" data-tags="spid3r storage">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-5"><span class="id-pill">P9-5</span><span class="sev sv-sp">Databases</span><span class="t-title-text">Native PostgreSQL 16, MySQL 8.4 / MariaDB, SQLite &amp; Spid3r DbPool Hosting</span><span class="t-meta">spid3r/stdlib/db.matrix &middot; src/stdlib/{postgres,mysql,db}.rs</span></div>
+        <div class="task" data-id="P9-4" data-tags="spid3r storage ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-4"><span class="id-pill">P9-4</span><span class="sev sv-sp">Full DB Stack</span><span class="t-title-text">Native SQLite, PostgreSQL 16, MySQL 8.4 / MariaDB &amp; Spid3r DbPool Hosting</span><span class="t-meta">spid3r/stdlib/db.matrix &middot; src/stdlib/{postgres,mysql,db}.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Spid3r ships <code>DbPool</code> and wire-protocol drivers for SQLite, PostgreSQL 16, MySQL 8.4, and MariaDB 11; YamOS currently hosts no database engines.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Port SQLite, PostgreSQL 16, and MariaDB/MySQL server packages to YamOS (tuned on <code>YamFS</code> direct/cached I/O + hugepages), integrate <code>DbPool</code> connection pooling, and automate point-in-time <code>YamFS</code> snapshot backups.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Full-stack Spid3r <code>web.matrix</code> + PostgreSQL 16 benchmark runs cleanly on YamOS and survives power-loss + snapshot restore.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Package and run native <strong>SQLite</strong>, <strong>PostgreSQL 16</strong> (with SysV/POSIX shared buffers, 2 MiB hugepages &amp; WAL <code>fsync</code>), and <strong>MySQL 8.4 / MariaDB</strong> servers tuned on <code>YamFS</code>, integrated with Spid3r <code>DbPool</code> and automated point-in-time <code>YamFS</code> snapshot backups.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Live Spid3r <code>web.matrix</code> app executes ACID transactions against both PostgreSQL 16 and MySQL 8.4/MariaDB on YamOS and survives power-loss + snapshot restore cleanly.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P9-6" data-tags="net ubuntu spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-6"><span class="id-pill">P9-6</span><span class="sev sv-sp">Control Plane</span><span class="t-title-text">Declarative Web Hosting Control Plane (yamwebctl &amp; /etc/yamos/sites/*.toml)</span><span class="t-meta">yamwebctl (Spid3r)</span></div>
+        <div class="task" data-id="P9-5" data-tags="net ubuntu spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P9-5"><span class="id-pill">P9-5</span><span class="sev sv-sp">Control Plane</span><span class="t-title-text">Declarative Web &amp; DB Hosting Control Plane (yamwebctl &amp; /etc/yamos/sites/*.toml)</span><span class="t-meta">yamwebctl (Spid3r)</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Services are configured by flat files in <code>/etc/yamos/</code> without virtual-host routing, WAF, or Prometheus metrics.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Create <code>yamwebctl</code> (plus optional mTLS Admin REST API): declarative virtual hosts, built-in WAF/rate-limiting, structured JSON access logs, and real-time OpenMetrics latency/GC histograms.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>yamwebctl site add api.example.com --app /srv/app.matrix --tls acme</code> provisions site, cgroup, YamGraph profile, and TLS route in 1 command.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Create <code>yamwebctl</code> (plus optional mTLS Admin REST API): declarative virtual hosts, built-in WAF/rate-limiting, structured JSON access logs, DB service bindings, and real-time OpenMetrics latency/GC histograms.</div>
+            <div class="box"><div class="lbl">Verification Metric</div><code>yamwebctl site add api.example.com --app /srv/app.matrix --db pg16 --tls acme</code> provisions site, DB pool, cgroup, YamGraph profile, and TLS route in 1 command.</div>
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P9-GATE" data-tags="net spid3r overload">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 9 Exit Gate"><span class="id-pill">P9-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 9 Sign-Off: Full-Stack 50k RPS Hosting &amp; Zero-Downtime Reload Gate</span><span class="t-meta">Gate P9</span></div>
+        <div class="task gate-task" data-id="P9-GATE" data-tags="net spid3r overload ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 9 Exit Gate"><span class="id-pill">P9-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 9 Sign-Off: Full-Stack 50k RPS Hosting, PG16/MySQL 8.4 &amp; Zero-Downtime Gate</span><span class="t-meta">Gate P9</span></div>
           <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Host a live Spid3r <code>web.matrix</code> + PostgreSQL 16 + Wasm Edge + TLS 1.3 web stack on YamOS sustaining <code>50,000+ req/s</code> with <code>0</code> failed requests across live zero-downtime app reloads and YamGC 3.0 cycles.</div>
+            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Host live Spid3r <code>web.matrix</code> workers backed by native PostgreSQL 16 + MySQL 8.4 + TLS 1.3 on YamOS sustaining <code>50,000+ req/s</code> with <code>0</code> failed requests across live zero-downtime app reloads and YamGC 3.0 cycles.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Database <code>fsync</code> stalls spiking web worker latency &mdash; mitigate by pinning DB WAL onto dedicated NVMe submission queues and asynchronous <code>YamRing</code> log flushing.</div>
           </div>
         </div>
@@ -1753,16 +1717,16 @@
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 10: UBUNTU SERVER OPERATIONS, YAMD, YAMPODS & LINUX ABI       -->
+    <!-- PHASE 10: CLOUD OPS, YAMD, YAMPODS, MUSL DB RUNTIME & CLOUD-INIT    -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P10" data-phase="P10">
       <div class="phase-head ph-green">
         <input type="checkbox" class="phase-cb" data-phase="P10" aria-label="Mark entire Phase 10 complete">
         <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 10</span> Ubuntu Server Parity, <code>yamd</code> Supervisor, <code>YamPods</code> Containers &amp; Software Ecosystem</h2>
-          <p class="phase-sub">Achieve full Ubuntu Server operational ergonomics: DAG PID 1 supervisor, atomic A/B OS upgrades, OCI containers, POSIX C/C++/Rust SDK, Linux binary compat, and cloud-init.</p>
+          <h2 class="phase-title"><span class="id-pill">PHASE 10</span> Cloud Ops, <code>yamd</code> PID 1, <code>YamPods</code>, Focused DB POSIX Runtime &amp; <code>cloud-init</code></h2>
+          <p class="phase-sub">Operationalize cloud deployments: DAG PID 1 supervisor, atomic YamFS A/B rollbacks, YamPods isolation, a focused musl-grade C/C++ runtime built specifically for PG16/MySQL/SQLite/LLVM, and lightweight EC2/GCE/NoCloud provisioning (broad Ubuntu parity &amp; yam-install TUI cut).</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 6</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
@@ -1771,12 +1735,12 @@
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/services.md</code> notes <code>src/os/bin/init.c</code> starts 8 services sequentially in table order with no dependency graph, socket activation, or restart policy.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Ship <strong>yamd</strong> in Spid3r AOT as Ring-3 PID 1: declarative <code>/etc/yamos/services/*.toml</code> units, topological parallel boot, socket/timer activation, liveness watchdogs, exponential-backoff restarts, cgroup v2 slices, and YamGraph profiles.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Killing a critical worker daemon triggers automatic cgroup cleanup and backoff restart in &lt;200 ms; <code>service status</code> reports exact state &amp; journal tail.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Killing a critical worker or DB daemon triggers automatic cgroup cleanup and backoff restart in &lt;200 ms; <code>service status</code> reports exact state &amp; journal tail.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P10-2" data-tags="ubuntu spid3r sec storage">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-2"><span class="id-pill">P10-2</span><span class="sev sv-sp">Packages &amp; OTA</span><span class="t-title-text">Ship ypkg v3 + spkm Unified Package Manager &amp; Atomic A/B OS Rollbacks</span><span class="t-meta">src/os/services/ypkg/ &amp; spid3r/spkm/</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-2"><span class="id-pill">P10-2</span><span class="sev sv-sp">Packages &amp; OTA</span><span class="t-title-text">Ship ypkg v3 + spkm Unified Package Manager &amp; Atomic YamFS A/B Rollbacks</span><span class="t-meta">src/os/services/ypkg/ &amp; spid3r/spkm/</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>ypkg</code> installs single binaries via <code>YAMOSYPKG2</code> without dependency resolution, while Spid3r <code>spkm</code> manages <code>spider.toml</code> / <code>spider.lock</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Unify <code>ypkg v3</code> + <code>spkm</code> in Spid3r: SAT dependency solver, multi-key Ed25519 trust rings, binary + source recipes, and <strong>YamFS atomic A/B boot environments</strong> (automated Limine rollback if post-upgrade boot health probe fails).</div>
@@ -1785,247 +1749,190 @@
         </div>
 
         <div class="task" data-id="P10-3" data-tags="ubuntu sec storage net">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-3"><span class="id-pill">P10-3</span><span class="sev sv-sec">Containers</span><span class="t-title-text">Build YamPods (yamctl): Daemonless OCI Containers on YamGraph + YamFS</span><span class="t-meta">yamctl (Spid3r) &middot; src/nexus/</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-3"><span class="id-pill">P10-3</span><span class="sev sv-sec">YamPods</span><span class="t-title-text">Build YamPods (yamctl): Daemonless Native Containers on YamGraph + YamFS</span><span class="t-meta">yamctl (Spid3r) &middot; src/nexus/</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>YamOS has no container namespaces, isolated PID trees, or layered root filesystems.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement kernel isolation namespaces (mount, PID, net/<code>veth</code>, IPC, UTS, user) backed by YamGraph subgraphs, cgroup v2 quotas, and O(1) <code>YamFS</code> CoW OCI image layers managed by daemonless <code>yamctl</code>.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>yamctl run</code> pulls an OCI bundle, boots isolated container rootfs with its own PID 1 + bridged IP, and isolates faults/quotas strictly.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement kernel isolation namespaces (mount, PID, net/<code>veth</code>, IPC, UTS, user) backed by YamGraph subgraphs, cgroup v2 quotas, and O(1) <code>YamFS</code> CoW layered images managed by daemonless <code>yamctl</code>.</div>
+            <div class="box"><div class="lbl">Verification Metric</div><code>yamctl run</code> launches an isolated YamPod rootfs (running Spid3r apps, PG16, or MySQL) with its own PID 1 + bridged IP and strictly enforces fault/resource quotas.</div>
           </div></div>
         </div>
 
         <div class="task" data-id="P10-4" data-tags="ubuntu spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-4"><span class="id-pill">P10-4</span><span class="sev sv-sp">POSIX SDK</span><span class="t-title-text">Complete musl-Grade POSIX C/C++/Rust SDK &amp; Port Core Server Software</span><span class="t-meta">src/os/lib/libc/ &middot; ports/</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-4"><span class="id-pill">P10-4</span><span class="sev sv-sp">DB POSIX SDK</span><span class="t-title-text">Focused musl-Grade POSIX C/C++ Runtime for Native PostgreSQL, MySQL &amp; SQLite</span><span class="t-meta">src/os/lib/libc/ &middot; ports/{postgresql,mysql,sqlite}</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/os/lib/libc/</code> is a minimal hobby subset insufficient for compiling Git, Redis, Nginx, or Clang natively.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Deliver a complete POSIX/C11/C++20/pthread libc + sysroot headers + Clang/LLD/Rust toolchains targeting <code>*-unknown-yamos</code>, and publish native <code>ypkg</code> builds of Git, curl, tmux, Redis/Valkey, Nginx, and OpenSSH client.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Compile and run Git clone/commit, Redis benchmark, and multi-file C/Rust builds natively inside YamOS.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>Phase 1 delivered <code>/lib/ld-yamos.so</code>, <code>PT_TLS</code>, slab FDs, futexes, and signals, but <code>src/os/lib/libc/</code> needs fuller C11/C++17 POSIX APIs (<code>dladdr</code>, locales, SysV/POSIX shm, <code>preadv</code>/<code>pwritev</code>, <code>mmap</code> shared files) to compile PostgreSQL 16 and MySQL 8.4/MariaDB natively (broad Linux ABI / Ubuntu desktop parity cut).</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Harden <code>libc</code> + <code>ld-yamos.so</code> + Clang/LLD sysroot headers with the exact POSIX C/C++ subset required by <strong>SQLite</strong>, <strong>PostgreSQL 16</strong>, <strong>MySQL 8.4 / MariaDB</strong>, OpenSSL/zlib, and Spid3r's self-hosted toolchain (leaving <code>ABI_PERSONALITY_LINUX</code> for Post-1.0).</div>
+            <div class="box"><div class="lbl">Verification Metric</div>PostgreSQL 16, MySQL 8.4/MariaDB, and SQLite compile natively against the YamOS <code>musl</code>-grade sysroot and pass regression/initdb/ACID suites inside YamOS &amp; <code>YamPods</code>.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P10-5" data-tags="ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-5"><span class="id-pill">P10-5</span><span class="sev sv-arch">Compat Layer</span><span class="t-title-text">Optional ABI_PERSONALITY_LINUX Ring-0 Syscall Layer Inside YamPods</span><span class="t-meta">src/cpu/linux_abi.c</span></div>
+        <div class="task" data-id="P10-5" data-tags="ubuntu spid3r arch">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-5"><span class="id-pill">P10-5</span><span class="sev sv-sp">Cloud-Init &amp; Ops</span><span class="t-title-text">Ship Lightweight cloud-init (EC2 / GCE / NoCloud), Ring-3 ysh, yamlog &amp; /metrics</span><span class="t-meta">ysh &middot; yamlog &middot; cloud-init</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>YamOS syscall numbers (<code>SYS_MAX=95</code>) intentionally diverge from Linux; unmodified Linux server binaries cannot execute directly.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement an opt-in per-process <code>ABI_PERSONALITY_LINUX</code> syscall translator (strictly gated by YamGraph capability &amp; YamPods sandbox) mapping Linux x86_64/aarch64 syscalls (<code>epoll</code>, <code>futex</code>, <code>clone</code>, <code>mmap</code>, <code>io_uring</code>) onto YamKernel primitives.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Unmodified static/musl Linux Alpine rootfs binaries (BusyBox, Go/Rust Linux static services) execute inside a sandboxed <code>YamPods</code> container.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P10-6" data-tags="ubuntu spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P10-6"><span class="id-pill">P10-6</span><span class="sev sv-sp">Ops &amp; Cloud</span><span class="t-title-text">Ship ysh Shell, yamlog Journal, Prometheus /metrics, yam-install &amp; cloud-init</span><span class="t-meta">ysh &middot; yamlog &middot; yam-install &middot; cloud-init</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Current shell is a Ring-0 kernel REPL in <code>src/kernel/shell.c</code>; logging is a 256-line ring rotated at 32 KB on FAT32; there is no cloud provisioning or disk installer.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Move interactive shell to Ring-3 <strong><code>ysh</code></strong> (Spid3r pipelines + POSIX shell mode), build indexed binary+JSON <strong><code>yamlog</code></strong> + Prometheus <code>/metrics</code> exporter, TUI/unattended <strong><code>yam-install</code></strong> disk partitioner, and <strong><code>cloud-init</code></strong> (NoCloud/EC2/GCE) agent.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Boot cloud ISO with NoCloud seed ISO: <code>cloud-init</code> auto-provisions hostname, YamFS root, SSH keys, firewall, and Prometheus endpoint unattended.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>Current shell is a Ring-0 kernel REPL in <code>src/kernel/shell.c</code>; logging is a 256-line ring on FAT32; cloud metadata initialization does not exist (interactive <code>yam-install</code> TUI cut for cloud-image automation).</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Move interactive shell to Ring-3 <strong><code>ysh</code></strong> (Spid3r pipelines + POSIX mode), build indexed JSON <strong><code>yamlog</code></strong> + Prometheus <code>/metrics</code> exporter, and implement lightweight <strong><code>cloud-init</code></strong> fetching EC2 IMDSv2 (<code>169.254.169.254</code>), GCE Metadata (`Metadata-Flavor: Google`), and Proxmox/KVM NoCloud seed configs.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Cloud images booted on Proxmox/KVM NoCloud, EC2, or GCE auto-provision hostname, SSH keys, network, <code>YamFS</code> data resize, and Prometheus endpoint unattended on first boot.</div>
           </div></div>
         </div>
 
         <div class="task gate-task" data-id="P10-GATE" data-tags="ubuntu spid3r sec storage">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 10 Exit Gate"><span class="id-pill">P10-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 10 Sign-Off: Unattended Cloud Deploy, YamPods Stack &amp; Atomic Rollback Gate</span><span class="t-meta">Gate P10</span></div>
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 10 Exit Gate"><span class="id-pill">P10-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 10 Sign-Off: Unattended Cloud-Init, YamPods DB Stack &amp; A/B Rollback Gate</span><span class="t-meta">Gate P10</span></div>
           <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Blank VM boots <code>yam-install</code> ISO via unattended <code>cloud-init</code>, configures static/DHCP net + <code>YamSSH</code> + <code>YamFilter</code>, deploys a multi-container <code>YamPods</code> stack via <code>ypkg v3</code>, and survives a simulated broken OS upgrade via automatic Limine + <code>YamFS</code> rollback.</div>
-            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Linux ABI surface creep delaying core OS stability &mdash; mitigate by restricting <code>ABI_PERSONALITY_LINUX</code> strictly to standard server POSIX/epoll/futex subsets inside <code>YamPods</code> rather than exotic desktop ioctls.</div>
+            <div class="callout c-green"><strong>Acceptance Criterion:</strong> Pre-built VM image boots via unattended <code>cloud-init</code> (NoCloud seed), configures DHCP + <code>YamSSH</code> + <code>YamFilter</code>, starts multi-container <code>YamPods</code> running <code>YamWeb</code> + PostgreSQL 16 via <code>yamd</code> &amp; <code>ypkg v3</code>, and survives a simulated broken OS upgrade via automatic Limine + <code>YamFS</code> A/B rollback.</div>
+            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> POSIX API creep from targeting arbitrary Linux desktop/CLI binaries &mdash; mitigate by gating C/C++ libc additions strictly against SQLite, PostgreSQL 16, MySQL 8.4/MariaDB, and Spid3r/LLVM test suites.</div>
           </div>
         </div>
       </div>
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 11: CLEAN HAL & MULTI-ARCHITECTURE PORTS                      -->
+    <!-- PHASE 11: CLOUD CERTIFICATION, 24H SOAK & YAMOS 1.0-LTS RELEASE     -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P11" data-phase="P11">
       <div class="phase-head ph-pink">
         <input type="checkbox" class="phase-cb" data-phase="P11" aria-label="Mark entire Phase 11 complete">
         <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 11</span> Architecture-Neutral HAL &amp; Multi-Architecture Ports (<code>x86_64</code>, <code>aarch64</code>, <code>riscv64gc</code>)</h2>
-          <p class="phase-sub">Decouple YamKernel from x86_64 specifics and ship first-class cloud &amp; server builds across x86_64, ARM64 (aarch64), and RISC-V (riscv64gc).</p>
+          <h2 class="phase-title"><span class="id-pill">PHASE 11</span> Cloud Hypervisor Certification, Image Matrix, 24h Chaos Soak &amp; <code>YamOS 1.0-LTS</code></h2>
+          <p class="phase-sub">Certify x86_64 cloud readiness across AWS EC2 (Nitro), Google Cloud (GCE), Proxmox VE, and KVM VPS with automated signed images, 24-hour soak testing, and reproducible 1.0-LTS builds.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 5</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P11-1" data-tags="arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-1"><span class="id-pill">P11-1</span><span class="sev sv-arch">HAL</span><span class="t-title-text">Refactor x86_64 Assumptions Behind Strict src/arch/&lt;isa&gt;/ HAL Seam</span><span class="t-meta">src/arch/{x86_64,aarch64,riscv64}/</span></div>
+        <div class="task" data-id="P11-1" data-tags="arch overload sec">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-1"><span class="id-pill">P11-1</span><span class="sev sv-arch">Cloud x86_64</span><span class="t-title-text">Harden x86_64 Hypervisor Runtime (Tickless NO_HZ, kvm-clock &amp; virtio-rng)</span><span class="t-meta">src/cpu/{tsc.c,apic.c} &middot; src/drivers/</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/cpu/*</code>, <code>src/mem/vmm.c</code>, and <code>src/kernel/main.c</code> embed x86_64 instructions (<code>inb/outb</code>, <code>cr3</code>, <code>lapic</code>, <code>syscall</code>) directly inside generic subsystems.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Define clean HAL interfaces (<code>arch_mmu_*</code>, <code>arch_irq_*</code>, <code>arch_timer_*</code>, <code>arch_context_switch</code>, <code>arch_syscall_entry</code>, <code>arch_smp_*</code>, <code>arch_iommu_*</code>) while keeping scheduler, <code>vmemmap</code>, VFS, YamFS, net, YamGraph, and Spid3r 100% shared.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>grep</code> confirms zero inline x86 assembly or port-I/O calls remain outside <code>src/arch/x86_64/</code> and legacy ISA drivers.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>x86_64 currently runs fixed 100 Hz periodic LAPIC ticks and uses software fallback when CPUID lacks RDRAND (noted on <code>qemu64</code>).</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Enable TSC-deadline one-shot tickless idle (<code>NO_HZ</code>), KVM paravirtual <code>kvm-clock</code> timekeeping alongside calibrated invariant TSC/HPET, and <code>virtio-rng</code> + RDRAND hardware entropy seeding a ChaCha20 kernel CSPRNG.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Idle cloud vCPUs enter C-states cleanly (&lt;1 timer IRQ/s), clock drift holds &lt;10 ppm across live migration/load, and CSPRNG passes entropy health checks.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P11-2" data-tags="arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-2"><span class="id-pill">P11-2</span><span class="sev sv-arch">x86_64</span><span class="t-title-text">Harden x86_64 Data-Center Server HAL (Tickless NO_HZ, AVX-512, VT-d/AMD-Vi)</span><span class="t-meta">src/arch/x86_64/</span></div>
+        <div class="task" data-id="P11-2" data-tags="arch storage net">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-2"><span class="id-pill">P11-2</span><span class="sev sv-arch">Cloud Images</span><span class="t-title-text">Build Cloud Image Pipeline for AWS EC2, Google Cloud GCE, Proxmox &amp; KVM VPS</span><span class="t-meta">Makefile &middot; scripts/cloud_images/</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Current x86_64 uses fixed 100 Hz periodic LAPIC ticks and lacks TSC-deadline tickless idle, AVX-512 XSAVE, and IOMMU remapping.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Enable TSC-deadline one-shot tickless idle (<code>NO_HZ</code>), Xeon/EPYC hybrid topology awareness, <code>XSAVEOPT</code> AVX2/AVX-512 context support, Intel VT-d &amp; AMD-Vi IOMMU, and UEFI Runtime Services.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Idle server cores enter deep C-states with &lt;1 timer IRQ/sec while waking within &lt;15 &mu;s on network/timer events.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>Makefile</code> outputs only a local development BIOS/UEFI ISO (<code>build/yamkernel.iso</code>) and 40 MiB FAT32 disk image.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Add reproducible <code>make cloud-images</code> targets emitting GPT+UEFI/BIOS images pre-configured with <code>YamFS</code>, <code>yamd</code>, and <code>cloud-init</code> for: (1) <strong>AWS EC2 Nitro AMI</strong> (RAW/VMDK, ENA+NVMe, IMDSv2), (2) <strong>Google Cloud GCE</strong> (.tar.gz <code>disk.raw</code>, gVNIC+VirtIO-SCSI/NVMe), (3) <strong>Proxmox VE</strong>, and (4) <strong>KVM VPS</strong> (<code>qcow2</code> + NoCloud ISO).</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Automated tests validate boot &amp; smoke provisioning on KVM/Proxmox locally plus AWS EC2 / GCE image import and first-boot health checks.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P11-3" data-tags="arch spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-3"><span class="id-pill">P11-3</span><span class="sev sv-arch">ARM64</span><span class="t-title-text">Port YamKernel &amp; Spid3r (--target aarch64-unknown-yamos) to ARM64</span><span class="t-meta">src/arch/aarch64/ &middot; spid3r/src/native/</span></div>
+        <div class="task" data-id="P11-3" data-tags="overload ram sec spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-3"><span class="id-pill">P11-3</span><span class="sev sv-p0">24h Chaos Soak</span><span class="t-title-text">24-Hour Cloud &amp; QEMU Continuous Chaos, Fuzzing &amp; 64 GiB YamGC + DB Soak</span><span class="t-meta">fuzz/ &middot; scripts/cloud_soak.matrix</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Limine supports AArch64 and LLVM/Spid3r already emit AArch64 machine code (<code>apple-a14</code> / generic ARM64), but YamOS has no ARM64 HAL.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement EL1 boot, <code>TTBR0_EL1</code>/<code>TTBR1_EL1</code> 4K/16K/64K paging + 16-bit ASIDs, <strong>GICv2/GICv3 + ITS MSI-X</strong>, ARM Generic Timer, PSCI SMP bringup &amp; shutdown, ACPI + FDT discovery, SMMUv3, and <code>aarch64-unknown-yamos</code> Spid3r runtime.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>qemu-system-aarch64 -M virt -cpu max -smp 4</code> boots YamOS to <code>yamd</code> ready and runs full Spid3r + <code>YamWeb</code> test suite.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div>Phase 1 passed multi-minute torture batteries (<code>20x 1,000</code> threads + dynamic ELFs), but long-horizon 24h stability under continuous traffic is untested.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Execute syscall + TCP/IP packet fuzzers, fault-injected NVMe/VirtIO resets, live A/B upgrades, and a <strong>24-hour</strong> 64 GiB memory-pressure + <code>YamGC 3.0</code> + 50k RPS <code>YamWeb</code> + PostgreSQL 16/MySQL 8.4 continuous soak.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>24 continuous hours finish with <code>0</code> kernel panics, <code>0</code> lockdep assertions, <code>0</code> memory/FD leaks, <code>0</code> <code>YamFS</code> checksum errors, and P99 GC pause <code>&lt; 2 ms</code>.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P11-4" data-tags="arch spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-4"><span class="id-pill">P11-4</span><span class="sev sv-arch">RISC-V</span><span class="t-title-text">Port YamKernel &amp; Spid3r (--target riscv64gc-unknown-yamos) to RISC-V</span><span class="t-meta">src/arch/riscv64/ &middot; spid3r/src/native/</span></div>
+        <div class="task" data-id="P11-4" data-tags="ubuntu sec arch">
+          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-4"><span class="id-pill">P11-4</span><span class="sev sv-gate">1.0-LTS Release</span><span class="t-title-text">YamOS 1.0-LTS Reproducible Builds, SBOM &amp; Cloud Deployment Docs</span><span class="t-meta">docs/ &middot; src/include/yamos_version.h</span></div>
           <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Spid3r <code>NATIVE.md</code> includes <code>generic-rv64</code> target config, while YamOS has zero RISC-V support.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement Limine/OpenSBI S-mode boot, Sv39/Sv48/Sv57 MMU paging + ASIDs, <strong>PLIC + AIA/IMSIC MSI</strong> interrupts, SBI Timer/IPI/HSM multi-hart bringup &amp; SRST reset, FDT parsing, RISC-V IOMMU, and <code>riscv64gc-unknown-yamos</code> toolchain.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>qemu-system-riscv64 -M virt -smp 4</code> boots YamOS to SMP ready and passes Spid3r conformance + TLS network probes.</div>
+            <div class="box"><div class="lbl">Verified Baseline</div><code>src/include/yamos_version.h</code> pins <code>0.6.0-server</code>; docs strictly enforce verified-evidence alignment with runtime probes.</div>
+            <div class="box"><div class="lbl">Engineering Blueprint</div>Establish bit-for-bit reproducible builds, SPDX/CycloneDX cryptographic SBOMs, verified cloud instance compatibility docs (AWS EC2, GCE, Proxmox, KVM VPS), and bump <code>YAMOS_VERSION</code> to <code>1.0.0-LTS</code>.</div>
+            <div class="box"><div class="lbl">Verification Metric</div>Independent rebuilds produce identical SHA-256 cloud image hashes and every doc claim maps to an automated passing verification target.</div>
           </div></div>
         </div>
 
-        <div class="task" data-id="P11-5" data-tags="arch spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-5"><span class="id-pill">P11-5</span><span class="sev sv-sp">Multi-Arch JIT</span><span class="t-title-text">Port Tier-1 ORC v2 LLJIT &amp; selfhost/codegen.matrix Across All 3 ISAs</span><span class="t-meta">spid3r/src/vm/jit.rs &middot; selfhost/codegen.matrix</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>jit.rs</code> and <code>selfhost/codegen.matrix</code> target LLVM 23 IR + host ABI; cross-ISA JIT deopt frames need per-ISA ABI validation.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Validate SysV AMD64, AAPCS64 (ARM64), and LP64D (RISC-V) calling conventions, cache-flush primitives (<code>__clear_cache</code> / <code>fence.i</code> on RISC-V/ARM64 I-caches), and <code>JitDeoptPoint</code> across all three architectures.</div>
-            <div class="box"><div class="lbl">Verification Metric</div><code>--jit=auto</code> and Stage-3 <code>spid3r-self</code> pass identical differential corpus across <code>x86_64</code>, <code>aarch64</code>, and <code>riscv64gc</code>.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P11-6" data-tags="arch ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P11-6"><span class="id-pill">P11-6</span><span class="sev sv-arch">Multi-Arch CI</span><span class="t-title-text">Unified Multi-Arch Build Matrix, Signed UEFI Images &amp; ypkg Arch Repos</span><span class="t-meta">Makefile &middot; .github/workflows/</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>Makefile</code> produces only x86_64 <code>build/yamkernel.iso</code>; <code>ypkg</code> package index lacks architecture tags.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Support <code>make ARCH=x86_64|aarch64|riscv64 iso</code>, add architecture tags (<code>arch=</code>) to <code>ypkg v3</code> manifests &amp; multi-arch OCI images, and wire automated 3-ISA QEMU CI matrix.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Single CI commit builds and boots signed UEFI images across all 3 ISAs automatically.</div>
-          </div></div>
-        </div>
-
-        <div class="task gate-task" data-id="P11-GATE" data-tags="arch spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 11 Exit Gate"><span class="id-pill">P11-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 11 Sign-Off: 3-ISA Boot, TLS &amp; YamGC 3.0 Semantic Parity Gate</span><span class="t-meta">Gate P11</span></div>
+        <div class="task gate-task" data-id="P11-GATE" data-tags="arch overload ram sec spid3r ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 11 Exit Gate"><span class="id-pill">P11-GATE</span><span class="sev sv-gate">Final Gate</span><span class="t-title-text">YamOS 1.0-LTS Production Sign-Off: Cloud Matrix Boot &amp; 24-Hour Soak Gate</span><span class="t-meta">Gate P11</span></div>
           <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> <code>x86_64</code>, <code>aarch64</code>, and <code>riscv64gc</code> builds all boot multi-core to <code>yamd</code> ready, pass <code>verify-log</code> + <code>verify-tls</code>, and run identical Spid3r <code>YamWeb</code> + <code>YamGC 3.0</code> workloads with 100% deterministic output parity.</div>
-            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Weak memory-ordering bugs on ARM64/RISC-V (missing acquire/release barriers where x86 TSO masked races) &mdash; mitigate by forbidding raw volatile flags in favor of C11/Rust <code>stdatomic</code> acquire/release semantics everywhere.</div>
+            <div class="callout c-green"><strong>Acceptance Criterion:</strong> YamOS <code>1.0.0-LTS</code> passes the 24-hour continuous cloud/QEMU chaos soak AND boots cleanly across <strong>AWS EC2 (Nitro ENA+NVMe)</strong>, <strong>Google Cloud GCE (gVNIC+VirtIO-SCSI)</strong>, <strong>Proxmox VE</strong>, and <strong>KVM VPS</strong> running Spid3r <code>YamWeb</code> + PostgreSQL 16/MySQL 8.4 with <code>0</code> panics, reproducible signed artifacts, and full Spid3r self-hosting independence.</div>
+            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Provider-specific hypervisor ACPI/PCIe firmware quirks (EC2 Nitro vs GCE vs QEMU/SeaBIOS/OVMF) &mdash; mitigate by running automated per-provider boot/smoke matrices before tagging release artifacts.</div>
           </div>
         </div>
       </div>
     </section>
 
     <!-- =================================================================== -->
-    <!-- PHASE 12: MULTI-DEVICE HARDWARE MATRIX & 1.0-LTS RELEASE GATE       -->
+    <!-- SECTION 5: POST-1.0 / FUTURE EXPANSION BACKLOG                      -->
     <!-- =================================================================== -->
-    <section class="phase" id="phase-P12" data-phase="P12">
-      <div class="phase-head ph-pink">
-        <input type="checkbox" class="phase-cb" data-phase="P12" aria-label="Mark entire Phase 12 complete">
-        <div class="phase-title-wrap">
-          <h2 class="phase-title"><span class="id-pill">PHASE 12</span> Multi-Device Hardware Matrix, User-Space Drivers &amp; YamOS <code>1.0-LTS</code> Release</h2>
-          <p class="phase-sub">Expand beyond virtual machines to bare-metal 10/100GbE servers, RAID-Z NVMe arrays, IPMI/BMCs, Raspberry Pi / RK3588 SBCs, and 72-hour chaos certification.</p>
+    <section class="card" id="sec-backlog">
+      <h2>5. Post-1.0 / Future Expansion Backlog (Deferred Beyond YamOS 1.0 Cloud LTS)</h2>
+      <p class="muted">
+        Explicitly deferred out of v1.0 so the x86_64 Cloud-Native Spid3r + Web + Database release stays sharp and shippable. Zero items below affect YamOS 1.0 completion metrics.
+      </p>
+      <div class="grid-2">
+        <div class="box">
+          <div class="lbl">Multi-Architecture Ports (v2.0)</div>
+          <ul class="tight">
+            <li>Refactor x86_64 assumptions behind <code>src/arch/&lt;isa&gt;/</code> HAL seam.</li>
+            <li><strong>ARM64 (<code>aarch64-unknown-yamos</code>):</strong> EL1/TTBR paging, GICv3/ITS, PSCI, SMMUv3 for AWS Graviton, Ampere &amp; Apple Silicon VMs.</li>
+            <li><strong>RISC-V (<code>riscv64gc-unknown-yamos</code>):</strong> OpenSBI, Sv48/57, PLIC/AIA, multi-hart HSM.</li>
+            <li>Cross-ISA Tier-1 ORC v2 LLJIT &amp; Stage-3 <code>spid3r-self</code> corpus parity.</li>
+          </ul>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
-        <span class="phase-chevron" aria-hidden="true">&#9662;</span>
-      </div>
-      <div class="phase-body">
-        <div class="task" data-id="P12-1" data-tags="arch sec spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P12-1"><span class="id-pill">P12-1</span><span class="sev sv-arch">Driver Model</span><span class="t-title-text">Unified ACPI/FDT Device Bus &amp; Ring-3 IOMMU-Isolated Spid3r Drivers</span><span class="t-meta">src/drivers/core/ &middot; SYS_MAP_MMIO</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>syscall.h</code> defines <code>SYS_IOPORT_*</code>, <code>SYS_IRQ_SUBSCRIBE</code>, <code>SYS_MAP_MMIO</code>, and <code>SYS_PCI_CONFIG_READ</code>, but no IOMMU-enforced Ring-3 driver host exists.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Build unified ACPI/FDT device matching, hotplug/power states, and an IOMMU-isolated Ring-3 Spid3r driver framework so NIC/USB/peripheral drivers run outside Ring-0 and auto-restart via <code>yamd</code> on fault.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Injecting a panic inside a Ring-3 user-space NIC driver restarts the driver in &lt;250 ms and restores network traffic without a kernel panic.</div>
-          </div></div>
+        <div class="box">
+          <div class="lbl">Bare-Metal Rack &amp; Edge/SBC Hardware (v1.2+)</div>
+          <ul class="tight">
+            <li>Rack server 1/10/25/100GbE NIC drivers: Intel <code>igb</code>/<code>igc</code>, <code>ixgbe</code>, <code>i40e</code>/<code>ice</code>, Realtek <code>r8169</code>.</li>
+            <li>Legacy/enterprise hardware: AHCI/SATA, <code>YamFS</code> multi-disk Mirror/RAID-Z, USB 3.x xHCI, IPMI/BMC, ECC EDAC.</li>
+            <li>IOMMU-isolated Ring-3 user-space Spid3r driver framework.</li>
+            <li>ARM SBCs (Raspberry Pi 4/5, Rockchip RK3588): SDHCI, UART, I2C, SPI, PWM, GPIO.</li>
+          </ul>
         </div>
-
-        <div class="task" data-id="P12-2" data-tags="arch net">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P12-2"><span class="id-pill">P12-2</span><span class="sev sv-net">NIC Matrix</span><span class="t-title-text">Bare-Metal High-Speed NICs: ixgbe, i40e/ice, igb/igc, r8169 &amp; Cloud ENA/Nitro</span><span class="t-meta">src/drivers/net/</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Only <code>virtio-net</code> and legacy Intel <code>e1000</code> (<code>8086:100e</code>) exist, preventing bare-metal deployment on modern rack servers or SBCs.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement drivers with hardware TSO/CSUM/RSS offloads for Intel <code>igb</code>/<code>igc</code> (1/2.5GbE), <code>ixgbe</code> (10GbE), <code>i40e</code>/<code>ice</code> (25/100GbE), Realtek <code>r8169</code>, and cloud paravirtual NICs (multi-queue VirtIO, AWS ENA).</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Bare-metal server and QEMU pass-through tests negotiate 10GbE+ link, RSS queues, and hardware checksum offload cleanly.</div>
-          </div></div>
+        <div class="box">
+          <div class="lbl">Multi-Socket &amp; Ultra-Huge RAM Extensions (v1.1+)</div>
+          <ul class="tight">
+            <li><strong>LA57 (5-Level Paging):</strong> 57-bit VA (128 PiB VA / 4 PiB PA) &amp; 1 GiB PDPT hugepage pools beyond 64 TiB.</li>
+            <li><strong>Multi-Socket NUMA:</strong> ACPI <code>SRAT</code>/<code>SLIT</code> proximity domains, per-node zonelists, <code>SYS_SET_MEMPOLICY</code>.</li>
+            <li><strong>Compressed Swap:</strong> Multi-Gen LRU (<code>MGLRU</code>) anonymous eviction + LZ4 <code>zram</code> &amp; NVMe swapfile.</li>
+          </ul>
         </div>
-
-        <div class="task" data-id="P12-3" data-tags="arch storage sec">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P12-3"><span class="id-pill">P12-3</span><span class="sev sv-arch">Server HW</span><span class="t-title-text">YamFS Multi-Disk Mirror/RAID-Z, USB xHCI, IPMI/BMC, EDAC &amp; TRNG</span><span class="t-meta">src/drivers/{usb,ipmi,rng}/ &middot; YamFS</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>USB xHCI was removed as dead in plan2 Phase 0; <code>known-issues.md</code> warns <code>qemu64</code> lacks <code>RDRAND</code>; no RAID, BMC/IPMI, or ECC monitoring exists.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Add <code>YamFS</code> Mirror/RAID-Z pools with online scrub &amp; hot-spare rebuild, clean USB 3.x xHCI + mass-storage driver, IPMI/BMC KCS + Serial-over-LAN, hardware watchdog, ECC EDAC reporting, and ChaCha20 CSPRNG seeded via RDRAND/RNDR/virtio-rng.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Pulling 1 drive from a 3-disk RAID-Z pool keeps serving I/O with zero errors and resilvers automatically on replacement disk attach.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P12-4" data-tags="arch spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P12-4"><span class="id-pill">P12-4</span><span class="sev sv-arch">Edge / SBC</span><span class="t-title-text">Edge &amp; SBC Support: Raspberry Pi 4/5 &amp; RK3588 (SDHCI, UART, I2C, SPI, GPIO)</span><span class="t-meta">src/drivers/{mmc,gpio,i2c,spi}/</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Placeholder I2C/SPI stubs were removed in plan2 Phase 0; no ARM SBC storage or GPIO/bus drivers exist.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Implement real FDT-driven drivers for Raspberry Pi 4/5 (<code>BCM2711</code>/<code>BCM2712</code>) and Rockchip <code>RK3588</code>: SDHCI/eMMC, PL011/DW UART, I2C, SPI, PWM, and GPIO exposed via permissioned <code>YAM_NODE_DEVICE</code> edges to Spid3r apps.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Real ARM64 SBC boots YamOS from microSD/eMMC/NVMe HAT, acquires DHCP over Ethernet, and toggles capability-gated GPIO/I2C sensors from Spid3r.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P12-5" data-tags="overload ram sec spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P12-5"><span class="id-pill">P12-5</span><span class="sev sv-p0">Chaos Soak</span><span class="t-title-text">72-Hour Continuous Chaos, Syscall/Net Fuzzing &amp; 128 GiB Memory Soak</span><span class="t-meta">fuzz/ &middot; scripts/chaos_soak.matrix</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div>Current testing relies on ~30-second QEMU boot/TLS/IRQ probes.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Run coverage-guided syscall + TCP/IP packet fuzzers, fault-injected NVMe/NIC resets, live OS upgrades, and a 72-hour 128 GiB memory-pressure + YamGC 3.0 + 50k RPS <code>YamWeb</code> soak cluster.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>72 continuous hours complete with <code>0</code> kernel panics, <code>0</code> memory/FD leaks, <code>0</code> data checksum mismatches, and P99 GC pause <code>&lt; 2 ms</code>.</div>
-          </div></div>
-        </div>
-
-        <div class="task" data-id="P12-6" data-tags="ubuntu sec arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P12-6"><span class="id-pill">P12-6</span><span class="sev sv-gate">LTS Release</span><span class="t-title-text">YamOS 1.0-LTS Reproducible Builds, SBOM, HCL &amp; Full Operator Docs</span><span class="t-meta">docs/ &middot; src/include/yamos_version.h</span></div>
-          <div class="t-body"><div class="t-grid">
-            <div class="box"><div class="lbl">Verified Baseline</div><code>src/include/yamos_version.h</code> pins <code>0.6.0-server</code>; docs explicitly maintain an honesty rule linking every claim to verified logs.</div>
-            <div class="box"><div class="lbl">Engineering Blueprint</div>Establish bit-for-bit reproducible builds, SPDX/CycloneDX cryptographic SBOMs, verified Hardware Compatibility List (HCL), CVE advisory pipeline, and complete operator manuals in <code>docs/</code> before bumping <code>YAMOS_VERSION</code> to <code>1.0.0-LTS</code>.</div>
-            <div class="box"><div class="lbl">Verification Metric</div>Independent rebuild produces identical SHA-256 ISO/disk hashes; every doc page in <code>docs/</code> matches verified test telemetry.</div>
-          </div></div>
-        </div>
-
-        <div class="task gate-task" data-id="P12-GATE" data-tags="arch overload ram sec spid3r ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 12 Exit Gate"><span class="id-pill">P12-GATE</span><span class="sev sv-gate">Final Gate</span><span class="t-title-text">YamOS 1.0-LTS Production Sign-Off: Multi-Arch &amp; Bare-Metal Certification</span><span class="t-meta">Gate P12</span></div>
-          <div class="t-body">
-            <div class="callout c-green"><strong>Acceptance Criterion:</strong> YamOS <code>1.0.0-LTS</code> passes the 72-hour chaos/overload soak across multi-arch QEMU clusters AND real bare-metal <code>x86_64</code> server + <code>aarch64</code> hardware with <code>0</code> panics, reproducible signed artifacts, and full Spid3r self-hosting independence.</div>
-            <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Hardware firmware quirks across vendor UEFI/ACPI tables (broken DMAR/MCFG tables on consumer boards) &mdash; mitigate with quirk allowlists/denylists and clean diagnostic fallback paths rather than silent hangs.</div>
-          </div>
+        <div class="box">
+          <div class="lbl">Extended Protocols, Wasm Edge &amp; Compat (v1.1+)</div>
+          <ul class="tight">
+            <li>Dual-stack <strong>IPv6</strong> (NDP/SLAAC/DHCPv6), 802.1Q <strong>VLANs</strong>, <strong>BBRv2</strong>, and native <strong>WireGuard</strong> mesh VPN.</li>
+            <li><strong>HTTP/3 (QUIC)</strong> &amp; budgeted <code>spid3r.wasm</code> (<code>wasm32</code>) multi-tenant edge isolates in <code>YamWeb</code>.</li>
+            <li><strong>ext4 + JBD2</strong> Linux disk interoperability &amp; 72-hour bare-metal chaos extension.</li>
+            <li><code>ABI_PERSONALITY_LINUX</code> Ring-0 syscall translation, broad Ubuntu package parity &amp; interactive <code>yam-install</code> TUI.</li>
+          </ul>
         </div>
       </div>
     </section>
 
     <!-- =================================================================== -->
-    <!-- SECTION 5: QUANTITATIVE SLO MATRIX & ARCHITECTURAL NON-GOALS        -->
+    <!-- SECTION 6: QUANTITATIVE SLO MATRIX & ARCHITECTURAL NON-GOALS        -->
     <!-- =================================================================== -->
     <section class="card" id="sec-slo">
-      <h2>5. Quantitative SLO Progression Matrix &amp; Explicit Non-Goals</h2>
+      <h2>6. Quantitative SLO Progression Matrix &amp; Explicit Non-Goals</h2>
       <div class="table-wrap">
         <table class="matrix">
           <thead>
             <tr>
               <th>System Dimension</th>
-              <th>YamOS v0.6.0-server (Today)</th>
-              <th>v0.8 Kernel &amp; Spid3r Core (P0&ndash;P5)</th>
-              <th>v0.9 Cloud Hosting Beta (P6&ndash;P10)</th>
-              <th>YamOS 1.0-LTS Production (P11&ndash;P12)</th>
+              <th>v0.6 Baseline</th>
+              <th>Completed Today (P0&ndash;P1 &#10003;)</th>
+              <th>v0.8 Spid3r &amp; Cloud RAM (P2&ndash;P5)</th>
+              <th>YamOS 1.0-LTS Cloud Server (P6&ndash;P11)</th>
+              <th>Post-1.0 Backlog (v1.1+)</th>
             </tr>
           </thead>
           <tbody>
-            <tr><td>Max Physical RAM</td><td class="loss">4 GiB (<code>MAX_PHYS_PAGES=1M</code>)</td><td class="win">64 TiB+ sparse <code>vmemmap</code> + LA57</td><td class="win">64 TiB+ NUMA + MGLRU + zram</td><td class="win">64 TiB+ w/ ECC EDAC reporting</td></tr>
-            <tr><td>Schedulable CPUs</td><td class="loss">1 / 8 active (APs parked)</td><td class="win">256+ cores (x2APIC + EEVDF)</td><td class="win">256+ cores + cgroup v2 + PSI</td><td class="win">256+ cores across 3 ISAs</td></tr>
-            <tr><td>Open FDs / Process</td><td class="loss">128 fixed array</td><td class="win">1,048,576+ dynamic radix</td><td class="win">1M+ w/ <code>YamRing</code> zero-copy</td><td class="win">1M+ w/ IOMMU user drivers</td></tr>
-            <tr><td>Spid3r Heap &amp; GC Pause</td><td class="warn">Not on OS / 25 ms STW cap</td><td class="win">128+ GiB YamGC 3.0 (&lt;2 ms P99)</td><td class="win">+ <code>IoBuf</code> zero-GC HTTP/DB + Wasm</td><td class="win">Verified 72h 128 GiB soak</td></tr>
-            <tr><td>Storage &amp; Filesystem</td><td class="loss">40 MiB FatFs legacy virtio-blk</td><td class="warn">Page cache + MGLRU</td><td class="win">NVMe MQ + <code>YamFS</code> CoW + ext4</td><td class="win">+ Mirror/RAID-Z + USB xHCI</td></tr>
-            <tr><td>Networking &amp; Hosting</td><td class="warn">Polled IPv4, HTTP/1.0, telnet 2323</td><td class="warn"><code>libspid3r_lang</code> PAL sockets</td><td class="win">IPv4/6, BBRv2, <code>YamWeb</code> H1-3, ACME</td><td class="win">10/100GbE NICs + WireGuard</td></tr>
-            <tr><td>Security Boundary</td><td class="loss">Ambient UID 0 + 4096x SHA-256</td><td class="warn"><code>W^X</code> JIT + <code>SEC-B</code> runtime pins</td><td class="win">Mandatory YamGraph + Argon2id + SSH</td><td class="win">Secure Boot + VT-d/SMMUv3</td></tr>
-            <tr><td>Supported ISAs</td><td class="warn">x86_64 QEMU only</td><td class="warn">x86_64 SMP + NUMA</td><td class="win">x86_64 + Linux ABI Pods</td><td class="win">x86_64 + aarch64 + riscv64gc</td></tr>
+            <tr><td>Max Physical RAM</td><td class="loss">4 GiB (<code>1M</code> pages)</td><td><code>CELL_POOL=65530</code> + lazy mmap</td><td class="win">64 TiB 4-level <code>vmemmap</code> + PCP</td><td class="win">+ Unified file Page Cache</td><td>LA57 (&gt;64 TiB), NUMA, zram</td></tr>
+            <tr><td>Schedulable CPUs</td><td class="loss">1 / 8 active (APs parked)</td><td class="win">256 cores (x2APIC + EEVDF)</td><td class="win">+ cgroup v2 + PSI throttling</td><td class="win">Tickless <code>NO_HZ</code> + <code>kvm-clock</code></td><td>ARM64 / RISC-V multi-hart</td></tr>
+            <tr><td>Process &amp; ELF64 ABI</td><td class="loss">128 FDs, static only</td><td class="win">1M+ FDs, <code>ld-yamos.so</code> + <code>PT_TLS</code></td><td class="win"><code>libspid3r_lang</code> + Stage-3 JIT</td><td class="win"><code>musl</code> DB runtime + <code>YamPods</code></td><td><code>ABI_PERSONALITY_LINUX</code></td></tr>
+            <tr><td>Spid3r Heap &amp; GC</td><td class="warn">Not on OS / 25 ms STW</td><td>ELF/TLS runtime ready</td><td class="win">128+ GiB YamGC 3.0 (&lt;2 ms P99)</td><td class="win">+ <code>IoBuf</code> + 24h soak</td><td><code>spid3r.wasm</code> edge workers</td></tr>
+            <tr><td>Storage &amp; Filesystem</td><td class="loss">40 MiB FatFs legacy virtio</td><td>VFS dedup + <code>f_rename()</code></td><td>Unified radix Page Cache</td><td class="win">Modern VirtIO + NVMe + <code>YamFS</code> CoW</td><td><code>ext4</code>, AHCI, RAID-Z</td></tr>
+            <tr><td>Cloud NICs &amp; Net Stack</td><td class="warn">Polled IPv4 (<code>e1000</code>/legacy)</td><td>SMP-safe RX rings + TLS 1.3</td><td><code>libspid3r_lang</code> PAL sockets</td><td class="win">VirtIO 1.2 + <strong>ENA</strong> + <strong>gVNIC</strong> + CUBIC + <code>YamRing</code></td><td>IPv6, VLANs, BBRv2, WireGuard, rack NICs</td></tr>
+            <tr><td>Web &amp; Databases</td><td class="loss">HTTP/1.0 demo, no DBs</td><td>Calibrated clocksource (<code>3 ppm</code>)</td><td>Spid3r <code>web.matrix</code> + <code>DbPool</code> AOT</td><td class="win"><code>YamWeb</code> H1/H2, ACME, SQLite, PG16, MySQL 8.4</td><td>HTTP/3 (QUIC), <code>spid3r.wasm</code></td></tr>
+            <tr><td>Cloud Ops &amp; Security</td><td class="loss">Ambient UID 0, telnet 2323</td><td>Strict lockdep + panic backtrace</td><td><code>W^X</code> JIT + <code>SEC-B</code> pins</td><td class="win">YamGraph Gate, Argon2id, <code>YamSSH</code>, <code>yamd</code>, <code>cloud-init</code></td><td>IOMMU user drivers, SBC/BMC</td></tr>
           </tbody>
         </table>
       </div>
       <div class="callout c-red">
         <strong>Explicit Architectural Non-Goals:</strong>
-        (1) <strong>No desktop GUI revival</strong> &mdash; the graphical line stays frozen at <code>gui-freeze-v0.5</code>; YamOS is a headless, server-first OS.
+        (1) <strong>No desktop GUI revival</strong> &mdash; the graphical line stays frozen at <code>gui-freeze-v0.5</code>; YamOS is a headless, cloud-server OS.
         (2) <strong>No GC allocations inside Ring-0 interrupt handlers</strong> &mdash; Tier A stays deterministic ASM/C and Tier B uses <code>--profile=kernel</code> zero-GC Spid3r.
-        (3) <strong>No fake success banners or stub drivers</strong> &mdash; every hardware/service capability remains honest until backed by automated probes.
+        (3) <strong>No fake success banners or stub drivers</strong> &mdash; every hardware/cloud capability remains honest until backed by automated passing probes.
       </div>
     </section>
 
   </main>
 
   <footer>
-    YamOS 1.0 &times; Spid3r Master Engineering Roadmap &middot; <code>C:\Users\needyamin\OneDrive\Desktop\YamOS\master_plan.html</code> &middot; Grounded on YamOS <code>a954ec6</code> &amp; Spid3r <code>fbc9c3c</code>
+    YamOS 1.0 &times; Spid3r Cloud-Native Server Roadmap &middot; <code>C:\Users\needyamin\OneDrive\Desktop\YamOS\master_plan.html</code> &middot; x86_64 Cloud LTS (AWS Nitro &middot; GCP GCE &middot; Proxmox &middot; KVM VPS)
   </footer>
 </div>
 
@@ -2044,7 +1951,7 @@
 <script>
 (function () {
   var THEME_KEY = 'yamos-spid3r-master-plan-theme';
-  var STORE_KEY = 'yamos-spid3r-master-plan-v1';
+  var STORE_KEY = 'yamos-spid3r-master-plan-v2';
 
   var themeBtn = document.getElementById('themeBtn');
   if (themeBtn) {
@@ -2122,12 +2029,13 @@
     var head = card.querySelector('.thead');
     var body = card.querySelector('.t-body');
     if (cb && id) {
-      cb.checked = !!state[id];
-      card.classList.toggle('done', cb.checked);
+      var isDone = Object.prototype.hasOwnProperty.call(state, id) ? !!state[id] : cb.hasAttribute('checked');
+      cb.checked = isDone;
+      if (isDone) state[id] = true;
+      card.classList.toggle('done', isDone);
       cb.addEventListener('change', function (e) {
         e.stopPropagation();
-        if (cb.checked) state[id] = true;
-        else delete state[id];
+        state[id] = !!cb.checked;
         card.classList.toggle('done', cb.checked);
         saveState();
         updateAllProgress();
@@ -2158,8 +2066,7 @@
           if (cb && id) {
             cb.checked = checkAll;
             card.classList.toggle('done', checkAll);
-            if (checkAll) state[id] = true;
-            else delete state[id];
+            state[id] = !!checkAll;
           }
         });
         saveState();
@@ -2325,12 +2232,14 @@
   if (confirmResetBtn) {
     confirmResetBtn.addEventListener('click', function () {
       state = {};
-      saveState();
       tasks.forEach(function (card) {
+        var id = card.getAttribute('data-id');
         var cb = card.querySelector('input.item-cb');
+        if (id) state[id] = false;
         if (cb) cb.checked = false;
         card.classList.remove('done');
       });
+      saveState();
       updateAllProgress();
       applyFilters();
       closeResetModal();

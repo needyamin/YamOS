@@ -10,7 +10,7 @@ which is a **cell tree**, not a bitmap and not a free list.
 
 ```c
 typedef enum { CELL_FREE, CELL_SPLIT, CELL_USED, CELL_RESERVED } cell_state_t;
-#define CELL_POOL_SIZE 16384
+#define CELL_POOL_SIZE 65530
 ```
 
 Three zones, matching the DMA constraints of real hardware:
@@ -27,10 +27,11 @@ layered on top so copy-on-write and shared mappings can share a page.
 
 ### The cell pool trap
 
-`CELL_POOL_SIZE` is a hard cap on cell nodes, and `cell_alloc_node()` must
-reuse nodes through `cell_free_list`. Without that reuse, split/merge churn
-strands nodes and the pool exhausts at 16384 — at which point **every
-allocation fails while every counter still looks healthy**. This was a real bug.
+`CELL_POOL_SIZE` (65530) is a cap on quad-tree cell nodes, and `cell_alloc_node()`
+reuses merged nodes through `cell_free_list`. Each allocated `page_t` tracks its
+`cell_idx` for O(1) lookup on `pmm_free_pages()`, and allocation guards prevent a
+split-pool exhaustion from handing out an unsplit multi-page root block to a
+smaller request.
 
 `pmm_debug_dump_cells()` dumps the tree, but only on allocation failure. It is
 kept deliberately: it is the only way to see the tree at the moment it breaks.
@@ -50,7 +51,12 @@ OS-defined ones:
 All physical memory is also reachable through the HHDM offset from Limine, which
 is why driver code can touch an MMIO address as `phys + hhdm_offset`.
 
-There is **no demand paging and no swap**: a mapping is backed at map time.
+Anonymous `MAP_ANONYMOUS` mappings demand-page cleanly on `#PF`, while
+`sys_mprotect()` splits sub-range VMAs cleanly. Address spaces are owned by
+refcounted `mm_struct_t` objects (`mm_users` / `mm_count`) tagged with 12-bit
+PCIDs (`1..4095`), active/loaded CPU bitmasks (`active_cpus[4]` / `loaded_cpus[4]`),
+and synchronous batched IPI TLB shootdowns (`APIC_VEC_TLB` with `INVPCID` / `CR3`
+reload).
 
 ## Heap: `src/mem/heap.c` and `src/mem/slab.c`
 

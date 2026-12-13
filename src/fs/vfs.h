@@ -7,12 +7,19 @@
 
 #include <nexus/types.h>
 #include "kernel/api/syscall.h"
+#include "../lib/spinlock.h"
 
 /* POSIX Standard VFS Types */
 struct file;
 struct inode;
 struct dentry;
 struct task;
+
+#define FD_CHUNK_SHIFT   8
+#define FD_CHUNK_SIZE    (1u << FD_CHUNK_SHIFT)   /* 256 FDs per chunk */
+#define FD_MAX_CHUNKS    4096u                     /* 4096 * 256 = 1,048,576 FDs */
+#define FD_MAX_LIMIT     (FD_MAX_CHUNKS * FD_CHUNK_SIZE)
+#define FD_DEFAULT_LIMIT 65536u
 
 typedef struct file_operations {
     isize (*read)(struct file *file, void *buf, usize count);
@@ -46,11 +53,28 @@ typedef struct file {
     usize             offset;       /* current seek position */
     usize             pos;          /* alias kept for compatibility */
     u32               flags;        /* O_RDONLY, O_WRONLY, O_NONBLOCK */
-    u32               ref_count;
+    volatile u32      ref_count;
     int               mount_idx;   /* which VFS mount this file belongs to */
     char              path[256];    /* full absolute path */
     void              *private_data; /* pipe/socket specific data */
 } file_t;
+
+typedef struct fd_chunk {
+    file_t *files[FD_CHUNK_SIZE];
+    u8      flags[FD_CHUNK_SIZE];
+    u64     used_bitmap[FD_CHUNK_SIZE / 64u];
+    u16     used_count;
+} fd_chunk_t;
+
+typedef struct files_struct {
+    volatile i32 refcount;
+    spinlock_t   lock;
+    u32          rlimit_nofile;
+    u32          rlimit_nofile_max;
+    u32          cap_chunks;
+    u32          next_free_hint;
+    fd_chunk_t **chunks;
+} files_struct_t;
 
 typedef struct {
     char name[192];
@@ -75,14 +99,25 @@ void vfs_init(void);
 void vfs_mount(const char *device, const char *mount_point, const char *fs_type);
 void vfs_unmount(const char *mount_point);
 
-/* File Descriptor APIs */
+/* File Descriptor & files_struct APIs */
+file_t         *vfs_file_alloc(void);
+void            vfs_file_retain(file_t *file);
+void            vfs_file_release(file_t *file);
+files_struct_t *files_create(void);
+files_struct_t *files_get(files_struct_t *fs);
+bool            files_put(files_struct_t *fs);
+files_struct_t *files_clone(files_struct_t *src);
+int             files_get_rlimit(struct task *t, u64 *cur, u64 *max);
+int             files_set_rlimit(struct task *t, u64 cur, u64 max);
+
 int fd_alloc(file_t *file);
 file_t *fd_get(int fd);
+file_t *fd_get_ref(int fd);
 void fd_free(int fd);
 int fd_get_flags(int fd);
 int fd_set_flags(int fd, u32 flags);
 void vfs_task_retain_fds(struct task *t);
-void vfs_task_close_fds(struct task *t);
+bool vfs_task_close_fds(struct task *t);
 void vfs_task_close_cloexec_fds(struct task *t);
 
 int    sys_open(const char *pathname, u32 flags);

@@ -37,9 +37,9 @@ static u32 tx_cur;
  *
  * The scratch is per nesting level: net_receive() can re-enter the poll, and a
  * single shared buffer would let the inner pass clobber the outer frame. */
-#define E1000_RX_DEPTH 4
+#define E1000_RX_DEPTH 16
 static u8 rx_scratch[E1000_RX_DEPTH][E1000_RX_BUF_SIZE];
-static int rx_depth;
+static volatile u32 rx_slot_mask;
 static bool e1000_ready;
 static bool e1000_tx_enabled;
 static spinlock_t e1000_tx_lock = SPINLOCK_INIT;
@@ -196,12 +196,31 @@ static void e1000_enable_rxtx(void) {
             (e1000_read(E1000_REG_STATUS) & E1000_STATUS_LU) ? "up" : "unknown/down");
 }
 
+static int e1000_alloc_rx_slot(void) {
+    u32 cur = __atomic_load_n(&rx_slot_mask, __ATOMIC_RELAXED);
+    for (;;) {
+        int slot = -1;
+        for (u32 i = 0; i < E1000_RX_DEPTH; i++) {
+            if (!(cur & (1u << i))) {
+                slot = (int)i;
+                break;
+            }
+        }
+        if (slot < 0) return -1;
+        u32 next = cur | (1u << (u32)slot);
+        if (__atomic_compare_exchange_n(&rx_slot_mask, &cur, next, false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return slot;
+        }
+    }
+}
+
 void e1000_poll(void) {
     if (!e1000_ready || !rx_descs) return;
-    if (rx_depth >= E1000_RX_DEPTH) return;  /* deepest allowed; outer loop drains */
 
-    u8 *scratch = rx_scratch[rx_depth];
-    rx_depth++;
+    int slot = e1000_alloc_rx_slot();
+    if (slot < 0) return;  /* all scratch slots busy on this/other CPUs */
+    u8 *scratch = rx_scratch[slot];
 
     for (u32 loops = 0; loops < E1000_RX_DESC_COUNT; loops++) {
         u16 length = 0;
@@ -236,7 +255,7 @@ void e1000_poll(void) {
         if (length) net_receive(scratch, length);
     }
 
-    rx_depth--;
+    __atomic_fetch_and(&rx_slot_mask, ~(1u << (u32)slot), __ATOMIC_RELEASE);
 }
 
 void e1000_get_stats(e1000_stats_t *out) {

@@ -43,16 +43,56 @@ typedef struct {
 #define PT_NOTE     4
 #define PT_SHLIB    5
 #define PT_PHDR     6
+#define PT_TLS      7
 
-#define DT_NULL    0
-#define DT_RELA    7
-#define DT_RELASZ  8
-#define DT_RELAENT 9
+#define DT_NULL         0
+#define DT_NEEDED       1
+#define DT_PLTRELSZ     2
+#define DT_PLTGOT       3
+#define DT_HASH         4
+#define DT_STRTAB       5
+#define DT_SYMTAB       6
+#define DT_RELA         7
+#define DT_RELASZ       8
+#define DT_RELAENT      9
+#define DT_STRSZ        10
+#define DT_SYMENT       11
+#define DT_INIT         12
+#define DT_FINI         13
+#define DT_SONAME       14
+#define DT_RPATH        15
+#define DT_SYMBOLIC     16
+#define DT_PLTREL       20
+#define DT_DEBUG        21
+#define DT_JMPREL       23
+#define DT_INIT_ARRAY   25
+#define DT_FINI_ARRAY   26
+#define DT_INIT_ARRAYSZ 27
+#define DT_FINI_ARRAYSZ 28
+#define DT_RUNPATH      29
+#define DT_FLAGS        30
+#define DT_GNU_HASH     0x6ffffef5U
 
 typedef struct {
     i64 d_tag;
     u64 d_un;
 } elf64_dyn_t;
+
+typedef struct {
+    u32 st_name;
+    u8  st_info;
+    u8  st_other;
+    u16 st_shndx;
+    u64 st_value;
+    u64 st_size;
+} __attribute__((packed)) elf64_sym_t;
+
+#define SHN_UNDEF         0
+#define ELF64_ST_BIND(i)  (((u8)(i)) >> 4)
+#define ELF64_ST_TYPE(i)  (((u8)(i)) & 0x0Fu)
+#define STB_LOCAL         0
+#define STB_GLOBAL        1
+#define STB_WEAK          2
 
 typedef struct {
     u64 r_offset;
@@ -73,6 +113,9 @@ typedef struct {
 #define R_X86_64_GLOB_DAT   6
 #define R_X86_64_JUMP_SLOT  7
 #define R_X86_64_RELATIVE   8
+#define R_X86_64_DTPMOD64   16
+#define R_X86_64_DTPOFF64   17
+#define R_X86_64_TPOFF64    18
 
 #define PF_X        1
 #define PF_W        2

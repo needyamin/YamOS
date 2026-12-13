@@ -6,9 +6,12 @@
 #include "framebuffer.h"
 #include "../../lib/string.h"
 #include "../../lib/font.h"
+#include "../../lib/spinlock.h"
 
 #define FONT_W 8
 #define FONT_H 16
+
+static spinlock_t g_fb_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE_SUB, "fb");
 
 static struct limine_framebuffer *g_fb = NULL;
 static u32 *g_pixels = NULL;
@@ -38,6 +41,7 @@ void fb_put_pixel(u32 x, u32 y, u32 color) {
 
 void fb_clear(u32 color) {
     if (!g_pixels) return;
+    u64 f = spin_lock_irqsave(&g_fb_lock);
     u64 total = (u64)g_pitch4 * g_fb->height;
     u32 *p = g_pixels;
     u32 *end = p + total;
@@ -49,6 +53,7 @@ void fb_clear(u32 color) {
     while (p < end) *p++ = color;
     g_cursor_col = 0;
     g_cursor_row = 0;
+    spin_unlock_irqrestore(&g_fb_lock, f);
 }
 
 static void fb_draw_char(u32 col, u32 row, char c, u32 fg, u32 bg) {
@@ -84,7 +89,7 @@ void fb_scroll(void) {
     u32 *clear_ptr = g_pixels + g_pitch4 * (g_fb->height - line_height);
     u64 clear_count = (u64)g_pitch4 * line_height;
     for (u64 i = 0; i < clear_count; i++) clear_ptr[i] = FB_COLOR_DARK_BG;
-    g_cursor_row--;
+    if (g_cursor_row > 0) g_cursor_row--;
 }
 
 void fb_putchar(char c, u32 fg, u32 bg) {
@@ -112,11 +117,15 @@ void fb_putchar(char c, u32 fg, u32 bg) {
 }
 
 void fb_write(const char *str, u32 fg) {
+    u64 f = spin_lock_irqsave(&g_fb_lock);
     while (*str) fb_putchar(*str++, fg, FB_COLOR_DARK_BG);
+    spin_unlock_irqrestore(&g_fb_lock, f);
 }
 
 void fb_puts_user(const char *s, usize len) {
+    u64 f = spin_lock_irqsave(&g_fb_lock);
     for (usize i = 0; i < len; i++) fb_putchar(s[i], FB_COLOR_WHITE, FB_COLOR_DARK_BG);
+    spin_unlock_irqrestore(&g_fb_lock, f);
 }
 
 void fb_set_cursor(u32 col, u32 row) {
@@ -126,6 +135,10 @@ void fb_set_cursor(u32 col, u32 row) {
 
 void fb_enable_text(bool enable) {
     g_fb_text_enabled = enable;
+}
+
+void fb_panic_unlock(void) {
+    __atomic_clear(&g_fb_lock.locked, __ATOMIC_RELEASE);
 }
 
 u32 fb_get_cols(void) { return g_max_cols; }

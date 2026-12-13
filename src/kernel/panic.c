@@ -104,6 +104,9 @@ static void panic_print_frame(const interrupt_frame_t *f) {
 
 NORETURN void kpanic(const char *fmt, ...) {
     cli();
+    lockdep_set_enabled(false);
+    lockdep_reset_cpu();
+    kprintf_panic_unlock();
     fb_clear(FB_COLOR_DARK_BG);
     panic_banner();
 
@@ -128,6 +131,9 @@ NORETURN void kpanic(const char *fmt, ...) {
 
 NORETURN void kpanic_with_frame(const interrupt_frame_t *frame, const char *fmt, ...) {
     cli();
+    lockdep_set_enabled(false);
+    lockdep_reset_cpu();
+    kprintf_panic_unlock();
     panic_banner();
 
     char buf[512];

@@ -12,7 +12,7 @@
 #define PIPE_BUF_SIZE   4096
 
 typedef struct pipe {
-    u8            buf[PIPE_BUF_SIZE];
+    u8           *buf;              /* Lazy-allocated 4 KiB ring buffer page */
     usize         read_pos;
     usize         write_pos;
     usize         count;

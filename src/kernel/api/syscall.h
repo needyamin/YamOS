@@ -104,7 +104,31 @@
 #define SYS_FCNTL             93
 #define SYS_EXECVE            94
 
-#define SYS_MAX               95
+/* Phase 1 SMP / POSIX scaling */
+#define SYS_EXIT_GROUP        95
+#define SYS_SET_ROBUST_LIST   96
+#define SYS_SIGALTSTACK       97
+#define SYS_GETRLIMIT         98
+#define SYS_SETRLIMIT         99
+#define SYS_ARCH_PRCTL        100
+
+#define SYS_MAX               101
+
+#define YAM_RLIMIT_NOFILE     7
+
+#ifndef YAM_ARCH_PRCTL_DEFINED
+#define YAM_ARCH_PRCTL_DEFINED
+#define YAM_ARCH_SET_FS       0x1002
+#define YAM_ARCH_GET_FS       0x1003
+#endif
+
+#ifndef YAM_RLIMIT_T_DEFINED
+#define YAM_RLIMIT_T_DEFINED
+typedef struct {
+    u64 rlim_cur;
+    u64 rlim_max;
+} yam_rlimit_t;
+#endif
 
 #define YAM_ABI_VERSION 1
 #define YAM_OS_NAME "YamOS"
@@ -124,11 +148,32 @@
 #define YAM_OS_FLAG_SIGNALS           (1u << 11) /* sigaction/sigprocmask wired */
 #define YAM_OS_FLAG_YAM_EXTENSION    (1u << 12) /* spawn resolves *.yam native ELF suffix */
 
-/* Futex operation codes (mirror Linux for compat) */
-#define FUTEX_WAIT          0
-#define FUTEX_WAKE          1
-#define FUTEX_WAKE_PRIVATE  128
-#define FUTEX_WAIT_PRIVATE  129
+#ifndef YAM_FUTEX_OPS_DEFINED
+#define YAM_FUTEX_OPS_DEFINED
+#define FUTEX_WAIT             0
+#define FUTEX_WAKE             1
+#define FUTEX_REQUEUE          3
+#define FUTEX_CMP_REQUEUE      4
+#define FUTEX_WAIT_BITSET      9
+#define FUTEX_WAKE_BITSET      10
+#define FUTEX_PRIVATE_FLAG     128
+#define FUTEX_CLOCK_REALTIME   256
+#define FUTEX_WAKE_PRIVATE     (FUTEX_WAKE | FUTEX_PRIVATE_FLAG)
+#define FUTEX_WAIT_PRIVATE     (FUTEX_WAIT | FUTEX_PRIVATE_FLAG)
+#define FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFU
+#define FUTEX_OWNER_DIED       0x40000000U
+#define FUTEX_TID_MASK         0x3FFFFFFFU
+
+typedef struct {
+    u64 next;
+} yam_robust_list_t;
+
+typedef struct {
+    yam_robust_list_t list;
+    i64 futex_offset;
+    u64 list_op_pending;
+} yam_robust_list_head_t;
+#endif
 
 #define YAM_APP_TYPE_PROCESS  1
 #define YAM_APP_TYPE_SERVICE  2
@@ -190,6 +235,8 @@ typedef struct {
     u64 affinity;
 } yam_rusage_t;
 
+#ifndef YAM_SCHED_INFO_T_DEFINED
+#define YAM_SCHED_INFO_T_DEFINED
 typedef struct {
     u32 detected_cpus;
     u32 schedulable_cpus;
@@ -199,8 +246,10 @@ typedef struct {
     u32 running_tasks;
     u64 total_switches;
     u64 ticks;
-    u64 rq_load[8];
-    u32 rq_ready[8];
+    u64 rq_load[16];
+    u32 rq_ready[16];
+    u32 x2apic_enabled;
+    u32 pcid_enabled;
     u64 lifetime_tasks_created;
     u64 lifetime_processes_forked;
     u64 lifetime_threads_created;
@@ -214,6 +263,7 @@ typedef struct {
     u64 lifetime_orphans_detached;
     u64 lifetime_detached_tasks_reaped;
 } yam_sched_info_t;
+#endif
 
 typedef struct {
     u32 state;
@@ -275,8 +325,49 @@ typedef struct {
     u64 sa_handler;
     u64 sa_mask;
     u32 sa_flags;
+    u32 _pad;
     u64 sa_sigaction;
+    u64 sa_restorer;
 } yam_sigaction_t;
+#endif
+
+#ifndef YAM_UCONTEXT_T_DEFINED
+#define YAM_UCONTEXT_T_DEFINED
+typedef struct {
+    u64 ss_sp;
+    i32 ss_flags;
+    u32 _pad;
+    u64 ss_size;
+} yam_stack_t;
+
+typedef struct {
+    i32 si_signo;
+    i32 si_errno;
+    i32 si_code;
+    i32 _pad;
+    u64 si_pid;
+    u64 si_addr;
+} yam_siginfo_t;
+
+typedef struct {
+    u64 r8, r9, r10, r11, r12, r13, r14, r15;
+    u64 rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp;
+    u64 rip, rflags, oldmask, _pad;
+} yam_mcontext_t;
+
+typedef struct {
+    u64            uc_flags;
+    u64            uc_link;
+    yam_stack_t    uc_stack;
+    yam_mcontext_t uc_mcontext;
+    u64            uc_sigmask;
+} yam_ucontext_t;
+
+typedef struct {
+    u64            pretcode;
+    yam_siginfo_t  info;
+    yam_ucontext_t uc;
+} yam_sigframe_t;
 #endif
 
 #define YAM_S_IFMT  0170000
@@ -317,7 +408,27 @@ typedef struct {
 #define YAM_CLOCK_REALTIME  0
 #define YAM_CLOCK_MONOTONIC 1
 
+typedef struct syscall_frame {
+    u64 r10;
+    u64 r9;
+    u64 r8;
+    u64 rdx;
+    u64 rsi;
+    u64 rdi;
+    u64 r15;
+    u64 r14;
+    u64 r13;
+    u64 r12;
+    u64 rbp;
+    u64 rbx;
+    u64 rax;
+    u64 r11;      /* user RFLAGS */
+    u64 rcx;      /* user RIP */
+    u64 user_rsp; /* user RSP */
+} syscall_frame_t;
+
 void syscall_init(void);
-i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
+void syscall_dispatch_frame(syscall_frame_t *frame);
+i64  syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
 
 #endif

@@ -1,15 +1,16 @@
-/* YamKernel — Multi-Queue CFS Scheduler v0.3.0
- * O(log n) sorted pick, per-CPU queues, fork, nice, affinity, cgroups */
+/* YamKernel — Multi-Queue EEVDF Scheduler
+ * Intrusive RB-tree per-CPU runqueues, hierarchical work-stealing, 256+ CPUs */
 #ifndef _SCHED_SCHED_H
 #define _SCHED_SCHED_H
 
 #include <nexus/types.h>
+#include "../kernel/api/syscall.h"
 #include "../lib/spinlock.h"
+#include "rbtree.h"
 
 #define SCHED_PRIO_LEVELS 4
 #define SCHED_STACK_SIZE  (16 * 1024)
-#define MAX_CPUS          8
-#define MAX_CHILDREN      32
+#define MAX_CPUS          256
 #define MAX_NICE          19
 #define MIN_NICE          (-20)
 #define DEFAULT_NICE      0
@@ -39,7 +40,8 @@ typedef enum {
 #define AI_HINT_TRAINING  3   /* Long-running, can be throttled */
 
 struct file;
-struct vma;
+struct files_struct;
+struct mm_struct;
 struct cgroup;
 
 typedef struct task {
@@ -50,11 +52,17 @@ typedef struct task {
     u8            prio;         /* 0..SCHED_PRIO_LEVELS-1 (0=highest) */
     i8            nice;         /* -20..+19 (lower = higher priority) */
     u32           cpu;          /* Current CPU */
-    u64           cpu_affinity; /* Bitmask of allowed CPUs */
+    u64           cpu_affinity; /* Low 64-CPU affinity mask */
+    u64           affinity_mask[4]; /* Full 256-CPU affinity bitmask */
     u64           ticks;
-    u64           vruntime;     /* CFS virtual runtime */
+    u64           vruntime;     /* EEVDF virtual runtime */
+    u64           vslice;       /* EEVDF virtual time slice */
+    u64           vdeadline;    /* EEVDF virtual deadline = vruntime + vslice */
     u32           weight;       /* Derived from nice/prio */
     u64           wakeup_tick;
+    rb_node_t     rq_node;      /* Intrusive RB-tree node inside runqueue */
+    u8            on_rq;        /* 1 if currently linked in a runqueue RB-tree */
+    struct task  *pid_hash_next;/* Chained PID hash table bucket link */
 
     /* Task accounting */
     u64           utime;        /* User-mode ticks */
@@ -65,12 +73,16 @@ typedef struct task {
     u8            need_resched; /* Timer asked this task to yield soon */
     u8            accounted;    /* Included in total_tasks */
     u8            reap_queued;  /* On deferred dead-task cleanup list */
+    volatile u32  on_cpu;       /* 1 while task's kernel stack is executing on a CPU */
     u64           start_tick;   /* When task was created */
     u64           rss_pages;    /* Resident set size (pages) */
 
-    /* Process hierarchy */
+    /* Process hierarchy (intrusive doubly-linked sibling/child lists) */
     struct task  *parent;
-    struct task  *children[MAX_CHILDREN];
+    struct task  *children_head;
+    struct task  *children_tail;
+    struct task  *sibling_prev;
+    struct task  *sibling_next;
     u32           child_count;
     i32           exit_code;
     u32           signal_pending;  /* Bitmask of pending signals */
@@ -83,13 +95,9 @@ typedef struct task {
     void         *arg;
     u8           *stack;
     u8           *fpu_state;
-    struct file  *fd_table[128];
-    u32           fd_flags[128];
+    struct files_struct *files;
     char          cwd[256];
-    struct vma   *vma_head;
-    u64           brk_start;
-    u64           brk_current;
-    u64          *pml4;
+    struct mm_struct *mm;
 
     /* Cgroup */
     struct cgroup *cgroup;
@@ -97,22 +105,35 @@ typedef struct task {
     /* YamGraph */
     u32           graph_node;
 
-    /* Kernel threads */
+    /* Thread group & POSIX robustness / signals */
     u64           tls_base;      /* FS base for thread-local storage */
     u64           thread_group;  /* 0 = process leader; pid of group leader for threads */
+    struct task  *tg_leader;
+    struct task  *tg_next;
+    struct task  *tg_prev;
+    u32           tg_alive_count;
+    volatile u8   pending_kill;
+    u8            kill_woken;
+    u64           robust_list_head;
+    usize         robust_list_len;
 
     /* Signals */
     u64           sig_mask;      /* Blocked signals bitmask */
     void         *sig_handlers[32]; /* User-space signal handler pointers (NULL = default/ignore) */
+    yam_sigaction_t sig_actions[32];
+    u64           sigaltstack_sp;
+    usize         sigaltstack_size;
+    u32           sigaltstack_flags;
+    u8            on_sigaltstack;
 
     /* Links */
     struct task  *next;
     struct task  *wait_next;
 } task_t;
 
-/* Per-CPU run queue */
+/* Per-CPU EEVDF run queue */
 typedef struct {
-    task_t  *tasks[256];   /* Sorted by vruntime (min-heap style) */
+    rb_root_cached_t rb_root;   /* Ordered by (vdeadline, id) */
     u32      count;
     u64      min_vruntime;
     u64      load_weight;
@@ -130,8 +151,10 @@ typedef struct {
     u32 running_tasks;
     u64 total_switches;
     u64 ticks;
-    u64 rq_load[MAX_CPUS];
-    u32 rq_ready[MAX_CPUS];
+    u64 rq_load[16];
+    u32 rq_ready[16];
+    u32 x2apic_enabled;
+    u32 pcid_enabled;
     u64 lifetime_tasks_created;
     u64 lifetime_processes_forked;
     u64 lifetime_threads_created;
@@ -150,8 +173,13 @@ typedef struct {
 task_t *sched_current(void);
 void    sched_unblock(task_t *t);
 void    sched_sleep_until(u64 deadline_tick);
+void    sched_add_sleep_waiter(task_t *t, u64 deadline_tick);
+void    sched_remove_sleep_waiter(task_t *t);
+void    sched_park_blocked(bool has_timeout);
 
 void    sched_init(void);
+void    sched_init_ap(u32 cpu_id);
+void    sched_finish_switch(void);
 task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio);
 void    sched_yield(void);
 void    sched_drain_deferred_reaps(void);
@@ -166,6 +194,8 @@ i64     sys_fork(u64 syscall_resume_rsp);
 i64     sched_waitpid(i64 pid, i32 *status, u32 options);
 void    task_exit(void);
 void    sched_exit_current(i32 code);
+void    sched_exit_group(i32 code);
+void    sched_record_mm_destroy(bool had_vmas);
 i64     sys_kill(u64 pid, u32 sig);
 void    sched_kill_task(u64 id);
 

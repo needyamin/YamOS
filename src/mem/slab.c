@@ -33,7 +33,6 @@ struct kmem_cache {
     u64         alloc_count;
     u64         free_count;
     spinlock_t  lock;
-    magazine_t  cpu_mag[4]; /* Per-CPU magazines (up to 4 CPUs) */
     bool        active;
 };
 
@@ -42,6 +41,7 @@ struct kmem_cache {
 
 static kmem_cache_t cache_pool[MAX_CACHES];
 static u32 cache_count = 0;
+static spinlock_t cache_pool_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_SLAB, "slab_pool");
 
 static void slab_grow(kmem_cache_t *c) {
     u64 phys = pmm_alloc_page();
@@ -50,7 +50,10 @@ static void slab_grow(kmem_cache_t *c) {
     memset(base, 0, SLAB_PAGE_SIZE);
 
     slab_t *s = (slab_t *)kmalloc(sizeof(slab_t));
-    if (!s) return;
+    if (!s) {
+        pmm_free_page(phys);
+        return;
+    }
     s->base = base;
     s->in_use = 0;
     s->total = SLAB_PAGE_SIZE / c->obj_size;
@@ -66,11 +69,15 @@ static void slab_grow(kmem_cache_t *c) {
 }
 
 kmem_cache_t *kmem_cache_create(const char *name, usize obj_size, usize align) {
-    if (cache_count >= MAX_CACHES) return NULL;
     if (obj_size < sizeof(void *)) obj_size = sizeof(void *);
     if (align < 8) align = 8;
     obj_size = (obj_size + align - 1) & ~(align - 1);
 
+    u64 f = spin_lock_irqsave(&cache_pool_lock);
+    if (cache_count >= MAX_CACHES) {
+        spin_unlock_irqrestore(&cache_pool_lock, f);
+        return NULL;
+    }
     kmem_cache_t *c = &cache_pool[cache_count++];
     c->name = name;
     c->obj_size = obj_size;
@@ -81,8 +88,8 @@ kmem_cache_t *kmem_cache_create(const char *name, usize obj_size, usize align) {
     c->empty = NULL;
     c->alloc_count = c->free_count = 0;
     c->active = true;
-    spin_init(&c->lock);
-    for (int i = 0; i < 4; i++) c->cpu_mag[i].count = 0;
+    spin_init_ranked(&c->lock, LOCK_RANK_SLAB, name ? name : "slab");
+    spin_unlock_irqrestore(&cache_pool_lock, f);
 
     kprintf_color(0xFF00FF88, "[SLAB] cache '%s' obj=%lu align=%lu\n",
                   name, obj_size, align);
@@ -90,17 +97,7 @@ kmem_cache_t *kmem_cache_create(const char *name, usize obj_size, usize align) {
 }
 
 void *kmem_cache_alloc(kmem_cache_t *c) {
-    /* Try per-CPU magazine first (lock-free fast path) */
-    /* Simplified: use CPU 0 magazine for BSP */
-    magazine_t *mag = &c->cpu_mag[0];
-    if (mag->count > 0) {
-        void *o = mag->objects[--mag->count];
-        if (o) {
-            memset(o, 0, c->obj_size);
-            return o;
-        }
-    }
-
+    if (!c) return NULL;
     u64 f = spin_lock_irqsave(&c->lock);
     if (!c->freelist) slab_grow(c);
     void *o = c->freelist;
@@ -114,15 +111,7 @@ void *kmem_cache_alloc(kmem_cache_t *c) {
 }
 
 void kmem_cache_free(kmem_cache_t *c, void *obj) {
-    if (!obj) return;
-
-    /* Try per-CPU magazine first */
-    magazine_t *mag = &c->cpu_mag[0];
-    if (mag->count < MAGAZINE_SIZE) {
-        mag->objects[mag->count++] = obj;
-        return;
-    }
-
+    if (!c || !obj) return;
     u64 f = spin_lock_irqsave(&c->lock);
     *(void **)obj = c->freelist;
     c->freelist = obj;

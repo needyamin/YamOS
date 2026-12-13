@@ -48,27 +48,34 @@ struct sigaction {
 #define SIGALRM 14
 #define SIGTERM 15
 #define SIGCHLD 17
+#define SIGCONT 18
+#define SIGUSR1_ALT 30
 #define SIGSTKSZ 8192
-#define SA_ONSTACK 0x08000000
-#define SA_NODEFER 0x40000000
-#define SA_RESTART 0x10000000
+#define SA_SIGINFO  0x00000004
+#define SA_RESTORER 0x04000000
+#define SA_ONSTACK  0x08000000
+#define SA_NODEFER  0x40000000
+#define SA_RESTART  0x10000000
+
+#define SS_ONSTACK  1
+#define SS_DISABLE  2
+
+#define SIG_BLOCK   0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
+
+typedef yam_mcontext_t mcontext_t;
+typedef yam_ucontext_t ucontext_t;
 
 int sigemptyset(sigset_t *set);
 int sigfillset(sigset_t *set);
 int sigaddset(sigset_t *set, int signum);
 int sigdelset(sigset_t *set, int signum);
+int sigprocmask(int how, const sigset_t *set, sigset_t *oldset);
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
 void (*signal(int signum, void (*handler)(int)))(int);
 int raise(int sig);
-static inline int sigaltstack(const stack_t *ss, stack_t *old_ss) {
-    (void)ss;
-    if (old_ss) {
-        old_ss->ss_sp = (void *)0;
-        old_ss->ss_flags = 0;
-        old_ss->ss_size = 0;
-    }
-    return 0;
-}
+int sigaltstack(const stack_t *ss, stack_t *old_ss);
 static inline int kill(pid_t pid, int sig) {
     return (int)syscall2(SYS_KILL, (u64)pid, (u64)sig);
 }

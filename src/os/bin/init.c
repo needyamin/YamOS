@@ -34,6 +34,14 @@ extern usize g_clock_test_module_size;
 extern void *g_hello_module;
 extern usize g_hello_module_size;
 
+typedef struct {
+    char  initrd_path[128];
+    void *addr;
+    usize size;
+} boot_initrd_mod_t;
+extern boot_initrd_mod_t g_extra_boot_mods[];
+extern usize g_extra_boot_mod_count;
+
 /* Must match EXEC_TEST_FORK_EXEC_LOOPS in src/os/apps/exec_test.c */
 #define EXEC_TEST_FORK_EXEC_REL_LOOPS 6
 
@@ -719,6 +727,15 @@ void init_task(void *arg) {
         kprintf_color(0xFF00FF88,
                       "[INIT] Registered /bin/exec-test from boot module (%lu bytes)\n",
                       (u64)g_exec_test_module_size);
+    }
+    for (usize i = 0; i < g_extra_boot_mod_count; i++) {
+        initrd_register(g_extra_boot_mods[i].initrd_path,
+                        g_extra_boot_mods[i].addr,
+                        g_extra_boot_mods[i].size, false);
+        kprintf_color(0xFF00FF88,
+                      "[INIT] Registered %s from boot module (%lu bytes)\n",
+                      g_extra_boot_mods[i].initrd_path,
+                      (u64)g_extra_boot_mods[i].size);
     }
     /* Mount default filesystems */
     kprintf_color(0xFF00DDFF, "[INIT] Mounting filesystems...\n");

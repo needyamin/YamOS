@@ -28,7 +28,7 @@ static u16 cell_count = 0;
 static u64 total_mem = 0;
 static u64 free_mem = 0;
 static u64 hhdm_off = 0;
-static spinlock_t pmm_lock = SPINLOCK_INIT;
+static spinlock_t pmm_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_PMM, "pmm");
 static u16 last_used_cell = 0;
 
 /* ---- Zone tracking ---- */
@@ -396,9 +396,16 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
             u16 found = find_free_cell_zone(idx, req_size, preferred_zone, zone_strict);
             if (found == 0xFFFF) continue;
 
+            bool split_exhausted = false;
             while (cells[found].size / 4 >= req_size && cells[found].size >= PAGE_SIZE * 4) {
-                if (!cell_split(found)) break;
+                if (!cell_split(found)) {
+                    split_exhausted = true;
+                    break;
+                }
                 found = cells[found].children[0];
+            }
+            if (split_exhausted && cells[found].size >= req_size * 4) {
+                continue;
             }
 
             cells[found].state = CELL_USED;
@@ -424,6 +431,7 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
                 page_array[start_pfn + p].refcount = 1;
                 page_array[start_pfn + p].flags &= ~PAGE_FLAG_RESERVED;
                 page_array[start_pfn + p].order = 0;
+                page_array[start_pfn + p].cell_idx = found;
             }
 
             break;
@@ -471,8 +479,25 @@ void pmm_free_pages(u64 phys_addr, u64 count) {
     (void)count;
     u64 f = spin_lock_irqsave(&pmm_lock);
 
-    for (u16 i = 0; i < cell_count; i++) {
-        if (cells[i].base == phys_addr && cells[i].state == CELL_USED) {
+    u16 match = 0xFFFF;
+    u64 lookup_pfn = phys_to_pfn(phys_addr);
+    if (lookup_pfn < MAX_PHYS_PAGES) {
+        u16 hint = page_array[lookup_pfn].cell_idx;
+        if (hint < cell_count && cells[hint].base == phys_addr && cells[hint].state == CELL_USED) {
+            match = hint;
+        }
+    }
+    if (match == 0xFFFF) {
+        for (u16 k = 0; k < cell_count; k++) {
+            if (cells[k].base == phys_addr && cells[k].state == CELL_USED) {
+                match = k;
+                break;
+            }
+        }
+    }
+    if (match != 0xFFFF) {
+        u16 i = match;
+        {
             /* Check refcount — only free if refcount reaches 0 */
             u64 pfn = phys_to_pfn(phys_addr);
             if (pfn < MAX_PHYS_PAGES && page_array[pfn].refcount > 1) {

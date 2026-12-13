@@ -184,6 +184,14 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 - `make verify-log` runs `scripts/verify_log.py` with zero `|| true` masking and
   emits JSON + JUnit XML reports in `build/report-*.{json,xml}`.
 
+## Resolved Phase 1 SMP, Process Table & Dynamic ELF ABI Items
+
+- **P1-1 / P1-2 (AP scheduling, x2APIC & EEVDF RB-tree)**: Per-CPU GDT/TSS/syscall stacks (`percpu_alloc_ap`), strict ascending lockdep (`-DYAM_LOCKDEP`), `ACPI_MAX_CPUS=256`, MADT type 9 x2APIC MSR support, intrusive red-black EEVDF runqueues (`src/sched/rbtree.c`), and hierarchical work-stealing saturation across `-smp 8` and `-smp 16` (2,048 threads verified in `3.5s` by `/bin/p1-smp-test`).
+- **P1-3 (Slab FDs & intrusive children)**: Refcounted 2-level radix `files_struct_t` scaling past `50,000` simultaneously polled FDs (`YAM_RLIMIT_NOFILE`), slab `pipe_t`, intrusive child/sibling lists + `O(1)` PID hash lookup, and `1,000` forked/reaped processes verified by `/bin/p1-fd-test`.
+- **P1-4 (Refcounted `mm_struct`, PCID & TLB shootdowns)**: `mm_struct_t` with 12-bit PCID pool, synchronous batched `APIC_VEC_TLB` shootdowns (deadlock-free `cli`/poll loop under lockdep), VMA-splitting `mprotect()`, and `PMM` `CELL_POOL_SIZE=65530` + `O(1)` free verified across 100,000 SMP ops + 64 CoW forks by `/bin/p1-tlb-test`.
+- **P1-5 (`exit_group`, 256-bucket futex & POSIX signals)**: Thread-group teardown (`SYS_EXIT_GROUP`), 256-bucket futex supporting `WAIT`/`WAKE`/`REQUEUE`/`CMP_REQUEUE`/`WAIT_BITSET`/`WAKE_BITSET` + nanosecond timeouts + `SYS_SET_ROBUST_LIST` (`FUTEX_OWNER_DIED`), and `SYS_SIGALTSTACK`/`yam_ucontext_t`/`sigreturn` verified by `/bin/p1-proc-test`.
+- **P1-6 (`/lib/ld-yamos.so`, `PT_TLS` & PIC libc)**: First-party `/lib/ld-yamos.so` + `/lib/libc.so` supporting `PT_INTERP`, Variant II `PT_TLS` (`SYS_ARCH_PRCTL` `FS_BASE`, `TPOFF64`/`DTPMOD64`/`DTPOFF64`, `__tls_get_addr`), `.init_array`/`.fini_array`, and `dlopen`/`dlsym`/`dlclose` verified under SMP by `/bin/dyn-test`, and 20 cycles x 1,000 threads + CoW + dynamic ELF gate verified with 0 leak delta by `/bin/p1-gate-torture`.
+
 ### None of the boot-log "initialized" lines are capability proofs
 
 A boot line of the form `[X] ... initialized` reports that a driver was *found
@@ -197,11 +205,8 @@ the routing is verifiable; other lines have no such check. Treat an
 - **Client certificates.** The TLS console authenticates the *server* only;
   `MBEDTLS_SSL_VERIFY_NONE` means any client that completes a handshake gets the
   console. Console login is still the only thing between a client and a shell.
-- **Demand paging, swap, journaling.** Mappings are backed at map time; there is
-  no page replacement.
-- **SMP load balancing.** Scheduling decisions are per-CPU.
-- **ACPICA / `_S5` evaluation.** The sleep type is hardcoded to the two values
-  QEMU accepts, not read from the DSDT.
+- **Swap and journaling.** Anonymous `mmap` pages demand-fault on `#PF`, but there is no swap-out or page replacement.
+- **Full ACPI AML (`_S5`) interpreter.** Poweroff uses FADT `PM1a_CNT_BLK` / DSDT scan rather than a full ACPICA AML evaluator.
 - **USB, I2C, SPI, SATA/AHCI.** No drivers at all as of plan2 Phase 0. Storage is
   virtio-blk only; there is no path to a USB stick, an SMBus device or a SATA
   disk.

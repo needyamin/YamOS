@@ -16,7 +16,8 @@
 
 bits 64
 section .text
-extern syscall_dispatch
+extern syscall_dispatch_frame
+extern sched_finish_switch
 global syscall_entry
 
 syscall_entry:
@@ -24,47 +25,28 @@ syscall_entry:
     mov   [gs:32], rsp              ; transient user RSP save while IRQs are masked
     mov   rsp, [gs:40]              ; percpu.kernel_rsp
 
-    push  qword [gs:32]             ; user RSP belongs to this syscall frame
-    push  rcx                       ; user RIP
-    push  r11                       ; user RFLAGS
-    push  rbx
-    push  rbp
-    push  r12
-    push  r13
-    push  r14
-    push  r15
-    push  rdi
-    push  rsi
-    push  rdx
-    push  r8
-    push  r9
-    push  r10
-    sub   rsp, 8                    ; keep SysV 16-byte alignment before call
+    push  qword [gs:32]             ; +120 user_rsp
+    push  rcx                       ; +112 rcx (user RIP)
+    push  r11                       ; +104 r11 (user RFLAGS)
+    push  rax                       ; +96  rax (syscall nr -> return val)
+    push  rbx                       ; +88
+    push  rbp                       ; +80
+    push  r12                       ; +72
+    push  r13                       ; +64
+    push  r14                       ; +56
+    push  r15                       ; +48
+    push  rdi                       ; +40
+    push  rsi                       ; +32
+    push  rdx                       ; +24
+    push  r8                        ; +16
+    push  r9                        ; +8
+    push  r10                       ; +0   (16 qwords = 128 bytes -> 16B aligned)
 
-    ; Publish syscall frame slot pointers for signal delivery (offsets match layout below).
-    lea   rbx, [rsp+112]
-    mov   [gs:56], rbx
-    lea   rbx, [rsp+120]
-    mov   [gs:64], rbx
-    lea   rbx, [rsp+48]
-    mov   [gs:72], rbx
-
-    ; Shift caller args into SysV positions (right-to-left to avoid clobber):
-    mov   r9,  r8                   ; arg6 = a5
-    mov   r8,  r10                  ; arg5 = a4
-    mov   rcx, rdx                  ; arg4 = a3
-    mov   rdx, rsi                  ; arg3 = a2
-    mov   rsi, rdi                  ; arg2 = a1
-    mov   rdi, rax                  ; arg1 = nr
-
-    ; Capture before STI: must match RSP after `call syscall_dispatch` returns (alignment slot).
-    mov   [gs:80], rsp
+    mov   rdi, rsp                  ; arg1 = syscall_frame_t *frame
     sti
-    call  syscall_dispatch
+    call  syscall_dispatch_frame
 syscall_exit_from_dispatch:
-    cli                             ; rax = return value (fork: parent=child pid, child=0)
-    add   rsp, 8
-
+    cli
     pop   r10
     pop   r9
     pop   r8
@@ -77,6 +59,7 @@ syscall_exit_from_dispatch:
     pop   r12
     pop   rbp
     pop   rbx
+    pop   rax                       ; return value / sigreturn rax / fork child 0
     pop   r11                       ; user RFLAGS
     pop   rcx                       ; user RIP
     pop   qword [gs:32]             ; user RSP for this syscall frame
@@ -85,12 +68,13 @@ syscall_exit_from_dispatch:
     swapgs                          ; GS_BASE = user
     o64 sysret
 
-; Fork child: context_switch ret jumps here with RSP pointing at the resume word (duplicate of
-; syscall_resume_rsp).  Join the normal syscall return path with RAX=0.
+; Fork child: context_switch ret jumps here with [rsp] holding child's syscall_frame_t *.
+; Finish outgoing task handoff first (IRQs still masked), then restore child's frame.
 global fork_child_trampoline
 fork_child_trampoline:
-    pop   rsp
-    xor   eax, eax
+    pop   rbx                       ; rbx = child syscall_frame_t *; rsp now 16B aligned
+    call  sched_finish_switch
+    mov   rsp, rbx
     jmp   syscall_exit_from_dispatch
 
 section .note.GNU-stack noalloc noexec nowrite progbits

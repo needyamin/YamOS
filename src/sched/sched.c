@@ -15,6 +15,7 @@
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../cpu/cpuid.h"
+#include "../cpu/security.h"
 #include "../cpu/smp.h"
 #include "../cpu/msr.h"
 #include "../drivers/timer/pit.h"
@@ -41,60 +42,120 @@ static const u32 nice_to_weight[40] = {
 #define SCHED_LATENCY_TICKS 8
 #define SCHED_MIN_GRANULARITY_TICKS 1
 #define SCHED_MAX_GRANULARITY_TICKS 6
+#define SCHED_VRUNTIME_TICK (1024ULL * 1024ULL)
+#define SCHED_VSLICE_DEFAULT (4ULL * SCHED_VRUNTIME_TICK)
+#define PID_HASH_BUCKETS 1024
 
-/* Per-CPU run queues */
-static runqueue_t per_cpu_rq[MAX_CPUS];
-static task_t    *active_tasks[MAX_CPUS];
-static task_t    *sleep_head;
-static spinlock_t sleep_lock = SPINLOCK_INIT;
-static u64        next_id = 1;
+/* Dynamically allocated per-CPU run queues (CPU 0 uses static bsp_rq) */
+static runqueue_t  g_bsp_rq;
+static runqueue_t *g_runqueues[MAX_CPUS];
+static task_t     *active_tasks[MAX_CPUS];
+static task_t     *g_pid_hash[PID_HASH_BUCKETS];
+static task_t     *sleep_head;
+static spinlock_t  sleep_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_WQ, "sleep_q");
+static u64         next_id = 1;
 static volatile u32 sched_enabled = 0;
-static u64        total_tasks = 0;
-static u64        lifetime_tasks_created = 0;
-static u64        lifetime_processes_forked = 0;
-static u64        lifetime_threads_created = 0;
-static u64        lifetime_tasks_reaped = 0;
-static u64        lifetime_task_objects_freed = 0;
-static u64        lifetime_kernel_stacks_freed = 0;
-static u64        lifetime_user_pml4s_destroyed = 0;
-static u64        lifetime_vma_lists_destroyed = 0;
-static u64        lifetime_fd_tables_closed = 0;
-static u64        lifetime_graph_nodes_destroyed = 0;
-static u64        lifetime_orphans_detached = 0;
-static u64        lifetime_detached_tasks_reaped = 0;
-static task_t    *deferred_reap_head = NULL;
-static spinlock_t deferred_reap_lock = SPINLOCK_INIT;
+static u64         total_tasks = 0;
+static u64         lifetime_tasks_created = 0;
+static u64         lifetime_processes_forked = 0;
+static u64         lifetime_threads_created = 0;
+static u64         lifetime_tasks_reaped = 0;
+static u64         lifetime_task_objects_freed = 0;
+static u64         lifetime_kernel_stacks_freed = 0;
+static u64         lifetime_user_pml4s_destroyed = 0;
+static u64         lifetime_vma_lists_destroyed = 0;
+static u64         lifetime_fd_tables_closed = 0;
+static u64         lifetime_graph_nodes_destroyed = 0;
+static u64         lifetime_orphans_detached = 0;
+static u64         lifetime_detached_tasks_reaped = 0;
+static task_t     *deferred_reap_head = NULL;
+static spinlock_t  deferred_reap_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_TASK_TREE + 5, "deferred_reap");
+static spinlock_t  g_task_tree_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_TASK_TREE, "task_tree");
 
 #define TASK_GRAPH_NODE_INVALID ((u32)~0u)
 
+static inline runqueue_t *sched_rq(u32 cpu) {
+    if (cpu >= MAX_CPUS) return NULL;
+    return g_runqueues[cpu];
+}
+
+static inline bool task_allows_cpu(const task_t *t, u32 cpu) {
+    if (cpu >= MAX_CPUS) return false;
+    if (!t) return true;
+    return (t->affinity_mask[cpu >> 6] & (1ULL << (cpu & 63u))) != 0;
+}
+
+static void task_set_affinity_u64(task_t *t, u64 mask) {
+    if (!t) return;
+    t->cpu_affinity = mask;
+    t->affinity_mask[0] = mask;
+    /* Keep upper words clear when user explicitly sets a 64-bit mask. */
+    t->affinity_mask[1] = 0;
+    t->affinity_mask[2] = 0;
+    t->affinity_mask[3] = 0;
+}
+
+static void task_allow_all_cpus(task_t *t) {
+    if (!t) return;
+    t->cpu_affinity = ~0ULL;
+    for (u32 i = 0; i < 4; i++) t->affinity_mask[i] = ~0ULL;
+}
+
+static inline u32 pid_hash_bucket(u64 id) {
+    return (u32)((id ^ (id >> 10) ^ (id >> 20)) & (PID_HASH_BUCKETS - 1u));
+}
+
+static void sched_pid_register_locked(task_t *t) {
+    if (!t || t->id == 0) return;
+    u32 b = pid_hash_bucket(t->id);
+    t->pid_hash_next = g_pid_hash[b];
+    g_pid_hash[b] = t;
+}
+
+static void sched_pid_unregister_locked(task_t *t) {
+    if (!t || t->id == 0) return;
+    u32 b = pid_hash_bucket(t->id);
+    task_t **pp = &g_pid_hash[b];
+    while (*pp) {
+        if (*pp == t) {
+            *pp = t->pid_hash_next;
+            t->pid_hash_next = NULL;
+            return;
+        }
+        pp = &(*pp)->pid_hash_next;
+    }
+}
+
+static task_t *sched_find_by_pid_locked(u64 id) {
+    if (id == 0) return NULL;
+    u32 b = pid_hash_bucket(id);
+    for (task_t *t = g_pid_hash[b]; t; t = t->pid_hash_next) {
+        if (t->id == id) return t;
+    }
+    return NULL;
+}
+
 static bool sched_task_is_active(task_t *t) {
     if (!t) return false;
-    for (u32 cpu = 0; cpu < MAX_CPUS; cpu++) {
-        if (active_tasks[cpu] == t) return true;
+    if (__atomic_load_n(&t->on_cpu, __ATOMIC_ACQUIRE) != 0) return true;
+    u32 ncpus = smp_cpu_count();
+    if (ncpus == 0) ncpus = 1;
+    if (ncpus > MAX_CPUS) ncpus = MAX_CPUS;
+    for (u32 cpu = 0; cpu < ncpus; cpu++) {
+        if (__atomic_load_n(&active_tasks[cpu], __ATOMIC_ACQUIRE) == t) return true;
     }
     return false;
 }
 
 static bool sched_task_in_runqueue(task_t *t) {
-    if (!t) return false;
-    for (u32 cpu = 0; cpu < MAX_CPUS; cpu++) {
-        runqueue_t *rq = &per_cpu_rq[cpu];
-        u64 f = spin_lock_irqsave(&rq->lock);
-        for (u32 i = 0; i < rq->count; i++) {
-            if (rq->tasks[i] == t) {
-                spin_unlock_irqrestore(&rq->lock, f);
-                return true;
-            }
-        }
-        spin_unlock_irqrestore(&rq->lock, f);
-    }
-    return false;
+    return t && __atomic_load_n(&t->on_rq, __ATOMIC_ACQUIRE) != 0;
 }
 
 static void sched_drop_task_count(task_t *t) {
-    if (!t || !t->accounted) return;
-    if (total_tasks > 0) total_tasks--;
-    t->accounted = 0;
+    if (!t) return;
+    if (__atomic_exchange_n(&t->accounted, 0, __ATOMIC_ACQ_REL) == 1) {
+        __atomic_fetch_sub(&total_tasks, 1, __ATOMIC_RELAXED);
+    }
 }
 
 static void sched_queue_deferred_reap(task_t *t) {
@@ -106,17 +167,35 @@ static void sched_queue_deferred_reap(task_t *t) {
     spin_unlock_irqrestore(&deferred_reap_lock, f);
 }
 
-static void sched_unlink_from_parent(task_t *t) {
+static void task_add_child_locked(task_t *parent, task_t *child) {
+    if (!parent || !child) return;
+    child->parent = parent;
+    child->sibling_prev = parent->children_tail;
+    child->sibling_next = NULL;
+    if (parent->children_tail) parent->children_tail->sibling_next = child;
+    else parent->children_head = child;
+    parent->children_tail = child;
+    parent->child_count++;
+}
+
+static void sched_unlink_from_parent_locked(task_t *t) {
     if (!t || !t->parent) return;
     task_t *parent = t->parent;
-    for (u32 i = 0; i < parent->child_count; i++) {
-        if (parent->children[i] != t) continue;
-        parent->children[i] = parent->children[parent->child_count - 1];
-        parent->children[parent->child_count - 1] = NULL;
-        parent->child_count--;
-        break;
-    }
+    if (t->sibling_prev) t->sibling_prev->sibling_next = t->sibling_next;
+    else parent->children_head = t->sibling_next;
+    if (t->sibling_next) t->sibling_next->sibling_prev = t->sibling_prev;
+    else parent->children_tail = t->sibling_prev;
+    t->sibling_prev = NULL;
+    t->sibling_next = NULL;
     t->parent = NULL;
+    if (parent->child_count > 0) parent->child_count--;
+}
+
+void sched_record_mm_destroy(bool had_vmas) {
+    __atomic_fetch_add(&lifetime_user_pml4s_destroyed, 1, __ATOMIC_RELAXED);
+    if (had_vmas) {
+        __atomic_fetch_add(&lifetime_vma_lists_destroyed, 1, __ATOMIC_RELAXED);
+    }
 }
 
 static void sched_destroy_task_resources(task_t *t,
@@ -125,50 +204,83 @@ static void sched_destroy_task_resources(task_t *t,
                                          bool free_object) {
     if (!t) return;
 
-    if (destroy_address_space) {
-        if (t->vma_head) lifetime_vma_lists_destroyed++;
-        vmm_destroy_task_vmas(t);
-        if (t->pml4) {
-            vmm_destroy_user_pml4(t->pml4);
-            t->pml4 = NULL;
-            lifetime_user_pml4s_destroyed++;
-        }
+    if (destroy_address_space && t->mm) {
+        vmm_mm_put(t->mm);
+        t->mm = NULL;
     }
 
     if (close_fds) {
-        bool had_fds = false;
-        for (u32 i = 0; i < 128; i++) {
-            if (t->fd_table[i]) {
-                had_fds = true;
-                break;
-            }
+        if (vfs_task_close_fds(t)) {
+            __atomic_fetch_add(&lifetime_fd_tables_closed, 1, __ATOMIC_RELAXED);
         }
-        vfs_task_close_fds(t);
-        if (had_fds) lifetime_fd_tables_closed++;
     }
 
     if (t->stack) {
         vmm_free_kernel_stack(t->stack, SCHED_STACK_SIZE);
         t->stack = NULL;
-        lifetime_kernel_stacks_freed++;
+        __atomic_fetch_add(&lifetime_kernel_stacks_freed, 1, __ATOMIC_RELAXED);
     }
     if (t->fpu_state) {
         kfree(t->fpu_state);
         t->fpu_state = NULL;
     }
     if (t->graph_node != TASK_GRAPH_NODE_INVALID && t->graph_node != 0) {
-        if (yamgraph_node_destroy(t->graph_node)) lifetime_graph_nodes_destroyed++;
+        if (yamgraph_node_destroy(t->graph_node))
+            __atomic_fetch_add(&lifetime_graph_nodes_destroyed, 1, __ATOMIC_RELAXED);
         t->graph_node = TASK_GRAPH_NODE_INVALID;
     }
 
     if (free_object && task_cache) {
-        lifetime_task_objects_freed++;
+        __atomic_fetch_add(&lifetime_task_objects_freed, 1, __ATOMIC_RELAXED);
         kmem_cache_free(task_cache, t);
     }
 }
 
-static bool sched_task_owns_address_space(task_t *t) {
-    return t && t->pml4 && t->thread_group == 0;
+static void sched_tg_init_singleton(task_t *t) {
+    if (!t) return;
+    t->tg_leader = t;
+    t->tg_next = t;
+    t->tg_prev = t;
+    t->tg_alive_count = 1;
+    t->pending_kill = 0;
+    t->kill_woken = 0;
+}
+
+static void sched_tg_link_locked(task_t *leader, task_t *child) {
+    if (!leader || !child) return;
+    if (!leader->tg_next) sched_tg_init_singleton(leader);
+    child->tg_leader = leader;
+    child->tg_prev = leader->tg_prev;
+    child->tg_next = leader;
+    leader->tg_prev->tg_next = child;
+    leader->tg_prev = child;
+    leader->tg_alive_count++;
+}
+
+static void sched_tg_unlink_locked(task_t *t) {
+    if (!t) return;
+    if (!t->tg_next || t->tg_next == t) {
+        t->tg_leader = NULL;
+        t->tg_next = NULL;
+        t->tg_prev = NULL;
+        return;
+    }
+    task_t *leader = t->tg_leader;
+    t->tg_prev->tg_next = t->tg_next;
+    t->tg_next->tg_prev = t->tg_prev;
+    if (leader && leader->tg_alive_count > 0) leader->tg_alive_count--;
+    if (leader == t) {
+        task_t *nl = t->tg_next;
+        nl->tg_alive_count = t->tg_alive_count;
+        task_t *it = nl;
+        do {
+            it->tg_leader = nl;
+            it = it->tg_next;
+        } while (it && it != nl);
+    }
+    t->tg_leader = NULL;
+    t->tg_next = NULL;
+    t->tg_prev = NULL;
 }
 
 static void sched_reap_detached_dead_task(task_t *t, const char *reason) {
@@ -178,16 +290,23 @@ static void sched_reap_detached_dead_task(task_t *t, const char *reason) {
         return;
     }
 
-    sched_unlink_from_parent(t);
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    sched_unlink_from_parent_locked(t);
+    sched_tg_unlink_locked(t);
+    sched_pid_unregister_locked(t);
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
+
     sched_drop_task_count(t);
     t->state = TASK_DEAD;
     t->reap_queued = 0;
     t->wait_next = NULL;
-    lifetime_tasks_reaped++;
-    lifetime_detached_tasks_reaped++;
-    kprintf("[SCHED] cleanup dead task pid=%lu reason=%s\n",
-            t->id, reason ? reason : "deferred");
-    sched_destroy_task_resources(t, sched_task_owns_address_space(t), true, true);
+    __atomic_fetch_add(&lifetime_tasks_reaped, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&lifetime_detached_tasks_reaped, 1, __ATOMIC_RELAXED);
+    if (t->id < 24) {
+        kprintf("[SCHED] cleanup dead task pid=%lu reason=%s\n",
+                t->id, reason ? reason : "deferred");
+    }
+    sched_destroy_task_resources(t, t->mm != NULL, true, true);
 }
 
 static void sched_reap_deferred_dead_tasks(void) {
@@ -201,7 +320,7 @@ static void sched_reap_deferred_dead_tasks(void) {
         task_t *next = list->wait_next;
         list->wait_next = NULL;
         list->reap_queued = 0;
-        if (sched_task_is_active(list)) {
+        if (list == this_cpu()->current || sched_task_is_active(list)) {
             sched_queue_deferred_reap(list);
         } else {
             sched_reap_detached_dead_task(list, "deferred");
@@ -210,78 +329,123 @@ static void sched_reap_deferred_dead_tasks(void) {
     }
 }
 
-static void sched_orphan_children(task_t *parent) {
-    if (!parent || parent->child_count == 0) return;
+static void sched_orphan_children_locked(task_t *parent) {
+    if (!parent || !parent->children_head) return;
 
-    bool shared_address_space = false;
-    for (u32 i = 0; i < parent->child_count; i++) {
-        task_t *child = parent->children[i];
-        if (!child) continue;
-        if (parent->pml4 && child->pml4 == parent->pml4)
-            shared_address_space = true;
+    task_t *child = parent->children_head;
+    while (child) {
+        task_t *next = child->sibling_next;
         child->parent = NULL;
-        lifetime_orphans_detached++;
+        child->sibling_prev = NULL;
+        child->sibling_next = NULL;
+        __atomic_fetch_add(&lifetime_orphans_detached, 1, __ATOMIC_RELAXED);
         if (child->state == TASK_ZOMBIE || child->state == TASK_DEAD) {
             child->state = TASK_DEAD;
             sched_drop_task_count(child);
-            if (!sched_task_in_runqueue(child))
-                sched_queue_deferred_reap(child);
+            sched_queue_deferred_reap(child);
         }
-        parent->children[i] = NULL;
+        child = next;
     }
+    parent->children_head = NULL;
+    parent->children_tail = NULL;
     parent->child_count = 0;
-
-    if (shared_address_space) {
-        kprintf("[SCHED] pid=%lu exited with live shared-address children; retaining pml4 for thread-group cleanup\n",
-                parent->id);
-        parent->pml4 = NULL;
-        parent->vma_head = NULL;
-    }
 }
 
-/* ---- Sorted run queue (binary insert for O(log n) pick) ---- */
+/* ---- Intrusive RB-Tree EEVDF run queue (O(log n) insert/erase, O(1) pick) ---- */
+
+static inline u64 task_compute_vslice(const task_t *t) {
+    u64 w = (t && t->weight) ? t->weight : 1024ULL;
+    u64 s = (4ULL * SCHED_VRUNTIME_TICK * 1024ULL) / w;
+    return s ? s : 1ULL;
+}
+
+static inline bool eevdf_less(const task_t *a, const task_t *b) {
+    if (a->vdeadline != b->vdeadline) return a->vdeadline < b->vdeadline;
+    return a->id < b->id;
+}
 
 static void rq_insert(runqueue_t *rq, task_t *t) {
-    if (rq->count >= 256) return;
-    t->state = TASK_READY;
+    if (!rq || !t) return;
+    if (t->on_rq) return;
 
-    /* Binary search for insertion point (sorted by vruntime ascending) */
-    u32 lo = 0, hi = rq->count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (rq->tasks[mid]->vruntime < t->vruntime) lo = mid + 1;
-        else hi = mid;
+    t->state = TASK_READY;
+    if (t->vruntime < rq->min_vruntime && rq->count > 0) {
+        /* Clamp behind-min sleepers cleanly so they don't monopolize forever. */
+        u64 lag = rq->min_vruntime - t->vruntime;
+        u64 max_lag = 2ULL * task_compute_vslice(t);
+        if (lag > max_lag) t->vruntime = rq->min_vruntime - max_lag;
+    }
+    t->vslice = task_compute_vslice(t);
+    t->vdeadline = t->vruntime + t->vslice;
+
+    rb_node_t **link = &rq->rb_root.rb_root.rb_node;
+    rb_node_t *parent = NULL;
+    bool leftmost = true;
+
+    while (*link) {
+        parent = *link;
+        task_t *entry = rb_entry(parent, task_t, rq_node);
+        if (eevdf_less(t, entry)) {
+            link = &parent->rb_left;
+        } else {
+            link = &parent->rb_right;
+            leftmost = false;
+        }
     }
 
-    /* Shift elements right */
-    for (u32 i = rq->count; i > lo; i--) rq->tasks[i] = rq->tasks[i-1];
-    rq->tasks[lo] = t;
-    rq->count++;
+    rb_link_node(&t->rq_node, parent, link);
+    rb_insert_color_cached(&t->rq_node, &rq->rb_root, leftmost);
+    __atomic_store_n(&t->on_rq, 1, __ATOMIC_RELEASE);
+
+    u32 new_cnt = rq->count + 1;
+    __atomic_store_n(&rq->count, new_cnt, __ATOMIC_RELEASE);
     rq->load_weight += t->weight ? t->weight : 1;
 
-    if (rq->count == 1 || t->vruntime < rq->min_vruntime)
+    if (new_cnt == 1 || t->vruntime < rq->min_vruntime)
         rq->min_vruntime = t->vruntime;
 }
 
-static task_t *rq_pick_next(runqueue_t *rq) {
-    if (rq->count == 0) return NULL;
-    /* First element has lowest vruntime */
-    task_t *t = rq->tasks[0];
-    /* Shift left */
-    for (u32 i = 0; i < rq->count - 1; i++) rq->tasks[i] = rq->tasks[i+1];
-    rq->count--;
-    if (rq->load_weight >= (t->weight ? t->weight : 1)) rq->load_weight -= (t->weight ? t->weight : 1);
+static void rq_remove_task(runqueue_t *rq, task_t *t) {
+    if (!rq || !t || !t->on_rq) return;
+    rb_erase_cached(&t->rq_node, &rq->rb_root);
+    __atomic_store_n(&t->on_rq, 0, __ATOMIC_RELEASE);
+
+    if (rq->count > 0) {
+        __atomic_store_n(&rq->count, rq->count - 1, __ATOMIC_RELEASE);
+    }
+    u64 w = t->weight ? t->weight : 1;
+    if (rq->load_weight >= w) rq->load_weight -= w;
     else rq->load_weight = 0;
-    rq->min_vruntime = (rq->count > 0) ? rq->tasks[0]->vruntime : 0;
+
+    rb_node_t *first = rb_first_cached(&rq->rb_root);
+    rq->min_vruntime = first ? rb_entry(first, task_t, rq_node)->vruntime : 0;
+}
+
+static task_t *rq_pick_next(runqueue_t *rq) {
+    rb_node_t *first = rb_first_cached(&rq->rb_root);
+    if (!first) return NULL;
+
+    task_t *best = rb_entry(first, task_t, rq_node);
+    rb_node_t *n = first;
+    for (u32 probe = 0; probe < 8 && n; probe++) {
+        task_t *cand = rb_entry(n, task_t, rq_node);
+        if (cand->vruntime <= rq->min_vruntime + cand->vslice * 2ULL) {
+            best = cand;
+            break;
+        }
+        n = rb_next(n);
+    }
+
+    rq_remove_task(rq, best);
     rq->nr_switches++;
-    rq->last_pick_id = t->id;
-    return t;
+    rq->last_pick_id = best->id;
+    return best;
 }
 
 /* ---- Public API ---- */
 
 task_t *sched_current(void) { return this_cpu()->current; }
-u64 sched_task_count(void) { return total_tasks; }
+u64 sched_task_count(void) { return __atomic_load_n(&total_tasks, __ATOMIC_RELAXED); }
 
 static u32 weight_for_nice(i8 nice) {
     int idx = NICE_TO_IDX(nice);
@@ -291,7 +455,7 @@ static u32 weight_for_nice(i8 nice) {
 }
 
 static u32 sched_effective_slice_ticks(runqueue_t *rq, task_t *t) {
-    u32 runnable = rq->count + 1;
+    u32 runnable = (rq ? __atomic_load_n(&rq->count, __ATOMIC_RELAXED) : 0) + 1;
     if (runnable == 0) runnable = 1;
 
     u32 base = SCHED_LATENCY_TICKS / runnable;
@@ -310,18 +474,58 @@ static u32 sched_pick_cpu_for_task(task_t *t) {
     if (sched_cpus == 0) sched_cpus = 1;
     if (sched_cpus > MAX_CPUS) sched_cpus = MAX_CPUS;
 
+    /* Prefer an idle allowed CPU first for immediate cache/wakeup distribution */
+    u32 start = t ? (t->cpu % sched_cpus) : 0;
     u32 best_cpu = 0;
-    u32 best_count = 0xFFFFFFFFu;
-    for (u32 cpu = 0; cpu < sched_cpus; cpu++) {
-        if (t && !(t->cpu_affinity & (1ULL << cpu))) continue;
-        runqueue_t *rq = &per_cpu_rq[cpu];
-        u32 count = __atomic_load_n(&rq->count, __ATOMIC_RELAXED);
-        if (count < best_count) {
-            best_count = count;
+    u32 best_score = 0xFFFFFFFFu;
+    bool found = false;
+
+    for (u32 step = 0; step < sched_cpus; step++) {
+        u32 cpu = (start + step) % sched_cpus;
+        runqueue_t *rq = sched_rq(cpu);
+        if (!rq || !task_allows_cpu(t, cpu)) continue;
+
+        u32 qcnt = __atomic_load_n(&rq->count, __ATOMIC_RELAXED);
+        percpu_t *tpc = percpu_get(cpu);
+        task_t *act = __atomic_load_n(&active_tasks[cpu], __ATOMIC_ACQUIRE);
+        bool is_idle = (!tpc || !act || act == tpc->idle);
+        u32 score = qcnt * 2u + (is_idle ? 0u : 1u);
+
+        if (!found || score < best_score) {
+            best_score = score;
             best_cpu = cpu;
+            found = true;
+            if (score == 0) break;
         }
     }
     return best_cpu;
+}
+
+static void sched_wake_cpu_if_idle(u32 target_cpu) {
+    if (!__atomic_load_n(&sched_enabled, __ATOMIC_ACQUIRE) || !apic_active()) return;
+    if (target_cpu == percpu_current_id()) return;
+    percpu_t *tpc = percpu_get(target_cpu);
+    if (!tpc) return;
+    task_t *act = __atomic_load_n(&active_tasks[target_cpu], __ATOMIC_ACQUIRE);
+    if (!act || act == tpc->idle) {
+        apic_send_ipi(tpc->apic_id, APIC_VEC_RESCHED);
+    }
+}
+
+static void sched_enqueue_task(task_t *t, bool wakeup_hint) {
+    u32 target_cpu = sched_pick_cpu_for_task(t);
+    t->cpu = target_cpu;
+    runqueue_t *rq = sched_rq(target_cpu);
+    if (!rq) rq = &g_bsp_rq;
+
+    u64 f = spin_lock_irqsave(&rq->lock);
+    if (!wakeup_hint) {
+        t->vruntime = rq->min_vruntime;
+    }
+    rq_insert(rq, t);
+    spin_unlock_irqrestore(&rq->lock, f);
+
+    sched_wake_cpu_if_idle(target_cpu);
 }
 
 task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio) {
@@ -332,11 +536,11 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
 
     memset(t, 0, sizeof(*t));
     t->graph_node = TASK_GRAPH_NODE_INVALID;
-    t->id = next_id++;
+    t->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
     t->prio = (prio < SCHED_PRIO_LEVELS) ? prio : SCHED_PRIO_LEVELS - 1;
     t->nice = DEFAULT_NICE;
     t->weight = weight_for_nice(t->nice);
-    t->cpu_affinity = ~0ULL;  /* All CPUs allowed */
+    task_allow_all_cpus(t);
     t->entry = entry; t->arg = arg;
     t->parent = sched_current();
     t->child_count = 0;
@@ -347,11 +551,12 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
     t->vol_switches = t->invol_switches = 0;
     t->slice_ticks = 0;
     t->need_resched = 0;
-    t->start_tick = this_cpu()->ticks;
+    t->start_tick = pit_get_ticks();
     t->rss_pages = 0;
-    t->brk_start = 0x400000ULL;
-    t->brk_current = t->brk_start;
+    t->mm = NULL;
     t->cgroup = NULL;
+    t->sigaltstack_flags = 2; /* SS_DISABLE */
+    sched_tg_init_singleton(t);
     memset(t->name, 0, sizeof(t->name));
     for (u32 i = 0; i < sizeof(t->name) - 1 && name[i]; i++) t->name[i] = name[i];
     if (t->parent && t->parent->cwd[0]) {
@@ -380,7 +585,7 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
     }
     memset(t->fpu_state, 0, fpu_sz);
 
-    /* Stack frame for context_switch + task_trampoline */
+    /* Stack frame for context_switch + task_trampoline (IF=0 across switch; task_trampoline does sti) */
     u64 *sp = (u64 *)(t->stack + SCHED_STACK_SIZE);
     *--sp = (u64)entry;
     *--sp = (u64)arg;
@@ -391,28 +596,28 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
     *--sp = 0;  /* r13 */
     *--sp = 0;  /* r14 */
     *--sp = 0;  /* r15 */
-    *--sp = 0x002;  /* RFLAGS */
+    *--sp = 0x002;  /* RFLAGS (IF=0 so sched_finish_switch runs unpreempted) */
     t->rsp = (u64)sp;
 
-    /* Add to parent's children */
-    if (t->parent && t->parent->child_count < MAX_CHILDREN) {
-        t->parent->children[t->parent->child_count++] = t;
+    /* Add to parent's children + register PID */
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    sched_pid_register_locked(t);
+    if (t->parent) {
+        task_add_child_locked(t->parent, t);
     }
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
 
-    u32 target_cpu = sched_pick_cpu_for_task(t);
-    t->cpu = target_cpu;
-    runqueue_t *rq = &per_cpu_rq[target_cpu];
-    u64 f = spin_lock_irqsave(&rq->lock);
-    u64 minv = rq->min_vruntime;
-    t->vruntime = minv;
-    rq_insert(rq, t);
-    spin_unlock_irqrestore(&rq->lock, f);
+    sched_enqueue_task(t, false);
 
-    total_tasks++;
+    __atomic_fetch_add(&total_tasks, 1, __ATOMIC_RELAXED);
     t->accounted = 1;
-    lifetime_tasks_created++;
-    kprintf("[SCHED] spawn '%s' id=%lu cpu=%u nice=%d w=%u rq_ready=%u rq_load=%lu\n",
-            t->name, t->id, target_cpu, t->nice, t->weight, rq->count, rq->load_weight);
+    __atomic_fetch_add(&lifetime_tasks_created, 1, __ATOMIC_RELAXED);
+    if (t->id < 24) {
+        runqueue_t *rq = sched_rq(t->cpu);
+        kprintf("[SCHED] spawn '%s' id=%lu cpu=%u nice=%d w=%u rq_ready=%u rq_load=%lu\n",
+                t->name, t->id, t->cpu, t->nice, t->weight,
+                rq ? rq->count : 0, rq ? rq->load_weight : 0);
+    }
     return t;
 }
 
@@ -427,46 +632,89 @@ void task_exit(void) {
 void sched_exit_current(i32 code) {
     task_t *cur = sched_current();
     if (!cur) return;
+    futex_exit_robust_list(cur);
     cur->exit_code = code;
-    sched_orphan_children(cur);
-    cur->state = cur->parent ? TASK_ZOMBIE : TASK_DEAD;
-    if (!cur->parent) {
+
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    sched_orphan_children_locked(cur);
+    task_t *parent = cur->parent;
+    cur->state = parent ? TASK_ZOMBIE : TASK_DEAD;
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
+
+    if (!parent) {
         sched_drop_task_count(cur);
         sched_queue_deferred_reap(cur);
     }
 }
 
+void sched_exit_group(i32 code) {
+    task_t *cur = sched_current();
+    if (!cur) return;
+
+    for (;;) {
+        task_t *to_wake[64];
+        u32 nw = 0;
+
+        u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+        task_t *leader = cur->tg_leader ? cur->tg_leader : cur;
+        task_t *it = leader;
+        if (it) {
+            do {
+                if (it != cur) {
+                    __atomic_store_n(&it->pending_kill, 1, __ATOMIC_RELEASE);
+                    __atomic_fetch_or(&it->signal_pending, (1u << SIGKILL), __ATOMIC_ACQ_REL);
+                    it->need_resched = 1;
+                    if (!it->kill_woken && nw < 64 &&
+                        (it->state == TASK_BLOCKED || it->state == TASK_STOPPED)) {
+                        it->kill_woken = 1;
+                        to_wake[nw++] = it;
+                    }
+                }
+                it = it->tg_next;
+            } while (it && it != leader);
+        }
+        spin_unlock_irqrestore(&g_task_tree_lock, tf);
+
+        for (u32 i = 0; i < nw; i++) {
+            sched_unblock(to_wake[i]);
+        }
+        if (nw < 64) break;
+    }
+
+    sched_exit_current(code);
+}
+
 void sched_kill_task(u64 id) {
     if (id == 0 || id == 1 || id == 2) return; /* don't kill init tasks */
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
-        /* 1. Check if it's currently running on this CPU */
-        task_t *active = active_tasks[cpu];
-        if (active && active->id == id) {
-            active->signal_pending |= (1 << SIGKILL);
-            active->need_resched = 1;
-        }
-        
-        /* 2. Check if it's waiting in the runqueue */
-        runqueue_t *rq = &per_cpu_rq[cpu];
-        u64 f = spin_lock_irqsave(&rq->lock);
-        for (u32 i = 0; i < rq->count; i++) {
-            if (rq->tasks[i]->id == id) {
-                rq->tasks[i]->signal_pending |= (1 << SIGKILL);
-            }
-        }
-        spin_unlock_irqrestore(&rq->lock, f);
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    task_t *t = sched_find_by_pid_locked(id);
+    if (t) {
+        t->signal_pending |= (1 << SIGKILL);
+        t->need_resched = 1;
     }
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
+    if (t && t->state == TASK_BLOCKED) sched_unblock(t);
+}
+
+static void rq_init_one(runqueue_t *rq) {
+    memset(rq, 0, sizeof(*rq));
+    rq->rb_root = (rb_root_cached_t)RB_ROOT_CACHED_INIT;
+    spin_init_ranked(&rq->lock, LOCK_RANK_RQ, "runqueue");
 }
 
 void sched_init(void) {
-    /* Initialize per-CPU run queues */
-    for (int i = 0; i < MAX_CPUS; i++) {
-        per_cpu_rq[i].count = 0;
-        per_cpu_rq[i].min_vruntime = 0;
-        per_cpu_rq[i].load_weight = 0;
-        per_cpu_rq[i].nr_switches = 0;
-        per_cpu_rq[i].last_pick_id = 0;
-        spin_init(&per_cpu_rq[i].lock);
+    /* Initialize dynamic per-CPU run queues */
+    rq_init_one(&g_bsp_rq);
+    g_runqueues[0] = &g_bsp_rq;
+    u32 cpus = smp_cpu_count();
+    if (cpus == 0) cpus = 1;
+    if (cpus > MAX_CPUS) cpus = MAX_CPUS;
+    for (u32 i = 1; i < cpus; i++) {
+        runqueue_t *rq = (runqueue_t *)kmalloc(sizeof(runqueue_t));
+        if (rq) {
+            rq_init_one(rq);
+            g_runqueues[i] = rq;
+        }
     }
 
     task_t *boot = (task_t *)kmalloc(sizeof(task_t));
@@ -477,11 +725,12 @@ void sched_init(void) {
     boot->nice   = DEFAULT_NICE;
     boot->weight = weight_for_nice(DEFAULT_NICE);
     boot->state  = TASK_RUNNING;
-    boot->cpu_affinity = ~0ULL;
+    boot->on_cpu = 1;
+    task_allow_all_cpus(boot);
     boot->name[0] = 'b'; boot->name[1] = 's'; boot->name[2] = 'p';
     strncpy(boot->cwd, "/", sizeof(boot->cwd) - 1);
-    boot->brk_start = 0x400000ULL;
-    boot->brk_current = boot->brk_start;
+    boot->mm = NULL;
+    sched_tg_init_singleton(boot);
 
     u32 fpu_sz_boot = cpuid_get_info()->xsave_size;
     if (fpu_sz_boot == 0) fpu_sz_boot = 512;
@@ -492,12 +741,47 @@ void sched_init(void) {
     this_cpu()->current = boot;
     this_cpu()->idle    = boot;
     active_tasks[0]     = boot;
-    total_tasks = 1;
+    __atomic_store_n(&total_tasks, 1, __ATOMIC_RELEASE);
     boot->accounted = 1;
-    lifetime_tasks_created = 1;
+    __atomic_store_n(&lifetime_tasks_created, 1, __ATOMIC_RELEASE);
 
-    kprintf_color(0xFF00FF88, "[SCHED] Multi-Queue CFS ready (nice range %d..%d)\n",
-                  MIN_NICE, MAX_NICE);
+    kprintf_color(0xFF00FF88, "[SCHED] Multi-Queue EEVDF RB-tree ready (%u CPUs, nice %d..%d)\n",
+                  cpus, MIN_NICE, MAX_NICE);
+}
+
+void sched_init_ap(u32 cpu_id) {
+    if (cpu_id == 0 || cpu_id >= MAX_CPUS) return;
+    if (!g_runqueues[cpu_id]) {
+        runqueue_t *rq = (runqueue_t *)kmalloc(sizeof(runqueue_t));
+        if (rq) {
+            rq_init_one(rq);
+            g_runqueues[cpu_id] = rq;
+        }
+    }
+    task_t *idle = (task_t *)kmalloc(sizeof(task_t));
+    if (!idle) return;
+    memset(idle, 0, sizeof(*idle));
+    idle->id = 0;
+    idle->cpu = cpu_id;
+    idle->prio = SCHED_PRIO_LEVELS - 1;
+    idle->nice = DEFAULT_NICE;
+    idle->weight = weight_for_nice(DEFAULT_NICE);
+    idle->state = TASK_RUNNING;
+    idle->on_cpu = 1;
+    task_set_affinity_u64(idle, (cpu_id < 64) ? (1ULL << cpu_id) : 0);
+    idle->affinity_mask[cpu_id >> 6] = (1ULL << (cpu_id & 63u));
+    ksnprintf(idle->name, sizeof(idle->name), "idle%u", cpu_id);
+    strncpy(idle->cwd, "/", sizeof(idle->cwd) - 1);
+
+    u32 fpu_sz = cpuid_get_info()->xsave_size;
+    if (fpu_sz == 0) fpu_sz = 512;
+    idle->fpu_state = (u8 *)kmalloc(fpu_sz);
+    if (idle->fpu_state) memset(idle->fpu_state, 0, fpu_sz);
+
+    percpu_t *pc = this_cpu();
+    pc->current = idle;
+    pc->idle    = idle;
+    __atomic_store_n(&active_tasks[cpu_id], idle, __ATOMIC_RELEASE);
 }
 
 /* FPU Save/Restore — guards xgetbv behind has_xsave check */
@@ -523,14 +807,51 @@ static inline void fpu_restore(u8 *state) {
     }
 }
 
-static void switch_to(task_t *next) {
+void sched_finish_switch(void) {
+    percpu_t *pc = this_cpu();
+    task_t *prev = pc->prev_task;
+    bool requeue = pc->prev_requeue;
+    pc->prev_task = NULL;
+    pc->prev_requeue = false;
+    if (!prev) return;
+
+    if (requeue) {
+        u32 target_cpu = prev->cpu;
+        runqueue_t *rq = sched_rq(target_cpu);
+        if (!rq) { target_cpu = pc->cpu_id; rq = sched_rq(target_cpu); }
+        if (!rq) rq = &g_bsp_rq;
+        u64 f = spin_lock_irqsave(&rq->lock);
+        __atomic_store_n(&prev->on_cpu, 0, __ATOMIC_RELEASE);
+        if (prev->state == TASK_RUNNING || prev->state == TASK_READY) {
+            prev->state = TASK_READY;
+            rq_insert(rq, prev);
+        }
+        spin_unlock_irqrestore(&rq->lock, f);
+    } else {
+        __atomic_store_n(&prev->on_cpu, 0, __ATOMIC_RELEASE);
+    }
+}
+
+static void switch_to(task_t *next, bool requeue_cur) {
     percpu_t *pc = this_cpu();
     task_t   *cur = pc->current;
-    if (next->stack) {
-        u64 ktop = (u64)(next->stack + SCHED_STACK_SIZE);
-        gdt_set_kernel_stack(pc->cpu_id, ktop);
-        pc->kernel_rsp = ktop;
+    if (!next || next == cur) {
+        if (next == cur && cur) {
+            __atomic_store_n(&cur->state, TASK_RUNNING, __ATOMIC_RELEASE);
+        }
+        return;
     }
+
+    /* Wait until any other CPU finishes context_switch away from `next`. */
+    while (__atomic_load_n(&next->on_cpu, __ATOMIC_ACQUIRE) != 0) {
+        __asm__ volatile ("pause");
+    }
+    __atomic_store_n(&next->on_cpu, 1, __ATOMIC_RELEASE);
+
+    u64 ktop = next->stack ? (u64)(next->stack + SCHED_STACK_SIZE)
+                           : gdt_get_kernel_stack(pc->cpu_id);
+    gdt_set_kernel_stack(pc->cpu_id, ktop);
+    pc->kernel_rsp = ktop;
 
     fpu_save(cur->fpu_state);
     next->state = TASK_RUNNING;
@@ -538,88 +859,188 @@ static void switch_to(task_t *next) {
     next->need_resched = 0;
     next->cpu = pc->cpu_id;
     pc->current = next;
-    active_tasks[pc->cpu_id] = next;
+    __atomic_store_n(&active_tasks[pc->cpu_id], next, __ATOMIC_RELEASE);
     fpu_restore(next->fpu_state);
-    
-    if (next->tls_base) {
-        wrmsr(MSR_FS_BASE, next->tls_base);
-    }
 
-    u64 *next_pml4 = next->pml4 ? next->pml4 : vmm_get_kernel_pml4();
-    u64 *cur_pml4 = cur->pml4 ? cur->pml4 : vmm_get_kernel_pml4();
-    if (next_pml4 != cur_pml4) {
-        u64 phys = vmm_virt_hhdm_to_phys(next_pml4);
-        __asm__ volatile("mov %0, %%cr3" :: "r"(phys) : "memory");
-    }
+    wrmsr(MSR_FS_BASE, next->tls_base);
+    vmm_switch_mm(cur->mm, next->mm);
 
+    pc->prev_task = cur;
+    pc->prev_requeue = requeue_cur;
     context_switch(&cur->rsp, next->rsp);
+    sched_finish_switch();
 }
 
-void sched_yield(void) {
-    if (!sched_enabled) return;
-    cli();
-    sched_reap_deferred_dead_tasks();
-    u32 cpu = 0; /* BSP for now */
-    runqueue_t *rq = &per_cpu_rq[cpu];
-    spin_lock(&rq->lock);
-    task_t *cur = this_cpu()->current;
+static task_t *rq_pick_live(runqueue_t *rq, task_t *dead_picked[16], u32 *dead_count) {
     task_t *next = rq_pick_next(rq);
-    task_t *dead_picked[16];
-    u32 dead_count = 0;
-    
-    /* Skip tasks that were killed while waiting in the queue */
     while (next && next->state == TASK_DEAD) {
         if (next->reap_queued) {
             next = rq_pick_next(rq);
             continue;
         }
-        if (dead_count < 16) dead_picked[dead_count++] = next;
+        if (*dead_count < 16) dead_picked[(*dead_count)++] = next;
         else sched_queue_deferred_reap(next);
         next = rq_pick_next(rq);
     }
-    
-    if (!next) {
-        spin_unlock(&rq->lock);
-        for (u32 i = 0; i < dead_count; i++)
-            sched_reap_detached_dead_task(dead_picked[i], "runqueue-dead");
-        sti();
-        return;
+    return next;
+}
+
+/* Hierarchical work-stealing load balancer: local 4-CPU cluster first, then global */
+static task_t *sched_steal_task(u32 dst_cpu, task_t *dead_picked[16], u32 *dead_count) {
+    u32 sched_cpus = smp_sched_cpu_count();
+    if (sched_cpus <= 1) return NULL;
+    if (sched_cpus > MAX_CPUS) sched_cpus = MAX_CPUS;
+
+    u32 best_victim = MAX_CPUS;
+    u32 best_cnt = 0;
+
+    /* Phase 1: check local 4-CPU LLC cluster */
+    u32 cluster_base = dst_cpu & ~3u;
+    u32 cluster_end = cluster_base + 4u;
+    if (cluster_end > sched_cpus) cluster_end = sched_cpus;
+    for (u32 c = cluster_base; c < cluster_end; c++) {
+        if (c == dst_cpu) continue;
+        runqueue_t *vrq = sched_rq(c);
+        if (!vrq) continue;
+        u32 cnt = __atomic_load_n(&vrq->count, __ATOMIC_RELAXED);
+        if (cnt > best_cnt) { best_cnt = cnt; best_victim = c; }
     }
-    if (cur && cur->state == TASK_RUNNING) {
+
+    /* Phase 2: check all other online CPUs */
+    if (best_victim == MAX_CPUS) {
+        for (u32 c = 0; c < sched_cpus; c++) {
+            if (c == dst_cpu) continue;
+            runqueue_t *vrq = sched_rq(c);
+            if (!vrq) continue;
+            u32 cnt = __atomic_load_n(&vrq->count, __ATOMIC_RELAXED);
+            if (cnt > best_cnt) { best_cnt = cnt; best_victim = c; }
+        }
+    }
+
+    if (best_victim == MAX_CPUS || best_cnt == 0) return NULL;
+
+    runqueue_t *dst_rq = sched_rq(dst_cpu);
+    runqueue_t *vic_rq = sched_rq(best_victim);
+    if (!dst_rq || !vic_rq || dst_cpu == best_victim) return NULL;
+
+    u32 lo_id = dst_cpu < best_victim ? dst_cpu : best_victim;
+    u32 hi_id = dst_cpu < best_victim ? best_victim : dst_cpu;
+    runqueue_t *lo_rq = sched_rq(lo_id);
+    runqueue_t *hi_rq = sched_rq(hi_id);
+
+    spin_lock(&lo_rq->lock);
+    spin_lock_nested(&hi_rq->lock);
+
+    task_t *stolen = NULL;
+    rb_node_t *node = rb_first_cached(&vic_rq->rb_root);
+    u32 guard = 0;
+    while (node && guard++ < 16) {
+        rb_node_t *nxt = rb_next(node);
+        task_t *cand = rb_entry(node, task_t, rq_node);
+        if (cand->state == TASK_DEAD) {
+            rq_remove_task(vic_rq, cand);
+            if (!cand->reap_queued) {
+                if (*dead_count < 16) dead_picked[(*dead_count)++] = cand;
+                else sched_queue_deferred_reap(cand);
+            }
+            node = nxt;
+            continue;
+        }
+        if (__atomic_load_n(&cand->on_cpu, __ATOMIC_ACQUIRE) == 0 &&
+            task_allows_cpu(cand, dst_cpu)) {
+            rq_remove_task(vic_rq, cand);
+            cand->cpu = dst_cpu;
+            stolen = cand;
+            vic_rq->nr_switches++;
+            break;
+        }
+        node = nxt;
+    }
+
+    spin_unlock(&hi_rq->lock);
+    spin_unlock(&lo_rq->lock);
+    return stolen;
+}
+
+void sched_yield(void) {
+    if (!sched_enabled) return;
+    u64 rf = 0;
+    __asm__ volatile("pushfq; pop %0" : "=r"(rf));
+    if (rf & 0x200ULL) {
+        percpu_preempt_inc();
+        sched_reap_deferred_dead_tasks();
+        percpu_preempt_dec();
+    }
+    cli();
+    percpu_t *pc = this_cpu();
+    u32 cpu = pc->cpu_id;
+    runqueue_t *rq = sched_rq(cpu);
+    if (!rq) rq = &g_bsp_rq;
+
+    spin_lock(&rq->lock);
+    task_t *cur = pc->current;
+    task_t *dead_picked[16];
+    u32 dead_count = 0;
+    task_t *next = rq_pick_live(rq, dead_picked, &dead_count);
+    spin_unlock(&rq->lock);
+
+    if (!next && (cur == pc->idle || !cur || cur->state != TASK_RUNNING)) {
+        next = sched_steal_task(cpu, dead_picked, &dead_count);
+    }
+
+    for (u32 i = 0; i < dead_count; i++)
+        sched_queue_deferred_reap(dead_picked[i]);
+
+    if (!next) {
+        /* If current is runnable or we are already idle, stay put; if current exited/blocked, drop to idle. */
+        if (!cur || cur == pc->idle || cur->state == TASK_RUNNING) {
+            sti();
+            return;
+        }
+        next = pc->idle;
+    }
+
+    bool requeue_cur = false;
+    if (cur && cur != pc->idle && cur->state == TASK_RUNNING) {
         cur->vol_switches++;
         cur->slice_ticks = 0;
         cur->need_resched = 0;
-        rq_insert(rq, cur);
+        cur->state = TASK_READY;
+        requeue_cur = true;
     }
-    spin_unlock(&rq->lock);
-    for (u32 i = 0; i < dead_count; i++)
-        sched_reap_detached_dead_task(dead_picked[i], "runqueue-dead");
-    switch_to(next);
+
+    switch_to(next, requeue_cur);
     sti();
 }
 
 void sched_drain_deferred_reaps(void) {
     if (!sched_enabled) return;
-    cli();
+    percpu_preempt_inc();
     sched_reap_deferred_dead_tasks();
-    sti();
+    percpu_preempt_dec();
 }
 
 void sched_maybe_preempt(void) {
-    task_t *cur = sched_current();
+    percpu_t *pc = this_cpu();
+    task_t *cur = pc->current;
     if (!sched_enabled || !cur || !cur->need_resched) return;
-    if (cur->state != TASK_RUNNING || cur == this_cpu()->idle) return;
+    if (__atomic_load_n(&pc->preempt_count, __ATOMIC_RELAXED) > 0 || pc->lock_depth > 0) return;
+    if (cur->state != TASK_RUNNING || cur == pc->idle) return;
     cur->need_resched = 0;
     sched_yield();
 }
 
 void sched_unblock(task_t *t) {
-    u32 target_cpu = sched_pick_cpu_for_task(t);
-    t->cpu = target_cpu;
-    runqueue_t *rq = &per_cpu_rq[target_cpu];
-    u64 f = spin_lock_irqsave(&rq->lock);
-    if (t->state == TASK_BLOCKED || t->state == TASK_STOPPED) rq_insert(rq, t);
-    spin_unlock_irqrestore(&rq->lock, f);
+    if (!t) return;
+    for (;;) {
+        task_state_t st = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+        if (st != TASK_BLOCKED && st != TASK_STOPPED) return;
+        if (__atomic_compare_exchange_n(&t->state, &st, TASK_READY, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+    sched_enqueue_task(t, true);
 }
 
 void sched_tick(void) {
@@ -631,34 +1052,35 @@ void sched_tick(void) {
         cur->slice_ticks++;
         cur->stime++;
         /* Weight-based vruntime: lower weight = faster vruntime growth */
-        cur->vruntime += (1024ULL * 1024) / (cur->weight ? cur->weight : 1);
+        cur->vruntime += SCHED_VRUNTIME_TICK / (cur->weight ? cur->weight : 1);
         /* AI hint adjustments */
         if (cur->ai_hint == AI_HINT_BATCH)
             cur->vruntime -= 128; /* Slight advantage for batch jobs */
         if (cur == pc->idle) {
             pc->idle_ticks++;
-        } else if (cur->slice_ticks >= sched_effective_slice_ticks(&per_cpu_rq[pc->cpu_id], cur)) {
+        } else if (cur->slice_ticks >= sched_effective_slice_ticks(sched_rq(pc->cpu_id), cur)) {
             cur->need_resched = 1;
         }
     }
 
-    /* Wake sleepers */
-    u64 now = pc->ticks;
-    spin_lock(&sleep_lock);
-    task_t **pp = &sleep_head;
-    while (*pp) {
-        task_t *t = *pp;
-        if (t->wakeup_tick <= now) {
-            *pp = t->wait_next; t->wait_next = NULL;
-            sched_unblock(t);
-        } else pp = &t->wait_next;
+    /* Wake sleepers using global monotonic tick counter (driven by CPU 0) */
+    if (pc->cpu_id == 0) {
+        u64 now = pit_get_ticks();
+        spin_lock(&sleep_lock);
+        task_t **pp = &sleep_head;
+        while (*pp) {
+            task_t *t = *pp;
+            if (t->wakeup_tick <= now) {
+                *pp = t->wait_next; t->wait_next = NULL;
+                sched_unblock(t);
+            } else pp = &t->wait_next;
+        }
+        spin_unlock(&sleep_lock);
     }
-    spin_unlock(&sleep_lock);
 
-    /* Check signals on current task */
-    if (cur && cur->signal_pending) {
-        if (cur->signal_pending & (1 << SIGKILL)) {
-            sched_exit_current(128 + SIGKILL);
+    /* Mark reschedule needed if killed or stopped */
+    if (cur && (cur->pending_kill || cur->signal_pending)) {
+        if (cur->pending_kill || (cur->signal_pending & (1 << SIGKILL))) {
             cur->need_resched = 1;
         } else if (cur->signal_pending & (1 << SIGSTOP)) {
             cur->state = TASK_STOPPED;
@@ -676,7 +1098,8 @@ void sched_tick(void) {
  * because IRQ0 is not routed through the IO-APIC by choice (see pit.c). */
 static void timer_isr(interrupt_frame_t *f) {
     (void)f;
-    pit_tick_advance();
+    if (this_cpu()->cpu_id == 0)
+        pit_tick_advance();
     apic_eoi();
     sched_tick();
 }
@@ -688,22 +1111,79 @@ void sched_start(void) {
     for (;;) { sched_yield(); hlt(); }
 }
 
+static void sleep_remove_locked(task_t *t) {
+    task_t **pp = &sleep_head;
+    while (*pp) {
+        if (*pp == t) {
+            *pp = t->wait_next;
+            t->wait_next = NULL;
+            return;
+        }
+        pp = &(*pp)->wait_next;
+    }
+}
+
+void sched_add_sleep_waiter(task_t *t, u64 deadline_tick) {
+    if (!t) return;
+    u64 f = spin_lock_irqsave(&sleep_lock);
+    t->wakeup_tick = deadline_tick;
+    t->wait_next = sleep_head;
+    sleep_head = t;
+    spin_unlock_irqrestore(&sleep_lock, f);
+}
+
+void sched_remove_sleep_waiter(task_t *t) {
+    if (!t) return;
+    u64 f = spin_lock_irqsave(&sleep_lock);
+    sleep_remove_locked(t);
+    spin_unlock_irqrestore(&sleep_lock, f);
+}
+
+void sched_park_blocked(bool has_timeout) {
+    percpu_t *pc = this_cpu();
+    task_t *cur = pc->current;
+    runqueue_t *rq = sched_rq(pc->cpu_id);
+    if (!rq) rq = &g_bsp_rq;
+
+    spin_lock(&rq->lock);
+    task_t *dead_picked[16];
+    u32 dead_count = 0;
+    task_t *next = rq_pick_live(rq, dead_picked, &dead_count);
+    spin_unlock(&rq->lock);
+
+    if (!next) next = sched_steal_task(pc->cpu_id, dead_picked, &dead_count);
+
+    for (u32 i = 0; i < dead_count; i++)
+        sched_queue_deferred_reap(dead_picked[i]);
+
+    if (!next) {
+        if (__atomic_load_n(&cur->state, __ATOMIC_ACQUIRE) == TASK_READY) {
+            next = cur;
+        } else {
+            next = pc->idle;
+        }
+    }
+    switch_to(next, false);
+    sti();
+
+    if (has_timeout) {
+        sched_remove_sleep_waiter(cur);
+    }
+}
+
 void sched_sleep_until(u64 deadline_tick) {
     cli();
+    percpu_t *pc = this_cpu();
+    task_t *cur = pc->current;
+    if (cur == pc->idle) { sti(); return; }
+
     spin_lock(&sleep_lock);
-    task_t *cur = this_cpu()->current;
-    cur->state = TASK_BLOCKED;
+    __atomic_store_n(&cur->state, TASK_BLOCKED, __ATOMIC_RELEASE);
     cur->wakeup_tick = deadline_tick;
     cur->wait_next = sleep_head; sleep_head = cur;
     spin_unlock(&sleep_lock);
 
-    runqueue_t *rq = &per_cpu_rq[0];
-    spin_lock(&rq->lock);
-    task_t *next = rq_pick_next(rq);
-    spin_unlock(&rq->lock);
-    if (!next) { sti(); return; }
-    switch_to(next);
-    sti();
+    sched_park_blocked(true);
 }
 
 /* ---- fork ---- */
@@ -711,26 +1191,24 @@ void sched_sleep_until(u64 deadline_tick) {
 /* Child must first appear on the run queue with a valid context_switch tail; the duplicated
  * syscall stack alone is not enough.  Build the same frame shape as sched_spawn, then the
  * trampoline jumps into syscall_exit_from_dispatch with RAX=0. */
-static bool sched_fork_arm_child(task_t *child, task_t *parent, u64 syscall_resume_rsp) {
-    if (syscall_resume_rsp < (u64)parent->stack ||
-        syscall_resume_rsp > (u64)parent->stack + SCHED_STACK_SIZE) {
-        kprintf("[SCHED] fork: syscall_resume_rsp outside parent stack\n");
+static bool sched_fork_arm_child(task_t *child, task_t *parent, u64 frame_ptr) {
+    if (frame_ptr < (u64)parent->stack ||
+        frame_ptr + sizeof(syscall_frame_t) > (u64)parent->stack + SCHED_STACK_SIZE) {
+        kprintf("[SCHED] fork: syscall_frame outside parent stack\n");
         return false;
     }
-    u64 resume = (u64)child->stack + (syscall_resume_rsp - (u64)parent->stack);
-    /*
-     * Bootstrap frame must lie strictly BELOW the duplicated syscall_entry snapshot (which
-     * occupies [syscall_resume_rsp, stack_hi)).  Placing it at stack_hi-72 overwrote the
-     * saved user RIP at stack_hi-16 with fork_child_trampoline, so SYSRET faulted in ring 3.
-     */
-    if (syscall_resume_rsp < (u64)parent->stack + 72) {
-        kprintf("[SCHED] fork: syscall_resume_rsp too shallow for bootstrap frame\n");
-        return false;
-    }
-    u64 parent_lo = syscall_resume_rsp - 72;
-    u64 *frame = (u64 *)((u64)child->stack + (parent_lo - (u64)parent->stack));
+    u64 frame_off = frame_ptr - (u64)parent->stack;
+    u64 child_frame_addr = (u64)child->stack + frame_off;
+    syscall_frame_t *child_frame = (syscall_frame_t *)child_frame_addr;
+    child_frame->rax = 0;
 
-    frame[0] = 0x202;
+    if (frame_off < 72) {
+        kprintf("[SCHED] fork: syscall_frame too shallow for bootstrap frame\n");
+        return false;
+    }
+    u64 *frame = (u64 *)(child_frame_addr - 72);
+
+    frame[0] = 0x002; /* IF=0 until sched_finish_switch() runs in fork_child_trampoline */
     frame[1] = 0;
     frame[2] = 0;
     frame[3] = 0;
@@ -738,7 +1216,7 @@ static bool sched_fork_arm_child(task_t *child, task_t *parent, u64 syscall_resu
     frame[5] = 0;
     frame[6] = 0;
     frame[7] = (u64)fork_child_trampoline;
-    frame[8] = resume;
+    frame[8] = child_frame_addr;
 
     child->rsp = (u64)frame;
     return true;
@@ -747,7 +1225,6 @@ static bool sched_fork_arm_child(task_t *child, task_t *parent, u64 syscall_resu
 i64 sys_fork(u64 syscall_resume_rsp) {
     task_t *parent = sched_current();
     if (!parent) return -1;
-    if (parent->child_count >= MAX_CHILDREN) return -1;
 
     if (!task_cache)
         task_cache = kmem_cache_create("task_t", sizeof(task_t), 16);
@@ -756,14 +1233,19 @@ i64 sys_fork(u64 syscall_resume_rsp) {
 
     /* Copy parent state */
     memcpy(child, parent, sizeof(task_t));
-    child->id = next_id++;
-    child->parent = parent;
+    child->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
+    child->parent = NULL;
+    child->children_head = NULL;
+    child->children_tail = NULL;
+    child->sibling_prev = NULL;
+    child->sibling_next = NULL;
     child->child_count = 0;
-    memset(child->children, 0, sizeof(child->children));
+    child->files = NULL;
     child->state = TASK_READY;
+    child->on_cpu = 0;
     child->exit_code = 0;
     child->signal_pending = 0;
-    child->start_tick = this_cpu()->ticks;
+    child->start_tick = pit_get_ticks();
     child->utime = child->stime = 0;
     child->vol_switches = child->invol_switches = 0;
     child->slice_ticks = 0;
@@ -772,13 +1254,16 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     child->reap_queued = 0;
     child->stack = NULL;
     child->fpu_state = NULL;
-    child->pml4 = NULL;
-    child->vma_head = NULL;
+    child->mm = NULL;
     child->graph_node = TASK_GRAPH_NODE_INVALID;
     child->next = NULL;
     child->wait_next = NULL;
-    child->tls_base = 0;
+    child->tls_base = parent->tls_base;
     child->thread_group = 0;
+    child->robust_list_head = 0;
+    child->robust_list_len = 0;
+    child->on_sigaltstack = 0;
+    sched_tg_init_singleton(child);
 
     /* Allocate new kernel stack */
     child->stack = (u8 *)vmm_alloc_kernel_stack(SCHED_STACK_SIZE);
@@ -799,45 +1284,45 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     if (parent->fpu_state) memcpy(child->fpu_state, parent->fpu_state, fork_fpu_sz);
     else memset(child->fpu_state, 0, fork_fpu_sz);
 
-    /* CoW address space */
-    if (parent->pml4) {
-        child->pml4 = vmm_fork_address_space(parent->pml4);
-        if (!child->pml4) {
+    /* CoW address space (refcounted mm_struct) */
+    if (parent->mm) {
+        child->mm = vmm_mm_fork(parent->mm);
+        if (!child->mm) {
             sched_destroy_task_resources(child, false, false, true);
             return -1;
         }
     }
 
-    if (!vmm_clone_task_vmas(child, parent)) {
-        sched_destroy_task_resources(child, child->pml4 != NULL, false, true);
-        return -1;
-    }
-
     child->graph_node = yamgraph_node_create(YAM_NODE_TASK, child->name, child);
     if (child->graph_node == TASK_GRAPH_NODE_INVALID) {
-        sched_destroy_task_resources(child, child->pml4 != NULL, false, true);
+        sched_destroy_task_resources(child, child->mm != NULL, false, true);
         return -1;
     }
 
     if (!sched_fork_arm_child(child, parent, syscall_resume_rsp)) {
-        sched_destroy_task_resources(child, child->pml4 != NULL, false, true);
+        sched_destroy_task_resources(child, child->mm != NULL, false, true);
         return -1;
     }
 
-    vfs_task_retain_fds(child);
+    if (parent->files) {
+        child->files = files_clone(parent->files);
+        if (!child->files) {
+            sched_destroy_task_resources(child, child->mm != NULL, false, true);
+            return -1;
+        }
+    }
 
-    parent->children[parent->child_count++] = child;
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    sched_pid_register_locked(child);
+    task_add_child_locked(parent, child);
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
 
-    /* Add to run queue */
-    runqueue_t *rq = &per_cpu_rq[0];
-    u64 f = spin_lock_irqsave(&rq->lock);
-    child->vruntime = rq->min_vruntime;
-    rq_insert(rq, child);
-    spin_unlock_irqrestore(&rq->lock, f);
-    total_tasks++;
+    /* Add to run queue across all schedulable CPUs */
+    sched_enqueue_task(child, false);
+    __atomic_fetch_add(&total_tasks, 1, __ATOMIC_RELAXED);
     child->accounted = 1;
-    lifetime_tasks_created++;
-    lifetime_processes_forked++;
+    __atomic_fetch_add(&lifetime_tasks_created, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&lifetime_processes_forked, 1, __ATOMIC_RELAXED);
 
     return (i64)child->id;
 }
@@ -847,27 +1332,52 @@ i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
     if (!cur) return -1;
 
     for (;;) {
-        for (u32 i = 0; i < cur->child_count; i++) {
-            task_t *child = cur->children[i];
-            if (!child) continue;
-            if (pid > 0 && (i64)child->id != pid) continue;
-            if (child->state == TASK_ZOMBIE || child->state == TASK_DEAD) {
-                i32 wait_status = (child->exit_code & 0xFF) << 8;
-                if (status) *status = wait_status;
-                i64 ret = (i64)child->id;
-                sched_drop_task_count(child);
+        task_t *reaped = NULL;
+        i32 wait_status = 0;
+
+        u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+        if (pid > 0) {
+            task_t *child = sched_find_by_pid_locked((u64)pid);
+            if (child && child->parent == cur &&
+                (child->state == TASK_ZOMBIE || child->state == TASK_DEAD)) {
+                wait_status = (child->exit_code & 0xFF) << 8;
                 child->state = TASK_DEAD;
-                bool owns_address_space = child->pml4 && child->pml4 != cur->pml4;
-                /* Remove from children list */
-                cur->children[i] = cur->children[cur->child_count - 1];
-                cur->children[cur->child_count - 1] = NULL;
-                cur->child_count--;
-                lifetime_tasks_reaped++;
+                sched_unlink_from_parent_locked(child);
+                sched_tg_unlink_locked(child);
+                sched_pid_unregister_locked(child);
+                reaped = child;
+            }
+        } else {
+            for (task_t *child = cur->children_head; child; child = child->sibling_next) {
+                if (child->state == TASK_ZOMBIE || child->state == TASK_DEAD) {
+                    wait_status = (child->exit_code & 0xFF) << 8;
+                    child->state = TASK_DEAD;
+                    sched_unlink_from_parent_locked(child);
+                    sched_tg_unlink_locked(child);
+                    sched_pid_unregister_locked(child);
+                    reaped = child;
+                    break;
+                }
+            }
+        }
+        spin_unlock_irqrestore(&g_task_tree_lock, tf);
+
+        if (reaped) {
+            /* Ensure remote CPU has finished switching away from child stack */
+            while (__atomic_load_n(&reaped->on_cpu, __ATOMIC_ACQUIRE) != 0) {
+                __asm__ volatile ("pause");
+            }
+            if (status) *status = wait_status;
+            i64 ret = (i64)reaped->id;
+            sched_drop_task_count(reaped);
+            bool owns_address_space = (reaped->mm != NULL);
+            __atomic_fetch_add(&lifetime_tasks_reaped, 1, __ATOMIC_RELAXED);
+            if (reaped->id < 24) {
                 kprintf("[SCHED] reaped child pid=%ld status=0x%x parent=%lu\n",
                         ret, wait_status, cur->id);
-                sched_destroy_task_resources(child, owns_address_space, true, true);
-                return ret;
             }
+            sched_destroy_task_resources(reaped, owns_address_space, true, true);
+            return ret;
         }
         /* No zombie child found — sleep and try again */
         if (options & 1) return 0; /* WNOHANG-compatible first slice */
@@ -877,28 +1387,18 @@ i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
 
 i64 sys_kill(u64 pid, u32 sig) {
     if (sig >= SIG_MAX) return -1;
-    for (int c = 0; c < MAX_CPUS; c++) {
-        task_t *active = active_tasks[c];
-        if (active && active->id == pid) {
-            active->signal_pending |= (1 << sig);
-            active->need_resched = 1;
-            return 0;
-        }
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    task_t *t = sched_find_by_pid_locked(pid);
+    if (t) {
+        __atomic_fetch_or(&t->signal_pending, (1u << sig), __ATOMIC_ACQ_REL);
+        t->need_resched = 1;
     }
-    /* Search all run queues */
-    for (int c = 0; c < MAX_CPUS; c++) {
-        runqueue_t *rq = &per_cpu_rq[c];
-        u64 f = spin_lock_irqsave(&rq->lock);
-        for (u32 i = 0; i < rq->count; i++) {
-            if (rq->tasks[i]->id == pid) {
-                rq->tasks[i]->signal_pending |= (1 << sig);
-                spin_unlock_irqrestore(&rq->lock, f);
-                return 0;
-            }
-        }
-        spin_unlock_irqrestore(&rq->lock, f);
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
+    if (!t) return -1;
+    if (t->state == TASK_BLOCKED && (sig == SIGKILL || t->sig_handlers[sig] != NULL)) {
+        sched_unblock(t);
     }
-    return -1;
+    return 0;
 }
 
 void sched_set_nice(task_t *t, i8 nice) {
@@ -908,13 +1408,13 @@ void sched_set_nice(task_t *t, i8 nice) {
     t->weight = weight_for_nice(nice);
 }
 
-void sched_set_affinity(task_t *t, u64 mask) { t->cpu_affinity = mask; }
+void sched_set_affinity(task_t *t, u64 mask) { task_set_affinity_u64(t, mask); }
 u64  sched_get_affinity(task_t *t) { return t->cpu_affinity; }
 void sched_set_ai_hint(task_t *t, u8 hint) { t->ai_hint = hint; }
 
 void sched_print_stats(void) {
     kprintf_color(0xFF00DDFF, "\n[SCHED] === Scheduler Statistics ===\n");
-    kprintf("  Total tasks: %lu\n", total_tasks);
+    kprintf("  Total tasks: %lu\n", __atomic_load_n(&total_tasks, __ATOMIC_RELAXED));
     kprintf("  Lifetime: created=%lu forked=%lu threads=%lu reaped=%lu freed_tasks=%lu\n",
             lifetime_tasks_created, lifetime_processes_forked,
             lifetime_threads_created, lifetime_tasks_reaped,
@@ -925,10 +1425,14 @@ void sched_print_stats(void) {
             lifetime_graph_nodes_destroyed);
     kprintf("  Orphans: detached=%lu detached_reaped=%lu\n",
             lifetime_orphans_detached, lifetime_detached_tasks_reaped);
-    for (int c = 0; c < MAX_CPUS; c++) {
-        if (per_cpu_rq[c].count > 0 || c == 0) {
-            kprintf("  CPU%d: %u ready, min_vrt=%lu\n",
-                    c, per_cpu_rq[c].count, per_cpu_rq[c].min_vruntime);
+    u32 ncpus = smp_cpu_count();
+    if (ncpus == 0) ncpus = 1;
+    if (ncpus > MAX_CPUS) ncpus = MAX_CPUS;
+    for (u32 c = 0; c < ncpus; c++) {
+        runqueue_t *rq = sched_rq(c);
+        if (rq && (rq->count > 0 || c == 0)) {
+            kprintf("  CPU%u: %u ready, min_vrt=%lu\n",
+                    c, rq->count, rq->min_vruntime);
         }
     }
 }
@@ -938,31 +1442,40 @@ void sched_get_info(sched_info_t *out) {
     memset(out, 0, sizeof(*out));
     out->detected_cpus = smp_cpu_count();
     out->schedulable_cpus = smp_sched_cpu_count();
-    out->total_tasks = (u32)total_tasks;
-    out->ticks = this_cpu()->ticks;
-    out->lifetime_tasks_created = lifetime_tasks_created;
-    out->lifetime_processes_forked = lifetime_processes_forked;
-    out->lifetime_threads_created = lifetime_threads_created;
-    out->lifetime_tasks_reaped = lifetime_tasks_reaped;
-    out->lifetime_task_objects_freed = lifetime_task_objects_freed;
-    out->lifetime_kernel_stacks_freed = lifetime_kernel_stacks_freed;
-    out->lifetime_user_pml4s_destroyed = lifetime_user_pml4s_destroyed;
-    out->lifetime_vma_lists_destroyed = lifetime_vma_lists_destroyed;
-    out->lifetime_fd_tables_closed = lifetime_fd_tables_closed;
-    out->lifetime_graph_nodes_destroyed = lifetime_graph_nodes_destroyed;
-    out->lifetime_orphans_detached = lifetime_orphans_detached;
-    out->lifetime_detached_tasks_reaped = lifetime_detached_tasks_reaped;
+    out->total_tasks = (u32)__atomic_load_n(&total_tasks, __ATOMIC_RELAXED);
+    out->ticks = pit_get_ticks();
+    out->x2apic_enabled = apic_is_x2apic() ? 1u : 0u;
+    out->pcid_enabled = security_pcid_enabled() ? 1u : 0u;
+    out->lifetime_tasks_created = __atomic_load_n(&lifetime_tasks_created, __ATOMIC_RELAXED);
+    out->lifetime_processes_forked = __atomic_load_n(&lifetime_processes_forked, __ATOMIC_RELAXED);
+    out->lifetime_threads_created = __atomic_load_n(&lifetime_threads_created, __ATOMIC_RELAXED);
+    out->lifetime_tasks_reaped = __atomic_load_n(&lifetime_tasks_reaped, __ATOMIC_RELAXED);
+    out->lifetime_task_objects_freed = __atomic_load_n(&lifetime_task_objects_freed, __ATOMIC_RELAXED);
+    out->lifetime_kernel_stacks_freed = __atomic_load_n(&lifetime_kernel_stacks_freed, __ATOMIC_RELAXED);
+    out->lifetime_user_pml4s_destroyed = __atomic_load_n(&lifetime_user_pml4s_destroyed, __ATOMIC_RELAXED);
+    out->lifetime_vma_lists_destroyed = __atomic_load_n(&lifetime_vma_lists_destroyed, __ATOMIC_RELAXED);
+    out->lifetime_fd_tables_closed = __atomic_load_n(&lifetime_fd_tables_closed, __ATOMIC_RELAXED);
+    out->lifetime_graph_nodes_destroyed = __atomic_load_n(&lifetime_graph_nodes_destroyed, __ATOMIC_RELAXED);
+    out->lifetime_orphans_detached = __atomic_load_n(&lifetime_orphans_detached, __ATOMIC_RELAXED);
+    out->lifetime_detached_tasks_reaped = __atomic_load_n(&lifetime_detached_tasks_reaped, __ATOMIC_RELAXED);
 
-    for (int c = 0; c < MAX_CPUS; c++) {
-        runqueue_t *rq = &per_cpu_rq[c];
-        u64 f = spin_lock_irqsave(&rq->lock);
-        out->rq_ready[c] = rq->count;
-        out->rq_load[c] = rq->load_weight;
-        out->ready_tasks += rq->count;
-        out->total_switches += rq->nr_switches;
-        spin_unlock_irqrestore(&rq->lock, f);
+    u32 ncpus = smp_cpu_count();
+    if (ncpus == 0) ncpus = 1;
+    if (ncpus > MAX_CPUS) ncpus = MAX_CPUS;
+    for (u32 c = 0; c < ncpus; c++) {
+        runqueue_t *rq = sched_rq(c);
+        if (rq) {
+            u64 f = spin_lock_irqsave(&rq->lock);
+            if (c < 16) {
+                out->rq_ready[c] = rq->count;
+                out->rq_load[c] = rq->load_weight;
+            }
+            out->ready_tasks += rq->count;
+            out->total_switches += rq->nr_switches;
+            spin_unlock_irqrestore(&rq->lock, f);
+        }
 
-        task_t *active = active_tasks[c];
+        task_t *active = __atomic_load_n(&active_tasks[c], __ATOMIC_ACQUIRE);
         if (active && active->state == TASK_RUNNING) out->running_tasks++;
     }
 }
@@ -971,7 +1484,6 @@ void sched_get_info(sched_info_t *out) {
 task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg, u64 tls_base) {
     task_t *parent = sched_current();
     if (!parent) return NULL;
-    if (parent->child_count >= MAX_CHILDREN) return NULL;
 
     if (!task_cache)
         task_cache = kmem_cache_create("task_t", sizeof(task_t), 16);
@@ -980,14 +1492,19 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
 
     /* Copy parent state */
     memcpy(child, parent, sizeof(task_t));
-    child->id = next_id++;
-    child->parent = parent;
+    child->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
+    child->parent = NULL;
+    child->children_head = NULL;
+    child->children_tail = NULL;
+    child->sibling_prev = NULL;
+    child->sibling_next = NULL;
     child->child_count = 0;
-    memset(child->children, 0, sizeof(child->children));
+    child->files = NULL;
     child->state = TASK_READY;
+    child->on_cpu = 0;
     child->exit_code = 0;
     child->signal_pending = 0;
-    child->start_tick = this_cpu()->ticks;
+    child->start_tick = pit_get_ticks();
     child->utime = child->stime = 0;
     child->vol_switches = child->invol_switches = 0;
     child->slice_ticks = 0;
@@ -996,8 +1513,18 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     child->reap_queued = 0;
     child->tls_base = tls_base;
     child->thread_group = parent->thread_group ? parent->thread_group : parent->id;
+    child->robust_list_head = 0;
+    child->robust_list_len = 0;
+    child->on_sigaltstack = 0;
+    child->pending_kill = 0;
+    child->kill_woken = 0;
+    child->tg_leader = NULL;
+    child->tg_next = NULL;
+    child->tg_prev = NULL;
+    child->tg_alive_count = 0;
     child->stack = NULL;
     child->fpu_state = NULL;
+    child->mm = NULL;
     child->graph_node = TASK_GRAPH_NODE_INVALID;
     child->next = NULL;
     child->wait_next = NULL;
@@ -1026,17 +1553,16 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     if (parent->fpu_state) memcpy(child->fpu_state, parent->fpu_state, fork_fpu_sz);
     else memset(child->fpu_state, 0, fork_fpu_sz);
 
-    /* Share address space (no CoW) */
-    child->pml4 = parent->pml4;
+    /* Share address space (refcounted mm_struct, no CoW) */
+    child->mm = vmm_mm_get(parent->mm);
 
     child->graph_node = yamgraph_node_create(YAM_NODE_TASK, child->name, child);
     if (child->graph_node == TASK_GRAPH_NODE_INVALID) {
-        sched_destroy_task_resources(child, false, false, true);
+        sched_destroy_task_resources(child, child->mm != NULL, false, true);
         return NULL;
     }
 
-    /* Set up stack frame for enter_user_mode */
-    /* We don't use task_trampoline for this, we push an iretq frame directly. */
+    /* Set up stack frame for enter_user_mode (IF=0 across switch; iretq restores 0x202) */
     u64 *sp = (u64 *)(child->stack + SCHED_STACK_SIZE);
     
     *--sp = 0x1B;               /* SS = user data | RPL3 */
@@ -1047,7 +1573,7 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
 
     /* Context switch frame */
     extern void context_switch_user_thread_stub(void);
-    *--sp = arg;                /* Will be popped into rdi by the stub */
+    *--sp = arg;                /* Will be popped into r12 by the stub */
     *--sp = (u64)context_switch_user_thread_stub; /* Return address for context_switch */
     *--sp = 0;                  /* rbp */
     *--sp = 0;                  /* rbx */
@@ -1055,24 +1581,30 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     *--sp = 0;                  /* r13 */
     *--sp = 0;                  /* r14 */
     *--sp = 0;                  /* r15 */
-    *--sp = 0x202;              /* rflags (for context_switch's popfq) */
+    *--sp = 0x002;              /* rflags (IF=0 so sched_finish_switch runs unpreempted) */
     
     child->rsp = (u64)sp;
 
-    vfs_task_retain_fds(child);
+    if (parent->files) child->files = files_get(parent->files);
 
-    parent->children[parent->child_count++] = child;
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    task_t *leader = parent->tg_leader ? parent->tg_leader : parent;
+    if (leader->pending_kill || parent->pending_kill) {
+        spin_unlock_irqrestore(&g_task_tree_lock, tf);
+        sched_destroy_task_resources(child, child->mm != NULL, child->files != NULL, true);
+        return NULL;
+    }
+    sched_pid_register_locked(child);
+    task_add_child_locked(parent, child);
+    sched_tg_link_locked(leader, child);
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
 
-    /* Add to run queue */
-    runqueue_t *rq = &per_cpu_rq[0];
-    u64 f = spin_lock_irqsave(&rq->lock);
-    child->vruntime = rq->min_vruntime;
-    rq_insert(rq, child);
-    spin_unlock_irqrestore(&rq->lock, f);
-    total_tasks++;
+    /* Add to run queue across all schedulable CPUs */
+    sched_enqueue_task(child, false);
+    __atomic_fetch_add(&total_tasks, 1, __ATOMIC_RELAXED);
     child->accounted = 1;
-    lifetime_tasks_created++;
-    lifetime_threads_created++;
+    __atomic_fetch_add(&lifetime_tasks_created, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&lifetime_threads_created, 1, __ATOMIC_RELAXED);
 
     return child;
 }

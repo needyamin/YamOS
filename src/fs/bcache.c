@@ -2,6 +2,7 @@
 #include "../mem/heap.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
+#include "../lib/spinlock.h"
 
 #define BCACHE_PAGE_SIZE 4096
 #define BCACHE_MAX_PAGES 256 // 1MB cache for now
@@ -17,6 +18,7 @@ typedef struct {
 
 static bcache_entry_t *g_bcache;
 static u64 g_bcache_ticks = 0;
+static spinlock_t g_bcache_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_BCACHE, "bcache");
 
 void bcache_init(void) {
     g_bcache = (bcache_entry_t *)kmalloc(sizeof(bcache_entry_t) * BCACHE_MAX_PAGES);
@@ -74,7 +76,8 @@ static bcache_entry_t *bcache_alloc(block_device_t *dev, u64 page_lba, u32 secto
 }
 
 int bcache_read(block_device_t *dev, u64 lba, u32 count, void *buf) {
-    if (!dev || !dev->read || !buf) return -1;
+    if (!dev || !dev->read || !buf || !g_bcache) return -1;
+    u64 flags = spin_lock_irqsave(&g_bcache_lock);
     u32 sectors_per_page = BCACHE_PAGE_SIZE / dev->sector_size;
     if (sectors_per_page == 0) sectors_per_page = 1;
 
@@ -93,6 +96,7 @@ int bcache_read(block_device_t *dev, u64 lba, u32 count, void *buf) {
             e = bcache_alloc(dev, page_lba, sectors_per_page);
             if (dev->read(dev, page_lba, sectors_per_page, e->data) < 0) {
                 e->dev = NULL;
+                spin_unlock_irqrestore(&g_bcache_lock, flags);
                 return -1;
             }
         }
@@ -102,11 +106,13 @@ int bcache_read(block_device_t *dev, u64 lba, u32 count, void *buf) {
         current_lba += chunk_sectors;
         remaining -= chunk_sectors;
     }
+    spin_unlock_irqrestore(&g_bcache_lock, flags);
     return count;
 }
 
 int bcache_write(block_device_t *dev, u64 lba, u32 count, const void *buf) {
-    if (!dev || !dev->write || !buf) return -1;
+    if (!dev || !dev->write || !buf || !g_bcache) return -1;
+    u64 flags = spin_lock_irqsave(&g_bcache_lock);
     u32 sectors_per_page = BCACHE_PAGE_SIZE / dev->sector_size;
     if (sectors_per_page == 0) sectors_per_page = 1;
 
@@ -126,6 +132,7 @@ int bcache_write(block_device_t *dev, u64 lba, u32 count, const void *buf) {
             if (chunk_sectors < sectors_per_page) {
                 if (dev->read(dev, page_lba, sectors_per_page, e->data) < 0) {
                     e->dev = NULL;
+                    spin_unlock_irqrestore(&g_bcache_lock, flags);
                     return -1;
                 }
             }
@@ -138,11 +145,13 @@ int bcache_write(block_device_t *dev, u64 lba, u32 count, const void *buf) {
         current_lba += chunk_sectors;
         remaining -= chunk_sectors;
     }
+    spin_unlock_irqrestore(&g_bcache_lock, flags);
     return count;
 }
 
 void bcache_flush(block_device_t *dev) {
     if (!g_bcache) return;
+    u64 flags = spin_lock_irqsave(&g_bcache_lock);
     for (int i = 0; i < BCACHE_MAX_PAGES; i++) {
         bcache_entry_t *e = &g_bcache[i];
         if (e->dev && (dev == NULL || e->dev == dev) && e->dirty) {
@@ -155,4 +164,5 @@ void bcache_flush(block_device_t *dev) {
     if (dev && dev->flush) {
         dev->flush(dev);
     }
+    spin_unlock_irqrestore(&g_bcache_lock, flags);
 }

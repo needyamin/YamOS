@@ -4,6 +4,7 @@
 
 #include "idt.h"
 #include "apic.h"
+#include "percpu.h"
 #include "../drivers/video/framebuffer.h"
 #include "../lib/kprintf.h"
 #include <nexus/panic.h>
@@ -93,6 +94,7 @@ extern void isr_stub_45(void);
 extern void isr_stub_46(void);
 extern void isr_stub_47(void);
 extern void isr_stub_240(void);
+extern void isr_stub_241(void);
 
 static void idt_set_gate(u8 vector, void (*handler)(void), u8 ist, u8 type_attr) {
     u64 addr = (u64)handler;
@@ -179,6 +181,8 @@ static void default_exception_handler(interrupt_frame_t *frame) {
         }
     }
 
+    lockdep_set_enabled(false);
+    kprintf_panic_unlock();
     fb_clear(FB_COLOR_DARK_BG);
     kprintf_color(0xFFFF3333,
         "\n!!! YamKernel EXCEPTION !!!\n"
@@ -237,6 +241,20 @@ void isr_dispatch(interrupt_frame_t *frame) {
     } else if (vector >= 32 && vector < 48) {
         pic_eoi(vector - 32);
     }
+
+    if ((frame->cs & 0x3u) == 0x3u &&
+        (vector == APIC_VEC_TIMER || vector == APIC_VEC_RESCHED)) {
+        task_t *cur = sched_current();
+        if (cur && (__atomic_load_n(&cur->pending_kill, __ATOMIC_ACQUIRE) ||
+                    (__atomic_load_n(&cur->signal_pending, __ATOMIC_ACQUIRE) & (1u << SIGKILL)))) {
+            sched_exit_current(128 + SIGKILL);
+            for (;;) {
+                sched_yield();
+                __asm__ volatile ("sti; hlt");
+            }
+        }
+        sched_maybe_preempt();
+    }
 }
 
 void idt_register_handler(u8 vector, isr_handler_t handler) {
@@ -281,6 +299,8 @@ void idt_init(void) {
 
     idt_set_gate(APIC_VEC_TLB, isr_stub_240, 0, 0x8E);
     idt_register_handler(APIC_VEC_TLB, (isr_handler_t)apic_handle_tlb_shootdown);
+    idt_set_gate(APIC_VEC_RESCHED, isr_stub_241, 0, 0x8E);
+    idt_register_handler(APIC_VEC_RESCHED, (isr_handler_t)apic_handle_resched);
 
     /* Default handlers for the IRQ range. sti() below lets the reset-state PIT
      * raise IRQ0 before any driver is up; without a handler that interrupt is

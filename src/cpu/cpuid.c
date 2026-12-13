@@ -60,6 +60,7 @@ void cpuid_init(void) {
 
         /* ECX feature flags */
         g_cpuid.has_sse3   = (ecx >> 0) & 1;
+        g_cpuid.has_pcid   = (ecx >> 17) & 1;
         g_cpuid.has_sse41  = (ecx >> 19) & 1;
         g_cpuid.has_sse42  = (ecx >> 20) & 1;
         g_cpuid.has_x2apic = (ecx >> 21) & 1;
@@ -67,6 +68,12 @@ void cpuid_init(void) {
         g_cpuid.has_aes    = (ecx >> 25) & 1;
         g_cpuid.has_xsave  = (ecx >> 26) & 1;
         g_cpuid.has_avx    = (ecx >> 28) & 1;
+    }
+
+    /* ---- Leaf 7 subleaf 0: Extended Features (INVPCID) ---- */
+    if (max_leaf >= 7) {
+        cpuid(7, &eax, &ebx, &ecx, &edx);
+        g_cpuid.has_invpcid = (ebx >> 10) & 1;
     }
 
     /* ---- Leaf 0x0D: XSAVE Features & Size ---- */
@@ -108,8 +115,9 @@ void cpuid_init(void) {
     kprintf_color(0xFF00FF88, "[CPU] %s — %s\n", g_cpuid.vendor, g_cpuid.brand);
     kprintf_color(0xFF00FF88, "[CPU] Family %u, Model %u, Stepping %u\n",
                   g_cpuid.family, g_cpuid.model, g_cpuid.stepping);
-    kprintf_color(0xFF00FF88, "[CPU] TSC=%u invariant=%u deadline=%u\n",
-                  g_cpuid.has_tsc, g_cpuid.has_invariant_tsc, g_cpuid.has_tsc_deadline);
+    kprintf_color(0xFF00FF88, "[CPU] TSC=%u invariant=%u deadline=%u x2apic=%u pcid=%u invpcid=%u\n",
+                  g_cpuid.has_tsc, g_cpuid.has_invariant_tsc, g_cpuid.has_tsc_deadline,
+                  g_cpuid.has_x2apic, g_cpuid.has_pcid, g_cpuid.has_invpcid);
 }
 
 const cpuid_info_t* cpuid_get_info(void) {

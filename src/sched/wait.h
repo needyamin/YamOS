@@ -64,10 +64,11 @@ void sem_post(semaphore_t *s);      /* V operation (up) */
 bool sem_trywait(semaphore_t *s);   /* Non-blocking try */
 
 /* ---- Futex (fast userspace mutex) ---- */
-#define FUTEX_WAIT      0
-#define FUTEX_WAKE      1
-#define FUTEX_HASH_SIZE 64
+#include "../kernel/api/syscall.h"
 
-i64 sys_futex(u32 *uaddr, int op, u32 val, u64 timeout);
+#define FUTEX_HASH_SIZE 256
+
+i64  sys_futex(u32 *uaddr, int op, u32 val, u64 timeout_or_val2, u32 *uaddr2, u32 val3);
+void futex_exit_robust_list(struct task *t);
 
 #endif

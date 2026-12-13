@@ -6,25 +6,41 @@
 #include "gdt.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
+#include "../mem/pmm.h"
+#include "../mem/vmm.h"
 
 /* GDT entries:
  * 0: Null descriptor
  * 1: Kernel Code (0x08)
  * 2: Kernel Data (0x10)
- * 3: User Code   (0x18) -- for future userspace
- * 4: User Data   (0x20) -- for future userspace
+ * 3: User Data   (0x18) -- for userspace
+ * 4: User Code   (0x20) -- for userspace
  * 5-6: TSS (takes 2 entries in 64-bit mode)
  */
 #define GDT_ENTRIES 7
 #define MAX_CPUS    256
+#define CPU_STACK_BYTES 16384
 
 static gdt_entry_t gdt[MAX_CPUS][GDT_ENTRIES] ALIGNED(16);
 static tss_t tss[MAX_CPUS] ALIGNED(16);
 static gdt_ptr_t gdt_ptr[MAX_CPUS];
 
-/* Kernel interrupt stack (16KB per CPU) */
-static u8 kernel_stack[MAX_CPUS][16384] ALIGNED(16);
-static u8 ist_stack[MAX_CPUS][16384] ALIGNED(16);
+/* Static boot stacks for BSP (CPU 0); AP stacks are allocated on demand */
+static u8 bsp_kernel_stack[CPU_STACK_BYTES] ALIGNED(16);
+static u8 bsp_ist_stack[CPU_STACK_BYTES] ALIGNED(16);
+static u64 cpu_kernel_stack_top[MAX_CPUS];
+static u64 cpu_ist_stack_top[MAX_CPUS];
+
+static u64 gdt_alloc_cpu_stack(u32 cpu_id, bool ist) {
+    if (cpu_id == 0) {
+        return (u64)(ist ? &bsp_ist_stack[CPU_STACK_BYTES] : &bsp_kernel_stack[CPU_STACK_BYTES]);
+    }
+    u64 phys = pmm_alloc_pages(CPU_STACK_BYTES / PAGE_SIZE);
+    if (!phys) return 0;
+    void *va = vmm_phys_to_virt(phys);
+    memset(va, 0, CPU_STACK_BYTES);
+    return (u64)va + CPU_STACK_BYTES;
+}
 
 static void gdt_set_entry(u32 cpu, int idx, u16 limit, u16 base_low, u8 base_mid,
                            u8 access, u8 granularity, u8 base_high) {
@@ -79,8 +95,10 @@ void gdt_init(u32 cpu_id) {
     tss_high[1] = 0;
 
     /* Setup TSS */
-    tss[cpu_id].rsp0 = (u64)&kernel_stack[cpu_id][16384];
-    tss[cpu_id].ist1 = (u64)&ist_stack[cpu_id][16384];
+    if (!cpu_kernel_stack_top[cpu_id]) cpu_kernel_stack_top[cpu_id] = gdt_alloc_cpu_stack(cpu_id, false);
+    if (!cpu_ist_stack_top[cpu_id])    cpu_ist_stack_top[cpu_id]    = gdt_alloc_cpu_stack(cpu_id, true);
+    tss[cpu_id].rsp0 = cpu_kernel_stack_top[cpu_id];
+    tss[cpu_id].ist1 = cpu_ist_stack_top[cpu_id];
     tss[cpu_id].iopb_offset = sizeof(tss_t);
 
     /* Load GDT */
@@ -100,4 +118,9 @@ void gdt_init(u32 cpu_id) {
 
 void gdt_set_kernel_stack(u32 cpu_id, u64 stack) {
     if (cpu_id < MAX_CPUS) tss[cpu_id].rsp0 = stack;
+}
+
+u64 gdt_get_kernel_stack(u32 cpu_id) {
+    if (cpu_id < MAX_CPUS && cpu_kernel_stack_top[cpu_id]) return cpu_kernel_stack_top[cpu_id];
+    return (u64)&bsp_kernel_stack[CPU_STACK_BYTES];
 }

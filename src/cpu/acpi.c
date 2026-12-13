@@ -63,6 +63,7 @@ static void parse_madt(madt_t *m) {
                 acpi_cpu_t *c = &g_info.cpus[g_info.cpu_count++];
                 c->acpi_id = p[2]; c->apic_id = p[3];
                 c->flags = *(u32 *)&p[4];
+                c->is_x2apic = false;
             }
             break;
         }
@@ -87,6 +88,21 @@ static void parse_madt(madt_t *m) {
         case 5:    /* Local APIC Address Override */
             g_info.lapic_addr = *(u64 *)&p[4];
             break;
+        case 9: {  /* Processor Local x2APIC */
+            if (len >= 16 && g_info.cpu_count < ACPI_MAX_CPUS) {
+                u32 x2_id = *(u32 *)&p[4];
+                u32 fl = *(u32 *)&p[8];
+                u32 uid = *(u32 *)&p[12];
+                if (x2_id != 0xFFFFFFFFu && (fl & 1u)) {
+                    acpi_cpu_t *c = &g_info.cpus[g_info.cpu_count++];
+                    c->apic_id = x2_id;
+                    c->flags = fl;
+                    c->acpi_id = uid;
+                    c->is_x2apic = true;
+                }
+            }
+            break;
+        }
         }
         p += len;
     }

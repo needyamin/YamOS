@@ -14,7 +14,7 @@
 #define DEBUG_BUF_SIZE (16 * 1024)
 static char g_debug_buf[DEBUG_BUF_SIZE];
 static u32  g_debug_ptr = 0;
-static spinlock_t g_debug_lock = SPINLOCK_INIT;
+static spinlock_t g_debug_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE_SUB, "kdebug");
 static bool g_kdebug_enabled = false; /* production-safe default */
 
 /* Variadic args */

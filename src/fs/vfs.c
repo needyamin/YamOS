@@ -9,7 +9,9 @@
 #include "../drivers/block/block.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
+#include "../lib/spinlock.h"
 #include "../mem/heap.h"
+#include "../mem/slab.h"
 #include "../sched/sched.h"
 #include "../nexus/graph.h"
 
@@ -66,6 +68,7 @@ static ramfs_t g_ramfs_opt;
 static ramfs_t g_ramfs_home;
 static ramfs_t g_ramfs_mnt;
 static vfs_mount_t *g_primary_block_fat32_mount;
+static spinlock_t g_vfs_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_VFS, "vfs");
 
 /* ---- Read-only mount table view (backs the `mounts` command) ---- */
 
@@ -90,6 +93,7 @@ static void vfs_copy_str(char *dst, usize cap, const char *src) {
 
 int vfs_mount_list(vfs_mount_info_t *out, int max) {
     if (!out || max <= 0) return 0;
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     int n = 0;
     for (int i = 0; i < VFS_MAX_MOUNTS && n < max; i++) {
         if (!g_mounts[i].active) continue;
@@ -105,6 +109,7 @@ int vfs_mount_list(vfs_mount_info_t *out, int max) {
         out[n].block_backed = g_mounts[i].block_backed;
         n++;
     }
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
     return n;
 }
 
@@ -1003,115 +1008,453 @@ static void vfs_fill_stat(yam_stat_t *out, u32 mode, i64 size, u64 ino) {
     out->blocks = size > 0 ? (size + 511) / 512 : 0;
 }
 
-/* ---- File Descriptor Layer ---- */
+/* ---- File Descriptor & Slab-Backed files_struct Layer ---- */
 
-int fd_alloc(file_t *file) {
-    task_t *t = sched_current();
-    if (!t) return -1;
-    for (int i = 0; i < 128; i++) {
-        if (!t->fd_table[i]) {
-            t->fd_table[i] = file;
-            t->fd_flags[i] = 0;
-            return i;
-        }
-    }
-    return -1;
-}
-file_t *fd_get(int fd) {
-    if (fd < 0 || fd >= 128) return NULL;
-    task_t *t = sched_current();
-    return t ? t->fd_table[fd] : NULL;
-}
-void fd_free(int fd) {
-    if (fd < 0 || fd >= 128) return;
-    task_t *t = sched_current();
-    if (t) {
-        t->fd_table[fd] = NULL;
-        t->fd_flags[fd] = 0;
-    }
-}
+static kmem_cache_t *g_file_cache = NULL;
+static kmem_cache_t *g_fd_chunk_cache = NULL;
+static kmem_cache_t *g_files_struct_cache = NULL;
+static spinlock_t    g_vfs_slab_init_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_VFS, "vfs_slab_init");
 
-int fd_get_flags(int fd) {
-    if (fd < 0 || fd >= 128) return -1;
-    task_t *t = sched_current();
-    if (!t || !t->fd_table[fd]) return -1;
-    return (int)t->fd_flags[fd];
-}
-
-int fd_set_flags(int fd, u32 flags) {
-    if (fd < 0 || fd >= 128) return -1;
-    task_t *t = sched_current();
-    if (!t || !t->fd_table[fd]) return -1;
-    t->fd_flags[fd] = flags;
-    return 0;
-}
-
-static void file_release(file_t *f) {
-    if (!f) return;
-    if (f->ref_count > 1) {
-        f->ref_count--;
+static void vfs_ensure_caches(void) {
+    if (__atomic_load_n(&g_file_cache, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_fd_chunk_cache, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_files_struct_cache, __ATOMIC_ACQUIRE)) {
         return;
     }
+    u64 f = spin_lock_irqsave(&g_vfs_slab_init_lock);
+    if (!g_file_cache)         g_file_cache = kmem_cache_create("file_t", sizeof(file_t), 16);
+    if (!g_fd_chunk_cache)     g_fd_chunk_cache = kmem_cache_create("fd_chunk_t", sizeof(fd_chunk_t), 16);
+    if (!g_files_struct_cache) g_files_struct_cache = kmem_cache_create("files_struct_t", sizeof(files_struct_t), 16);
+    spin_unlock_irqrestore(&g_vfs_slab_init_lock, f);
+}
+
+file_t *vfs_file_alloc(void) {
+    vfs_ensure_caches();
+    file_t *f = g_file_cache ? (file_t *)kmem_cache_alloc(g_file_cache)
+                             : (file_t *)kmalloc(sizeof(file_t));
+    if (f) memset(f, 0, sizeof(*f));
+    return f;
+}
+
+void vfs_file_retain(file_t *f) {
+    if (!f) return;
+    __atomic_fetch_add(&f->ref_count, 1, __ATOMIC_RELAXED);
+}
+
+void vfs_file_release(file_t *f) {
+    if (!f) return;
+    u32 prev = __atomic_fetch_sub(&f->ref_count, 1, __ATOMIC_ACQ_REL);
+    if (prev > 1) return;
     if (f->fops && f->fops->close) f->fops->close(f);
-    kfree(f);
+    if (g_file_cache) kmem_cache_free(g_file_cache, f);
+    else kfree(f);
 }
 
-void vfs_task_retain_fds(task_t *t) {
-    if (!t) return;
-    for (int i = 0; i < 128; i++) {
-        if (t->fd_table[i]) t->fd_table[i]->ref_count++;
-    }
+static fd_chunk_t *fd_chunk_alloc(void) {
+    vfs_ensure_caches();
+    fd_chunk_t *c = g_fd_chunk_cache ? (fd_chunk_t *)kmem_cache_alloc(g_fd_chunk_cache)
+                                     : (fd_chunk_t *)kmalloc(sizeof(fd_chunk_t));
+    if (c) memset(c, 0, sizeof(*c));
+    return c;
 }
 
-void vfs_task_close_fds(task_t *t) {
-    if (!t) return;
-    for (int i = 0; i < 128; i++) {
-        file_t *f = t->fd_table[i];
-        t->fd_table[i] = NULL;
-        t->fd_flags[i] = 0;
-        file_release(f);
-    }
+static void fd_chunk_free(fd_chunk_t *c) {
+    if (!c) return;
+    if (g_fd_chunk_cache) kmem_cache_free(g_fd_chunk_cache, c);
+    else kfree(c);
 }
 
-void vfs_task_close_cloexec_fds(task_t *t) {
-    if (!t) return;
-    for (int i = 0; i < 128; i++) {
-        if (!t->fd_table[i] || !(t->fd_flags[i] & 1u)) continue;
-        file_t *f = t->fd_table[i];
-        t->fd_table[i] = NULL;
-        t->fd_flags[i] = 0;
-        file_release(f);
+files_struct_t *files_create(void) {
+    vfs_ensure_caches();
+    files_struct_t *fs = g_files_struct_cache ? (files_struct_t *)kmem_cache_alloc(g_files_struct_cache)
+                                              : (files_struct_t *)kmalloc(sizeof(files_struct_t));
+    if (!fs) return NULL;
+    memset(fs, 0, sizeof(*fs));
+    fs->refcount = 1;
+    spin_init_ranked(&fs->lock, LOCK_RANK_FILES, "files_struct");
+    fs->rlimit_nofile = FD_DEFAULT_LIMIT;
+    fs->rlimit_nofile_max = FD_MAX_LIMIT;
+    fs->cap_chunks = 4;
+    fs->next_free_hint = 0;
+    fs->chunks = (fd_chunk_t **)kmalloc(sizeof(fd_chunk_t *) * fs->cap_chunks);
+    if (!fs->chunks) {
+        if (g_files_struct_cache) kmem_cache_free(g_files_struct_cache, fs);
+        else kfree(fs);
+        return NULL;
     }
+    memset(fs->chunks, 0, sizeof(fd_chunk_t *) * fs->cap_chunks);
+    return fs;
+}
+
+files_struct_t *files_get(files_struct_t *fs) {
+    if (!fs) return NULL;
+    __atomic_fetch_add(&fs->refcount, 1, __ATOMIC_RELAXED);
+    return fs;
+}
+
+bool files_put(files_struct_t *fs) {
+    if (!fs) return false;
+    if (__atomic_sub_fetch(&fs->refcount, 1, __ATOMIC_ACQ_REL) > 0) return false;
+
+    for (u32 c = 0; c < fs->cap_chunks; c++) {
+        fd_chunk_t *ch = fs->chunks[c];
+        if (!ch) continue;
+        for (u32 i = 0; i < FD_CHUNK_SIZE; i++) {
+            if (ch->files[i]) {
+                file_t *f = ch->files[i];
+                ch->files[i] = NULL;
+                ch->flags[i] = 0;
+                vfs_file_release(f);
+            }
+        }
+        fd_chunk_free(ch);
+        fs->chunks[c] = NULL;
+    }
+    if (fs->chunks) {
+        kfree(fs->chunks);
+        fs->chunks = NULL;
+    }
+    if (g_files_struct_cache) kmem_cache_free(g_files_struct_cache, fs);
+    else kfree(fs);
+    return true;
+}
+
+files_struct_t *files_clone(files_struct_t *src) {
+    if (!src) return files_create();
+
+    files_struct_t *dst = files_create();
+    if (!dst) return NULL;
+
+    u64 f = spin_lock_irqsave(&src->lock);
+    dst->rlimit_nofile = src->rlimit_nofile;
+    dst->rlimit_nofile_max = src->rlimit_nofile_max;
+    dst->next_free_hint = src->next_free_hint;
+
+    u32 needed_chunks = 0;
+    for (u32 c = 0; c < src->cap_chunks; c++) {
+        if (src->chunks[c] && src->chunks[c]->used_count > 0) needed_chunks = c + 1;
+    }
+    if (needed_chunks > dst->cap_chunks) {
+        fd_chunk_t **new_arr = (fd_chunk_t **)kmalloc(sizeof(fd_chunk_t *) * needed_chunks);
+        if (!new_arr) {
+            spin_unlock_irqrestore(&src->lock, f);
+            files_put(dst);
+            return NULL;
+        }
+        memset(new_arr, 0, sizeof(fd_chunk_t *) * needed_chunks);
+        kfree(dst->chunks);
+        dst->chunks = new_arr;
+        dst->cap_chunks = needed_chunks;
+    }
+
+    for (u32 c = 0; c < needed_chunks; c++) {
+        fd_chunk_t *sch = src->chunks[c];
+        if (!sch || sch->used_count == 0) continue;
+        fd_chunk_t *dch = fd_chunk_alloc();
+        if (!dch) {
+            spin_unlock_irqrestore(&src->lock, f);
+            files_put(dst);
+            return NULL;
+        }
+        memcpy(dch, sch, sizeof(fd_chunk_t));
+        for (u32 i = 0; i < FD_CHUNK_SIZE; i++) {
+            if (dch->files[i]) vfs_file_retain(dch->files[i]);
+        }
+        dst->chunks[c] = dch;
+    }
+    spin_unlock_irqrestore(&src->lock, f);
+    return dst;
+}
+
+static files_struct_t *task_ensure_files(task_t *t) {
+    if (!t) return NULL;
+    files_struct_t *fs = __atomic_load_n(&t->files, __ATOMIC_ACQUIRE);
+    if (fs) return fs;
+    files_struct_t *created = files_create();
+    if (!created) return NULL;
+    files_struct_t *expected = NULL;
+    if (!__atomic_compare_exchange_n(&t->files, &expected, created, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        files_put(created);
+        return expected;
+    }
+    return created;
+}
+
+static bool files_ensure_chunk_locked(files_struct_t *fs, u32 chunk_idx) {
+    if (chunk_idx >= FD_MAX_CHUNKS) return false;
+    if (chunk_idx >= fs->cap_chunks) {
+        u32 new_cap = fs->cap_chunks ? fs->cap_chunks : 4;
+        while (new_cap <= chunk_idx) new_cap *= 2u;
+        if (new_cap > FD_MAX_CHUNKS) new_cap = FD_MAX_CHUNKS;
+        fd_chunk_t **new_arr = (fd_chunk_t **)kmalloc(sizeof(fd_chunk_t *) * new_cap);
+        if (!new_arr) return false;
+        memset(new_arr, 0, sizeof(fd_chunk_t *) * new_cap);
+        if (fs->chunks) {
+            memcpy(new_arr, fs->chunks, sizeof(fd_chunk_t *) * fs->cap_chunks);
+            kfree(fs->chunks);
+        }
+        fs->chunks = new_arr;
+        fs->cap_chunks = new_cap;
+    }
+    if (!fs->chunks[chunk_idx]) {
+        fs->chunks[chunk_idx] = fd_chunk_alloc();
+        if (!fs->chunks[chunk_idx]) return false;
+    }
+    return true;
 }
 
 static int fd_alloc_from(file_t *file, int start) {
     task_t *t = sched_current();
-    if (!t) return -1;
+    files_struct_t *fs = task_ensure_files(t);
+    if (!fs || !file) return -1;
     if (start < 0) start = 0;
-    if (start >= 128) return -1;
-    for (int i = start; i < 128; i++) {
-        if (!t->fd_table[i]) {
-            t->fd_table[i] = file;
-            t->fd_flags[i] = 0;
-            return i;
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    u32 limit = fs->rlimit_nofile;
+    if (limit > FD_MAX_LIMIT) limit = FD_MAX_LIMIT;
+    u32 search_start = (u32)start;
+    if (search_start == 0 && fs->next_free_hint > 0 && fs->next_free_hint < limit)
+        search_start = fs->next_free_hint;
+
+    for (u32 fd = search_start; fd < limit; ) {
+        u32 c = fd >> FD_CHUNK_SHIFT;
+        u32 off = fd & (FD_CHUNK_SIZE - 1u);
+        if (!files_ensure_chunk_locked(fs, c)) {
+            spin_unlock_irqrestore(&fs->lock, f);
+            return -1;
         }
+        fd_chunk_t *ch = fs->chunks[c];
+        if (ch->used_count == FD_CHUNK_SIZE) {
+            fd = (c + 1u) << FD_CHUNK_SHIFT;
+            continue;
+        }
+        u32 w = off >> 6;
+        u32 b = off & 63u;
+        u64 free_bits = (~ch->used_bitmap[w]) & (~0ULL << b);
+        if (free_bits == 0) {
+            u32 next_w = w + 1u;
+            while (next_w < (FD_CHUNK_SIZE / 64u) && ~ch->used_bitmap[next_w] == 0ULL) next_w++;
+            if (next_w >= (FD_CHUNK_SIZE / 64u)) {
+                fd = (c + 1u) << FD_CHUNK_SHIFT;
+                continue;
+            }
+            w = next_w;
+            free_bits = ~ch->used_bitmap[w];
+        }
+        u32 bit = (u32)__builtin_ctzll(free_bits);
+        u32 idx = (w << 6) | bit;
+        u32 found_fd = (c << FD_CHUNK_SHIFT) | idx;
+        if (found_fd >= limit) break;
+
+        ch->used_bitmap[w] |= (1ULL << bit);
+        ch->used_count++;
+        ch->files[idx] = file;
+        ch->flags[idx] = 0;
+        if (start == 0) fs->next_free_hint = found_fd + 1u;
+        spin_unlock_irqrestore(&fs->lock, f);
+        return (int)found_fd;
     }
+
+    spin_unlock_irqrestore(&fs->lock, f);
     return -1;
+}
+
+int fd_alloc(file_t *file) {
+    return fd_alloc_from(file, 0);
+}
+
+file_t *fd_get(int fd) {
+    if (fd < 0) return NULL;
+    task_t *t = sched_current();
+    files_struct_t *fs = t ? t->files : NULL;
+    if (!fs) return NULL;
+    u32 ufd = (u32)fd;
+    u32 c = ufd >> FD_CHUNK_SHIFT;
+    u32 idx = ufd & (FD_CHUNK_SIZE - 1u);
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    file_t *res = (c < fs->cap_chunks && fs->chunks[c]) ? fs->chunks[c]->files[idx] : NULL;
+    spin_unlock_irqrestore(&fs->lock, f);
+    return res;
+}
+
+file_t *fd_get_ref(int fd) {
+    if (fd < 0) return NULL;
+    task_t *t = sched_current();
+    files_struct_t *fs = t ? t->files : NULL;
+    if (!fs) return NULL;
+    u32 ufd = (u32)fd;
+    u32 c = ufd >> FD_CHUNK_SHIFT;
+    u32 idx = ufd & (FD_CHUNK_SIZE - 1u);
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    file_t *res = (c < fs->cap_chunks && fs->chunks[c]) ? fs->chunks[c]->files[idx] : NULL;
+    if (res) vfs_file_retain(res);
+    spin_unlock_irqrestore(&fs->lock, f);
+    return res;
+}
+
+static file_t *fd_detach(int fd) {
+    if (fd < 0) return NULL;
+    task_t *t = sched_current();
+    files_struct_t *fs = t ? t->files : NULL;
+    if (!fs) return NULL;
+    u32 ufd = (u32)fd;
+    u32 c = ufd >> FD_CHUNK_SHIFT;
+    u32 idx = ufd & (FD_CHUNK_SIZE - 1u);
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    file_t *res = NULL;
+    if (c < fs->cap_chunks && fs->chunks[c] && fs->chunks[c]->files[idx]) {
+        fd_chunk_t *ch = fs->chunks[c];
+        res = ch->files[idx];
+        ch->files[idx] = NULL;
+        ch->flags[idx] = 0;
+        ch->used_bitmap[idx >> 6] &= ~(1ULL << (idx & 63u));
+        if (ch->used_count > 0) ch->used_count--;
+        if (ufd < fs->next_free_hint) fs->next_free_hint = ufd;
+    }
+    spin_unlock_irqrestore(&fs->lock, f);
+    return res;
+}
+
+void fd_free(int fd) {
+    (void)fd_detach(fd);
+}
+
+int fd_get_flags(int fd) {
+    if (fd < 0) return -1;
+    task_t *t = sched_current();
+    files_struct_t *fs = t ? t->files : NULL;
+    if (!fs) return -1;
+    u32 ufd = (u32)fd;
+    u32 c = ufd >> FD_CHUNK_SHIFT;
+    u32 idx = ufd & (FD_CHUNK_SIZE - 1u);
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    int res = -1;
+    if (c < fs->cap_chunks && fs->chunks[c] && fs->chunks[c]->files[idx]) {
+        res = (int)fs->chunks[c]->flags[idx];
+    }
+    spin_unlock_irqrestore(&fs->lock, f);
+    return res;
+}
+
+int fd_set_flags(int fd, u32 flags) {
+    if (fd < 0) return -1;
+    task_t *t = sched_current();
+    files_struct_t *fs = t ? t->files : NULL;
+    if (!fs) return -1;
+    u32 ufd = (u32)fd;
+    u32 c = ufd >> FD_CHUNK_SHIFT;
+    u32 idx = ufd & (FD_CHUNK_SIZE - 1u);
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    int res = -1;
+    if (c < fs->cap_chunks && fs->chunks[c] && fs->chunks[c]->files[idx]) {
+        fs->chunks[c]->flags[idx] = (u8)flags;
+        res = 0;
+    }
+    spin_unlock_irqrestore(&fs->lock, f);
+    return res;
+}
+
+void vfs_task_retain_fds(task_t *t) {
+    if (!t || !t->files) return;
+    (void)files_get(t->files);
+}
+
+bool vfs_task_close_fds(task_t *t) {
+    if (!t || !t->files) return false;
+    files_struct_t *fs = t->files;
+    t->files = NULL;
+    return files_put(fs);
+}
+
+void vfs_task_close_cloexec_fds(task_t *t) {
+    if (!t || !t->files) return;
+    files_struct_t *fs = t->files;
+    file_t *to_release[64];
+    u32 rel_count = 0;
+
+    for (;;) {
+        rel_count = 0;
+        u64 f = spin_lock_irqsave(&fs->lock);
+        for (u32 c = 0; c < fs->cap_chunks && rel_count < 64u; c++) {
+            fd_chunk_t *ch = fs->chunks[c];
+            if (!ch || ch->used_count == 0) continue;
+            for (u32 i = 0; i < FD_CHUNK_SIZE && rel_count < 64u; i++) {
+                if (!ch->files[i] || !(ch->flags[i] & 1u)) continue;
+                to_release[rel_count++] = ch->files[i];
+                ch->files[i] = NULL;
+                ch->flags[i] = 0;
+                ch->used_bitmap[i >> 6] &= ~(1ULL << (i & 63u));
+                if (ch->used_count > 0) ch->used_count--;
+                u32 fd = (c << FD_CHUNK_SHIFT) | i;
+                if (fd < fs->next_free_hint) fs->next_free_hint = fd;
+            }
+        }
+        spin_unlock_irqrestore(&fs->lock, f);
+        if (rel_count == 0) break;
+        for (u32 i = 0; i < rel_count; i++) vfs_file_release(to_release[i]);
+    }
 }
 
 static int fd_install_at(file_t *file, int fd) {
     task_t *t = sched_current();
-    if (!t || fd < 0 || fd >= 128) return -1;
-    t->fd_table[fd] = file;
-    t->fd_flags[fd] = 0;
+    files_struct_t *fs = task_ensure_files(t);
+    if (!fs || !file || fd < 0) return -1;
+    u32 ufd = (u32)fd;
+
+    u64 f = spin_lock_irqsave(&fs->lock);
+    if (ufd >= fs->rlimit_nofile || ufd >= FD_MAX_LIMIT) {
+        spin_unlock_irqrestore(&fs->lock, f);
+        return -1;
+    }
+    u32 c = ufd >> FD_CHUNK_SHIFT;
+    u32 idx = ufd & (FD_CHUNK_SIZE - 1u);
+    if (!files_ensure_chunk_locked(fs, c)) {
+        spin_unlock_irqrestore(&fs->lock, f);
+        return -1;
+    }
+    fd_chunk_t *ch = fs->chunks[c];
+    if (!ch->files[idx]) {
+        ch->used_bitmap[idx >> 6] |= (1ULL << (idx & 63u));
+        ch->used_count++;
+    }
+    ch->files[idx] = file;
+    ch->flags[idx] = 0;
+    spin_unlock_irqrestore(&fs->lock, f);
     return fd;
+}
+
+int files_get_rlimit(struct task *t, u64 *cur, u64 *max) {
+    files_struct_t *fs = task_ensure_files((task_t *)t);
+    if (!fs) return -1;
+    u64 f = spin_lock_irqsave(&fs->lock);
+    if (cur) *cur = fs->rlimit_nofile;
+    if (max) *max = fs->rlimit_nofile_max;
+    spin_unlock_irqrestore(&fs->lock, f);
+    return 0;
+}
+
+int files_set_rlimit(struct task *t, u64 cur, u64 max) {
+    files_struct_t *fs = task_ensure_files((task_t *)t);
+    if (!fs) return -1;
+    if (max > FD_MAX_LIMIT) max = FD_MAX_LIMIT;
+    if (cur > max) return -1;
+    u64 f = spin_lock_irqsave(&fs->lock);
+    fs->rlimit_nofile = (u32)cur;
+    fs->rlimit_nofile_max = (u32)max;
+    spin_unlock_irqrestore(&fs->lock, f);
+    return 0;
 }
 
 static file_t *stdio_file_create(int fd) {
     if (fd < 0 || fd > 2) return NULL;
-    file_t *f = (file_t *)kmalloc(sizeof(file_t));
+    file_t *f = vfs_file_alloc();
     if (!f) return NULL;
-    memset(f, 0, sizeof(file_t));
     f->flags = (fd == 0) ? 0 : 1;
     f->ref_count = 1;
     f->mount_idx = -1;
@@ -1119,10 +1462,17 @@ static file_t *stdio_file_create(int fd) {
     return f;
 }
 
-static file_t *fd_get_or_stdio(int fd) {
-    file_t *f = fd_get(fd);
-    if (f) return f;
-    if (fd >= 0 && fd <= 2) return stdio_file_create(fd);
+static file_t *fd_get_or_stdio(int fd, bool *created) {
+    file_t *f = fd_get_ref(fd);
+    if (f) {
+        if (created) *created = false;
+        return f;
+    }
+    if (fd >= 0 && fd <= 2) {
+        if (created) *created = true;
+        return stdio_file_create(fd);
+    }
+    if (created) *created = false;
     return NULL;
 }
 
@@ -1132,41 +1482,56 @@ int sys_open(const char *pathname, u32 flags) {
     if (!pathname) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
+
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
-    if (midx < 0) return -1;
+    if (midx < 0) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -1; }
     bool exists = vfs_path_exists_for_open(midx, rel);
     bool create = (flags & VFS_O_CREAT) != 0;
     bool excl = (flags & VFS_O_EXCL) != 0;
     bool trunc = (flags & VFS_O_TRUNC) != 0;
 
-    if (!exists && !create) return -1;
-    if (exists && create && excl) return -1;
+    if (!exists && !create) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -1; }
+    if (exists && create && excl) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -1; }
 
     if (g_mounts[midx].type == FS_RAMFS && create) {
-        if (!ramfs_create((ramfs_t *)g_mounts[midx].priv, rel, false)) return -1;
+        if (!ramfs_create((ramfs_t *)g_mounts[midx].priv, rel, false)) {
+            spin_unlock_irqrestore(&g_vfs_lock, vflags);
+            return -1;
+        }
         exists = true;
     }
     if (g_mounts[midx].type == FS_RAMFS && trunc) {
-        if (!ramfs_truncate((ramfs_t *)g_mounts[midx].priv, rel)) return -1;
+        if (!ramfs_truncate((ramfs_t *)g_mounts[midx].priv, rel)) {
+            spin_unlock_irqrestore(&g_vfs_lock, vflags);
+            return -1;
+        }
     }
     if (g_mounts[midx].type == FS_FAT32 && (create || trunc)) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
         char empty = 0;
-        if (!vol || !vol->mounted) return -1;
+        if (!vol || !vol->mounted) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -1; }
         if (!exists || trunc) {
-            if (fatfs_write_file(vol, rel, &empty, 0) < 0) return -1;
-            if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
+            if (fatfs_write_file(vol, rel, &empty, 0) < 0) {
+                spin_unlock_irqrestore(&g_vfs_lock, vflags);
+                return -1;
+            }
+            if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) {
+                spin_unlock_irqrestore(&g_vfs_lock, vflags);
+                return -1;
+            }
         }
     } else if (!exists && create) {
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
         return -1;
     }
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
 
     /* Allocate a file_t */
-    file_t *f = (file_t *)kmalloc(sizeof(file_t));
+    file_t *f = vfs_file_alloc();
     if (!f) return -1;
-    memset(f, 0, sizeof(file_t));
     f->offset = 0;
     f->flags  = flags;
     f->ref_count = 1;
@@ -1174,7 +1539,7 @@ int sys_open(const char *pathname, u32 flags) {
     f->mount_idx = midx;
 
     int fd = fd_alloc(f);
-    if (fd < 0) { kfree(f); return -1; }
+    if (fd < 0) { vfs_file_release(f); return -1; }
     return fd;
 }
 
@@ -1182,20 +1547,24 @@ int sys_unlink(const char *pathname) {
     if (!pathname) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
-    if (midx < 0) return -1;
-    if (g_mounts[midx].type == FS_RAMFS) {
-        return ramfs_unlink((ramfs_t *)g_mounts[midx].priv, rel);
+    int rc = -1;
+    if (midx >= 0) {
+        if (g_mounts[midx].type == FS_RAMFS) {
+            rc = ramfs_unlink((ramfs_t *)g_mounts[midx].priv, rel);
+        } else if (g_mounts[midx].type == FS_FAT32) {
+            fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
+            if (vol && fatfs_unlink(vol, rel)) {
+                if (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)
+                    rc = 0;
+            }
+        }
     }
-    if (g_mounts[midx].type == FS_FAT32) {
-        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
-        if (!vol || !fatfs_unlink(vol, rel)) return -1;
-        if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
-        return 0;
-    }
-    return -1;
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
 }
 
 int sys_rename(const char *oldpath, const char *newpath) {
@@ -1206,33 +1575,29 @@ int sys_rename(const char *oldpath, const char *newpath) {
     vfs_resolve_path(newpath, new_abs, sizeof(new_abs));
     if (strcmp(old_abs, "/") == 0 || strcmp(new_abs, "/") == 0) return -1;
 
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *old_rel;
     const char *new_rel;
     char old_relbuf[256];
     char new_relbuf[256];
     int old_midx = vfs_find_mount(old_abs, &old_rel, old_relbuf, sizeof(old_relbuf));
     int new_midx = vfs_find_mount(new_abs, &new_rel, new_relbuf, sizeof(new_relbuf));
-    if (old_midx < 0 || old_midx != new_midx) return -1;
-
-    if (g_mounts[old_midx].type == FS_RAMFS) {
-        return ramfs_rename((ramfs_t *)g_mounts[old_midx].priv, old_rel, new_rel);
+    int rc = -1;
+    if (old_midx >= 0 && old_midx == new_midx) {
+        if (g_mounts[old_midx].type == FS_RAMFS) {
+            rc = ramfs_rename((ramfs_t *)g_mounts[old_midx].priv, old_rel, new_rel);
+        } else if (g_mounts[old_midx].type == FS_FAT32) {
+            fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[old_midx].priv;
+            fatfs_fileinfo_t info;
+            if (vol && fatfs_lookup(vol, old_rel, &info) && !info.is_dir &&
+                fatfs_rename(vol, old_rel, new_rel)) {
+                if (!g_mounts[old_midx].block_backed || vfs_flush_block_mount(&g_mounts[old_midx]) >= 0)
+                    rc = 0;
+            }
+        }
     }
-    if (g_mounts[old_midx].type == FS_FAT32) {
-        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[old_midx].priv;
-        fatfs_fileinfo_t info;
-        if (!vol || !fatfs_lookup(vol, old_rel, &info)) return -1;
-        /* Files only. f_rename would happily move a directory, but /home, /var
-         * and friends are mount aliases whose root_dir points at a directory on
-         * this volume; renaming one would leave the mount table pointing at a
-         * path that no longer exists. Nothing in-tree needs directory renames. */
-        if (info.is_dir) return -1;
-        /* A pre-existing newpath is rejected by f_rename itself (FR_EXIST), so
-         * the old explicit "destination must not exist" check is redundant. */
-        if (!fatfs_rename(vol, old_rel, new_rel)) return -1;
-        if (g_mounts[old_midx].block_backed && vfs_flush_block_mount(&g_mounts[old_midx]) < 0) return -1;
-        return 0;
-    }
-    return -1;
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
 }
 
 static bool vfs_dir_has_native_entry(int midx, const char *abs, const char *rel,
@@ -1282,14 +1647,14 @@ static bool mount_child_unique_at(int midx, const char *abs, const char *rel,
     return false;
 }
 
-int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
+static int sys_readdir_unlocked(const char *pathname, u32 index, vfs_dirent_t *out) {
     if (!pathname || !out) return -1;
     memset(out, 0, sizeof(*out));
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
 
     if (strcmp(abs, "/") == 0) {
-        static const char *roots[] = { "bin", "dev", "etc", "home", "mnt", "opt", "proc", "tmp", "usr", "var" };
+        static const char *roots[] = { "bin", "dev", "etc", "home", "lib", "mnt", "opt", "proc", "tmp", "usr", "var" };
         if (index >= sizeof(roots) / sizeof(roots[0])) return -1;
         strncpy(out->name, roots[index], sizeof(out->name) - 1);
         out->is_dir = true;
@@ -1376,7 +1741,14 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     return -1;
 }
 
-int sys_stat(const char *pathname, yam_stat_t *out) {
+int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    int rc = sys_readdir_unlocked(pathname, index, out);
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
+}
+
+static int sys_stat_unlocked(const char *pathname, yam_stat_t *out) {
     if (!pathname || !out) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
@@ -1440,6 +1812,13 @@ int sys_stat(const char *pathname, yam_stat_t *out) {
     return -1;
 }
 
+int sys_stat(const char *pathname, yam_stat_t *out) {
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    int rc = sys_stat_unlocked(pathname, out);
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
+}
+
 int sys_fstat(int fd, yam_stat_t *out) {
     if (!out || fd < 0) return -1;
     if (fd <= 2 && !fd_get(fd)) {
@@ -1459,32 +1838,34 @@ int sys_ftruncate(int fd, isize length) {
     if (fd < 0 || length < 0) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->mount_idx < 0) return -1;
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
-    if (midx < 0) return -1;
-    usize size = (usize)length;
-
-    if (g_mounts[midx].type == FS_RAMFS) {
-        if (!ramfs_resize((ramfs_t *)g_mounts[midx].priv, rel, size)) return -1;
-        if (f->offset > size) f->offset = size;
-        return 0;
-    }
-    if (g_mounts[midx].type == FS_FAT32) {
-        u8 *tmp = (u8 *)kmalloc(size ? size : 1);
-        if (!tmp) return -1;
-        memset(tmp, 0, size ? size : 1);
-        if (size > 0) {
-            isize old = vfs_do_read(midx, rel, tmp, size, 0);
-            if (old < 0) old = 0;
+    int rc = -1;
+    if (midx >= 0) {
+        usize size = (usize)length;
+        if (g_mounts[midx].type == FS_RAMFS) {
+            if (ramfs_resize((ramfs_t *)g_mounts[midx].priv, rel, size)) {
+                if (f->offset > size) f->offset = size;
+                rc = 0;
+            }
+        } else if (g_mounts[midx].type == FS_FAT32) {
+            u8 *tmp = (u8 *)kmalloc(size ? size : 1);
+            if (tmp) {
+                memset(tmp, 0, size ? size : 1);
+                if (size > 0) (void)vfs_do_read(midx, rel, tmp, size, 0);
+                isize n = vfs_do_write(midx, rel, tmp, size);
+                kfree(tmp);
+                if (n >= 0 && (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)) {
+                    if (f->offset > size) f->offset = size;
+                    rc = 0;
+                }
+            }
         }
-        isize n = vfs_do_write(midx, rel, tmp, size);
-        kfree(tmp);
-        if (n < 0) return -1;
-        if (f->offset > size) f->offset = size;
-        return 0;
     }
-    return -1;
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
 }
 
 static bool vfs_path_is_dir(const char *pathname);
@@ -1495,44 +1876,46 @@ int sys_mkdir(const char *pathname, u32 mode) {
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
 
-    /* mkdir on a mount point is a no-op: the directory already exists, and
-     * handing it to the underlying filesystem would resolve to that mount's
-     * root ("/"), which cannot be created (it would write a nameless entry). */
-    if (strcmp(abs, "/") == 0) return 0;
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    if (strcmp(abs, "/") == 0) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return 0; }
     for (int i = 0; i < g_mount_count; i++) {
-        if (g_mounts[i].active && strcmp(g_mounts[i].mount_point, abs) == 0) return 0;
+        if (g_mounts[i].active && strcmp(g_mounts[i].mount_point, abs) == 0) {
+            spin_unlock_irqrestore(&g_vfs_lock, vflags);
+            return 0;
+        }
     }
-    /* mkdir -p semantics: an existing directory is success, not failure. */
-    if (vfs_path_is_dir(abs)) return 0;
+    if (vfs_path_is_dir(abs)) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return 0; }
 
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) {
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
         kprintf("[VFS] mkdir '%s': no mount covers it\n", abs);
         return -1;
     }
 
+    int rc = -1;
     if (g_mounts[midx].type == FS_RAMFS) {
         ramfs_node_t *n = ramfs_create((ramfs_t *)g_mounts[midx].priv, rel, true);
-        if (!n) kprintf("[VFS] mkdir '%s': ramfs_create('%s') failed\n", abs, rel);
-        return n ? 0 : -1;
+        rc = n ? 0 : -1;
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        if (rc < 0) kprintf("[VFS] mkdir '%s': ramfs_create('%s') failed\n", abs, rel);
+        return rc;
     }
     if (g_mounts[midx].type == FS_FAT32) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
-        if (!vol || !vol->mounted) {
-            kprintf("[VFS] mkdir '%s': FAT32 volume not mounted\n", abs);
-            return -1;
+        if (vol && vol->mounted && fatfs_mkdir(vol, rel)) {
+            if (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)
+                rc = 0;
         }
-        if (!fatfs_mkdir(vol, rel)) {
-            kprintf("[VFS] mkdir '%s': fatfs_mkdir('%s') failed\n", abs, rel);
-            return -1;
-        }
-        if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
-        return 0;
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        if (rc < 0) kprintf("[VFS] mkdir '%s': fatfs_mkdir('%s') failed\n", abs, rel);
+        return rc;
     }
-    kprintf("[VFS] mkdir '%s': mount type %d cannot create directories\n",
-            abs, (int)g_mounts[midx].type);
+    int mtype = (int)g_mounts[midx].type;
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    kprintf("[VFS] mkdir '%s': mount type %d cannot create directories\n", abs, mtype);
     return -1;
 }
 
@@ -1565,7 +1948,10 @@ static bool vfs_path_is_dir(const char *pathname) {
 
 int sys_chdir(const char *pathname) {
     if (!pathname) return -1;
-    if (!vfs_path_is_dir(pathname)) return -1;
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    bool isdir = vfs_path_is_dir(pathname);
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    if (!isdir) return -1;
     task_t *t = sched_current();
     if (!t) return -1;
     vfs_resolve_path(pathname, t->cwd, sizeof(t->cwd));
@@ -1583,41 +1969,40 @@ isize sys_getcwd(char *buf, usize size) {
 }
 
 int sys_close(int fd) {
-    file_t *f = fd_get(fd);
+    file_t *f = fd_detach(fd);
     if (!f) return -1;
-    fd_free(fd);
-    file_release(f);
+    vfs_file_release(f);
     return 0;
 }
 
 int sys_dup(int fd) {
-    bool created_stdio_file = fd_get(fd) == NULL;
-    file_t *f = fd_get_or_stdio(fd);
+    bool created_stdio_file = false;
+    file_t *f = fd_get_or_stdio(fd, &created_stdio_file);
     if (!f) return -1;
 
     int newfd = fd_alloc_from(f, fd <= 2 ? 3 : 0);
     if (newfd < 0) {
-        if (created_stdio_file) kfree(f);
+        vfs_file_release(f);
         return -1;
     }
-    if (!created_stdio_file) f->ref_count++;
+    (void)created_stdio_file;
     return newfd;
 }
 
 int sys_dup2(int oldfd, int newfd) {
-    if (newfd < 0 || newfd >= 128) return -1;
+    if (newfd < 0 || (u32)newfd >= FD_MAX_LIMIT) return -1;
     if (oldfd == newfd) return fd_get(oldfd) || (oldfd >= 0 && oldfd <= 2) ? newfd : -1;
 
-    bool created_stdio_file = fd_get(oldfd) == NULL;
-    file_t *f = fd_get_or_stdio(oldfd);
+    bool created_stdio_file = false;
+    file_t *f = fd_get_or_stdio(oldfd, &created_stdio_file);
     if (!f) return -1;
 
     if (fd_get(newfd)) sys_close(newfd);
     if (fd_install_at(f, newfd) < 0) {
-        if (created_stdio_file) kfree(f);
+        vfs_file_release(f);
         return -1;
     }
-    if (!created_stdio_file) f->ref_count++;
+    (void)created_stdio_file;
     return newfd;
 }
 
@@ -1627,12 +2012,16 @@ isize sys_read(int fd, void *buf, usize count) {
     /* If custom fops, use them (for device files) */
     if (f->fops && f->fops->read) return f->fops->read(f, buf, count);
     /* Otherwise route through VFS mount */
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
-    if (midx < 0) return -1;
-    isize n = vfs_do_read(midx, rel, buf, count, f->offset);
-    if (n > 0) f->offset += (usize)n;
+    isize n = -1;
+    if (midx >= 0) {
+        n = vfs_do_read(midx, rel, buf, count, f->offset);
+        if (n > 0) f->offset += (usize)n;
+    }
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
     return n;
 }
 
@@ -1648,30 +2037,33 @@ isize sys_write(int fd, const void *buf, usize count) {
         return -1;
     }
     if (f->fops && f->fops->write) return f->fops->write(f, buf, count);
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
-    if (midx < 0) return -1;
+    if (midx < 0) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -1; }
     if (f->flags & VFS_O_APPEND) {
         yam_stat_t st;
-        if (sys_stat(f->path, &st) == 0 && st.size >= 0) f->offset = (usize)st.size;
+        if (sys_stat_unlocked(f->path, &st) == 0 && st.size >= 0) f->offset = (usize)st.size;
     }
+    isize n = -1;
     if (g_mounts[midx].type == FS_RAMFS) {
-        isize n = ramfs_write((ramfs_t *)g_mounts[midx].priv, rel, buf, count, f->offset);
+        n = ramfs_write((ramfs_t *)g_mounts[midx].priv, rel, buf, count, f->offset);
         if (n > 0) f->offset += (usize)n;
-        return n;
-    }
-    if (g_mounts[midx].type == FS_FAT32) {
+    } else if (g_mounts[midx].type == FS_FAT32) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
-        if (!vol || !vol->mounted) return -1;
-        isize n = fatfs_write_at(vol, rel, buf, count, f->offset);
-        if (n < 0) return -1;
-        if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
-        f->offset += (usize)n;
-        return n;
+        if (vol && vol->mounted) {
+            isize w = fatfs_write_at(vol, rel, buf, count, f->offset);
+            if (w >= 0 && (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)) {
+                f->offset += (usize)w;
+                n = w;
+            }
+        }
+    } else {
+        n = vfs_do_write(midx, rel, buf, count);
+        if (n > 0) f->offset += (usize)n;
     }
-    isize n = vfs_do_write(midx, rel, buf, count);
-    if (n > 0) f->offset += (usize)n;
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
     return n;
 }
 

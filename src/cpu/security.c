@@ -4,6 +4,17 @@
 #include "../lib/kprintf.h"
 #include "cpuid.h"
 
+static bool g_pcid_enabled = false;
+static bool g_invpcid_enabled = false;
+
+bool security_pcid_enabled(void) {
+    return __atomic_load_n(&g_pcid_enabled, __ATOMIC_ACQUIRE);
+}
+
+bool security_invpcid_enabled(void) {
+    return __atomic_load_n(&g_invpcid_enabled, __ATOMIC_ACQUIRE);
+}
+
 static bool cpu_has(u32 leaf, u32 reg, u32 bit) {
     u32 a, b, c, d;
     cpuid_raw(leaf, 0, &a, &b, &c, &d);
@@ -24,6 +35,7 @@ void security_init(void) {
     }
 
     u64 cr4 = read_cr4();
+    cr4 |= CR4_PGE;
     if (cpu_has(7, 1, 7))  { cr4 |= CR4_SMEP; kprintf_color(0xFF00FF88, "[SEC] SMEP   enabled\n"); }
     if (cpu_has(7, 1, 20)) { cr4 |= CR4_SMAP; kprintf_color(0xFF00FF88, "[SEC] SMAP   enabled\n"); }
     if (cpu_has(7, 2, 2))  { cr4 |= CR4_UMIP; kprintf_color(0xFF00FF88, "[SEC] UMIP   enabled\n"); }
@@ -31,6 +43,14 @@ void security_init(void) {
 
     /* ---- FPU & SIMD Setup ---- */
     const cpuid_info_t* info = cpuid_get_info();
+    if (info->has_pcid && (read_cr3() & 0xFFFULL) == 0) {
+        cr4 |= CR4_PCIDE;
+        __atomic_store_n(&g_pcid_enabled, true, __ATOMIC_RELEASE);
+        kprintf_color(0xFF00FF88, "[SEC] PCID   enabled\n");
+    }
+    if (info->has_invpcid) {
+        __atomic_store_n(&g_invpcid_enabled, true, __ATOMIC_RELEASE);
+    }
     
     /* Clear EM (bit 2) and set MP (bit 1) in CR0 */
     cr0 &= ~(1ULL << 2);

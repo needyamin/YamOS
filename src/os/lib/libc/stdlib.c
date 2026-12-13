@@ -12,64 +12,101 @@ extern int errno;
 
 /* ---- Memory allocation (uses SYS_MMAP syscall) ---- */
 
-/* Simple bump allocator backed by SYS_BRK/SYS_MMAP */
-#define HEAP_SIZE  (1024 * 1024 * 4)  /* 4 MB user heap */
+/* Thread-safe allocator backed by initial static arena + SYS_MMAP overflow */
+#define HEAP_SIZE        (1024 * 1024 * 4)  /* 4 MB fast arena */
+#define CHUNK_MMAP_MAGIC 0x4D4D4150u
 
 static u8  g_heap[HEAP_SIZE];
-static usize g_heap_top = 0;
+static volatile int g_malloc_lock = 0;
 
 typedef struct chunk {
     usize         size;
-    bool          free;
+    u32           free;
+    u32           magic;
     struct chunk *next;
 } chunk_t;
 
 static chunk_t *g_first_chunk = NULL;
 
+static inline void malloc_lock(void) {
+    while (__atomic_test_and_set(&g_malloc_lock, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile ("pause");
+    }
+}
+
+static inline void malloc_unlock(void) {
+    __atomic_clear(&g_malloc_lock, __ATOMIC_RELEASE);
+}
+
 static void heap_init(void) {
     if (g_first_chunk) return;
     g_first_chunk = (chunk_t *)g_heap;
     g_first_chunk->size = HEAP_SIZE - sizeof(chunk_t);
-    g_first_chunk->free = true;
+    g_first_chunk->free = 1;
+    g_first_chunk->magic = 0;
     g_first_chunk->next = NULL;
-    g_heap_top = HEAP_SIZE;
+}
+
+static void *mmap_alloc_chunk(usize size) {
+    usize total = (sizeof(chunk_t) + size + 4095u) & ~(usize)4095u;
+    i64 ptr = (i64)syscall5(SYS_MMAP, 0, (u64)total, 0x3 /* RW */, 0x22 /* PRIV|ANON */, (u64)-1);
+    if (ptr == -1 || ptr == 0) return NULL;
+    chunk_t *c = (chunk_t *)(usize)ptr;
+    c->size = total - sizeof(chunk_t);
+    c->free = 0;
+    c->magic = CHUNK_MMAP_MAGIC;
+    c->next = NULL;
+    return (u8 *)c + sizeof(chunk_t);
 }
 
 void *malloc(usize size) {
-    heap_init();
     if (!size) return NULL;
-    /* Align to 16 bytes */
-    size = (size + 15) & ~15;
+    size = (size + 15) & ~(usize)15;
+
+    if (size >= 64u * 1024u) {
+        return mmap_alloc_chunk(size);
+    }
+
+    malloc_lock();
+    heap_init();
 
     chunk_t *c = g_first_chunk;
     while (c) {
         if (c->free && c->size >= size) {
-            /* Split if large enough */
             if (c->size >= size + sizeof(chunk_t) + 16) {
                 chunk_t *next = (chunk_t *)((u8 *)c + sizeof(chunk_t) + size);
                 next->size = c->size - size - sizeof(chunk_t);
-                next->free = true;
+                next->free = 1;
+                next->magic = 0;
                 next->next = c->next;
                 c->next = next;
                 c->size = size;
             }
-            c->free = false;
+            c->free = 0;
+            malloc_unlock();
             return (u8 *)c + sizeof(chunk_t);
         }
         c = c->next;
     }
-    return NULL; /* OOM */
+    malloc_unlock();
+    return mmap_alloc_chunk(size);
 }
 
 void free(void *ptr) {
     if (!ptr) return;
     chunk_t *c = (chunk_t *)((u8 *)ptr - sizeof(chunk_t));
-    c->free = true;
-    /* Merge with next if free */
-    if (c->next && c->next->free) {
+    if (c->magic == CHUNK_MMAP_MAGIC) {
+        usize total = sizeof(chunk_t) + c->size;
+        syscall2(SYS_MUNMAP, (u64)(usize)c, (u64)total);
+        return;
+    }
+    malloc_lock();
+    c->free = 1;
+    while (c->next && c->next->free) {
         c->size += sizeof(chunk_t) + c->next->size;
         c->next = c->next->next;
     }
+    malloc_unlock();
 }
 
 void *calloc(usize n, usize size) {
@@ -360,7 +397,11 @@ void *bsearch(const void *key, const void *base, usize nmemb, usize size,
 int abs(int n)    { return n < 0 ? -n : n; }
 long labs(long n) { return n < 0 ? -n : n; }
 
+__attribute__((weak)) void __yam_ldso_run_fini(void);
+
 void exit(int status) {
+    if (__yam_ldso_run_fini) __yam_ldso_run_fini();
+    syscall1(SYS_EXIT_GROUP, (u64)status);
     syscall1(SYS_EXIT, (u64)status);
     __builtin_unreachable();
 }

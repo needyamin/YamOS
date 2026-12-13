@@ -16,38 +16,10 @@ typedef struct {
     void *dli_saddr;
 } Dl_info;
 
-static inline void *dlopen(const char *file, int mode) {
-    (void)file;
-    (void)mode;
-    return (void *)0;
-}
-
-static inline int dlclose(void *handle) {
-    (void)handle;
-    return -1;
-}
-
-static inline void *dlsym(void *handle, const char *name) {
-    (void)handle;
-    (void)name;
-    return (void *)0;
-}
-
-static inline char *dlerror(void) {
-    return "dynamic loading unavailable";
-}
-
-static inline int dladdr1(const void *addr, Dl_info *info, void **extra_info, int flags) {
-    (void)addr;
-    (void)flags;
-    if (info) {
-        info->dli_fname = "";
-        info->dli_fbase = (void *)0;
-        info->dli_sname = "";
-        info->dli_saddr = (void *)0;
-    }
-    if (extra_info) *extra_info = (void *)0;
-    return 0;
-}
+void *dlopen(const char *file, int mode);
+int   dlclose(void *handle);
+void *dlsym(void *handle, const char *name);
+char *dlerror(void);
+int   dladdr1(const void *addr, Dl_info *info, void **extra_info, int flags);
 
 #endif

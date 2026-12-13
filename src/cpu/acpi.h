@@ -4,14 +4,15 @@
 
 #include <nexus/types.h>
 
-#define ACPI_MAX_CPUS    64
+#define ACPI_MAX_CPUS    256
 #define ACPI_MAX_IOAPICS 8
 #define ACPI_MAX_ISOS    16
 
 typedef struct {
-    u8  apic_id;
-    u8  acpi_id;
-    u32 flags;          /* bit0 = enabled */
+    u32  apic_id;
+    u32  acpi_id;
+    u32  flags;          /* bit0 = enabled */
+    bool is_x2apic;
 } acpi_cpu_t;
 
 typedef struct {

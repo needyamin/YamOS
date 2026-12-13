@@ -1,8 +1,11 @@
 /* YamKernel — APIC, APIC timer, IO-APIC */
 #include "apic.h"
 #include "acpi.h"
+#include "cpuid.h"
 #include "idt.h"
 #include "msr.h"
+#include "percpu.h"
+#include "../sched/sched.h"
 #include "../mem/vmm.h"
 #include "../lib/kprintf.h"
 
@@ -51,56 +54,79 @@ static volatile u8 *mmio_map(u64 phys, u64 hhdm) {
 static volatile u8 *g_lapic = NULL;
 static volatile u8 *g_ioapic = NULL;
 static u32 g_ticks_per_ms = 0;
-static volatile u64 g_tlb_shootdown_addr = 0;
-static volatile u32 g_tlb_shootdown_all = 0;
+static bool g_x2apic_enabled = false;
 
-static u32 lapic_read(u32 r)            { return *(volatile u32 *)(g_lapic + r); }
-static void lapic_write(u32 r, u32 v)   { *(volatile u32 *)(g_lapic + r) = v; }
+static u32 lapic_read(u32 r) {
+    if (g_x2apic_enabled) return (u32)rdmsr(0x800u + (r >> 4));
+    return *(volatile u32 *)(g_lapic + r);
+}
 
-void apic_eoi(void) { if (g_lapic) lapic_write(LAPIC_EOI, 0); }
-bool apic_active(void) { return g_lapic != NULL; }
+static void lapic_write(u32 r, u32 v) {
+    if (g_x2apic_enabled) {
+        wrmsr(0x800u + (r >> 4), (u64)v);
+        return;
+    }
+    *(volatile u32 *)(g_lapic + r) = v;
+}
+
+void apic_eoi(void) {
+    if (g_x2apic_enabled) { wrmsr(0x80Bu, 0); return; }
+    if (g_lapic) lapic_write(LAPIC_EOI, 0);
+}
+
+bool apic_active(void) { return g_x2apic_enabled || (g_lapic != NULL); }
+bool apic_is_x2apic(void) { return g_x2apic_enabled; }
 
 static void apic_wait_icr(void) {
-    if (!g_lapic) return;
+    if (g_x2apic_enabled || !g_lapic) return;
     while (lapic_read(LAPIC_ICR_LOW) & (1u << 12)) {
         __asm__ volatile ("pause");
     }
 }
 
-void apic_send_ipi(u8 apic_id, u8 vector) {
+void apic_send_ipi(u32 apic_id, u8 vector) {
+    if (g_x2apic_enabled) {
+        __asm__ volatile ("mfence" ::: "memory");
+        wrmsr(0x830u, ((u64)apic_id << 32) | (u64)vector | (1ULL << 14));
+        return;
+    }
     if (!g_lapic) return;
     apic_wait_icr();
-    lapic_write(LAPIC_ICR_HIGH, (u32)apic_id << 24);
-    lapic_write(LAPIC_ICR_LOW, vector);
+    lapic_write(LAPIC_ICR_HIGH, (u32)(apic_id & 0xFFu) << 24);
+    lapic_write(LAPIC_ICR_LOW, (u32)vector | (1u << 14));
     apic_wait_icr();
 }
 
 void apic_broadcast_ipi(u8 vector, bool include_self) {
+    u32 shorthand = include_self ? (2u << 18) : (3u << 18);
+    if (g_x2apic_enabled) {
+        __asm__ volatile ("mfence" ::: "memory");
+        wrmsr(0x830u, (u64)(shorthand | vector | (1u << 14)));
+        return;
+    }
     if (!g_lapic) return;
     apic_wait_icr();
-    u32 shorthand = include_self ? (2u << 18) : (3u << 18);
-    lapic_write(LAPIC_ICR_LOW, shorthand | vector);
+    lapic_write(LAPIC_ICR_LOW, shorthand | vector | (1u << 14));
     apic_wait_icr();
 }
 
 void apic_broadcast_tlb_shootdown(u64 virt, bool flush_all) {
-    if (!g_lapic) return;
-    g_tlb_shootdown_addr = virt;
-    g_tlb_shootdown_all = flush_all ? 1 : 0;
-    __asm__ volatile ("" ::: "memory");
-    apic_broadcast_ipi(APIC_VEC_TLB, false);
+    if (!apic_active()) return;
+    if (flush_all) vmm_shootdown_all();
+    else vmm_shootdown_page(virt);
 }
 
 void apic_handle_tlb_shootdown(void) {
-    if (g_tlb_shootdown_all) {
-        u64 cr3;
-        __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-        __asm__ volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
-    } else {
-        u64 virt = g_tlb_shootdown_addr;
-        __asm__ volatile ("invlpg (%0)" :: "r"(virt) : "memory");
+    vmm_service_tlb_shootdown_ipi();
+    /* isr_dispatch() sends apic_eoi() for all vectors != 0x20. */
+}
+
+void apic_handle_resched(void) {
+    percpu_t *pc = this_cpu();
+    if (pc && pc->current && pc->current != pc->idle) {
+        pc->current->need_resched = 1;
     }
-    apic_eoi();
+    /* isr_dispatch() sends apic_eoi() for all vectors != 0x20. */
 }
 
 /* Mask 8259 PIC fully (we use APIC now) */
@@ -125,18 +151,34 @@ static void imcr_to_apic_mode(void) {
 }
 
 void apic_init_local(void) {
-    if (!g_lapic) return;
-    /* Enable LAPIC via MSR + spurious vector. */
-    wrmsr(MSR_APIC_BASE, rdmsr(MSR_APIC_BASE) | (1ULL << 11));
+    const cpuid_info_t *ci = cpuid_get_info();
+    u64 base = rdmsr(MSR_APIC_BASE);
+    if (ci->has_x2apic || (base & (1ULL << 10))) {
+        g_x2apic_enabled = true;
+        wrmsr(MSR_APIC_BASE, base | (1ULL << 11) | (1ULL << 10));
+    } else {
+        if (!g_lapic) return;
+        wrmsr(MSR_APIC_BASE, base | (1ULL << 11));
+    }
     lapic_write(LAPIC_SVR, 0x100 | APIC_VEC_SPURIOUS);
 }
 
 void apic_init(u64 hhdm) {
     const acpi_info_t *a = acpi_get();
-    if (!a->lapic_addr) { kprintf_color(0xFFFF3333, "[APIC] no LAPIC\n"); return; }
+    const cpuid_info_t *ci = cpuid_get_info();
+    u64 apic_base = rdmsr(MSR_APIC_BASE);
 
-    g_lapic = mmio_map(a->lapic_addr, hhdm);
-    if (!g_lapic) { kprintf_color(0xFFFF3333, "[APIC] LAPIC map failed\n"); return; }
+    if (ci->has_x2apic || (apic_base & (1ULL << 10))) {
+        g_x2apic_enabled = true;
+    }
+
+    if (a->lapic_addr) {
+        g_lapic = mmio_map(a->lapic_addr, hhdm);
+    }
+    if (!g_x2apic_enabled && !g_lapic) {
+        kprintf_color(0xFFFF3333, "[APIC] no LAPIC\n");
+        return;
+    }
 
     apic_init_local();
 
@@ -146,8 +188,9 @@ void apic_init(u64 hhdm) {
     imcr_to_apic_mode();
     pic_disable();
 
-    kprintf_color(0xFF00FF88, "[APIC] LAPIC @ %p  id=%u\n",
-                  (void *)g_lapic, lapic_read(LAPIC_ID) >> 24);
+    kprintf_color(0xFF00FF88, "[APIC] %s @ %p id=%u\n",
+                  g_x2apic_enabled ? "x2APIC(MSR)" : "xAPIC(MMIO)",
+                  (void *)g_lapic, lapic_id_value());
 }
 
 /* Calibrate APIC timer by polling PIT channel 2 for a 10 ms gate.
@@ -181,7 +224,7 @@ static void calibrate(void) {
 }
 
 void apic_timer_start(u32 hz) {
-    if (!g_lapic) return;
+    if (!apic_active()) return;
     if (g_ticks_per_ms == 0) calibrate();
 
     u32 count = (g_ticks_per_ms * 1000) / hz;
@@ -190,6 +233,16 @@ void apic_timer_start(u32 hz) {
     lapic_write(LAPIC_TIMER_INIT, count);
 
     kprintf_color(0xFF00FF88, "[APIC] timer %u Hz (%u ticks/ms)\n", hz, g_ticks_per_ms);
+}
+
+void apic_timer_start_ap(u32 hz) {
+    if (!apic_active()) return;
+    u32 tpm = __atomic_load_n(&g_ticks_per_ms, __ATOMIC_ACQUIRE);
+    if (tpm == 0) tpm = 100000;
+    u32 count = (tpm * 1000) / hz;
+    lapic_write(LAPIC_TIMER_DIV, 0x3);
+    lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (1 << 17));
+    lapic_write(LAPIC_TIMER_INIT, count);
 }
 
 /* ---- IO-APIC ---- */
@@ -314,13 +367,16 @@ u32  ioapic_max_redir(void) { return g_ioapic ? (ioapic_read(0x01) >> 16) & 0xFF
 u32  ioapic_redir_lo(u8 i) { return g_ioapic ? ioapic_read(0x10u + (u32)i * 2u) : 0; }
 u32  ioapic_redir_hi(u8 i) { return g_ioapic ? ioapic_read(0x11u + (u32)i * 2u) : 0; }
 
-u32  lapic_id_value(void)  { return g_lapic ? (lapic_read(LAPIC_ID) >> 24) & 0xFF : 0xFFu; }
-u32  lapic_tpr(void)       { return g_lapic ? lapic_read(0x080) : 0; }
-u32  lapic_svr(void)       { return g_lapic ? lapic_read(LAPIC_SVR) : 0; }
+u32  lapic_id_value(void)  {
+    if (g_x2apic_enabled) return (u32)rdmsr(0x802u);
+    return g_lapic ? (lapic_read(LAPIC_ID) >> 24) & 0xFF : 0xFFu;
+}
+u32  lapic_tpr(void)       { return apic_active() ? lapic_read(0x080) : 0; }
+u32  lapic_svr(void)       { return apic_active() ? lapic_read(LAPIC_SVR) : 0; }
 /* Vectors 32-63 live in the second 32-bit word of ISR/IRR (0x100/0x200 + 0x10).
  * That is the only range this kernel routes, so the low word is not interesting. */
-u32  lapic_isr_hi(void)    { return g_lapic ? lapic_read(0x110) : 0; }
-u32  lapic_irr_hi(void)    { return g_lapic ? lapic_read(0x210) : 0; }
+u32  lapic_isr_hi(void)    { return apic_active() ? lapic_read(0x110) : 0; }
+u32  lapic_irr_hi(void)    { return apic_active() ? lapic_read(0x210) : 0; }
 
 /* Live delivery test: arm an entry, count what lands, disarm.
  * The handler only counts — it must not EOI (isr_dispatch does that) and must
@@ -336,12 +392,12 @@ static void irq_probe_handler(interrupt_frame_t *f) {
 }
 
 void ioapic_probe_begin(u8 irq, u8 vector) {
-    if (!g_ioapic || !g_lapic) return;
+    if (!g_ioapic || !apic_active()) return;
     const acpi_iso_t *iso = acpi_iso_for(irq);
     g_probe_gsi = iso ? iso->gsi : (u32)irq;
     g_probe_hits = 0;
     idt_register_handler(vector, irq_probe_handler);
-    ioapic_set_irq((u8)g_probe_gsi, vector, (u8)((lapic_read(LAPIC_ID) >> 24) & 0xFF));
+    ioapic_set_irq((u8)g_probe_gsi, vector, (u8)(lapic_id_value() & 0xFFu));
 }
 
 u32 ioapic_probe_gsi(void) { return g_probe_gsi; }
@@ -365,10 +421,10 @@ u32 ioapic_probe_count(void) { return g_probe_hits; }
  * chipset in the path. If this counts and the IO-APIC test does not, the fault
  * is upstream of the LAPIC, not in the interrupt plumbing. */
 u32 ioapic_probe_self_ipi(u8 vector) {
-    if (!g_lapic) return 0xFFFFFFFFu;
+    if (!apic_active()) return 0xFFFFFFFFu;
     g_probe_hits = 0;
     idt_register_handler(vector, irq_probe_handler);
-    apic_send_ipi((u8)((lapic_read(LAPIC_ID) >> 24) & 0xFF), vector);
+    apic_send_ipi(lapic_id_value(), vector);
     for (volatile u32 i = 0; i < 2000000; i++) __asm__ volatile ("pause");
     return g_probe_hits;
 }

@@ -1,6 +1,9 @@
 #include "kernel/api/syscall.h"
 #include "msr.h"
 #include "percpu.h"
+#include "security.h"
+#include "gdt.h"
+#include "apic.h"
 #include "sched/sched.h"
 #include "sched/wait.h"
 #include "lib/kprintf.h"
@@ -25,8 +28,6 @@
 
 extern void syscall_entry(void);   /* in syscall.asm */
 
-static u8 syscall_stack[16384] ALIGNED(16);
-
 #define YAM_AT_FDCWD (-100)
 #define YAM_AT_REMOVEDIR 0x200
 #define YAM_F_GETFD 1
@@ -35,24 +36,23 @@ static u8 syscall_stack[16384] ALIGNED(16);
 
 static u64 *syscall_current_pml4(void) {
     task_t *t = this_cpu()->current;
-    if (t && t->pml4) return t->pml4;
+    if (t && t->mm && t->mm->pml4) return t->mm->pml4;
 
     u64 cr3 = 0;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    u64 *pml4 = (u64 *)vmm_phys_to_virt(cr3 & 0x000FFFFFFFFFF000ULL);
-    if (t && t->id != 0) t->pml4 = pml4;
-    return pml4;
+    return (u64 *)vmm_phys_to_virt(cr3 & 0x000FFFFFFFFFF000ULL);
 }
 
 void syscall_init(void) {
-    percpu_set_kernel_rsp((u64)&syscall_stack[sizeof(syscall_stack)]);
+    u64 ktop = gdt_get_kernel_stack(percpu_current_id());
+    percpu_set_kernel_rsp(ktop);
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
     wrmsr(MSR_STAR, ((u64)0x10 << 48) | ((u64)0x08 << 32));
     wrmsr(MSR_LSTAR, (u64)syscall_entry);
     wrmsr(MSR_SFMASK, 0x700);
 
-    kprintf_color(0xFF00FF88, "[SYSCALL] entry=%p  STAR=0x%lx\n",
-                  (void *)syscall_entry, rdmsr(MSR_STAR));
+    kprintf_color(0xFF00FF88, "[SYSCALL] cpu=%u entry=%p kstack=0x%lx STAR=0x%lx\n",
+                  percpu_current_id(), (void *)syscall_entry, ktop, rdmsr(MSR_STAR));
 }
 
 /* ---- Individual syscall handlers ---- */
@@ -75,10 +75,14 @@ static i64 sys_getppid(void) {
 static i64 sys_yield(void) { sched_yield(); return 0; }
 static i64 sys_sleepms(u64 ms) { task_sleep_ms(ms); return 0; }
 static i64 copy_to_user(u64 uout, const void *src, usize len);
+static i64 copy_from_user(void *dst, u64 usrc, usize len);
 
 static i64 sys_exit(u64 code) {
     task_t *t = this_cpu()->current;
-    kprintf_color(0xFFFF8833, "[SYS] task '%s' exit(%lu)\n", t->name, code);
+    static u32 exit_log_cnt = 0;
+    if (__atomic_fetch_add(&exit_log_cnt, 1, __ATOMIC_RELAXED) < 24) {
+        kprintf_color(0xFFFF8833, "[SYS] task '%s' exit(%lu)\n", t->name, code);
+    }
     sched_exit_current((i32)code);
     for (;;) {
         sched_yield();
@@ -137,8 +141,8 @@ static i64 sys_sched_setaffinity(u64 mask) {
     u64 allowed = 0;
     u32 sched_cpus = smp_sched_cpu_count();
     if (sched_cpus == 0) sched_cpus = 1;
-    if (sched_cpus > MAX_CPUS) sched_cpus = MAX_CPUS;
-    for (u32 cpu = 0; cpu < sched_cpus; cpu++) allowed |= (1ULL << cpu);
+    if (sched_cpus >= 64) allowed = ~0ULL;
+    else allowed = (1ULL << sched_cpus) - 1ULL;
 
     u64 effective = mask & allowed;
     if (!effective) effective = 1;
@@ -170,10 +174,12 @@ static i64 sys_sched_info(u64 uout) {
     out.running_tasks = info.running_tasks;
     out.total_switches = info.total_switches;
     out.ticks = info.ticks;
-    for (u32 i = 0; i < 8 && i < MAX_CPUS; i++) {
+    for (u32 i = 0; i < 16 && i < MAX_CPUS; i++) {
         out.rq_load[i] = info.rq_load[i];
         out.rq_ready[i] = info.rq_ready[i];
     }
+    out.x2apic_enabled = info.x2apic_enabled;
+    out.pcid_enabled = info.pcid_enabled;
     out.lifetime_tasks_created = info.lifetime_tasks_created;
     out.lifetime_processes_forked = info.lifetime_processes_forked;
     out.lifetime_threads_created = info.lifetime_threads_created;
@@ -480,11 +486,63 @@ static i64 sys_waitpid_user(i64 pid, u64 ustatus, u32 options) {
 
 static i64 copy_to_user(u64 uout, const void *src, usize len) {
     if (!uout || !src || len == 0) return -1;
+    if (uout < 0x1000ULL || uout + len <= uout || uout + len > 0x0000800000000000ULL) return -14;
     bool smap = (read_cr4() & CR4_SMAP) != 0;
     if (smap) __asm__ volatile ("stac");
     memcpy((void *)uout, src, len);
     if (smap) __asm__ volatile ("clac");
     return 0;
+}
+
+static i64 copy_from_user(void *dst, u64 usrc, usize len) {
+    if (!dst || !usrc || len == 0) return -1;
+    if (usrc < 0x1000ULL || usrc + len <= usrc || usrc + len > 0x0000800000000000ULL) return -14;
+    bool smap = (read_cr4() & CR4_SMAP) != 0;
+    if (smap) __asm__ volatile ("stac");
+    memcpy(dst, (const void *)usrc, len);
+    if (smap) __asm__ volatile ("clac");
+    return 0;
+}
+
+static i64 sys_getrlimit_user(int resource, u64 u_rlim) {
+    if (!u_rlim) return -1;
+    yam_rlimit_t rlim;
+    memset(&rlim, 0, sizeof(rlim));
+    if (resource == YAM_RLIMIT_NOFILE) {
+        if (files_get_rlimit(this_cpu()->current, &rlim.rlim_cur, &rlim.rlim_max) < 0) return -1;
+    } else {
+        rlim.rlim_cur = 0;
+        rlim.rlim_max = ~0ULL;
+    }
+    return copy_to_user(u_rlim, &rlim, sizeof(rlim));
+}
+
+static i64 sys_setrlimit_user(int resource, u64 u_rlim) {
+    if (!u_rlim) return -1;
+    yam_rlimit_t rlim;
+    bool smap = (read_cr4() & CR4_SMAP) != 0;
+    if (smap) __asm__ volatile ("stac");
+    memcpy(&rlim, (const void *)u_rlim, sizeof(rlim));
+    if (smap) __asm__ volatile ("clac");
+    if (resource == YAM_RLIMIT_NOFILE) {
+        return files_set_rlimit(this_cpu()->current, rlim.rlim_cur, rlim.rlim_max);
+    }
+    return 0;
+}
+
+static i64 sys_arch_prctl(int code, u64 addr) {
+    task_t *cur = this_cpu()->current;
+    if (!cur) return -1;
+    if (code == YAM_ARCH_SET_FS) {
+        if (addr >= 0x0000800000000000ULL) return -14;
+        cur->tls_base = addr;
+        wrmsr(MSR_FS_BASE, addr);
+        return 0;
+    }
+    if (code == YAM_ARCH_GET_FS) {
+        return copy_to_user(addr, &cur->tls_base, sizeof(u64));
+    }
+    return -22;
 }
 
 static i64 sys_os_info(u64 uout) {
@@ -604,13 +662,12 @@ static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 b
     sock->bound_port = bound_port;
     sock->listening = listening;
 
-    file_t *f = (file_t *)kmalloc(sizeof(file_t));
+    file_t *f = vfs_file_alloc();
     if (!f) {
         tcp_close(tcp_fd);
         kfree(sock);
         return -1;
     }
-    memset(f, 0, sizeof(*f));
     f->fops = &socket_fops;
     f->private_data = sock;
     f->ref_count = 1;
@@ -619,8 +676,7 @@ static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 b
 
     int fd = fd_alloc(f);
     if (fd < 0) {
-        socket_close(f);
-        kfree(f);
+        vfs_file_release(f);
         return -1;
     }
     return fd;
@@ -836,10 +892,10 @@ static i64 sys_pci_config_read(u8 bus, u8 slot, u8 func, u8 offset, u8 width) {
 
 static i64 sys_map_mmio(u64 phys_addr, u64 virt_addr, u64 size) {
     task_t *t = this_cpu()->current;
-    if (!t->pml4) return -1;
+    if (!t || !t->mm || !t->mm->pml4) return -1;
     u64 pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
     for (u64 i = 0; i < pages; i++) {
-        vmm_map_page(t->pml4, virt_addr + i * PAGE_SIZE, phys_addr + i * PAGE_SIZE,
+        vmm_map_page(t->mm->pml4, virt_addr + i * PAGE_SIZE, phys_addr + i * PAGE_SIZE,
                      VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE | VMM_FLAG_NX | VMM_FLAG_NOCACHE);
     }
     return 0;
@@ -903,17 +959,8 @@ static bool user_rsp_plausible(u64 rsp) {
  * the interrupted syscall/instruction; point user RIP at the handler and pass signum in RDI
  * (Sys V amd64). Patches syscall_entry's saved RCX/RDI/user_rsp slots read by sysret.
  */
-static void deliver_pending_signals(task_t *t, u64 *user_rip_ptr, u64 *user_rflags_ptr) {
-    (void)user_rip_ptr;
-    (void)user_rflags_ptr;
-    if (!t || !t->signal_pending)
-        return;
-
-    percpu_t *pc = this_cpu();
-    u64 *rip_slot = (u64 *)pc->syscall_rip_slot;
-    u64 *rsp_slot = (u64 *)pc->syscall_rsp_slot;
-    u64 *rdi_slot = (u64 *)pc->syscall_rdi_slot;
-    if (!rip_slot || !rsp_slot || !rdi_slot)
+static void deliver_pending_signals(task_t *t, syscall_frame_t *frame) {
+    if (!t || !t->signal_pending || !frame)
         return;
 
     for (int sig = 1; sig < 32; sig++) {
@@ -923,37 +970,100 @@ static void deliver_pending_signals(task_t *t, u64 *user_rip_ptr, u64 *user_rfla
         if (t->sig_mask & bit)
             continue; /* blocked */
         t->signal_pending &= ~bit;
-        void *handler = t->sig_handlers[sig];
+        yam_sigaction_t *act = &t->sig_actions[sig];
+        u64 handler = (act->sa_flags & 0x00000004U /* SA_SIGINFO */)
+                          ? (act->sa_sigaction ? act->sa_sigaction : act->sa_handler)
+                          : act->sa_handler;
+        if (!handler && t->sig_handlers[sig]) {
+            handler = (u64)t->sig_handlers[sig];
+        }
+        if (handler == 1ULL /* SIG_IGN */) {
+            continue;
+        }
         if (!handler) {
-            /* Default action: terminate for most signals */
-            if (sig != 17 && sig != 18 && sig != 20) { /* not SIGCHLD/SIGCONT/SIGWINCH */
+            /* Default action: terminate for fatal signals */
+            if (sig != 17 && sig != 18 && sig != 20) {
                 kprintf_color(0xFFFF3333, "[SYS] signal %d default: kill task %lu\n", sig, t->id);
                 sched_exit_current(128 + sig);
             }
             continue;
         }
 
-        u64 ursp = *rsp_slot;
-        u64 urip = *rip_slot;
-        u64 new_rsp = ursp - sizeof(u64);
-        if (!user_rsp_plausible(new_rsp)) {
+        u64 sp_top = frame->user_rsp - 128ULL; /* skip 128-byte SysV red-zone */
+        bool use_alt = ((act->sa_flags & 0x08000000U /* SA_ONSTACK */) != 0) &&
+                       !t->on_sigaltstack &&
+                       t->sigaltstack_sp != 0 &&
+                       !(t->sigaltstack_flags & 2U /* SS_DISABLE */) &&
+                       t->sigaltstack_size >= sizeof(yam_sigframe_t);
+        if (use_alt) {
+            sp_top = t->sigaltstack_sp + t->sigaltstack_size;
+        }
+
+        u64 frame_addr = sp_top - sizeof(yam_sigframe_t);
+        frame_addr &= ~15ULL;
+        frame_addr -= 8ULL; /* [RSP] = pretcode, RSP % 16 == 8 at handler entry */
+
+        if (!user_rsp_plausible(frame_addr)) {
             kprintf_color(0xFFFFAA00,
                           "[SYS] signal %d delivery skipped: bad user rsp=%lx task=%lu\n",
-                          sig, ursp, t->id);
+                          sig, frame->user_rsp, t->id);
             continue;
         }
 
-        /* Resume address after handler RET */
-        if (copy_to_user(new_rsp, &urip, sizeof(u64)) != 0) {
+        yam_sigframe_t sf;
+        memset(&sf, 0, sizeof(sf));
+        sf.pretcode = act->sa_restorer ? act->sa_restorer : VMM_SIGTRAMP_VADDR;
+
+        sf.info.si_signo = sig;
+        sf.info.si_code = 0;
+        sf.info.si_pid = t->parent ? t->parent->id : t->id;
+
+        sf.uc.uc_flags = 0;
+        sf.uc.uc_link = 0;
+        sf.uc.uc_stack.ss_sp = t->sigaltstack_sp;
+        sf.uc.uc_stack.ss_flags = t->on_sigaltstack ? 1 : (i32)t->sigaltstack_flags;
+        sf.uc.uc_stack.ss_size = t->sigaltstack_size;
+        sf.uc.uc_sigmask = t->sig_mask;
+
+        sf.uc.uc_mcontext.r8  = frame->r8;
+        sf.uc.uc_mcontext.r9  = frame->r9;
+        sf.uc.uc_mcontext.r10 = frame->r10;
+        sf.uc.uc_mcontext.r11 = frame->r11;
+        sf.uc.uc_mcontext.r12 = frame->r12;
+        sf.uc.uc_mcontext.r13 = frame->r13;
+        sf.uc.uc_mcontext.r14 = frame->r14;
+        sf.uc.uc_mcontext.r15 = frame->r15;
+        sf.uc.uc_mcontext.rdi = frame->rdi;
+        sf.uc.uc_mcontext.rsi = frame->rsi;
+        sf.uc.uc_mcontext.rbp = frame->rbp;
+        sf.uc.uc_mcontext.rbx = frame->rbx;
+        sf.uc.uc_mcontext.rdx = frame->rdx;
+        sf.uc.uc_mcontext.rax = frame->rax;
+        sf.uc.uc_mcontext.rcx = frame->rcx;
+        sf.uc.uc_mcontext.rsp = frame->user_rsp;
+        sf.uc.uc_mcontext.rip = frame->rcx;
+        sf.uc.uc_mcontext.rflags = frame->r11;
+        sf.uc.uc_mcontext.oldmask = t->sig_mask;
+
+        if (copy_to_user(frame_addr, &sf, sizeof(sf)) != 0) {
             kprintf_color(0xFFFFAA00,
                           "[SYS] signal %d delivery skipped: user stack fault rsp=%lx task=%lu\n",
-                          sig, new_rsp, t->id);
+                          sig, frame_addr, t->id);
             continue;
         }
 
-        *rip_slot = (u64)handler;
-        *rsp_slot = new_rsp;
-        *rdi_slot = (u64)sig;
+        t->sig_mask |= act->sa_mask & ~((1ULL << 9) | (1ULL << 17));
+        if (!(act->sa_flags & 0x40000000U /* SA_NODEFER */) && sig != 9 && sig != 17) {
+            t->sig_mask |= bit;
+        }
+        if (use_alt) t->on_sigaltstack = 1;
+
+        frame->rcx = handler;
+        frame->user_rsp = frame_addr;
+        frame->rdi = (u64)sig;
+        frame->rsi = frame_addr + __builtin_offsetof(yam_sigframe_t, info);
+        frame->rdx = frame_addr + __builtin_offsetof(yam_sigframe_t, uc);
+        frame->rax = 0;
         return;
     }
 }
@@ -961,14 +1071,20 @@ static void deliver_pending_signals(task_t *t, u64 *user_rip_ptr, u64 *user_rfla
 static i64 sys_thread_create(u64 entry, u64 stack_top, u64 arg, u64 tls_base) {
     task_t *t = sched_thread_create(NULL, entry, stack_top, arg, tls_base);
     if (!t) return -1;
-    kprintf_color(0xFF88FFAA, "[THREAD] created tid=%lu entry=%lx tls=%lx\n",
-                  t->id, entry, tls_base);
+    static u32 thr_create_log_cnt = 0;
+    if (__atomic_fetch_add(&thr_create_log_cnt, 1, __ATOMIC_RELAXED) < 24) {
+        kprintf_color(0xFF88FFAA, "[THREAD] created tid=%lu entry=%lx tls=%lx\n",
+                      t->id, entry, tls_base);
+    }
     return (i64)t->id;
 }
 
 static i64 sys_thread_exit(u64 code) {
     task_t *t = this_cpu()->current;
-    kprintf_color(0xFFFF8833, "[THREAD] tid=%lu exit(%lu)\n", t->id, code);
+    static u32 thr_exit_log_cnt = 0;
+    if (__atomic_fetch_add(&thr_exit_log_cnt, 1, __ATOMIC_RELAXED) < 24) {
+        kprintf_color(0xFFFF8833, "[THREAD] tid=%lu exit(%lu)\n", t->id, code);
+    }
     sched_exit_current((i32)code);
     for (;;) {
         sched_yield();
@@ -982,49 +1098,93 @@ static i64 sys_sigaction(int signum, u64 uact, u64 uoldact) {
     /* SIGKILL (9) and SIGSTOP (17) cannot be caught */
     if (signum == 9 || signum == 17) return -1;
     task_t *t = this_cpu()->current;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
 
     if (uoldact) {
         yam_sigaction_t old;
-        memset(&old, 0, sizeof(old));
-        old.sa_handler = (u64)t->sig_handlers[signum];
-        old.sa_mask    = t->sig_mask;
-        if (smap) __asm__ volatile ("stac");
-        memcpy((void *)uoldact, &old, sizeof(old));
-        if (smap) __asm__ volatile ("clac");
+        memcpy(&old, &t->sig_actions[signum], sizeof(old));
+        if (!old.sa_handler && t->sig_handlers[signum]) {
+            old.sa_handler = (u64)t->sig_handlers[signum];
+        }
+        old.sa_mask = t->sig_mask;
+        if (copy_to_user(uoldact, &old, sizeof(old)) != 0) return -14;
     }
 
     if (uact) {
         yam_sigaction_t act;
-        if (smap) __asm__ volatile ("stac");
-        memcpy(&act, (const void *)uact, sizeof(act));
-        if (smap) __asm__ volatile ("clac");
-        /* SIG_DFL=0, SIG_IGN=1 handled as NULL/ignored */
+        if (copy_from_user(&act, uact, sizeof(act)) != 0) return -14;
+        t->sig_actions[signum] = act;
         t->sig_handlers[signum] = (act.sa_handler <= 1) ? NULL : (void *)act.sa_handler;
-        /* merge sa_mask into thread blocked mask on signal delivery (not tracking per-handler mask yet) */
     }
 
     return 0;
 }
 
+static i64 sys_sigaltstack_user(u64 uss, u64 uoldss) {
+    task_t *t = this_cpu()->current;
+    if (!t) return -1;
+
+    if (uoldss) {
+        yam_stack_t old;
+        old.ss_sp = t->sigaltstack_sp;
+        old.ss_flags = t->on_sigaltstack ? 1 : (i32)t->sigaltstack_flags;
+        old._pad = 0;
+        old.ss_size = t->sigaltstack_size;
+        if (copy_to_user(uoldss, &old, sizeof(old)) != 0) return -14;
+    }
+
+    if (uss) {
+        yam_stack_t ss;
+        if (copy_from_user(&ss, uss, sizeof(ss)) != 0) return -14;
+        if (t->on_sigaltstack) return -1; /* EPERM while active on altstack */
+        if (ss.ss_flags & 2 /* SS_DISABLE */) {
+            t->sigaltstack_sp = 0;
+            t->sigaltstack_size = 0;
+            t->sigaltstack_flags = 2;
+        } else {
+            if (ss.ss_size < 2048 || ss.ss_sp < 0x1000ULL ||
+                ss.ss_sp + ss.ss_size > 0x0000800000000000ULL) {
+                return -22;
+            }
+            t->sigaltstack_sp = ss.ss_sp;
+            t->sigaltstack_size = ss.ss_size;
+            t->sigaltstack_flags = 0;
+        }
+    }
+    return 0;
+}
+
+static i64 sys_exit_group_user(u64 code) {
+    sched_exit_group((i32)code);
+    for (;;) {
+        sched_yield();
+        __asm__ volatile("hlt");
+    }
+    __builtin_unreachable();
+}
+
+static i64 sys_set_robust_list_user(u64 head, usize len) {
+    task_t *t = this_cpu()->current;
+    if (!t) return -1;
+    if (len != sizeof(yam_robust_list_head_t)) return -22;
+    if (head && (head < 0x1000ULL || head + len > 0x0000800000000000ULL)) return -14;
+    t->robust_list_head = head;
+    t->robust_list_len = len;
+    return 0;
+}
+
 static i64 sys_sigprocmask(int how, u64 uset, u64 uoldset) {
     task_t *t = this_cpu()->current;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
 
     if (uoldset) {
         u64 old = t->sig_mask;
-        if (smap) __asm__ volatile ("stac");
-        memcpy((void *)uoldset, &old, sizeof(old));
-        if (smap) __asm__ volatile ("clac");
+        if (copy_to_user(uoldset, &old, sizeof(old)) != 0) return -14;
     }
 
     if (uset) {
-        u64 set;
-        if (smap) __asm__ volatile ("stac");
-        memcpy(&set, (const void *)uset, sizeof(set));
-        if (smap) __asm__ volatile ("clac");
+        u64 set = 0;
+        if (copy_from_user(&set, uset, sizeof(set)) != 0) return -14;
         /* Cannot block SIGKILL or SIGSTOP */
-        set &= ~((1u << 9) | (1u << 17));
+        set &= ~((1ULL << 9) | (1ULL << 17));
         if (how == 0 /* SIG_BLOCK */)   t->sig_mask |= set;
         else if (how == 1 /* SIG_UNBLOCK */) t->sig_mask &= ~set;
         else if (how == 2 /* SIG_SETMASK */) t->sig_mask = set;
@@ -1034,118 +1194,182 @@ static i64 sys_sigprocmask(int how, u64 uset, u64 uoldset) {
     return 0;
 }
 
-static i64 sys_sigreturn(void) {
-    /*
-     * Full POSIX rt_sigreturn/ucontext restore is not wired yet. Delivery uses one pushed
-     * resume address so the handler RET resumes after the interrupted syscall.
-     */
+static i64 sys_sigreturn(syscall_frame_t *frame) {
     task_t *t = this_cpu()->current;
-    /* Re-enable any signals that were masked during handler */
-    deliver_pending_signals(t, NULL, NULL);
-    return 0;
+    if (!t || !frame) return -1;
+
+    u64 frame_addr = frame->user_rsp - sizeof(u64);
+    if (!user_rsp_plausible(frame_addr)) {
+        sched_exit_current(128 + 11);
+        for (;;) { sched_yield(); __asm__ volatile("hlt"); }
+    }
+
+    yam_sigframe_t sf;
+    if (copy_from_user(&sf, frame_addr, sizeof(sf)) != 0) {
+        sched_exit_current(128 + 11);
+        for (;;) { sched_yield(); __asm__ volatile("hlt"); }
+    }
+
+    if (sf.uc.uc_mcontext.rip >= 0x0000800000000000ULL ||
+        sf.uc.uc_mcontext.rsp >= 0x0000800000000000ULL) {
+        sched_exit_current(128 + 11);
+        for (;;) { sched_yield(); __asm__ volatile("hlt"); }
+    }
+
+    frame->r8  = sf.uc.uc_mcontext.r8;
+    frame->r9  = sf.uc.uc_mcontext.r9;
+    frame->r10 = sf.uc.uc_mcontext.r10;
+    frame->r12 = sf.uc.uc_mcontext.r12;
+    frame->r13 = sf.uc.uc_mcontext.r13;
+    frame->r14 = sf.uc.uc_mcontext.r14;
+    frame->r15 = sf.uc.uc_mcontext.r15;
+    frame->rdi = sf.uc.uc_mcontext.rdi;
+    frame->rsi = sf.uc.uc_mcontext.rsi;
+    frame->rbp = sf.uc.uc_mcontext.rbp;
+    frame->rbx = sf.uc.uc_mcontext.rbx;
+    frame->rdx = sf.uc.uc_mcontext.rdx;
+    frame->rax = sf.uc.uc_mcontext.rax;
+    frame->rcx = sf.uc.uc_mcontext.rip;
+    frame->r11 = (sf.uc.uc_mcontext.rflags & 0x00000DD5ULL) | 0x202ULL;
+    frame->user_rsp = sf.uc.uc_mcontext.rsp;
+
+    t->sig_mask = sf.uc.uc_sigmask & ~((1ULL << 9) | (1ULL << 17));
+    t->on_sigaltstack = (sf.uc.uc_stack.ss_flags & 1) ? 1 : 0;
+
+    deliver_pending_signals(t, frame);
+    return (i64)frame->rax;
 }
 
 static void syscall_restore_current_address_space(void) {
+    task_t *t = this_cpu()->current;
+    if (t && t->mm) {
+        u64 cr3 = t->mm->pml4_phys;
+        if (security_pcid_enabled()) cr3 |= (u64)(t->mm->pcid & 0xFFFU);
+        write_cr3(cr3);
+        return;
+    }
     u64 *pml4 = syscall_current_pml4();
     u64 phys = vmm_virt_hhdm_to_phys(pml4);
-    __asm__ volatile("mov %0, %%cr3" :: "r"(phys) : "memory");
+    write_cr3(phys);
 }
 
 /* ---- Dispatch ---- */
-i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
-#define SYSCALL_RETURN(expr) do { \
-        i64 __ret = (i64)(expr); \
-        syscall_restore_current_address_space(); \
-        deliver_pending_signals(this_cpu()->current, NULL, NULL); \
-        return __ret; \
-    } while (0)
-
+static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     switch (nr) {
-    case SYS_WRITE:    SYSCALL_RETURN(sys_write_serial(a1, a2, a3));
-    case SYS_EXIT:     SYSCALL_RETURN(sys_exit(a1));
-    case SYS_GETPID:   SYSCALL_RETURN(sys_getpid());
-    case SYS_YIELD:    SYSCALL_RETURN(sys_yield());
-    case SYS_SLEEPMS:  SYSCALL_RETURN(sys_sleepms(a1));
-    case SYS_OPEN:     SYSCALL_RETURN(sys_open_user(a1, (u32)a2));
-    case SYS_CLOSE:    SYSCALL_RETURN(sys_close((int)a1));
-    case SYS_READ:     SYSCALL_RETURN(sys_read((int)a1, (void *)a2, (usize)a3));
-    case SYS_WRITE_FD: SYSCALL_RETURN(sys_write((int)a1, (const void *)a2, (usize)a3));
-    case SYS_MMAP:     SYSCALL_RETURN((u64)sys_mmap((void *)a1, (usize)a2, (u32)a3, (u32)a4, (int)a5, 0));
-    case SYS_MUNMAP:   SYSCALL_RETURN(sys_munmap((void *)a1, (usize)a2));
-    case SYS_PIPE:     SYSCALL_RETURN(sys_pipe((int *)a1));
-    case SYS_POLL:     SYSCALL_RETURN(sys_poll((pollfd_t *)a1, (u32)a2, (i64)a3));
+    case SYS_WRITE:    return sys_write_serial(a1, a2, a3);
+    case SYS_EXIT:     return sys_exit(a1);
+    case SYS_GETPID:   return sys_getpid();
+    case SYS_YIELD:    return sys_yield();
+    case SYS_SLEEPMS:  return sys_sleepms(a1);
+    case SYS_OPEN:     return sys_open_user(a1, (u32)a2);
+    case SYS_CLOSE:    return sys_close((int)a1);
+    case SYS_READ:     return sys_read((int)a1, (void *)a2, (usize)a3);
+    case SYS_WRITE_FD: return sys_write((int)a1, (const void *)a2, (usize)a3);
+    case SYS_MMAP:     return (i64)(u64)sys_mmap((void *)a1, (usize)a2, (u32)a3, (u32)a4, (int)a5, (usize)a6);
+    case SYS_MUNMAP:   return sys_munmap((void *)a1, (usize)a2);
+    case SYS_PIPE:     return sys_pipe((int *)a1);
+    case SYS_POLL:     return sys_poll((pollfd_t *)a1, (u32)a2, (i64)a3);
 
     /* v0.3.0 process management */
-    case SYS_FORK:          SYSCALL_RETURN(sys_fork(this_cpu()->syscall_resume_rsp));
-    case SYS_WAITPID:       SYSCALL_RETURN(sys_waitpid_user((i64)a1, a2, (u32)a3));
-    case SYS_BRK:           SYSCALL_RETURN(sys_brk(a1));
-    case SYS_MPROTECT:      SYSCALL_RETURN(sys_mprotect((void *)a1, (usize)a2, (u32)a3));
-    case SYS_CLOCK_GETTIME: SYSCALL_RETURN(sys_clock_gettime((int)a1, a2));
-    case SYS_GETRUSAGE:     SYSCALL_RETURN(sys_getrusage(a1));
-    case SYS_GETPPID:       SYSCALL_RETURN(sys_getppid());
-    case SYS_DUP:           SYSCALL_RETURN(sys_dup((int)a1));
-    case SYS_DUP2:          SYSCALL_RETURN(sys_dup2((int)a1, (int)a2));
-    case SYS_KILL:          SYSCALL_RETURN(sys_kill(a1, (u32)a2));
-    case SYS_SCHED_SETAFFINITY: SYSCALL_RETURN(sys_sched_setaffinity(a1));
-    case SYS_SCHED_GETAFFINITY: SYSCALL_RETURN(sys_sched_getaffinity());
-    case SYS_SCHED_INFO:        SYSCALL_RETURN(sys_sched_info(a1));
-    case SYS_FUTEX:         SYSCALL_RETURN(sys_futex((u32 *)a1, (int)a2, (u32)a3, a4));
-    case SYS_CLIPBOARD_SET: SYSCALL_RETURN(sys_clipboard_set(a1, (u32)a2));
-    case SYS_CLIPBOARD_GET: SYSCALL_RETURN(sys_clipboard_get(a1, (u32)a2));
-    case SYS_INSTALLER_STATUS:  SYSCALL_RETURN(sys_installer_status(a1, a2));
-    case SYS_INSTALLER_REQUEST: SYSCALL_RETURN(sys_installer_request(a1, a2));
-    case SYS_OS_INFO:           SYSCALL_RETURN(sys_os_info(a1));
-    case SYS_APP_REGISTER:      SYSCALL_RETURN(sys_app_register(a1));
-    case SYS_APP_QUERY:         SYSCALL_RETURN(sys_app_query((u32)a1, a2));
-    case SYS_SOCKET:            SYSCALL_RETURN(sys_socket_user((int)a1, (int)a2, (int)a3));
-    case SYS_BIND:              SYSCALL_RETURN(sys_bind_user((int)a1, a2, (u32)a3));
-    case SYS_CONNECT:           SYSCALL_RETURN(sys_connect_user((int)a1, a2, (u32)a3));
-    case SYS_LISTEN:            SYSCALL_RETURN(sys_listen_user((int)a1, (int)a2));
-    case SYS_ACCEPT:            SYSCALL_RETURN(sys_accept_user((int)a1, a2, a3));
-    case SYS_SENDTO:            SYSCALL_RETURN(-1);
-    case SYS_RECVFROM:          SYSCALL_RETURN(-1);
-    case SYS_SPAWN:             SYSCALL_RETURN(sys_spawn_user(a1, a2, a3));
-    case SYS_EXECVE:            SYSCALL_RETURN(sys_execve_user(a1, a2, a3));
-    case SYS_STAT:              SYSCALL_RETURN(sys_stat_user(a1, a2));
-    case SYS_FSTAT:             SYSCALL_RETURN(sys_fstat_user((int)a1, a2));
-    case SYS_FTRUNCATE:         SYSCALL_RETURN(sys_ftruncate((int)a1, (isize)a2));
-    case SYS_RENAME:            SYSCALL_RETURN(sys_rename_user(a1, a2));
-    case SYS_OPENAT:            SYSCALL_RETURN(sys_openat_user((int)a1, a2, (u32)a3));
-    case SYS_FSTATAT:           SYSCALL_RETURN(sys_fstatat_user((int)a1, a2, a3, (int)a4));
-    case SYS_MKDIRAT:           SYSCALL_RETURN(sys_mkdirat_user((int)a1, a2, (u32)a3));
-    case SYS_UNLINKAT:          SYSCALL_RETURN(sys_unlinkat_user((int)a1, a2, (int)a3));
-    case SYS_RENAMEAT:          SYSCALL_RETURN(sys_renameat_user((int)a1, a2, (int)a3, a4));
+    case SYS_FORK:          return sys_fork((u64)frame);
+    case SYS_WAITPID:       return sys_waitpid_user((i64)a1, a2, (u32)a3);
+    case SYS_BRK:           return (i64)sys_brk(a1);
+    case SYS_MPROTECT:      return sys_mprotect((void *)a1, (usize)a2, (u32)a3);
+    case SYS_CLOCK_GETTIME: return sys_clock_gettime((int)a1, a2);
+    case SYS_GETRUSAGE:     return sys_getrusage(a1);
+    case SYS_GETPPID:       return sys_getppid();
+    case SYS_DUP:           return sys_dup((int)a1);
+    case SYS_DUP2:          return sys_dup2((int)a1, (int)a2);
+    case SYS_KILL:          return sys_kill(a1, (u32)a2);
+    case SYS_SCHED_SETAFFINITY: return sys_sched_setaffinity(a1);
+    case SYS_SCHED_GETAFFINITY: return sys_sched_getaffinity();
+    case SYS_SCHED_INFO:        return sys_sched_info(a1);
+    case SYS_FUTEX:         return sys_futex((u32 *)a1, (int)a2, (u32)a3, a4, (u32 *)a5, (u32)a6);
+    case SYS_CLIPBOARD_SET: return sys_clipboard_set(a1, (u32)a2);
+    case SYS_CLIPBOARD_GET: return sys_clipboard_get(a1, (u32)a2);
+    case SYS_INSTALLER_STATUS:  return sys_installer_status(a1, a2);
+    case SYS_INSTALLER_REQUEST: return sys_installer_request(a1, a2);
+    case SYS_OS_INFO:           return sys_os_info(a1);
+    case SYS_APP_REGISTER:      return sys_app_register(a1);
+    case SYS_APP_QUERY:         return sys_app_query((u32)a1, a2);
+    case SYS_SOCKET:            return sys_socket_user((int)a1, (int)a2, (int)a3);
+    case SYS_BIND:              return sys_bind_user((int)a1, a2, (u32)a3);
+    case SYS_CONNECT:           return sys_connect_user((int)a1, a2, (u32)a3);
+    case SYS_LISTEN:            return sys_listen_user((int)a1, (int)a2);
+    case SYS_ACCEPT:            return sys_accept_user((int)a1, a2, a3);
+    case SYS_SENDTO:            return -1;
+    case SYS_RECVFROM:          return -1;
+    case SYS_SPAWN:             return sys_spawn_user(a1, a2, a3);
+    case SYS_EXECVE:            return sys_execve_user(a1, a2, a3);
+    case SYS_STAT:              return sys_stat_user(a1, a2);
+    case SYS_FSTAT:             return sys_fstat_user((int)a1, a2);
+    case SYS_FTRUNCATE:         return sys_ftruncate((int)a1, (isize)a2);
+    case SYS_RENAME:            return sys_rename_user(a1, a2);
+    case SYS_OPENAT:            return sys_openat_user((int)a1, a2, (u32)a3);
+    case SYS_FSTATAT:           return sys_fstatat_user((int)a1, a2, a3, (int)a4);
+    case SYS_MKDIRAT:           return sys_mkdirat_user((int)a1, a2, (u32)a3);
+    case SYS_UNLINKAT:          return sys_unlinkat_user((int)a1, a2, (int)a3);
+    case SYS_RENAMEAT:          return sys_renameat_user((int)a1, a2, (int)a3, a4);
     /* Phase 3: Non-blocking I/O */
-    case SYS_SELECT:            SYSCALL_RETURN(sys_select_user((int)a1, a2, a3, (i64)a4));
-    case SYS_FCNTL:             SYSCALL_RETURN(sys_fcntl_user((int)a1, (int)a2, a3));
+    case SYS_SELECT:            return sys_select_user((int)a1, a2, a3, (i64)a4);
+    case SYS_FCNTL:             return sys_fcntl_user((int)a1, (int)a2, a3);
 
     /* Wayland */
-    case SYS_LSEEK:             SYSCALL_RETURN(sys_lseek((int)a1, (isize)a2, (int)a3));
-    case SYS_MKDIR:             SYSCALL_RETURN(sys_mkdir_user(a1, (u32)a2));
-    case SYS_UNLINK:            SYSCALL_RETURN(sys_unlink_user(a1));
-    case SYS_READDIR:           SYSCALL_RETURN(sys_readdir_user(a1, (u32)a2, a3));
-    case SYS_CHDIR:             SYSCALL_RETURN(sys_chdir_user(a1));
-    case SYS_GETCWD:            SYSCALL_RETURN(sys_getcwd_user(a1, (usize)a2));
+    case SYS_LSEEK:             return sys_lseek((int)a1, (isize)a2, (int)a3);
+    case SYS_MKDIR:             return sys_mkdir_user(a1, (u32)a2);
+    case SYS_UNLINK:            return sys_unlink_user(a1);
+    case SYS_READDIR:           return sys_readdir_user(a1, (u32)a2, a3);
+    case SYS_CHDIR:             return sys_chdir_user(a1);
+    case SYS_GETCWD:            return sys_getcwd_user(a1, (usize)a2);
 
     /* Drivers */
-    case SYS_IOPORT_READ:     SYSCALL_RETURN(sys_ioport_read((u16)a1, (u8)a2));
-    case SYS_IOPORT_WRITE:    SYSCALL_RETURN(sys_ioport_write((u16)a1, (u8)a2, a3));
-    case SYS_PCI_CONFIG_READ: SYSCALL_RETURN(sys_pci_config_read((u8)a1, (u8)a2, (u8)a3, (u8)a4, (u8)a5));
-    case SYS_MAP_MMIO:        SYSCALL_RETURN(sys_map_mmio(a1, a2, a3));
+    case SYS_IOPORT_READ:     return sys_ioport_read((u16)a1, (u8)a2);
+    case SYS_IOPORT_WRITE:    return sys_ioport_write((u16)a1, (u8)a2, a3);
+    case SYS_PCI_CONFIG_READ: return sys_pci_config_read((u8)a1, (u8)a2, (u8)a3, (u8)a4, (u8)a5);
+    case SYS_MAP_MMIO:        return sys_map_mmio(a1, a2, a3);
 
     /* YamGraph IPC */
-    case SYS_CHANNEL_SEND:    SYSCALL_RETURN(sys_channel_send((u32)a1, (u32)a2, a3, (u32)a4));
-    case SYS_CHANNEL_RECV:    SYSCALL_RETURN(sys_channel_recv((u32)a1, a2));
-    case SYS_CHANNEL_LOOKUP:  SYSCALL_RETURN(sys_channel_lookup(a1));
+    case SYS_CHANNEL_SEND:    return sys_channel_send((u32)a1, (u32)a2, a3, (u32)a4);
+    case SYS_CHANNEL_RECV:    return sys_channel_recv((u32)a1, a2);
+    case SYS_CHANNEL_LOOKUP:  return sys_channel_lookup(a1);
 
     /* Threads & Signals */
-    case SYS_THREAD_CREATE:   SYSCALL_RETURN(sys_thread_create(a1, a2, a3, a4));
-    case SYS_THREAD_EXIT:     SYSCALL_RETURN(sys_thread_exit(a1));
-    case SYS_SIGACTION:       SYSCALL_RETURN(sys_sigaction((int)a1, a2, a3));
-    case SYS_SIGPROCMASK:     SYSCALL_RETURN(sys_sigprocmask((int)a1, a2, a3));
-    case SYS_SIGRETURN:       SYSCALL_RETURN(sys_sigreturn());
+    case SYS_THREAD_CREATE:   return sys_thread_create(a1, a2, a3, a4);
+    case SYS_THREAD_EXIT:     return sys_thread_exit(a1);
+    case SYS_SIGACTION:       return sys_sigaction((int)a1, a2, a3);
+    case SYS_SIGPROCMASK:     return sys_sigprocmask((int)a1, a2, a3);
+    case SYS_SIGRETURN:       return sys_sigreturn(frame);
+    case SYS_EXIT_GROUP:      return sys_exit_group_user(a1);
+    case SYS_SET_ROBUST_LIST: return sys_set_robust_list_user(a1, (usize)a2);
+    case SYS_SIGALTSTACK:     return sys_sigaltstack_user(a1, a2);
+    case SYS_GETRLIMIT:       return sys_getrlimit_user((int)a1, a2);
+    case SYS_SETRLIMIT:       return sys_setrlimit_user((int)a1, a2);
+    case SYS_ARCH_PRCTL:      return sys_arch_prctl((int)a1, a2);
 
-    default: SYSCALL_RETURN(-1);
+    default: return -1;
     }
-#undef SYSCALL_RETURN
+}
+
+void syscall_dispatch_frame(syscall_frame_t *frame) {
+    if (!frame) return;
+    u64 nr = frame->rax;
+    i64 ret = syscall_dispatch_inner(frame, nr, frame->rdi, frame->rsi,
+                                     frame->rdx, frame->r10, frame->r8, frame->r9);
+    if (nr != SYS_SIGRETURN) {
+        frame->rax = (u64)ret;
+    }
+    task_t *cur = this_cpu()->current;
+    if (cur && __atomic_load_n(&cur->pending_kill, __ATOMIC_ACQUIRE)) {
+        sched_exit_current(128 + SIGKILL);
+        for (;;) {
+            sched_yield();
+            __asm__ volatile("hlt");
+        }
+    }
+    syscall_restore_current_address_space();
+    deliver_pending_signals(cur, frame);
+}
+
+i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
+    return syscall_dispatch_inner(NULL, nr, a1, a2, a3, a4, a5, 0);
 }

@@ -91,8 +91,9 @@ typedef struct {
 } virtio_net_dev_t;
 
 static virtio_net_dev_t g_vnet;
-static int g_vnet_rx_depth;
-static u8 g_vnet_scratch[VNET_RX_DEPTH][VNET_BUF_SIZE];
+static volatile u32 g_vnet_slot_mask;
+static u8 g_vnet_scratch[16][VNET_BUF_SIZE];
+static spinlock_t g_vnet_rx_lock = SPINLOCK_INIT;
 
 static void vnet_status_write(virtio_net_dev_t *d, u8 v) {
     outb(d->io_base + VIRTIO_PCI_STATUS, v);
@@ -208,23 +209,51 @@ static void vnet_send(const void *buf, usize len) {
 
 /* ---- Poll ---- */
 
+static int vnet_alloc_rx_slot(void) {
+    u32 cur = __atomic_load_n(&g_vnet_slot_mask, __ATOMIC_RELAXED);
+    for (;;) {
+        int slot = -1;
+        for (u32 i = 0; i < 16; i++) {
+            if (!(cur & (1u << i))) {
+                slot = (int)i;
+                break;
+            }
+        }
+        if (slot < 0) return -1;
+        u32 next = cur | (1u << (u32)slot);
+        if (__atomic_compare_exchange_n(&g_vnet_slot_mask, &cur, next, false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            return slot;
+        }
+    }
+}
+
 static void vnet_poll(void) {
     virtio_net_dev_t *d = &g_vnet;
     if (!d->ready) return;
-    if (g_vnet_rx_depth >= VNET_RX_DEPTH) return;   /* outer loop is draining */
 
-    u8 *scratch = g_vnet_scratch[g_vnet_rx_depth];
-    g_vnet_rx_depth++;
+    int slot = vnet_alloc_rx_slot();
+    if (slot < 0) return;
+    u8 *scratch = g_vnet_scratch[slot];
 
-    vnet_tx_drain(d);
+    for (u32 loops = 0; loops < 128; loops++) {
+        u64 f = spin_lock_irqsave(&g_vnet_rx_lock);
+        vnet_tx_drain(d);
 
-    while (d->rx_used_seen != d->rx.used->idx) {
+        if (d->rx_used_seen == d->rx.used->idx) {
+            spin_unlock_irqrestore(&g_vnet_rx_lock, f);
+            break;
+        }
         virtq_used_elem_t *e = &d->rx.used->ring[d->rx_used_seen % d->rx.size];
         d->rx_used_seen++;
 
         u32 id = e->id;
         u32 len = e->len;
-        if (id >= d->rx_bufs) { d->rx_errors++; continue; }
+        if (id >= d->rx_bufs) {
+            d->rx_errors++;
+            spin_unlock_irqrestore(&g_vnet_rx_lock, f);
+            continue;
+        }
 
         usize frame_len = 0;
         if (len > VNET_HDR_LEN && len <= VNET_BUF_SIZE) {
@@ -243,16 +272,19 @@ static void vnet_poll(void) {
         vnet_rx_post(d, (u16)id);
         vnet_notify(d, VNET_QUEUE_RX);
 
-        /* No lock is held here on purpose: an ARP miss inside net_receive()
-         * sends a reply, which re-enters this driver. */
         if (frame_len) {
             d->rx_packets++;
             d->rx_bytes += frame_len;
+        }
+        spin_unlock_irqrestore(&g_vnet_rx_lock, f);
+
+        /* Lock released before net_receive() so outbound ARP replies can re-enter. */
+        if (frame_len) {
             net_receive(scratch, frame_len);
         }
     }
 
-    g_vnet_rx_depth--;
+    __atomic_fetch_and(&g_vnet_slot_mask, ~(1u << (u32)slot), __ATOMIC_RELEASE);
 }
 
 static bool vnet_link_up(void) {

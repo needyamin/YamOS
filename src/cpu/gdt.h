@@ -47,5 +47,6 @@ void gdt_init(u32 cpu_id);
 
 /* Set the kernel stack pointer in the TSS (for ring transitions) */
 void gdt_set_kernel_stack(u32 cpu_id, u64 stack);
+u64  gdt_get_kernel_stack(u32 cpu_id);
 
 #endif /* _CPU_GDT_H */

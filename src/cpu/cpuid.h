@@ -32,8 +32,10 @@ typedef struct {
     bool has_sse42;
     bool has_aes;
     bool has_x2apic;
+    bool has_pcid;
     bool has_tsc_deadline;
     bool has_xsave;
+    bool has_invpcid;
     bool has_invariant_tsc;
     /* Derived/Extended state */
     u32  xsave_size;
