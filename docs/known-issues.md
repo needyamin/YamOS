@@ -46,8 +46,10 @@ resolved GSI, which is exactly 100 Hz.
 - **IRQ0 is now routable.** Nothing routes it yet: the tick is still the LAPIC
   timer on vector `0x20`, which is simpler and works. Do not assume a PIT tick
   until something arms GSI 2 on purpose.
-- `pit_uptime_ms()` still advances in 10 ms steps, so `ping` still reports
-  `<1ms`. That is unrelated and unchanged.
+- **Fixed in Phase 0 (`P0-5`)**: `pit_uptime_ms()` and `SYS_CLOCK_GETTIME` now
+  read the calibrated nanosecond clocksource (invariant TSC when advertised,
+  HPET MMIO 100 MHz counter fallback on `qemu64`), and `ping` reports
+  microsecond-precision RTT (`time=X.YYYms`).
 
 Affects `src/cpu/acpi.c` (type 2 parsing), `src/cpu/apic.c`
 (`ioapic_set_isa_irq`), `src/kernel/main.c`.
@@ -144,15 +146,13 @@ capability model is not the enforcement boundary yet.
 `passwd` read `/etc/yamos/passwd` **directly** instead of going through it. The
 intended IPC boundary is not real. This is the most significant layering gap.
 
-### `sys_rename()` on FAT32 copies through the heap
+### Fixed in Phase 0 (`P0-2`): `sys_rename()` uses atomic `f_rename()` & zero-copy FAT32 I/O
 
-`sys_rename()` reads the whole file into a `kmalloc` buffer, writes it to the new
-path, then unlinks the old one. It fails for any file larger than the heap, and
-a failure between write and unlink loses the file. FatFs offers `f_rename`,
-which would be atomic and directory-capable.
-
-Left alone deliberately: nothing in-tree exercises `SYS_RENAME`, and changing it
-would have shipped untested behaviour.
+`sys_rename()` wraps FatFs `f_rename()` in `src/fs/fatfs_port/fatfs.c`, and
+`vfs_do_read()` / `sys_write()` use direct `fatfs_read_at()` / `fatfs_write_at()`
+without whole-file `kmalloc` copies. Verified by `/bin/rename-test` (64 KiB
+cross-directory rename + `renameat`, plus `--persist-write` / `--persist-verify`
+across an ACPI S5 QEMU power cycle).
 
 ### No service dependency ordering or supervision
 
@@ -160,17 +160,29 @@ Services start in table order. `net-init` must come before `dhcpd` because of
 position, not because anything enforces it. A crashed service stays dead; there
 is no restart policy.
 
-## Accounting and cosmetic bugs
+## Resolved Phase 0 Accounting, Diagnostic & CI Items
 
-### `ls` can duplicate entries on a mount-point path
+### Fixed in Phase 0 (`P0-3`): `mount_child_at` duplicate directory entries
 
-`mount_child_at` double-counts when a path is also a mount point, so a listing
-can show the same entry twice.
+`sys_readdir()` deduplicates synthetic mount children against native directory
+entries across `FS_RAMFS`, `FS_INITRD`, and `FS_FAT32` (streaming via
+`fatfs_readdir_index()`), verified by `p0_vfs_dedup` across `/`, `/mnt`, `/etc`,
+`/etc/yamos`, and `/usr`.
 
-### DMA zone `free_pages` over-reports
+### Fixed in Phase 0 (`P0-1`): DMA zone `free_pages` over-reporting
 
-`alloc_pages` is summed per cell, double-counting split parents. The allocator is
-correct; the number `mem` prints for the DMA zone is optimistic.
+Usable memory ranges are split at `ZONE_DMA_LIMIT` and `ZONE_DMA32_LIMIT` so no
+root cell straddles two zones, and `zones[z].free_pages` is updated strictly on
+leaf `CELL_FREE <-> CELL_USED` transitions. Verified by `pmm_audit_zones()` and
+the 1,000-cycle split/merge stress test in `pmm_self_test()`.
+
+### Fixed in Phase 0 (`P0-4`, `P0-6`): `kprintf` precision, panic unwinder & strict CI
+
+- `kvsnprintf()` implements full flags, width (`*`), precision (`.*`, `%.Ns`),
+  and length modifiers (`hh`/`h`/`l`/`ll`/`z`/`t`). `klog` uses lockless per-CPU
+  staging, and panics unwind RBP frames resolved against Limine's `.symtab`.
+- `make verify-log` runs `scripts/verify_log.py` with zero `|| true` masking and
+  emits JSON + JUnit XML reports in `build/report-*.{json,xml}`.
 
 ### None of the boot-log "initialized" lines are capability proofs
 
@@ -201,7 +213,6 @@ the routing is verifiable; other lines have no such check. Treat an
 - **The persistent volume must exceed 65525 clusters.** FatFs classifies by
   cluster count, so a 32 MiB image is rejected outright — see
   [filesystem.md](filesystem.md#why-the-volume-is-40-mib).
-- **`kprintf` has no precision specifier.** `%.8s` prints the literal `%.8s`.
 
 ## Branch state
 

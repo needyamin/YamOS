@@ -116,14 +116,21 @@ static void parse_hpet(hpet_t *h) {
  * PM1a_EVT_BLK, and reading the length at 81 yields garbage. */
 #define FADT_OFF_PM1A_CNT_BLK 64
 #define FADT_OFF_PM1B_CNT_BLK 68
+#define FADT_OFF_PM_TMR_BLK   76
 #define FADT_OFF_PM1_CNT_LEN  89
+#define FADT_OFF_FLAGS        112
 
 static void parse_fadt(sdt_hdr_t *t) {
     const u8 *b = (const u8 *)t;
     if (t->length < 90) return;
     g_info.pm1a_cnt_blk = *(const u32 *)(const void *)(b + FADT_OFF_PM1A_CNT_BLK);
     g_info.pm1b_cnt_blk = *(const u32 *)(const void *)(b + FADT_OFF_PM1B_CNT_BLK);
+    g_info.pm_tmr_blk   = *(const u32 *)(const void *)(b + FADT_OFF_PM_TMR_BLK);
     g_info.pm1_cnt_len  = b[FADT_OFF_PM1_CNT_LEN];
+    if (t->length >= 116) {
+        u32 flags = *(const u32 *)(const void *)(b + FADT_OFF_FLAGS);
+        g_info.pm_tmr_32bit = ((flags >> 8) & 1u) != 0;
+    }
     g_info.has_fadt     = true;
 }
 

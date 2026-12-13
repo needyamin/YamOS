@@ -42,7 +42,9 @@ typedef struct {
     /* FADT-derived power management registers. Zero when there is no FADT. */
     u32 pm1a_cnt_blk;
     u32 pm1b_cnt_blk;
+    u32 pm_tmr_blk;
     u8  pm1_cnt_len;
+    bool pm_tmr_32bit;
     bool has_fadt;
     acpi_cpu_t    cpus[ACPI_MAX_CPUS];
     acpi_ioapic_t ioapics[ACPI_MAX_IOAPICS];

@@ -28,8 +28,11 @@ case "$NIC" in
 esac
 
 fail=0
+T0=$(date +%s)
+REPORT_CHECKS=()
 say() { echo "  $*"; }
 miss() { echo "  MISSING: $*"; fail=1; }
+rec_check() { REPORT_CHECKS+=(--check "$1=$2:$3"); }
 
 if [ ! -f "$CERT" ]; then
     echo "[TLS-PROBE] $CERT is absent - run make first"
@@ -85,8 +88,10 @@ echo "[TLS-PROBE] Assertions:"
 # would make the whole exercise meaningless.
 if grep -q "nic bound: $NIC" "$LOG"; then
     say "ok: net stack bound $NIC"
+    rec_check "nic_bound_$NIC" PASS "ok"
 else
     miss "driver bind line for $NIC (bound: $(grep -o 'nic bound: .*' "$LOG" | head -n1))"
+    rec_check "nic_bound_$NIC" FAIL "wrong or missing NIC"
 fi
 
 # --- 1. a real client completes a verified handshake -------------------------
@@ -102,8 +107,10 @@ rc=$?
 
 if grep -q "Verify return code: 0 (ok)" "$OUT"; then
     say "ok: peer certificate verified against $(basename "$CERT")"
+    rec_check "tls_verify_cert" PASS "ok"
 else
     miss "certificate verification (rc=$rc)"
+    rec_check "tls_verify_cert" FAIL "rc=$rc"
 fi
 
 if grep -q "verify return:1" "$HS"; then
@@ -113,8 +120,10 @@ fi
 neg=$(grep -oE "New, TLSv1\.[0-9], Cipher is [A-Z0-9_-]+" "$OUT" | head -n1)
 if [ -n "$neg" ]; then
     say "ok: negotiated ${neg#New, }"
+    rec_check "tls_protocol" PASS "${neg#New, }"
 else
     miss "TLS protocol line in the handshake output"
+    rec_check "tls_protocol" FAIL "missing"
 fi
 
 # --- 2. the console answered through the tunnel ------------------------------
@@ -125,8 +134,10 @@ fi
 # alone, on every NIC, while the console was in fact replying correctly.
 if grep -q "YamOS v" "$OUT"; then
     say "ok: console replied over TLS ($(grep -m1 'YamOS v' "$OUT" | tr -s ' '))"
+    rec_check "tls_console_reply" PASS "ok"
 else
     miss "console reply over TLS"
+    rec_check "tls_console_reply" FAIL "missing"
 fi
 
 # --- 3. a plaintext client is refused ----------------------------------------
@@ -148,9 +159,30 @@ PY
 )
 if printf '%s' "$plain" | grep -q "YamOS v"; then
     miss "plaintext client was served a console (fallback leaked)"
+    rec_check "tls_reject_plaintext" FAIL "leaked console"
 else
     say "ok: plaintext client got no console"
+    rec_check "tls_reject_plaintext" PASS "ok"
 fi
+
+# --- 4. no kernel faults or [ FAIL ] lines in serial log ---------------------
+faults=0
+for bad in "PANIC" "Kernel EXCEPTION" "[ FAIL ]"; do
+    n=$(grep -cF "$bad" "$LOG" 2>/dev/null || true)
+    if [ "$n" -ne 0 ]; then
+        miss "unexpected '$bad' x$n in $LOG"
+        faults=$((faults + n))
+    fi
+done
+if [ "$faults" -eq 0 ]; then
+    say "ok: zero PANIC/EXCEPTION/[ FAIL ] lines in $LOG"
+    rec_check "tls_no_faults" PASS "ok"
+else
+    rec_check "tls_no_faults" FAIL "faults=$faults"
+fi
+
+T1=$(date +%s)
+python3 scripts/test_report.py --suite "verify-tls-$NIC" --duration "$((T1 - T0))" --out-dir build "${REPORT_CHECKS[@]}"
 
 echo
 if [ "$fail" -eq 0 ]; then

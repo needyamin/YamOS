@@ -118,6 +118,17 @@ typedef struct {
 } yam_sigaction_t;
 #endif
 
+#ifndef YAM_TIMESPEC_T_DEFINED
+#define YAM_TIMESPEC_T_DEFINED
+typedef struct {
+    i64 tv_sec;
+    i64 tv_nsec;
+} yam_timespec_t;
+#endif
+
+#define YAM_CLOCK_REALTIME  0
+#define YAM_CLOCK_MONOTONIC 1
+
 static inline u64 syscall0(u64 num) {
     u64 ret;
     __asm__ volatile("syscall" : "=a"(ret) : "a"(num) : "rcx", "r11", "memory");

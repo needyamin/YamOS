@@ -19,6 +19,7 @@
 #include "pit.h"
 #include "../../cpu/idt.h"
 #include "../../cpu/apic.h"
+#include "../../cpu/tsc.h"
 #include "../../lib/kprintf.h"
 
 /* PIT I/O ports */
@@ -78,10 +79,16 @@ u64 pit_get_ticks(void) {
 }
 
 u64 pit_uptime_seconds(void) {
+    if (clock_is_calibrated()) {
+        return clock_monotonic_ns() / 1000000000ULL;
+    }
     return g_ticks / g_pit_hz;
 }
 
 u64 pit_uptime_ms(void) {
+    if (clock_is_calibrated()) {
+        return clock_monotonic_ns() / 1000000ULL;
+    }
     return (g_ticks * 1000) / g_pit_hz;
 }
 

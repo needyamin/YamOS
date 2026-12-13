@@ -70,12 +70,12 @@ is worth re-reading before blaming a caller.
 (`mem_pressure_cb_t(zone, free_pages)`). The OOM path is a last resort that
 logs and refuses rather than silently overcommitting.
 
-## Known accounting bug
+## Accounting invariant (fixed in Phase 0)
 
-The DMA zone's reported `free_pages` over-reports: `alloc_pages` is summed per
-cell in a way that double-counts split parents. The allocator itself is correct;
-only the number `mem` prints for that zone is optimistic. See
-[known-issues.md](known-issues.md).
+Root cells are split at `ZONE_DMA_LIMIT` and `ZONE_DMA32_LIMIT` so every cell
+belongs to a single zone, and `zones[z].free_pages` is updated strictly on leaf
+`CELL_FREE <-> CELL_USED` transitions. `pmm_audit_zones()` verifies 0-page drift
+across 1,000 random split/merge cycles at boot.
 
 ## Files
 

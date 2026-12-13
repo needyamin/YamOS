@@ -283,10 +283,21 @@ static int vfs_find_mount(const char *path, const char **rel_path,
     return best;
 }
 
+static bool vfs_ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return *a == 0 && *b == 0;
+}
+
 static bool mount_child_at(const char *parent, u32 index, vfs_dirent_t *out) {
     if (!parent || !out) return false;
     u32 seen = 0;
-    usize parent_len = strlen(parent);
 
     for (int i = 0; i < g_mount_count; i++) {
         vfs_mount_t *m = &g_mounts[i];
@@ -296,22 +307,17 @@ static bool mount_child_at(const char *parent, u32 index, vfs_dirent_t *out) {
         char mount_name[128];
         path_parent(m->mount_point, mount_parent, sizeof(mount_parent),
                     mount_name, sizeof(mount_name));
-        if (strcmp(mount_parent, parent) != 0) continue;
+        if (strcmp(mount_parent, parent) != 0 || !mount_name[0]) continue;
 
-        bool nested_child = false;
-        for (int j = 0; j < g_mount_count; j++) {
-            if (i == j || !g_mounts[j].active) continue;
-            usize other_len = strlen(g_mounts[j].mount_point);
-            if (other_len <= parent_len) continue;
-            if (strncmp(g_mounts[j].mount_point, parent, parent_len) != 0) continue;
-            if (g_mounts[j].mount_point[parent_len == 1 ? 1 : parent_len] != '/') continue;
-            if (strncmp(m->mount_point, g_mounts[j].mount_point, other_len) == 0 &&
-                m->mount_point[other_len] == '/') {
-                nested_child = true;
+        bool dup = false;
+        for (int j = 0; j < i; j++) {
+            if (!g_mounts[j].active || strcmp(g_mounts[j].mount_point, "/") == 0) continue;
+            if (strcmp(g_mounts[j].mount_point, m->mount_point) == 0) {
+                dup = true;
                 break;
             }
         }
-        if (nested_child) continue;
+        if (dup) continue;
 
         if (seen == index) {
             memset(out, 0, sizeof(*out));
@@ -327,6 +333,23 @@ static bool mount_child_at(const char *parent, u32 index, vfs_dirent_t *out) {
 static bool mount_has_child(const char *parent) {
     vfs_dirent_t scratch;
     return mount_child_at(parent, 0, &scratch);
+}
+
+static bool vfs_is_child_mount(const char *parent_abs, const char *child_name,
+                               bool case_insensitive) {
+    if (!parent_abs || !child_name || !child_name[0]) return false;
+    char full[256];
+    if (strcmp(parent_abs, "/") == 0) ksnprintf(full, sizeof(full), "/%s", child_name);
+    else                              ksnprintf(full, sizeof(full), "%s/%s", parent_abs, child_name);
+
+    for (int i = 0; i < g_mount_count; i++) {
+        if (!g_mounts[i].active) continue;
+        if (case_insensitive ? vfs_ascii_ieq(g_mounts[i].mount_point, full)
+                             : (strcmp(g_mounts[i].mount_point, full) == 0)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool mbr_type_is_fat32(u8 type) {
@@ -896,17 +919,7 @@ static isize vfs_do_read(int mount_idx, const char *rel_path, void *buf, usize c
         case FS_FAT32: {
             fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
             if (!vol || !vol->mounted) return -1;
-            /* Read entire file into buf; offset handling */
-            u8 *tmp = (u8 *)kmalloc(count + offset + 4096);
-            if (!tmp) return -1;
-            isize total = fatfs_read_file(vol, rel_path, tmp, count + offset);
-            if (total < 0) { kfree(tmp); return -1; }
-            if ((usize)total <= offset) { kfree(tmp); return 0; }
-            usize avail = (usize)total - offset;
-            if (avail > count) avail = count;
-            memcpy(buf, tmp + offset, avail);
-            kfree(tmp);
-            return (isize)avail;
+            return fatfs_read_at(vol, rel_path, buf, count, offset);
         }
         case FS_DEVFS:
             return devfs_read(rel_path, buf, count, offset);
@@ -1222,6 +1235,53 @@ int sys_rename(const char *oldpath, const char *newpath) {
     return -1;
 }
 
+static bool vfs_dir_has_native_entry(int midx, const char *abs, const char *rel,
+                                     const char *ramfs_lookup, const char *name) {
+    vfs_mount_t *m = &g_mounts[midx];
+    if (m->type == FS_RAMFS) {
+        ramfs_t *fs = (ramfs_t *)m->priv;
+        vfs_dirent_t scratch;
+        for (u32 i = 0; ramfs_readdir(fs, ramfs_lookup, i, &scratch) == 0; i++) {
+            if (strcmp(scratch.name, name) == 0) return true;
+        }
+        return false;
+    }
+    if (m->type == FS_INITRD) {
+        initrd_entry_t e;
+        for (u32 i = 0; initrd_readdir_index(abs, i, &e) == 0; i++) {
+            const char *base = e.name;
+            for (const char *q = e.name; *q; q++) {
+                if (*q == '/') base = q + 1;
+            }
+            if (strcmp(base, name) == 0) return true;
+        }
+        return false;
+    }
+    if (m->type == FS_FAT32) {
+        fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
+        return vol && fatfs_dir_has_entry(vol, rel, name);
+    }
+    return false;
+}
+
+static bool mount_child_unique_at(int midx, const char *abs, const char *rel,
+                                  const char *ramfs_lookup, u32 index,
+                                  vfs_dirent_t *out) {
+    vfs_dirent_t cand;
+    u32 unique_idx = 0;
+    for (u32 k = 0; mount_child_at(abs, k, &cand); k++) {
+        if (vfs_dir_has_native_entry(midx, abs, rel, ramfs_lookup, cand.name)) {
+            continue;
+        }
+        if (unique_idx == index) {
+            *out = cand;
+            return true;
+        }
+        unique_idx++;
+    }
+    return false;
+}
+
 int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     if (!pathname || !out) return -1;
     memset(out, 0, sizeof(*out));
@@ -1241,26 +1301,25 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) return -1;
     if (g_mounts[midx].type == FS_RAMFS) {
-        /* ramfs nodes are keyed by path, but the key convention depends on how
-         * the volume was populated: files created through the VFS keep a
-         * mount-relative name ("t1" under /tmp), while initrd entries keep the
-         * absolute one ("/bin/hello"). Probe once, then list with whichever
-         * form this volume actually uses — otherwise subdirectories either
-         * look empty (rel) or lose their native children (abs). */
         ramfs_t *fs = (ramfs_t *)g_mounts[midx].priv;
         vfs_dirent_t probe;
         const char *lookup = rel;
         if (ramfs_readdir(fs, rel, 0, &probe) != 0 && strcmp(rel, abs) != 0)
             lookup = abs;
-        int rc = ramfs_readdir(fs, lookup, index, out);
-        if (rc == 0) return 0;
+        if (ramfs_readdir(fs, lookup, index, out) == 0) {
+            if (vfs_is_child_mount(abs, out->name, false)) {
+                out->is_dir = true;
+                out->size = 0;
+            }
+            return 0;
+        }
         u32 native_count = 0;
         vfs_dirent_t scratch;
         while (ramfs_readdir(fs, lookup, native_count, &scratch) == 0) {
             native_count++;
         }
         if (index >= native_count &&
-            mount_child_at(abs, index - native_count, out)) {
+            mount_child_unique_at(midx, abs, rel, lookup, index - native_count, out)) {
             return 0;
         }
         return -1;
@@ -1269,29 +1328,50 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
         /* The initrd is a flat {full path, data, size} table mounted at "/",
          * so directory listing has to be derived from the paths. */
         initrd_entry_t e;
-        if (initrd_readdir_index(abs, index, &e) != 0) return -1;
-        const char *base = e.name;
-        for (const char *q = e.name; *q; q++) {
-            if (*q == '/') base = q + 1;
+        if (initrd_readdir_index(abs, index, &e) == 0) {
+            const char *base = e.name;
+            for (const char *q = e.name; *q; q++) {
+                if (*q == '/') base = q + 1;
+            }
+            strncpy(out->name, base, sizeof(out->name) - 1);
+            out->size = e.size;
+            out->is_dir = e.is_dir;
+            if (vfs_is_child_mount(abs, out->name, false)) {
+                out->is_dir = true;
+                out->size = 0;
+            }
+            return 0;
         }
-        strncpy(out->name, base, sizeof(out->name) - 1);
-        out->size = e.size;
-        out->is_dir = e.is_dir;
-        return 0;
+        u32 native_count = 0;
+        while (initrd_readdir_index(abs, native_count, &e) == 0) {
+            native_count++;
+        }
+        if (index >= native_count &&
+            mount_child_unique_at(midx, abs, rel, NULL, index - native_count, out)) {
+            return 0;
+        }
+        return -1;
     }
     if (g_mounts[midx].type == FS_FAT32) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
-        fatfs_fileinfo_t entries[16];
-        int n = fatfs_readdir(vol, rel, entries, 16);
-        if (n < 0) return -1;
-        if (index >= (u32)n) {
-            if (mount_child_at(abs, index - (u32)n, out)) return 0;
-            return -1;
+        fatfs_fileinfo_t fi;
+        u32 native_count = 0;
+        if (!vol) return -1;
+        if (fatfs_readdir_index(vol, rel, index, &fi, &native_count) == 0) {
+            strncpy(out->name, fi.name, sizeof(out->name) - 1);
+            out->size = fi.file_size;
+            out->is_dir = fi.is_dir;
+            if (vfs_is_child_mount(abs, out->name, true)) {
+                out->is_dir = true;
+                out->size = 0;
+            }
+            return 0;
         }
-        strncpy(out->name, entries[index].name, sizeof(out->name) - 1);
-        out->size = entries[index].file_size;
-        out->is_dir = entries[index].is_dir;
-        return 0;
+        if (index >= native_count &&
+            mount_child_unique_at(midx, abs, rel, NULL, index - native_count, out)) {
+            return 0;
+        }
+        return -1;
     }
     return -1;
 }
@@ -1460,7 +1540,7 @@ static bool vfs_path_is_dir(const char *pathname) {
     if (!pathname) return false;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
-    if (strcmp(abs, "/") == 0) return true;
+    if (strcmp(abs, "/") == 0 || mount_has_child(abs)) return true;
     for (int i = 0; i < g_mount_count; i++) {
         if (g_mounts[i].active && strcmp(g_mounts[i].mount_point, abs) == 0) return true;
     }
@@ -1582,20 +1662,13 @@ isize sys_write(int fd, const void *buf, usize count) {
         return n;
     }
     if (g_mounts[midx].type == FS_FAT32) {
-        usize total = f->offset + count;
-        u8 *tmp = (u8 *)kmalloc(total ? total : 1);
-        if (!tmp) return -1;
-        memset(tmp, 0, total ? total : 1);
-        if (f->offset > 0) {
-            isize old = vfs_do_read(midx, rel, tmp, f->offset, 0);
-            if (old < 0) old = 0;
-        }
-        memcpy(tmp + f->offset, buf, count);
-        isize n = vfs_do_write(midx, rel, tmp, total);
-        kfree(tmp);
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
+        if (!vol || !vol->mounted) return -1;
+        isize n = fatfs_write_at(vol, rel, buf, count, f->offset);
         if (n < 0) return -1;
-        f->offset += count;
-        return (isize)count;
+        if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) return -1;
+        f->offset += (usize)n;
+        return n;
     }
     isize n = vfs_do_write(midx, rel, buf, count);
     if (n > 0) f->offset += (usize)n;

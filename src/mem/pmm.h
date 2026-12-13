@@ -127,7 +127,8 @@ u64  pmm_free_memory(void);
 const mem_zone_t *pmm_get_zone(mem_zone_type_t zone);
 void pmm_print_stats(void);
 
-/* Self-test */
+/* Self-test & audit */
+bool pmm_audit_zones(void);
 void pmm_self_test(void);
 
 #endif /* _MEM_PMM_H */

@@ -15,6 +15,7 @@
 #include "cpu/cpuid.h"
 #include "cpu/percpu.h"
 #include "cpu/apic.h"
+#include "cpu/tsc.h"
 #include "drivers/timer/pit.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
@@ -69,6 +70,27 @@ static void draw_bar(u32 percent, int width, u32 fill_color) {
     if (percent > 90)       kprintf_color(C_ERROR, "%u%%", percent);
     else if (percent > 70)  kprintf_color(C_WARN,  "%u%%", percent);
     else                    kprintf_color(C_OK,    "%u%%", percent);
+}
+
+static void cmd_clock(void) {
+    u64 mono = clock_monotonic_ns();
+    u64 real = clock_realtime_ns();
+    kprintf_color(C_HEADER, "  Clocksource : %s\n", clock_source_name());
+    kprintf_color(C_DIM,    "  TSC Hz      : %lu\n", (unsigned long)clock_tsc_hz());
+    kprintf_color(C_DIM,    "  Resolution  : %lu ns\n", (unsigned long)clock_res_ns());
+    kprintf_color(C_VALUE,  "  Monotonic   : %lu.%09lu s\n",
+                  (unsigned long)(mono / 1000000000ULL),
+                  (unsigned long)(mono % 1000000000ULL));
+    kprintf_color(C_VALUE,  "  Realtime    : %lu.%09lu s\n",
+                  (unsigned long)(real / 1000000000ULL),
+                  (unsigned long)(real % 1000000000ULL));
+}
+
+__attribute__((noinline))
+static void yamos_deliberate_pf_test(void) {
+    kprintf_color(0xFFFFAA33, "[FAULT-TEST] Triggering deliberate kernel #PF...\n");
+    volatile u64 *bad = (volatile u64 *)0xFFFFFFFF90000000ULL;
+    (void)*bad;
 }
 
 /* ============================================================================
@@ -190,6 +212,18 @@ static void cmd_mem(void) {
     kprintf_color(C_DIM,     "  Pages  : "); kprintf_color(C_VALUE, "%lu", total_pages); kprintf_color(C_DIM, " total, ");
     kprintf_color(C_WARN, "%lu", used_pages); kprintf_color(C_DIM, " used, ");
     kprintf_color(C_OK, "%lu", free_pages); kprintf_color(C_DIM, " free (4KB each)\n");
+
+    static const char *znames[ZONE_COUNT] = { "DMA", "DMA32", "Normal" };
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        const mem_zone_t *mz = pmm_get_zone((mem_zone_type_t)z);
+        if (!mz || mz->total_pages == 0) continue;
+        kprintf_color(C_DIM, "  Zone %-6s: ", znames[z]);
+        kprintf_color(C_VALUE, "%lu", mz->free_pages);
+        kprintf_color(C_DIM, " / %lu free (%lu allocs)\n", mz->total_pages, mz->alloc_count);
+    }
+    bool audit_ok = pmm_audit_zones();
+    kprintf_color(C_DIM, "  Audit  : ");
+    kprintf_color(audit_ok ? C_OK : C_ERROR, "%s\n", audit_ok ? "OK" : "MISMATCH");
 
     kprintf_color(C_DIM,     "  --------------------------------------------------\n\n");
 }
@@ -976,22 +1010,20 @@ static void cmd_ping(char *args) {
     kprintf_color(C_DIM, "  PING %s (%s): 32 data bytes\n", target, ip_s);
 
     int sent = 0, received = 0;
-    u64 best = 0, total = 0;
+    u64 best_ns = 0, total_ns = 0;
     for (int i = 1; i <= count; i++) {
         sent++;
-        u64 t0 = pit_uptime_ms();
+        u64 t0 = clock_monotonic_ns();
         int rc = icmp_ping(ip, (u16)i, 1000);
-        u64 dt = pit_uptime_ms() - t0;
+        u64 dt_ns = clock_monotonic_ns() - t0;
         if (rc == 0) {
             received++;
-            total += dt;
-            if (best == 0 || dt < best) best = dt;
+            total_ns += dt_ns;
+            if (best_ns == 0 || dt_ns < best_ns) best_ns = dt_ns;
+            u64 us = dt_ns / 1000ULL;
             kprintf_color(C_OK, "  32 bytes from %s", ip_s);
-            kprintf_color(C_DIM, ": icmp_seq=%d ", i);
-            /* pit_uptime_ms() ticks coarser than the slirp round trip, so a
-             * literal "0ms" reads like a bug. Say what it means. */
-            if (dt == 0) kprintf_color(C_DIM, "time<1ms\n");
-            else         kprintf_color(C_DIM, "time=%lums\n", (unsigned long)dt);
+            kprintf_color(C_DIM, ": icmp_seq=%d time=%lu.%03lums\n",
+                          i, (unsigned long)(us / 1000ULL), (unsigned long)(us % 1000ULL));
         } else {
             kprintf_color(C_ERROR, "  Request timeout for icmp_seq %d\n", i);
         }
@@ -1000,13 +1032,11 @@ static void cmd_ping(char *args) {
     kprintf_color(C_TEXT, "  %d packets transmitted, %d received, %d%% packet loss\n",
                   sent, received, sent ? ((sent - received) * 100) / sent : 0);
     if (received) {
-        u64 avg = total / (u64)received;
-        if (best == 0) {
-            kprintf_color(C_TEXT, "  rtt min/avg = <1/<1 ms\n");
-        } else {
-            kprintf_color(C_TEXT, "  rtt min/avg = %lu/%lu ms\n",
-                          (unsigned long)best, (unsigned long)avg);
-        }
+        u64 avg_us = (total_ns / (u64)received) / 1000ULL;
+        u64 best_us = best_ns / 1000ULL;
+        kprintf_color(C_TEXT, "  rtt min/avg = %lu.%03lu/%lu.%03lu ms\n",
+                      (unsigned long)(best_us / 1000ULL), (unsigned long)(best_us % 1000ULL),
+                      (unsigned long)(avg_us / 1000ULL), (unsigned long)(avg_us % 1000ULL));
     }
 }
 
@@ -2193,6 +2223,10 @@ static void parse_command_inner(char *cmd) {
         cmd_service(NULL);
     } else if (strncmp(cmd, "service ", 8) == 0) {
         cmd_service(cmd + 8);
+    } else if (strcmp(cmd, "fault-test") == 0) {
+        yamos_deliberate_pf_test();
+    } else if (strcmp(cmd, "clock") == 0) {
+        cmd_clock();
     } else {
         /* Not a builtin: treat it as a program to run (ypkg packages, /bin). */
         sh_run_program(cmd);

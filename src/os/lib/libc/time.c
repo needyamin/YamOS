@@ -23,16 +23,29 @@ clock_t times(struct tms *buf) {
 }
 
 time_t time(time_t *tloc) {
-    time_t t = (time_t)syscall0(SYS_CLOCK_GETTIME);
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+        if (tloc) *tloc = ts.tv_sec;
+        return ts.tv_sec;
+    }
+    time_t t = (time_t)(syscall0(SYS_CLOCK_GETTIME) / 1000);
     if (tloc) *tloc = t;
     return t;
 }
 
 int clock_gettime(int clk_id, struct timespec *tp) {
-    (void)clk_id;
-    if (!tp) return -1;
-    tp->tv_sec = time(NULL);
-    tp->tv_nsec = 0;
+    if (!tp) {
+        errno = EINVAL;
+        return -1;
+    }
+    yam_timespec_t yts;
+    long rc = (long)syscall2(SYS_CLOCK_GETTIME, (u64)clk_id, (u64)&yts);
+    if (rc < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    tp->tv_sec = (time_t)yts.tv_sec;
+    tp->tv_nsec = (long)yts.tv_nsec;
     return 0;
 }
 
@@ -40,7 +53,7 @@ int clock_getres(int clk_id, struct timespec *tp) {
     (void)clk_id;
     if (!tp) return -1;
     tp->tv_sec = 0;
-    tp->tv_nsec = 1000000;
+    tp->tv_nsec = 100;
     return 0;
 }
 

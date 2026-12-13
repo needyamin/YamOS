@@ -172,7 +172,167 @@ int fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out,
     return n;
 }
 
+static bool ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return *a == 0 && *b == 0;
+}
+
+int fatfs_readdir_index(fatfs_vol_t *vol, const char *path, u32 index,
+                        fatfs_fileinfo_t *out, u32 *total_out) {
+    char fpath[300];
+    DIR dir;
+    FILINFO fno;
+    FRESULT fr;
+    u32 seen = 0;
+
+    if (total_out) *total_out = 0;
+    if (!out || !build_path(vol, path, fpath, sizeof(fpath)))
+        return -1;
+
+    fr = f_opendir(&dir, fpath);
+    if (fr != FR_OK) return -1;
+
+    for (;;) {
+        fr = f_readdir(&dir, &fno);
+        if (fr != FR_OK || fno.fname[0] == 0) {
+            f_closedir(&dir);
+            if (total_out) *total_out = seen;
+            return -1;
+        }
+        if (seen == index) {
+            char child[300];
+            usize i = 0;
+            while (fno.fname[i] && i + 1 < sizeof(out->name)) {
+                out->name[i] = fno.fname[i];
+                i++;
+            }
+            out->name[i] = 0;
+            if (strcmp(path, "/") == 0) ksnprintf(child, sizeof(child), "/%s", out->name);
+            else                        ksnprintf(child, sizeof(child), "%s/%s", path, out->name);
+            out->first_cluster = inode_from_path(child);
+            out->file_size = (u32)fno.fsize;
+            out->is_dir = (fno.fattrib & AM_DIR) != 0;
+            f_closedir(&dir);
+            return 0;
+        }
+        seen++;
+    }
+}
+
+bool fatfs_dir_has_entry(fatfs_vol_t *vol, const char *path, const char *name) {
+    char fpath[300];
+    DIR dir;
+    FILINFO fno;
+    FRESULT fr;
+
+    if (!name || !*name || !build_path(vol, path, fpath, sizeof(fpath)))
+        return false;
+
+    fr = f_opendir(&dir, fpath);
+    if (fr != FR_OK) return false;
+
+    for (;;) {
+        fr = f_readdir(&dir, &fno);
+        if (fr != FR_OK || fno.fname[0] == 0) break;
+        if (ascii_ieq(fno.fname, name)) {
+            f_closedir(&dir);
+            return true;
+        }
+    }
+    f_closedir(&dir);
+    return false;
+}
+
 /* ---- Data -------------------------------------------------------------- */
+
+isize fatfs_read_at(fatfs_vol_t *vol, const char *path, void *buf, usize count, usize offset) {
+    char fpath[300];
+    FIL fil;
+    FRESULT fr;
+    UINT got = 0;
+    isize total = 0;
+
+    if (!buf && count) return -1;
+    if (!build_path(vol, path, fpath, sizeof(fpath))) return -1;
+
+    fr = f_open(&fil, fpath, FA_READ);
+    if (fr != FR_OK) return -1;
+
+    FSIZE_t fsz = f_size(&fil);
+    if ((FSIZE_t)offset >= fsz || count == 0) {
+        f_close(&fil);
+        return 0;
+    }
+
+    fr = f_lseek(&fil, (FSIZE_t)offset);
+    if (fr != FR_OK) { f_close(&fil); return -1; }
+
+    while ((usize)total < count) {
+        UINT want = (UINT)((count - (usize)total) > 0xFFFFFFFFu
+                           ? 0xFFFFFFFFu : (count - (usize)total));
+        fr = f_read(&fil, (u8 *)buf + total, want, &got);
+        if (fr != FR_OK) { f_close(&fil); return -1; }
+        if (got == 0) break;
+        total += (isize)got;
+    }
+
+    f_close(&fil);
+    return total;
+}
+
+isize fatfs_write_at(fatfs_vol_t *vol, const char *path, const void *data, usize count, usize offset) {
+    char fpath[300];
+    FIL fil;
+    FRESULT fr;
+    UINT put = 0;
+    isize total = 0;
+
+    if (!data && count) return -1;
+    if (!build_path(vol, path, fpath, sizeof(fpath))) return -1;
+
+    fr = f_open(&fil, fpath, FA_WRITE | FA_OPEN_ALWAYS);
+    if (fr != FR_OK) {
+        kprintf("[FATFS] open for write_at failed: fr=%d path=%s\n", (int)fr, fpath);
+        return -1;
+    }
+
+    FSIZE_t cur_sz = f_size(&fil);
+    if ((FSIZE_t)offset > cur_sz) {
+        fr = f_lseek(&fil, cur_sz);
+        if (fr != FR_OK) { f_close(&fil); return -1; }
+        u8 zeros[128];
+        memset(zeros, 0, sizeof(zeros));
+        usize gap = (usize)((FSIZE_t)offset - cur_sz);
+        while (gap > 0) {
+            UINT chunk = (UINT)(gap > sizeof(zeros) ? sizeof(zeros) : gap);
+            fr = f_write(&fil, zeros, chunk, &put);
+            if (fr != FR_OK || put == 0) { f_close(&fil); return -1; }
+            gap -= put;
+        }
+    } else {
+        fr = f_lseek(&fil, (FSIZE_t)offset);
+        if (fr != FR_OK) { f_close(&fil); return -1; }
+    }
+
+    while ((usize)total < count) {
+        UINT want = (UINT)((count - (usize)total) > 0xFFFFFFFFu
+                           ? 0xFFFFFFFFu : (count - (usize)total));
+        fr = f_write(&fil, (const u8 *)data + total, want, &put);
+        if (fr != FR_OK || put == 0) { f_close(&fil); return -1; }
+        total += (isize)put;
+    }
+
+    fr = f_close(&fil);
+    if (fr != FR_OK) return -1;
+    return total;
+}
 
 isize fatfs_read_file(fatfs_vol_t *vol, const char *path, void *buf, usize buf_size) {
     char fpath[300];

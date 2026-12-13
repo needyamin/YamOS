@@ -78,6 +78,14 @@ void cpuid_init(void) {
         g_cpuid.xsave_size = 512;
     }
 
+    /* ---- Leaf 0x15: Time Stamp Counter / Core Crystal Clock ---- */
+    if (max_leaf >= 0x15) {
+        cpuid(0x15, &eax, &ebx, &ecx, &edx);
+        g_cpuid.tsc_denom = eax;
+        g_cpuid.tsc_numer = ebx;
+        g_cpuid.tsc_crystal_hz = ecx;
+    }
+
     /* ---- Extended Leaf 0x80000002-4: Brand String ---- */
     cpuid(0x80000000, &eax, &ebx, &ecx, &edx);
     u32 max_ext = eax;

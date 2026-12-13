@@ -16,6 +16,7 @@
 #include "nexus/channel.h"
 #include "nexus/graph.h"
 #include "cpu/smp.h"
+#include "cpu/tsc.h"
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
 #include "net/net.h"
@@ -86,8 +87,22 @@ static i64 sys_exit(u64 code) {
     __builtin_unreachable();
 }
 
-static i64 sys_clock_gettime(void) {
-    return (i64)this_cpu()->ticks * 10; /* Convert ticks to ms (100Hz timer) */
+static i64 sys_clock_gettime(int clk_id, u64 utp) {
+    if (!utp) {
+        return (i64)(clock_monotonic_ns() / 1000000ULL);
+    }
+    u64 ns = 0;
+    if (clk_id == YAM_CLOCK_MONOTONIC) {
+        ns = clock_monotonic_ns();
+    } else if (clk_id == YAM_CLOCK_REALTIME) {
+        ns = clock_realtime_ns();
+    } else {
+        return -1;
+    }
+    yam_timespec_t ts;
+    ts.tv_sec = (i64)(ns / 1000000000ULL);
+    ts.tv_nsec = (i64)(ns % 1000000000ULL);
+    return copy_to_user(utp, &ts, sizeof(ts));
 }
 
 static i64 sys_getrusage(u64 uout) {
@@ -1065,7 +1080,7 @@ i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) {
     case SYS_WAITPID:       SYSCALL_RETURN(sys_waitpid_user((i64)a1, a2, (u32)a3));
     case SYS_BRK:           SYSCALL_RETURN(sys_brk(a1));
     case SYS_MPROTECT:      SYSCALL_RETURN(sys_mprotect((void *)a1, (usize)a2, (u32)a3));
-    case SYS_CLOCK_GETTIME: SYSCALL_RETURN(sys_clock_gettime());
+    case SYS_CLOCK_GETTIME: SYSCALL_RETURN(sys_clock_gettime((int)a1, a2));
     case SYS_GETRUSAGE:     SYSCALL_RETURN(sys_getrusage(a1));
     case SYS_GETPPID:       SYSCALL_RETURN(sys_getppid());
     case SYS_DUP:           SYSCALL_RETURN(sys_dup((int)a1));

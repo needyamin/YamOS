@@ -37,6 +37,10 @@ typedef struct {
     bool has_invariant_tsc;
     /* Derived/Extended state */
     u32  xsave_size;
+    /* Leaf 0x15 TSC/Core Crystal Clock */
+    u32  tsc_denom;
+    u32  tsc_numer;
+    u32  tsc_crystal_hz;
 } cpuid_info_t;
 
 /* Initialize CPUID detection (call once at boot) */

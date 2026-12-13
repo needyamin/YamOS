@@ -25,6 +25,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_report import write_reports
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROMPT_RE = re.compile(r"[#$%] $")
 
@@ -139,10 +142,12 @@ def main():
         "-no-reboot",
         "-no-shutdown",
     ]
+    t0 = time.monotonic()
     proc = subprocess.Popen(qemu, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     ok = False
     reason = ""
+    log_text = ""
     try:
         ser = Serial(connect(ser_path))
         # Anchor on a phrase unique to shell_start(), not the version string.
@@ -190,8 +195,20 @@ def main():
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        log_text = ser.text if "ser" in dir() else ""
         with open(args.logfile, "w", encoding="utf-8") as f:
-            f.write(ser.text if "ser" in dir() else "")
+            f.write(log_text)
+
+    bad_hits = [b for b in ("PANIC", "Kernel EXCEPTION", "[ FAIL ]") if b in log_text]
+    if bad_hits and ok:
+        ok = False
+        reason = "unexpected fault markers in log: %s" % ", ".join(bad_hits)
+
+    checks = [
+        {"name": "irq1_sendkey_echo", "passed": ok and not bad_hits, "detail": reason or "ok"},
+        {"name": "irq_no_faults", "passed": not bad_hits, "detail": ", ".join(bad_hits) if bad_hits else "ok"},
+    ]
+    write_reports("verify-irq", checks, time.monotonic() - t0, os.path.join(REPO, "build"))
 
     print("[IRQ-PROBE] typed %r via sendkey" % args.keys)
     if ok:

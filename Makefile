@@ -22,7 +22,7 @@ HOST_CC := gcc
 
 # Flags
 CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
-          -fno-pie -fno-pic -m64 -march=x86-64 -mno-80387 -mno-mmx \
+          -fno-pie -fno-pic -fno-omit-frame-pointer -m64 -march=x86-64 -mno-80387 -mno-mmx \
           -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel \
           -Wall -Wextra -Werror -O2 -g \
           -Isrc/include -Isrc
@@ -129,6 +129,7 @@ HELLO_ELF   := $(BUILD_DIR)/hello.elf
 EXEC_TEST_ELF := $(BUILD_DIR)/exec-test.elf
 ORPHAN_TEST_ELF := $(BUILD_DIR)/orphan-test.elf
 RENAME_TEST_ELF := $(BUILD_DIR)/rename-test.elf
+CLOCK_TEST_ELF  := $(BUILD_DIR)/clock-test.elf
 YAMTOOL_ELF := $(BUILD_DIR)/yamtool.elf
 # User-space libc
 LIBC_DIR := src/os/lib/libc
@@ -144,7 +145,7 @@ USER_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift debug iso setup
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -251,6 +252,11 @@ $(RENAME_TEST_ELF): src/os/apps/rename_test.c src/os/apps/user.ld $(LIBC_OBJS)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/rename_test.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
+$(CLOCK_TEST_ELF): src/os/apps/clock_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/clock_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
 $(YAMTOOL_ELF): src/os/apps/yamtool.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamtool.c $(LIBC_OBJS)
@@ -285,7 +291,7 @@ $(DISK_IMG):
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -299,6 +305,7 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(EXEC_TEST_ELF) $(ISO_DIR)/boot/exec-test.elf
 	cp $(ORPHAN_TEST_ELF) $(ISO_DIR)/boot/orphan-test.elf
 	cp $(RENAME_TEST_ELF) $(ISO_DIR)/boot/rename-test.elf
+	cp $(CLOCK_TEST_ELF) $(ISO_DIR)/boot/clock-test.elf
 	
 	# Copy limine config
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
@@ -429,45 +436,20 @@ verify-irq: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Typing through QEMU's monitor to prove IRQ1 delivery"
 	@python3 scripts/irq_probe.py build/irq_probe.log
 
-# Bounded serial-log verification for development/CI. Prefer this over ad-hoc
-# QEMU commands when checking boot regressions.
+DRIFT_SECS ?= 2
+
+verify-p0: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 0 end-to-end runtime probes (drift=$(DRIFT_SECS)s)"
+	@python3 scripts/p0_probe.py --drift-seconds $(DRIFT_SECS)
+
+verify-p0-drift: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running 60s wall-clock drift probe"
+	@python3 scripts/p0_probe.py --only drift --drift-seconds 60
+
+# Bounded serial-log verification for development/CI. Strict exit propagation
+# (zero || true masking) with JSON + JUnit XML output in build/.
 verify-log: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running bounded QEMU boot -> build/verify.log"
-	@rm -f build/verify.log
-	@timeout 120s qemu-system-x86_64 \
-		-cdrom $(KERNEL_ISO) \
-		-drive file=$(DISK_IMG),format=raw,if=none,id=vd0 \
-		-device virtio-blk-pci,drive=vd0,disable-modern=on \
-		-serial file:build/verify.log \
-		-display none \
-		-netdev user,id=net0 \
-		$(QEMU_NIC) \
-		-m 256M \
-		-smp 2 \
-		-boot d \
-		-no-reboot \
-		-no-shutdown >/dev/null 2>&1 || true
-	@echo "[VERIFY] Key boot evidence:"
-	@grep -E "\[INIT\]|\[ELF\]|\[EXEC_TEST\]|\[HELLO_EXEC\]|\[ORPHAN_TEST\]|\[RENAME_TEST\]|\[EXC\]|\[PCI\]|\[DRIVER\]|\[BLOCK\]|\[VBLK\]|\[KBD\]|\[IRQ\]|\[IOAPIC\]|\[VFS\]|\[FAT32\]|\[NET\]|\[vnet\]|\[e1000\]|\[DHCP\]|\[DNS\]|\[TCP\]|\[HTTP\]|\[SMP\]|\[APIC\]|\[PIT\]|\[  OK  \]|PANIC|EXCEPTION|FAULT" build/verify.log | tail -n 260 || true
-	@echo "[VERIFY] Assertions:"
-	@fail=0; \
-	for pat in "Process ABI probe PASS" "Orphan cleanup probe PASS" \
-	           "Rename probe PASS" \
-	           "services started" "httpd: serving /status on port" \
-	           "telnetd: listening on" "dhcpd: leased" "TLS" ; do \
-		n=$$(grep -c "$$pat" build/verify.log 2>/dev/null || true); \
-		if [ "$$n" -eq 0 ]; then echo "  MISSING: $$pat"; fail=1; \
-		else echo "  ok x$$n: $$pat"; fi; \
-	done; \
-	for bad in "PANIC" "Kernel EXCEPTION" "[ FAIL ]" ; do \
-		n=$$(grep -cF "$$bad" build/verify.log 2>/dev/null || true); \
-		if [ "$$n" -ne 0 ]; then echo "  UNEXPECTED x$$n: $$bad"; fail=1; fi; \
-	done; \
-	svc=$$(grep -oE "System ready - [0-9]+/[0-9]+ services started" build/verify.log | tail -n1); \
-	echo "  services: $${svc:-not reported}"; \
-	if [ -z "$$svc" ]; then fail=1; fi; \
-	if [ $$fail -ne 0 ]; then echo "[VERIFY] FAILED"; exit 1; fi; \
-	echo "[VERIFY] PASS"
+	@python3 scripts/verify_log.py --nic $(NIC) --iso $(KERNEL_ISO) --disk $(DISK_IMG) --log build/verify.log
 
 # ============================================================================
 #  Setup (install dependencies on Debian/Ubuntu/WSL)

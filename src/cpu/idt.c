@@ -4,6 +4,7 @@
 
 #include "idt.h"
 #include "apic.h"
+#include "../drivers/video/framebuffer.h"
 #include "../lib/kprintf.h"
 #include <nexus/panic.h>
 #include "../sched/sched.h"
@@ -178,6 +179,7 @@ static void default_exception_handler(interrupt_frame_t *frame) {
         }
     }
 
+    fb_clear(FB_COLOR_DARK_BG);
     kprintf_color(0xFFFF3333,
         "\n!!! YamKernel EXCEPTION !!!\n"
         "  Exception: %s (#%lu)\n"

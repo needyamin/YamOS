@@ -170,9 +170,14 @@ void vmm_unmap_page(u64 *pml4, u64 virt) {
 }
 
 u64 vmm_virt_to_phys(u64 *pml4, u64 virt) {
+    if (!pml4) return 0;
     if (!(pml4[pml4_index(virt)] & VMM_FLAG_PRESENT)) return 0;
     u64 *pdpt = (u64 *)vmm_phys_to_virt(pml4[pml4_index(virt)] & 0x000FFFFFFFFFF000ULL);
     if (!(pdpt[pdpt_index(virt)] & VMM_FLAG_PRESENT)) return 0;
+    /* Check for 1GB huge page */
+    if (pdpt[pdpt_index(virt)] & VMM_FLAG_HUGE) {
+        return (pdpt[pdpt_index(virt)] & 0x000FFFFFC0000000ULL) | (virt & 0x3FFFFFFFULL);
+    }
     u64 *pd = (u64 *)vmm_phys_to_virt(pdpt[pdpt_index(virt)] & 0x000FFFFFFFFFF000ULL);
     if (!(pd[pd_index(virt)] & VMM_FLAG_PRESENT)) return 0;
     /* Check for 2MB huge page */

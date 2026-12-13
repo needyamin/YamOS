@@ -42,8 +42,10 @@ void fatfs_unmount(fatfs_vol_t *vol);
 
 /* Returns bytes read, or -1 on error */
 isize fatfs_read_file(fatfs_vol_t *vol, const char *path, void *buf, usize buf_size);
+isize fatfs_read_at(fatfs_vol_t *vol, const char *path, void *buf, usize count, usize offset);
 /* Returns bytes written, or -1 on error */
 isize fatfs_write_file(fatfs_vol_t *vol, const char *path, const void *data, usize size);
+isize fatfs_write_at(fatfs_vol_t *vol, const char *path, const void *data, usize count, usize offset);
 
 bool fatfs_lookup(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *info);
 bool fatfs_mkdir(fatfs_vol_t *vol, const char *path);
@@ -56,5 +58,10 @@ bool fatfs_rename(fatfs_vol_t *vol, const char *oldpath, const char *newpath);
 
 /* Read at most max_entries directory entries from path into out[] */
 int  fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out, int max_entries);
+/* Streaming directory entry access (0 on success, -1 on end/error;
+ * when total_out != NULL and index is past end, sets *total_out to entry count) */
+int  fatfs_readdir_index(fatfs_vol_t *vol, const char *path, u32 index,
+                         fatfs_fileinfo_t *out, u32 *total_out);
+bool fatfs_dir_has_entry(fatfs_vol_t *vol, const char *path, const char *name);
 
 #endif /* _FS_FATFS_H */

@@ -140,6 +140,23 @@ struct limine_kernel_address_request {
     { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, \
       0x71ba76863cc55f63, 0xb2644a48c516a487 }
 
+/* ---- Kernel File ---- */
+
+struct limine_kernel_file_response {
+    u64 revision;
+    struct limine_file *kernel_file;
+};
+
+struct limine_kernel_file_request {
+    u64 id[4];
+    u64 revision;
+    struct limine_kernel_file_response *response;
+};
+
+#define LIMINE_KERNEL_FILE_REQUEST \
+    { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, \
+      0xad97e90e83f1ed67, 0x31eb5d1c5ff23b69 }
+
 /* ---- Modules ---- */
 
 struct limine_file {

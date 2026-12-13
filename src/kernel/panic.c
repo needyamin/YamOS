@@ -1,64 +1,15 @@
 /* ============================================================================
- * YamKernel - Kernel Panic Implementation
+ * YamKernel - Kernel Panic Implementation (with ELF Symbolicated Backtrace)
  * ============================================================================ */
 
 #include <nexus/panic.h>
+#include "ksyms.h"
 #include "../cpu/idt.h"
+#include "../drivers/video/framebuffer.h"
 #include "../lib/kprintf.h"
 #include "../sched/sched.h"
 #include "../mem/vmm.h"
 #include <stdarg.h>
-
-static void panic_vformat(char *buf, usize cap, const char *fmt, va_list ap) {
-    int pos = 0;
-    while (*fmt && pos < (int)cap - 1) {
-        if (*fmt == '%' && *(fmt + 1) == 's') {
-            const char *s = va_arg(ap, const char *);
-            while (s && *s && pos < (int)cap - 1) buf[pos++] = *s++;
-            fmt += 2;
-        } else if (*fmt == '%' && *(fmt + 1) == 'l' && *(fmt + 2) == 'u') {
-            u64 val = va_arg(ap, u64);
-            char tmp[20];
-            int ti = 0;
-            if (val == 0) tmp[ti++] = '0';
-            while (val) {
-                tmp[ti++] = '0' + (val % 10);
-                val /= 10;
-            }
-            for (int j = ti - 1; j >= 0 && pos < (int)cap - 1; j--) buf[pos++] = tmp[j];
-            fmt += 3;
-        } else if (*fmt == '%' && *(fmt + 1) == 'l' && *(fmt + 2) == 'x') {
-            u64 val = va_arg(ap, u64);
-            char tmp[16];
-            int ti = 0;
-            if (val == 0) tmp[ti++] = '0';
-            while (val) {
-                tmp[ti++] = "0123456789abcdef"[val & 0xF];
-                val >>= 4;
-            }
-            for (int j = ti - 1; j >= 0 && pos < (int)cap - 1; j--) buf[pos++] = tmp[j];
-            fmt += 3;
-        } else if (*fmt == '%' && *(fmt + 1) == 'd') {
-            int val = va_arg(ap, int);
-            if (val < 0 && pos < (int)cap - 1) {
-                buf[pos++] = '-';
-                val = -val;
-            }
-            char tmp[12];
-            int ti = 0;
-            if (val == 0) tmp[ti++] = '0';
-            while (val) {
-                tmp[ti++] = '0' + (val % 10);
-                val /= 10;
-            }
-            for (int j = ti - 1; j >= 0 && pos < (int)cap - 1; j--) buf[pos++] = tmp[j];
-            fmt += 2;
-        } else {
-            buf[pos++] = *fmt++;
-        }
-    }
-    buf[pos] = 0;
-}
 
 static void panic_banner(void) {
     kprintf_color(0xFFFF3333,
@@ -69,6 +20,53 @@ static void panic_banner(void) {
         "\n  ");
 }
 
+static bool panic_addr_readable(u64 *pml4, u64 addr) {
+    if (!pml4) return false;
+    if (addr < 0xFFFF800000000000ULL) return false;
+    if ((addr & 7ULL) != 0) return false;
+    if (vmm_virt_to_phys(pml4, addr) == 0) return false;
+    if (vmm_virt_to_phys(pml4, addr + 8ULL) == 0) return false;
+    return true;
+}
+
+static void panic_print_sym_line(u32 idx, u64 addr) {
+    u64 off = 0;
+    const char *sym = ksyms_resolve(addr, &off);
+    if (sym) {
+        kprintf_color(0xFFFFDD66, "    #%2u  0x%016lx  <%s+0x%lx>\n",
+                      idx, (unsigned long)addr, sym, (unsigned long)off);
+    } else {
+        kprintf_color(0xFFFFDD66, "    #%2u  0x%016lx  <unknown>\n",
+                      idx, (unsigned long)addr);
+    }
+}
+
+static void panic_print_backtrace(u64 rip, u64 rbp) {
+    u64 cr3 = 0;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    u64 *pml4 = vmm_get_kernel_pml4();
+    if (!pml4 && cr3) {
+        pml4 = (u64 *)vmm_phys_to_virt(cr3 & 0x000FFFFFFFFFF000ULL);
+    }
+
+    kprintf_color(0xFFFF8833, "\n  Backtrace:\n");
+    if (rip) {
+        panic_print_sym_line(0, rip);
+    }
+
+    u64 cur_rbp = rbp;
+    for (u32 frame = 1; frame < 16; frame++) {
+        if (!panic_addr_readable(pml4, cur_rbp)) break;
+        const u64 *fp = (const u64 *)(uintptr_t)cur_rbp;
+        u64 next_rbp = fp[0];
+        u64 ret_rip  = fp[1];
+        if (ret_rip < 0xFFFFFFFF80000000ULL) break;
+        panic_print_sym_line(frame, ret_rip);
+        if (next_rbp <= cur_rbp || (next_rbp - cur_rbp) > 0x100000ULL) break;
+        cur_rbp = next_rbp;
+    }
+}
+
 static void panic_print_frame(const interrupt_frame_t *f) {
     if (!f) return;
     u64 cr3 = 0, cr2 = 0;
@@ -76,23 +74,20 @@ static void panic_print_frame(const interrupt_frame_t *f) {
     __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
     kprintf_color(0xFFFF8833,
         "\n  Register dump:\n"
-        "    RIP=0x%lx CS=0x%lx RFLAGS=0x%lx CR3=0x%lx CR2=0x%lx\n"
-        "    RSP=0x%lx SS=0x%lx INT=%lu ERR=0x%lx\n"
-        "    RAX=0x%lx RBX=0x%lx RCX=0x%lx RDX=0x%lx\n"
-        "    RSI=0x%lx RDI=0x%lx RBP=0x%lx\n"
-        "    R8 =0x%lx R9 =0x%lx R10=0x%lx R11=0x%lx\n"
-        "    R12=0x%lx R13=0x%lx R14=0x%lx R15=0x%lx\n",
+        "    RIP=0x%016lx CS=0x%lx RFLAGS=0x%lx CR3=0x%lx CR2=0x%016lx\n"
+        "    RSP=0x%016lx SS=0x%lx INT=%lu ERR=0x%lx\n"
+        "    RAX=0x%016lx RBX=0x%016lx RCX=0x%016lx RDX=0x%016lx\n",
         f->rip, f->cs, f->rflags, cr3, cr2,
         f->rsp, f->ss, f->int_no, f->error_code,
-        f->rax, f->rbx, f->rcx, f->rdx,
+        f->rax, f->rbx, f->rcx, f->rdx);
+    kprintf_color(0xFFFF8833,
+        "    RSI=0x%016lx RDI=0x%016lx RBP=0x%016lx\n"
+        "    R8 =0x%016lx R9 =0x%016lx R10=0x%016lx R11=0x%016lx\n"
+        "    R12=0x%016lx R13=0x%016lx R14=0x%016lx R15=0x%016lx\n",
         f->rsi, f->rdi, f->rbp,
         f->r8, f->r9, f->r10, f->r11,
         f->r12, f->r13, f->r14, f->r15);
 
-    /* The task and the kernel-half PML4 entry are usually the whole story for
-     * a fault inside an interrupt handler: a handler that touches a kernel
-     * mapping (APIC MMIO, for instance) dies if the active address space is
-     * missing that top-level entry. */
     task_t *cur = sched_current();
     kprintf_color(0xFFFF8833, "    task=%s\n",
                   (cur && cur->name[0]) ? cur->name : "?");
@@ -103,20 +98,28 @@ static void panic_print_frame(const interrupt_frame_t *f) {
         kprintf_color(0xFFFF8833,
                       "    pml4[%lu]=0x%lx (LAPIC window entry)\n",
                       (unsigned long)lapic_idx, pml4[lapic_idx]);
+
+    panic_print_backtrace(f->rip, f->rbp);
 }
 
 NORETURN void kpanic(const char *fmt, ...) {
     cli();
+    fb_clear(FB_COLOR_DARK_BG);
     panic_banner();
 
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    panic_vformat(buf, sizeof(buf), fmt, ap);
+    kvsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
-    kprintf_color(0xFFFF3333, "%s\n\n", buf);
-    kprintf_color(0xFFFF8833, "  System halted. Please restart your machine.\n");
+    kprintf_color(0xFFFF3333, "%s\n", buf);
+
+    u64 rbp = 0;
+    __asm__ volatile ("mov %%rbp, %0" : "=r"(rbp));
+    panic_print_backtrace((u64)(uintptr_t)__builtin_return_address(0), rbp);
+
+    kprintf_color(0xFFFF8833, "\n  System halted. Please restart your machine.\n");
 
     for (;;) {
         __asm__ volatile ("cli; hlt");
@@ -130,7 +133,7 @@ NORETURN void kpanic_with_frame(const interrupt_frame_t *frame, const char *fmt,
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    panic_vformat(buf, sizeof(buf), fmt, ap);
+    kvsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
     kprintf_color(0xFFFF3333, "%s\n", buf);

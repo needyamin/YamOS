@@ -306,6 +306,17 @@ typedef struct {
 } yam_stat_t;
 #endif
 
+#ifndef YAM_TIMESPEC_T_DEFINED
+#define YAM_TIMESPEC_T_DEFINED
+typedef struct {
+    i64 tv_sec;
+    i64 tv_nsec;
+} yam_timespec_t;
+#endif
+
+#define YAM_CLOCK_REALTIME  0
+#define YAM_CLOCK_MONOTONIC 1
+
 void syscall_init(void);
 i64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
 

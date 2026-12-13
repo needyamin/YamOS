@@ -154,11 +154,8 @@ static u16 find_free_cell_zone(u16 idx, u64 min_size, mem_zone_type_t zone, bool
 
     if (c->state == CELL_FREE) {
         if (c->size >= min_size) {
-            /* Zone check: ensure the entire allocation fits within the zone */
-            if (zone_strict) {
-                u64 zone_limit = (zone == ZONE_DMA) ? ZONE_DMA_LIMIT :
-                                 (zone == ZONE_DMA32) ? ZONE_DMA32_LIMIT : ~0ULL;
-                if (c->base + min_size > zone_limit) return 0xFFFF;
+            if (zone_strict && phys_to_zone(c->base) != zone) {
+                return 0xFFFF;
             }
             return idx;
         }
@@ -205,20 +202,46 @@ static void check_pressure(mem_zone_type_t zone_type) {
 
 /* ---- Initialize page descriptors for a range ---- */
 
-static void init_page_descriptors(u64 base, u64 size, mem_zone_type_t zone_type, bool usable) {
+static void init_page_descriptors(u64 base, u64 size, bool usable) {
     u64 start_pfn = phys_to_pfn(base);
     u64 end_pfn = phys_to_pfn(base + size);
 
     for (u64 pfn = start_pfn; pfn < end_pfn && pfn < MAX_PHYS_PAGES; pfn++) {
         page_array[pfn].refcount = 0;
         page_array[pfn].flags = usable ? 0 : PAGE_FLAG_RESERVED;
-        page_array[pfn].zone = (u16)zone_type;
+        page_array[pfn].zone = (u16)phys_to_zone(pfn_to_phys(pfn));
         page_array[pfn].order = 0;
         page_array[pfn].owner = 0;
         page_array[pfn].lru_next = NULL;
         page_array[pfn].lru_prev = NULL;
 
         if (pfn > max_pfn) max_pfn = pfn;
+    }
+}
+
+static void pmm_add_usable_subrange(u64 base, u64 end) {
+    while (end > base && (end - base) >= PAGE_SIZE) {
+        u64 size = end - base;
+        u64 chunk_size = PAGE_SIZE;
+        while (chunk_size * 4 <= size) {
+            chunk_size *= 4;
+        }
+
+        u16 idx = cell_alloc_node();
+        if (idx == 0xFFFF) break;
+
+        cells[idx].base  = base;
+        cells[idx].size  = chunk_size;
+        cells[idx].state = CELL_FREE;
+        total_mem += chunk_size;
+        free_mem  += chunk_size;
+
+        mem_zone_type_t cell_zone = phys_to_zone(base);
+        u64 pages_in_chunk = chunk_size / PAGE_SIZE;
+        zones[cell_zone].total_pages += pages_in_chunk;
+        zones[cell_zone].free_pages  += pages_in_chunk;
+
+        base += chunk_size;
     }
 }
 
@@ -230,6 +253,8 @@ void pmm_init(void *memmap_response, u64 hhdm_offset) {
     memset(page_array, 0, sizeof(page_array));
     memset(zones, 0, sizeof(zones));
     cell_count = 0;
+    cell_free_list = 0xFFFF;
+    last_used_cell = 0;
     total_mem = 0;
     free_mem = 0;
     max_pfn = 0;
@@ -285,37 +310,22 @@ void pmm_init(void *memmap_response, u64 hhdm_offset) {
 
         /* Initialize page descriptors for all regions */
         bool usable = (entry->type == LIMINE_MEMMAP_USABLE);
-        mem_zone_type_t zt = phys_to_zone(entry->base);
-        init_page_descriptors(entry->base, entry->length, zt, usable);
+        init_page_descriptors(entry->base, entry->length, usable);
 
         if (entry->type == LIMINE_MEMMAP_USABLE && entry->length >= PAGE_SIZE) {
             u64 base = (entry->base + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
             u64 end  = (entry->base + entry->length) & ~(PAGE_SIZE - 1);
-            u64 size = end - base;
-
-            while (size >= PAGE_SIZE) {
-                u64 chunk_size = PAGE_SIZE;
-                while (chunk_size * 4 <= size) {
-                    chunk_size *= 4;
+            /* Split at zone boundaries so no root cell straddles two zones. */
+            static const u64 bounds[] = { ZONE_DMA_LIMIT, ZONE_DMA32_LIMIT };
+            u64 cur = base;
+            for (u32 b = 0; b < 2 && cur < end; b++) {
+                if (cur < bounds[b] && end > bounds[b]) {
+                    pmm_add_usable_subrange(cur, bounds[b]);
+                    cur = bounds[b];
                 }
-
-                u16 idx = cell_alloc_node();
-                if (idx != 0xFFFF) {
-                    cells[idx].base  = base;
-                    cells[idx].size  = chunk_size;
-                    cells[idx].state = CELL_FREE;
-                    total_mem += chunk_size;
-                    free_mem  += chunk_size;
-
-                    /* Update zone stats */
-                    mem_zone_type_t cell_zone = phys_to_zone(base);
-                    u64 pages_in_chunk = chunk_size / PAGE_SIZE;
-                    zones[cell_zone].total_pages += pages_in_chunk;
-                    zones[cell_zone].free_pages  += pages_in_chunk;
-                }
-
-                base += chunk_size;
-                size -= chunk_size;
+            }
+            if (cur < end) {
+                pmm_add_usable_subrange(cur, end);
             }
         }
     }
@@ -376,41 +386,48 @@ static u64 pmm_alloc_pages_internal(u64 count, mem_zone_type_t preferred_zone, b
 
     u64 f = spin_lock_irqsave(&pmm_lock);
 
-    for (u16 i = 0; i < cell_count; i++) {
-        u16 idx = (last_used_cell + i) % cell_count;
-        if (cells[idx].parent != 0xFFFF) continue;
+    int max_pass = zone_strict ? 1 : 2;
+    for (int pass = 0; pass < max_pass && !result; pass++) {
+        for (u16 i = 0; i < cell_count; i++) {
+            u16 idx = (last_used_cell + i) % cell_count;
+            if (cells[idx].parent != 0xFFFF || cells[idx].state == CELL_RESERVED) continue;
+            if (!zone_strict && pass == 0 && phys_to_zone(cells[idx].base) == ZONE_DMA) continue;
 
-        u16 found = find_free_cell_zone(idx, req_size, preferred_zone, zone_strict);
-        if (found == 0xFFFF) continue;
+            u16 found = find_free_cell_zone(idx, req_size, preferred_zone, zone_strict);
+            if (found == 0xFFFF) continue;
 
-        while (cells[found].size / 4 >= req_size && cells[found].size >= PAGE_SIZE * 4) {
-            if (!cell_split(found)) break;
-            found = cells[found].children[0];
+            while (cells[found].size / 4 >= req_size && cells[found].size >= PAGE_SIZE * 4) {
+                if (!cell_split(found)) break;
+                found = cells[found].children[0];
+            }
+
+            cells[found].state = CELL_USED;
+            free_mem -= cells[found].size;
+            result = cells[found].base;
+            last_used_cell = idx;
+
+            /* Account zone free_pages strictly on leaf CELL_FREE -> CELL_USED transition. */
+            mem_zone_type_t z = phys_to_zone(result);
+            u64 alloc_pages = cells[found].size / PAGE_SIZE;
+            if (zones[z].free_pages < alloc_pages) {
+                kprintf_color(0xFFFF3333, "[PMM] [ FAIL ] zone %d free_pages underflow (%lu < %lu)\n",
+                              (int)z, zones[z].free_pages, alloc_pages);
+                zones[z].free_pages = 0;
+            } else {
+                zones[z].free_pages -= alloc_pages;
+            }
+            zones[z].alloc_count++;
+
+            /* Set page descriptors */
+            u64 start_pfn = phys_to_pfn(result);
+            for (u64 p = 0; p < alloc_pages && (start_pfn + p) < MAX_PHYS_PAGES; p++) {
+                page_array[start_pfn + p].refcount = 1;
+                page_array[start_pfn + p].flags &= ~PAGE_FLAG_RESERVED;
+                page_array[start_pfn + p].order = 0;
+            }
+
+            break;
         }
-
-        cells[found].state = CELL_USED;
-        free_mem -= cells[found].size;
-        result = cells[found].base;
-        last_used_cell = idx;
-
-        /* Update zone and page descriptors */
-        mem_zone_type_t z = phys_to_zone(result);
-        u64 alloc_pages = cells[found].size / PAGE_SIZE;
-        /* Clamp: the zone counters drifted negative (2^64-49152 pages) once
-         * cells were exhausted, which made `mem` report impossible values. */
-        zones[z].free_pages = (zones[z].free_pages >= alloc_pages)
-                            ? zones[z].free_pages - alloc_pages : 0;
-        zones[z].alloc_count++;
-
-        /* Set page descriptors */
-        u64 start_pfn = phys_to_pfn(result);
-        for (u64 p = 0; p < alloc_pages && (start_pfn + p) < MAX_PHYS_PAGES; p++) {
-            page_array[start_pfn + p].refcount = 1;
-            page_array[start_pfn + p].flags &= ~PAGE_FLAG_RESERVED;
-            page_array[start_pfn + p].order = 0;
-        }
-
-        break;
     }
 
     spin_unlock_irqrestore(&pmm_lock, f);
@@ -608,12 +625,103 @@ void pmm_print_stats(void) {
     }
 }
 
+/* ---- Zone audit invariant ---- */
+
+static bool pmm_audit_walk(u16 idx, u32 depth, u64 *leaf_free, u64 *leaf_used,
+                           u64 *sum_free_bytes, u64 *sum_used_bytes) {
+    if (idx >= cell_count || depth >= 32) return false;
+    cell_t *c = &cells[idx];
+
+    if (c->state == CELL_SPLIT) {
+        u64 child_size = c->size / 4;
+        for (int i = 0; i < 4; i++) {
+            u16 ch = c->children[i];
+            if (ch >= cell_count) return false;
+            if (cells[ch].parent != idx) return false;
+            if (cells[ch].size != child_size) return false;
+            if (cells[ch].base != c->base + (u64)i * child_size) return false;
+            if (!pmm_audit_walk(ch, depth + 1, leaf_free, leaf_used,
+                                sum_free_bytes, sum_used_bytes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if (c->size < PAGE_SIZE || (c->size & (PAGE_SIZE - 1)) != 0) return false;
+    mem_zone_type_t z_lo = phys_to_zone(c->base);
+    mem_zone_type_t z_hi = phys_to_zone(c->base + c->size - 1);
+    if (z_lo != z_hi) return false;
+
+    u64 pages = c->size / PAGE_SIZE;
+    if (c->state == CELL_FREE) {
+        leaf_free[z_lo] += pages;
+        *sum_free_bytes += c->size;
+        return true;
+    }
+    if (c->state == CELL_USED) {
+        leaf_used[z_lo] += pages;
+        *sum_used_bytes += c->size;
+        return true;
+    }
+    return false;
+}
+
+bool pmm_audit_zones(void) {
+    u64 leaf_free[ZONE_COUNT] = { 0, 0, 0 };
+    u64 leaf_used[ZONE_COUNT] = { 0, 0, 0 };
+    u64 sum_free_bytes = 0;
+    u64 sum_used_bytes = 0;
+    bool ok = true;
+
+    u64 f = spin_lock_irqsave(&pmm_lock);
+    for (u16 i = 0; i < cell_count; i++) {
+        if (cells[i].parent == 0xFFFF && cells[i].state != CELL_RESERVED) {
+            if (!pmm_audit_walk(i, 0, leaf_free, leaf_used,
+                                &sum_free_bytes, &sum_used_bytes)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    u64 rep_free_bytes = free_mem;
+    u64 rep_total_bytes = total_mem;
+    mem_zone_t rep_zones[ZONE_COUNT];
+    for (int z = 0; z < ZONE_COUNT; z++) rep_zones[z] = zones[z];
+    spin_unlock_irqrestore(&pmm_lock, f);
+
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        if (leaf_free[z] != rep_zones[z].free_pages ||
+            leaf_free[z] + leaf_used[z] != rep_zones[z].total_pages) {
+            kprintf_color(0xFFFF3333,
+                          "[PMM] [ FAIL ] audit zone %d: leaf_free=%lu rep_free=%lu leaf_total=%lu rep_total=%lu\n",
+                          z, leaf_free[z], rep_zones[z].free_pages,
+                          leaf_free[z] + leaf_used[z], rep_zones[z].total_pages);
+            ok = false;
+        }
+    }
+    if (sum_free_bytes != rep_free_bytes ||
+        sum_free_bytes + sum_used_bytes != rep_total_bytes) {
+        kprintf_color(0xFFFF3333,
+                      "[PMM] [ FAIL ] audit bytes: sum_free=%lu rep_free=%lu sum_total=%lu rep_total=%lu\n",
+                      sum_free_bytes, rep_free_bytes,
+                      sum_free_bytes + sum_used_bytes, rep_total_bytes);
+        ok = false;
+    }
+    return ok;
+}
+
 /* ---- Self-test ---- */
 
 void pmm_self_test(void) {
     kprintf_color(0xFFFFDD00, "\n[PMM] === Zone-Aware Cell Allocator Self-Test ===\n");
 
+    bool init_audit = pmm_audit_zones();
+    kprintf("[PMM] Test 0 - Initial zone audit: %s\n", init_audit ? "PASS" : "[ FAIL ]");
+
     u64 free_before = free_mem;
+    u64 zone_free_before[ZONE_COUNT];
+    for (int z = 0; z < ZONE_COUNT; z++) zone_free_before[z] = zones[z].free_pages;
 
     /* Test 1: Basic allocation */
     u64 p1 = pmm_alloc_page();
@@ -660,15 +768,61 @@ void pmm_self_test(void) {
     kprintf("[PMM] Test 8b - Clear dirty: %s\n", !has_dirty ? "PASS" : "FAIL");
     pmm_free_page(p3);
 
-    /* Test 9: Memory consistency */
-    kprintf("[PMM] Test 9 - Free mem restored: %s\n",
-            (free_mem == free_before) ? "PASS" : "FAIL");
+    /* Test 9: 1,000 random split/merge cycles across ZONE_DMA and ZONE_DMA32 */
+    u64 slots[64];
+    u64 slot_pages[64];
+    memset(slots, 0, sizeof(slots));
+    memset(slot_pages, 0, sizeof(slot_pages));
+    u32 rng = 0x9E3779B9u;
+    bool stress_ok = init_audit;
+    static const u64 page_choices[3] = { 1, 4, 16 };
 
-    /* Test 10: Pressure detection */
+    for (u32 cycle = 0; cycle < 1000 && stress_ok; cycle++) {
+        rng = rng * 1664525u + 1013904223u;
+        u32 idx = (rng >> 16) & 63u;
+        if (slots[idx] != 0) {
+            pmm_free_pages(slots[idx], slot_pages[idx]);
+            slots[idx] = 0;
+            slot_pages[idx] = 0;
+        } else {
+            mem_zone_type_t z = ((rng >> 8) & 1u) ? ZONE_DMA : ZONE_DMA32;
+            u64 npages = page_choices[(rng >> 4) % 3u];
+            u64 addr = pmm_alloc_pages_zone(npages, z);
+            if (addr != 0) {
+                slots[idx] = addr;
+                slot_pages[idx] = npages;
+            }
+        }
+        if (((cycle + 1) % 100u) == 0u) {
+            if (!pmm_audit_zones()) stress_ok = false;
+        }
+    }
+    for (u32 i = 0; i < 64; i++) {
+        if (slots[i] != 0) {
+            pmm_free_pages(slots[i], slot_pages[i]);
+            slots[i] = 0;
+        }
+    }
+    if (!pmm_audit_zones()) stress_ok = false;
+
+    bool zero_drift = (free_mem == free_before);
+    for (int z = 0; z < ZONE_COUNT; z++) {
+        if (zones[z].free_pages != zone_free_before[z]) zero_drift = false;
+    }
+    kprintf_color((stress_ok && zero_drift) ? 0xFF00FF88 : 0xFFFF3333,
+                  "[PMM] Zone audit 1000-cycle stress: %s\n",
+                  (stress_ok && zero_drift) ? "PASS" : "[ FAIL ]");
+
+    /* Test 10: Memory consistency */
+    kprintf("[PMM] Test 9 - Free mem restored: %s\n",
+            zero_drift ? "PASS" : "[ FAIL ]");
+
+    /* Test 11: Pressure detection */
     kprintf("[PMM] Test 10 - Low memory: %s | OOM: %s\n",
             pmm_is_low_memory() ? "YES" : "NO",
             pmm_is_oom() ? "YES" : "NO");
 
     pmm_print_stats();
-    kprintf_color(0xFF00FF88, "[PMM] Zone-Aware self-test: PASS\n\n");
+    kprintf_color(0xFF00FF88, "[PMM] Zone-Aware self-test: %s\n\n",
+                  (stress_ok && zero_drift) ? "PASS" : "[ FAIL ]");
 }

@@ -24,4 +24,7 @@ int ksnprintf(char *buf, usize size, const char *fmt, ...);
 /* Va-list variant (also used by mbedTLS libc shims). */
 int kvsnprintf(char *buf, usize size, const char *fmt, va_list ap);
 
+/* Boot self-test validating width and precision specifiers. */
+void kprintf_self_test(void);
+
 #endif /* _LIB_KPRINTF_H */

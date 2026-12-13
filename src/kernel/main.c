@@ -52,6 +52,7 @@
 #include "sched/wait.h"
 #include "sched/cgroup.h"
 #include "kernel/shell.h"
+#include "kernel/ksyms.h"
 #include "boot/yamboot.h"
 #include "mem/oom.h"
 #include "cpu/power.h"
@@ -99,6 +100,12 @@ static volatile struct limine_kernel_address_request kaddr_request = {
 };
 
 __attribute__((used, section(".limine_requests")))
+static volatile struct limine_kernel_file_request kfile_request = {
+    .id = LIMINE_KERNEL_FILE_REQUEST,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
 static volatile struct limine_rsdp_request rsdp_request = {
     .id = LIMINE_RSDP_REQUEST,
     .revision = 0
@@ -118,6 +125,7 @@ void *g_hello_module = NULL;  usize g_hello_module_size = 0;
 void *g_exec_test_module = NULL; usize g_exec_test_module_size = 0;
 void *g_orphan_test_module = NULL; usize g_orphan_test_module_size = 0;
 void *g_rename_test_module = NULL; usize g_rename_test_module_size = 0;
+void *g_clock_test_module = NULL; usize g_clock_test_module_size = 0;
 
 /* ============================================================================
  * Boot Banner
@@ -214,6 +222,10 @@ void kernel_main(void) {
                 g_rename_test_module = mod->address;
                 g_rename_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched RENAME TEST APP @ %p", g_rename_test_module);
+            } else if (strstr(mod->path, "clock-test.elf")) {
+                g_clock_test_module = mod->address;
+                g_clock_test_module_size = mod->size;
+                KINFO("MODULE", "    -> matched CLOCK TEST APP @ %p", g_clock_test_module);
             }
         }
     } else {
@@ -249,6 +261,13 @@ void kernel_main(void) {
     vmm_init(hhdm_offset);
     KTRACE("INIT", "VMM OK");
 
+    if (kfile_request.response && kfile_request.response->kernel_file) {
+        ksyms_init(kfile_request.response->kernel_file->address,
+                   kfile_request.response->kernel_file->size);
+    } else {
+        ksyms_init(NULL, 0);
+    }
+
     if (!memmap_request.response) {
         kpanic("Memory map request not fulfilled by bootloader");
     }
@@ -269,6 +288,8 @@ void kernel_main(void) {
     KTRACE("INIT", "IOAPIC OK");
     hpet_init(hhdm_offset);
     KTRACE("INIT", "HPET OK");
+    tsc_calibrate();
+    KTRACE("INIT", "Clock OK");
     
     /* Route legacy ISA IRQs to BSP (LAPIC 0) */
     ioapic_set_isa_irq(1, 33, 0);  /* Keyboard -> Vector 33 (GSI per MADT override) */
@@ -302,6 +323,9 @@ void kernel_main(void) {
     /* ---- Phase 7: Self-Tests ---- */
     KINFO("INIT", "Phase 4: Self-Tests");
     kprintf_color(0xFFFFDD00, "\n=== Phase 4: Self-Tests ===\n");
+    kprintf_self_test();
+    ksyms_self_test();
+    clock_self_test();
     pmm_self_test();
     yamgraph_self_test();
     KINFO("INIT", "Self-tests passed");

@@ -25,5 +25,6 @@ typedef struct percpu {
 void      percpu_init(u32 cpu_id, u32 apic_id);
 void      percpu_set_kernel_rsp(u64 rsp);
 percpu_t *this_cpu(void);
+u32       percpu_current_id(void);
 
 #endif
