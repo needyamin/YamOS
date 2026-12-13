@@ -635,12 +635,12 @@
     <div class="progress-strip">
       <div class="prog-row">
         <div class="prog-stats">
-          <span><strong id="phasesDoneText">Phases Completed: 2 / 12</strong></span>
-          <span><strong id="overallText">Engineering Checkpoints: 14 / 77 (18%)</strong></span>
+          <span><strong id="phasesDoneText">Phases Completed: 3 / 12</strong></span>
+          <span><strong id="overallText">Engineering Checkpoints: 21 / 77 (27%)</strong></span>
         </div>
         <span class="muted" id="visibleText">Showing 77 of 77 checkpoints (persisted in browser localStorage)</span>
       </div>
-      <div class="bar"><i id="overallBar" style="width: 18%"></i></div>
+      <div class="bar"><i id="overallBar" style="width: 27%"></i></div>
     </div>
   </header>
 
@@ -1132,18 +1132,18 @@
     <!-- PHASE 2: SPID3R TARGET TRIPLE, YAMOS PAL & KERNEL DIALECT           -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P2" data-phase="P2">
-      <div class="phase-head">
-        <input type="checkbox" class="phase-cb" data-phase="P2" aria-label="Mark entire Phase 2 complete">
+      <div class="phase-head ph-done">
+        <input type="checkbox" class="phase-cb" data-phase="P2" checked aria-label="Mark entire Phase 2 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 2</span> Spid3r Target Triple (<code>x86_64-unknown-yamos</code>), YamOS PAL &amp; Freestanding Kernel Dialect</h2>
           <p class="phase-sub">Make Spid3r a first-class compiler target for both YamOS Ring-3 userland and Ring-0 zero-GC subsystems.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width: 100%"></i></div><span class="snum">7 / 7 (100%)</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P2-1" data-tags="spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P2-1"><span class="id-pill">P2-1</span><span class="sev sv-sp">Compiler</span><span class="t-title-text">Register x86_64-unknown-yamos Target Triple &amp; Sysroot Linker Driver</span><span class="t-meta">spid3r/src/native/{llvm.rs,link.rs}</span></div>
+        <div class="task done" data-id="P2-1" data-tags="spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P2-1"><span class="id-pill">P2-1</span><span class="sev sv-sp">Compiler</span><span class="t-title-text">Register x86_64-unknown-yamos Target Triple &amp; Sysroot Linker Driver</span><span class="t-meta">spid3r/src/native/{llvm.rs,link.rs}</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>spid3r/docs/NATIVE.md</code> documents <code>--target</code>, <code>--sysroot &lt;dir&gt;</code>, and <code>--emit-obj</code>, currently mapping host triples (<code>x86_64</code>/<code>aarch64</code> &times; Windows/macOS/Linux).</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add <code>*-unknown-yamos</code> target triple handling in <code>llvm.rs</code>, <code>link.rs</code>, and <code>selfhost/link.matrix</code>: SysV AMD64 ELF64 ABI, PIE/static linking against <code>sysroot/lib/libspid3r_lang.a</code> + YamOS CRT0.</div>
@@ -1151,8 +1151,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P2-2" data-tags="spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P2-2"><span class="id-pill">P2-2</span><span class="sev sv-sp">Runtime PAL</span><span class="t-title-text">Port libspid3r_lang.a Platform Abstraction Layer to YamOS Syscalls</span><span class="t-meta">spid3r/src/native/rt.rs &middot; src/stdlib/*</span></div>
+        <div class="task done" data-id="P2-2" data-tags="spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P2-2"><span class="id-pill">P2-2</span><span class="sev sv-sp">Runtime PAL</span><span class="t-title-text">Port libspid3r_lang.a Platform Abstraction Layer to YamOS Syscalls</span><span class="t-meta">spid3r/src/native/rt.rs &middot; src/stdlib/*</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>spid3r/docs/selfhost/RUNTIME_ABI.md</code> specifies 138 C-ABI symbols (127 trampolines + 11 <code>spid3r_reg_*</code> registrars) and 310 stdlib natives backed by OS syscalls.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Implement YamOS PAL backend for memory (<code>SYS_MMAP</code>/<code>MUNMAP</code>), threads/mutex/condvar (<code>SYS_THREAD_CREATE</code> + <code>SYS_FUTEX</code>), monotonic/wall clocks, VFS <code>*at</code> I/O, sockets, and kernel <code>/dev/urandom</code> CSPRNG.</div>
@@ -1160,8 +1160,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P2-3" data-tags="spid3r ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P2-3"><span class="id-pill">P2-3</span><span class="sev sv-gc">Kernel Profile</span><span class="t-title-text">Add --profile=kernel Zero-GC Freestanding Mode to YamLLVM</span><span class="t-meta">spid3r/src/native/{ir.rs,llvm.rs}</span></div>
+        <div class="task done" data-id="P2-3" data-tags="spid3r ram">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P2-3"><span class="id-pill">P2-3</span><span class="sev sv-gc">Kernel Profile</span><span class="t-title-text">Add --profile=kernel Zero-GC Freestanding Mode to YamLLVM</span><span class="t-meta">spid3r/src/native/{ir.rs,llvm.rs}</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Spid3r already supports <code>--freestanding</code> (<code>spid3r_rt_start_freestanding</code>) skipping scheduler/net/full stdlib, but still emits boxed heap allocations.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add <code>--profile=kernel</code> enforcing: (1) <code>-mno-red-zone -mcmodel=kernel -fno-pic</code>, (2) compile-time rejection of GC-tracked heap allocations (<code>TAG_HEAP</code>), (3) value-type stack/slab structs, (4) volatile MMIO/port/MSR intrinsics.</div>
@@ -1169,8 +1169,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P2-4" data-tags="spid3r sec">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P2-4"><span class="id-pill">P2-4</span><span class="sev sv-sp">Bindings</span><span class="t-title-text">Author stdlib/yamos.matrix &amp; Typed Syscall / YamGraph Bindings</span><span class="t-meta">spid3r/stdlib/yamos.matrix &middot; YamOS/src/os/lib/</span></div>
+        <div class="task done" data-id="P2-4" data-tags="spid3r sec">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P2-4"><span class="id-pill">P2-4</span><span class="sev sv-sp">Bindings</span><span class="t-title-text">Author stdlib/yamos.matrix &amp; Typed Syscall / YamGraph Bindings</span><span class="t-meta">spid3r/stdlib/yamos.matrix &middot; YamOS/src/os/lib/</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Spid3r AOT supports <code>extern fn</code> + <code>Value::Ptr</code> (<code>spid3r_value_from_ptr</code>/<code>spid3r_to_ptr</code>, <code>SH-7</code>) and YamOS exposes <code>SYS_MAX=95</code> in <code>src/kernel/api/syscall.h</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Expose typed Spid3r wrappers for YamOS process/thread management, <code>YamGraph</code> nodes/edges/channels (<code>SYS_CHANNEL_*</code>), <code>YamRing</code>, <code>SYS_MADVISE</code>, cgroups, and driver MMIO/IRQ syscalls.</div>
@@ -1178,8 +1178,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P2-5" data-tags="spid3r overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P2-5"><span class="id-pill">P2-5</span><span class="sev sv-sp">CPU ABI</span><span class="t-title-text">Enable Ring-3 XSAVE/AVX2 Context Switching for Spid3r f64 &amp; SIMD</span><span class="t-meta">src/sched/context.asm &middot; src/cpu/cpuid.c</span></div>
+        <div class="task done" data-id="P2-5" data-tags="spid3r overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P2-5"><span class="id-pill">P2-5</span><span class="sev sv-sp">CPU ABI</span><span class="t-title-text">Enable Ring-3 XSAVE/AVX2 Context Switching for Spid3r f64 &amp; SIMD</span><span class="t-meta">src/sched/context.asm &middot; src/cpu/cpuid.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>Kernel builds with <code>-mno-sse</code>; <code>task_t.fpu_state</code> exists in <code>sched.h</code> and <code>heap.c</code> notes 16-byte alignment for <code>fxsave64/xsave</code>, but AVX/AVX2 XCR0 setup is incomplete.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Detect CPUID XSAVE/AVX/AVX2, initialize <code>CR4.OSXSAVE</code> + <code>XCR0</code>, and save/restore per-task FPU/SSE/AVX state across Ring-3 context switches while keeping Ring-0 pure integer.</div>
@@ -1187,8 +1187,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P2-6" data-tags="spid3r ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P2-6"><span class="id-pill">P2-6</span><span class="sev sv-sp">Build System</span><span class="t-title-text">Integrate Spid3r AOT Targets into YamOS Makefile &amp; ypkg Packaging</span><span class="t-meta">Makefile &middot; tools/ypkg/make-package.sh</span></div>
+        <div class="task done" data-id="P2-6" data-tags="spid3r ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P2-6"><span class="id-pill">P2-6</span><span class="sev sv-sp">Build System</span><span class="t-title-text">Integrate Spid3r AOT Targets into YamOS Makefile &amp; ypkg Packaging</span><span class="t-meta">Makefile &middot; tools/ypkg/make-package.sh</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>Makefile</code> currently compiles only C/ASM binaries in <code>src/os/apps/</code> and packages ELFs manually via <code>make-package.sh</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add first-class <code>.matrix</code>/<code>.mt</code> build rules invoking <code>spid3r build --target x86_64-unknown-yamos --release</code> for both Ring-0 kernel objects and Ring-3 signed initrd/<code>YAMOSYPKG2</code> binaries.</div>
@@ -1196,10 +1196,11 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P2-GATE" data-tags="spid3r ram sec">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 2 Exit Gate"><span class="id-pill">P2-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 2 Sign-Off: Full Spid3r AOT Conformance Parity on YamOS</span><span class="t-meta">Gate P2</span></div>
+        <div class="task gate-task done" data-id="P2-GATE" data-tags="spid3r ram sec">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 2 Exit Gate"><span class="id-pill">P2-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 2 Sign-Off: Full Spid3r AOT Conformance Parity on YamOS</span><span class="t-meta">Gate P2</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> All 75+ AOT conformance cases from <code>spid3r/tests/engine_matrix.rs</code> cross-compile for <code>x86_64-unknown-yamos</code>, execute in YamOS Ring-3, and match <code>spid3r run --engine tree</code> stdout/exit codes byte-for-byte, alongside a passing Ring-0 <code>--profile=kernel</code> module self-test.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off (2026-12-13):</strong> Built under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code> with <code>0</code> warnings and passed Spid3r <code>cargo test --features native --test freestanding_cross</code> (3/3) + full YamOS Docker regression suite (<code>make verify-log</code>, <code>make verify-tls</code>, <code>make verify-tls-virtio</code>, <code>make verify-irq</code>, <code>make verify-p0</code>, <code>make verify-p1</code>, <code>make verify-p2</code>): Ring-0 <code>spid3r_khelper.o</code> verified <code>0</code> SSE/AVX regs, <code>0</code> red-zone, and <code>0</code> GC trampolines while passing <code>[SPID3R-R0] kernel module selftest PASS</code>; QEMU <code>-smp 8 -cpu Haswell</code> (AVX2/XSAVE) and <code>-smp 4</code> default <code>qemu64</code> (FXSAVE fallback) passed <code>p2-xsave-test</code> (8 threads &times; 2,500 iters, <code>corruptions=0</code>), <code>spid3r-hello</code>, <code>spid3r-svc</code> (ChaCha20 <code>/dev/urandom</code> + VFS + clock + spawn), <code>spid3r-ipc-test</code> (<code>YamGraph</code> channel + <code>SYS_OS_INFO</code>), <code>spid3r-simd-test</code> (8-core <code>f64</code> workers), and <strong>76/76</strong> byte-for-byte parity on all <code>aot: true</code> conformance cases from <code>spid3r/tests/engines/engine_matrix.rs</code>.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Host libc assumptions inside Rust <code>std</code> crates linked by <code>spid3r_lang</code> &mdash; mitigate by implementing a clean musl-compatible YamOS sysroot shim layer (<code>libc</code> + <code>pthread</code> + <code>errno</code>) backing Rust's <code>std</code> PAL.</div>
           </div>
         </div>

@@ -25,6 +25,7 @@ NAME="$2"
 VERSION="$3"
 URL="$4"
 OUTDIR="$5"
+TEMP_ELF=""
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 KEY="$HERE/dev-signing-key.pem"
@@ -38,9 +39,21 @@ esac
 
 mkdir -p "$OUTDIR"
 
+trap '[ -n "$TEMP_ELF" ] && rm -f "$TEMP_ELF" 2>/dev/null || true; rm -f "${SIG_FILE:-}" 2>/dev/null || true' EXIT
+
+# P2-6: Compile Spid3r (.matrix/.mt) sources directly into YamOS Ring-3 ELF64 binaries
+case "$PAYLOAD" in
+    *.matrix|*.mt)
+        SPID3R_BIN="${SPID3R:-spid3r}"
+        YAMOS_SYSROOT="${YAMOS_SYSROOT:-build/sysroot}"
+        TEMP_ELF="$OUTDIR/.$NAME.elf"
+        "$SPID3R_BIN" build "$PAYLOAD" --target x86_64-unknown-yamos --sysroot "$YAMOS_SYSROOT" --release -o "$TEMP_ELF"
+        PAYLOAD="$TEMP_ELF"
+        ;;
+esac
+
 SHA=$(sha256sum "$PAYLOAD" | awk '{print $1}')
 SIG_FILE="$OUTDIR/.$NAME.sig"
-trap 'rm -f "$SIG_FILE" 2>/dev/null || true' EXIT
 
 # openssl dgst -sign emits a DER-encoded ECDSA signature, which is exactly what
 # mbedtls_pk_verify expects for MBEDTLS_PK_ECDSA.

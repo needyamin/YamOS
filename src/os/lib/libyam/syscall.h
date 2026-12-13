@@ -31,6 +31,13 @@
 #define SYS_CHDIR             28
 #define SYS_GETCWD            29
 
+/* Privileged Driver Syscalls */
+#define SYS_IOPORT_READ       30
+#define SYS_IOPORT_WRITE      31
+#define SYS_IRQ_SUBSCRIBE     32
+#define SYS_MAP_MMIO          33
+#define SYS_PCI_CONFIG_READ   34
+
 #define SYS_SCHED_SETAFFINITY 40
 #define SYS_SCHED_GETAFFINITY 41
 #define SYS_FUTEX             42
@@ -84,6 +91,7 @@
 #define SYS_GETRLIMIT         98
 #define SYS_SETRLIMIT         99
 #define SYS_ARCH_PRCTL        100
+#define SYS_CHANNEL_CREATE    101
 
 #define YAM_RLIMIT_NOFILE     7
 
@@ -132,6 +140,39 @@ typedef struct {
     i64 futex_offset;
     u64 list_op_pending;
 } yam_robust_list_head_t;
+#endif
+
+#ifndef YAM_S_IFMT
+#define YAM_S_IFMT  0170000
+#define YAM_S_IFDIR 0040000
+#define YAM_S_IFCHR 0020000
+#define YAM_S_IFREG 0100000
+#define YAM_S_IRUSR 0400
+#define YAM_S_IWUSR 0200
+#define YAM_S_IXUSR 0100
+#endif
+
+#ifndef YAM_OS_INFO_T_DEFINED
+#define YAM_OS_INFO_T_DEFINED
+typedef struct {
+    u32 abi_version;
+    u32 syscall_max;
+    u32 page_size;
+    u32 pointer_bits;
+    u32 cpu_count;
+    u32 flags;
+    char os_name[32];
+    char kernel_name[32];
+} yam_os_info_t;
+#endif
+
+#ifndef YAM_DIRENT_T_DEFINED
+#define YAM_DIRENT_T_DEFINED
+typedef struct {
+    char name[192];
+    u64 size;
+    u32 is_dir;
+} yam_dirent_t;
 #endif
 
 #ifndef YAM_STAT_T_DEFINED

@@ -32,6 +32,7 @@ typedef enum {
 #define SIGTERM  15
 #define SIGCHLD  20
 #define SIG_MAX  32
+#define TASK_GRAPH_NODE_INVALID ((u32)~0u)
 
 /* AI scheduling hints */
 #define AI_HINT_NONE      0

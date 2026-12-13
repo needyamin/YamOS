@@ -92,6 +92,11 @@ bool channel_send(yam_channel_t *chan, yam_node_id_t sender,
 bool channel_recv(yam_channel_t *chan, yam_node_id_t receiver, yam_message_t *out) {
     if (!chan || !chan->active) return false;
 
+    if (!yamgraph_has_permission(receiver, chan->node_id, YAM_PERM_READ)) {
+        kprintf_color(0xFFFF3333, "[CHANNEL] Read permission denied!\n");
+        return false;
+    }
+
     if (receiver == chan->endpoint_b) {
         /* B receives from A */
         if (chan->a_to_b.count == 0) return false;

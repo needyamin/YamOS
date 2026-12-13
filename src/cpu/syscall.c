@@ -932,12 +932,29 @@ static i64 sys_channel_recv(u32 node_id, u64 uout) {
 }
 
 static i64 sys_channel_lookup(u64 uname) {
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    const char *name = (const char *)uname;
+    char name[64];
+    copy_user_string(name, sizeof(name), uname);
+    if (!name[0]) return 0;
     yam_node_id_t id = yamgraph_find_node_by_name(name);
-    if (smap) __asm__ volatile ("clac");
     return (i64)id;
+}
+
+static i64 sys_channel_create(u64 uname, u32 peer_node) {
+    task_t *t = this_cpu()->current;
+    if (!t || t->graph_node == TASK_GRAPH_NODE_INVALID || t->graph_node == 0) return -1;
+    char name[64];
+    copy_user_string(name, sizeof(name), uname);
+    if (!name[0]) return -1;
+    char *heap_name = (char *)kmalloc(strlen(name) + 1);
+    if (!heap_name) return -1;
+    strcpy(heap_name, name);
+    yam_node_id_t b = peer_node ? peer_node : t->graph_node;
+    yam_channel_t *chan = channel_create(heap_name, t->graph_node, b);
+    if (!chan) {
+        kfree(heap_name);
+        return -1;
+    }
+    return (i64)chan->node_id;
 }
 
 /* ---- Threads & Signals ---- */
@@ -1332,6 +1349,7 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_CHANNEL_SEND:    return sys_channel_send((u32)a1, (u32)a2, a3, (u32)a4);
     case SYS_CHANNEL_RECV:    return sys_channel_recv((u32)a1, a2);
     case SYS_CHANNEL_LOOKUP:  return sys_channel_lookup(a1);
+    case SYS_CHANNEL_CREATE:  return sys_channel_create(a1, (u32)a2);
 
     /* Threads & Signals */
     case SYS_THREAD_CREATE:   return sys_thread_create(a1, a2, a3, a4);

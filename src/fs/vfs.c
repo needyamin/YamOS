@@ -7,6 +7,8 @@
 #include "fatfs.h"
 #include "bcache.h"
 #include "../drivers/block/block.h"
+#include "../drivers/serial/serial.h"
+#include "../cpu/msr.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
@@ -2028,10 +2030,24 @@ isize sys_read(int fd, void *buf, usize count) {
 isize sys_write(int fd, const void *buf, usize count) {
     file_t *f = fd_get(fd);
     if (!f) {
-        /* fd 1 and 2 are stdout/stderr — write to framebuffer console */
+        /* fd 1 and 2 are stdout/stderr — write to framebuffer + serial console */
         if (fd == 1 || fd == 2) {
             extern void fb_puts_user(const char *s, usize len);
-            fb_puts_user((const char *)buf, count);
+            if (!buf && count > 0) return -1;
+            const char *ubuf = (const char *)buf;
+            char kbuf[256];
+            bool smap = (read_cr4() & CR4_SMAP) != 0;
+            usize done = 0;
+            while (done < count) {
+                usize chunk = count - done;
+                if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+                if (smap) __asm__ volatile("stac" ::: "memory");
+                for (usize i = 0; i < chunk; i++) kbuf[i] = ubuf[done + i];
+                if (smap) __asm__ volatile("clac" ::: "memory");
+                fb_puts_user(kbuf, chunk);
+                for (usize i = 0; i < chunk; i++) serial_putchar(kbuf[i]);
+                done += chunk;
+            }
             return (isize)count;
         }
         return -1;

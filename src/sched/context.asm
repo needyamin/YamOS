@@ -75,4 +75,39 @@ context_switch_user_thread_stub:
     xor  r15, r15
     iretq
 
+; ---- Pure-integer Ring-0 wrappers for Ring-3 FPU/SSE/AVX XSAVE state ----
+; Keeping these in NASM ensures Ring-0 C code stays compiled with -mno-sse.
+; void fpu_xsave64(void *buf, u32 lo, u32 hi)
+global fpu_xsave64
+fpu_xsave64:
+    mov  eax, esi
+    xsave64 [rdi]
+    ret
+
+; void fpu_xsaveopt64(void *buf, u32 lo, u32 hi)
+global fpu_xsaveopt64
+fpu_xsaveopt64:
+    mov  eax, esi
+    xsaveopt64 [rdi]
+    ret
+
+; void fpu_xrstor64(const void *buf, u32 lo, u32 hi)
+global fpu_xrstor64
+fpu_xrstor64:
+    mov  eax, esi
+    xrstor64 [rdi]
+    ret
+
+; void fpu_fxsave64(void *buf)
+global fpu_fxsave64
+fpu_fxsave64:
+    fxsave64 [rdi]
+    ret
+
+; void fpu_fxrstor64(const void *buf)
+global fpu_fxrstor64
+fpu_fxrstor64:
+    fxrstor64 [rdi]
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits

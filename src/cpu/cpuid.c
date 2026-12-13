@@ -9,11 +9,16 @@
 
 static cpuid_info_t g_cpuid;
 
-/* Execute CPUID instruction */
-static void cpuid(u32 leaf, u32 *eax, u32 *ebx, u32 *ecx, u32 *edx) {
+/* Execute CPUID instruction with subleaf */
+static void cpuid_subleaf(u32 leaf, u32 subleaf, u32 *eax, u32 *ebx, u32 *ecx, u32 *edx) {
     __asm__ volatile ("cpuid"
         : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
-        : "a"(leaf), "c"(0));
+        : "a"(leaf), "c"(subleaf));
+}
+
+/* Execute CPUID instruction */
+static void cpuid(u32 leaf, u32 *eax, u32 *ebx, u32 *ecx, u32 *edx) {
+    cpuid_subleaf(leaf, 0, eax, ebx, ecx, edx);
 }
 
 void cpuid_init(void) {
@@ -68,21 +73,29 @@ void cpuid_init(void) {
         g_cpuid.has_aes    = (ecx >> 25) & 1;
         g_cpuid.has_xsave  = (ecx >> 26) & 1;
         g_cpuid.has_avx    = (ecx >> 28) & 1;
+        g_cpuid.has_rdrand = (ecx >> 30) & 1;
     }
 
-    /* ---- Leaf 7 subleaf 0: Extended Features (INVPCID) ---- */
+    /* ---- Leaf 7 subleaf 0: Extended Features (AVX2, INVPCID) ---- */
     if (max_leaf >= 7) {
         cpuid(7, &eax, &ebx, &ecx, &edx);
+        g_cpuid.has_avx2    = (ebx >> 5) & 1;
         g_cpuid.has_invpcid = (ebx >> 10) & 1;
     }
 
     /* ---- Leaf 0x0D: XSAVE Features & Size ---- */
     if (g_cpuid.has_xsave && max_leaf >= 0x0D) {
-        cpuid(0x0D, &eax, &ebx, &ecx, &edx);
-        g_cpuid.xsave_size = ecx; /* Maximum size required for all supported features */
+        cpuid_subleaf(0x0D, 0, &eax, &ebx, &ecx, &edx);
+        u32 sz = ecx;
+        if (sz < 512) sz = 512;
+        g_cpuid.xsave_size = (sz + 63u) & ~63u;
+        g_cpuid.xsave_xcr0_lo = (g_cpuid.has_avx && (eax & (1u << 2))) ? 0x7u : 0x3u;
+        cpuid_subleaf(0x0D, 1, &eax, &ebx, &ecx, &edx);
+        g_cpuid.has_xsaveopt = (eax & 1u) != 0;
     } else {
-        /* Default FXSAVE size is 512 bytes */
+        /* Default FXSAVE size is 512 bytes (64-byte aligned) */
         g_cpuid.xsave_size = 512;
+        g_cpuid.xsave_xcr0_lo = 0;
     }
 
     /* ---- Leaf 0x15: Time Stamp Counter / Core Crystal Clock ---- */

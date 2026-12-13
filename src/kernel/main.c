@@ -133,7 +133,7 @@ typedef struct {
     usize size;
 } boot_initrd_mod_t;
 
-#define MAX_EXTRA_BOOT_MODS 32
+#define MAX_EXTRA_BOOT_MODS 48
 boot_initrd_mod_t g_extra_boot_mods[MAX_EXTRA_BOOT_MODS];
 usize g_extra_boot_mod_count = 0;
 
@@ -241,27 +241,27 @@ void kernel_main(void) {
                   (u64)i, mod->path ? mod->path : "(null)",
                   mod->address, mod->size);
 
-            if (strstr(mod->path, "authd.elf")) {
+            if (strstr(mod->path, "/authd.elf")) {
                 g_authd_module = mod->address;
                 g_authd_module_size = mod->size;
                 KINFO("MODULE", "    -> matched AUTHD APP @ %p", g_authd_module);
-            } else if (strstr(mod->path, "hello.elf")) {
+            } else if (strstr(mod->path, "/hello.elf")) {
                 g_hello_module = mod->address;
                 g_hello_module_size = mod->size;
                 KINFO("MODULE", "    -> matched HELLO APP @ %p", g_hello_module);
-            } else if (strstr(mod->path, "exec-test.elf")) {
+            } else if (strstr(mod->path, "/exec-test.elf")) {
                 g_exec_test_module = mod->address;
                 g_exec_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched EXEC TEST APP @ %p", g_exec_test_module);
-            } else if (strstr(mod->path, "orphan-test.elf")) {
+            } else if (strstr(mod->path, "/orphan-test.elf")) {
                 g_orphan_test_module = mod->address;
                 g_orphan_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched ORPHAN TEST APP @ %p", g_orphan_test_module);
-            } else if (strstr(mod->path, "rename-test.elf")) {
+            } else if (strstr(mod->path, "/rename-test.elf")) {
                 g_rename_test_module = mod->address;
                 g_rename_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched RENAME TEST APP @ %p", g_rename_test_module);
-            } else if (strstr(mod->path, "clock-test.elf")) {
+            } else if (strstr(mod->path, "/clock-test.elf")) {
                 g_clock_test_module = mod->address;
                 g_clock_test_module_size = mod->size;
                 KINFO("MODULE", "    -> matched CLOCK TEST APP @ %p", g_clock_test_module);
@@ -369,6 +369,18 @@ void kernel_main(void) {
     clock_self_test();
     pmm_self_test();
     yamgraph_self_test();
+    {
+        extern i64 spid3r_kernel_selftest(i64 scratch_addr);
+        volatile u64 sp_scratch = 0;
+        i64 sp_rc = spid3r_kernel_selftest((i64)(uintptr_t)&sp_scratch);
+        /* expected: tag(0x53503352=1397764946) + sum_{i=0..7}((10+i)*4) = 1397764946 + 432 = 1397765378
+         * and scratch has upper 32b from mmio_write64 + lower 32b from mmio_write32 = 0x11223344CAFEBABE */
+        if (sp_rc != 1397765378LL || sp_scratch != 0x11223344CAFEBABEULL) {
+            kpanic("Ring-0 Spid3r (--profile=kernel) selftest failed");
+        }
+        kprintf_color(0xFF00FF88, "[SPID3R-R0] kernel module selftest PASS (checksum=%ld scratch=0x%lx)\n",
+                      sp_rc, sp_scratch);
+    }
     KINFO("INIT", "Self-tests passed");
 
     /* ---- Phase 8: System Ready ---- */

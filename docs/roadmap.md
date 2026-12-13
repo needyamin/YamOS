@@ -105,3 +105,11 @@ objects calling through the wrong slot. See
 `lwip-port` (214168d, local only) is no longer on this list: it is a seam, not a
 cutover, and the native stack serves everything the roadmap asks for. Keep it
 rebased or drop it; do not merge it to reach `altcp_tls`.
+
+## Master Engineering Roadmap (`master_plan.html`)
+
+| Phase | Result | Gate |
+| --- | --- | --- |
+| Phase 0 — Truth Pass | Zero-drift PMM accounting, atomic `f_rename()`, monotonic clock calibration, panic symbolication | `make verify-p0` PASS (`71.14 ppm` drift, 4 panic frames) |
+| Phase 1 — SMP & POSIX ABI | All APs online up to 256 CPUs / x2APIC, EEVDF RB-tree runqueues, dynamic FD tables, IPI TLB shootdown + PCID, `/lib/ld-yamos.so` + `PT_TLS` | `make verify-p1` PASS (`-smp 4/8/16`, `20000` threads, `leak_delta=0`) |
+| Phase 2 — Spid3r Triple & PAL | `x86_64-unknown-yamos` target, `libyam_pal.a` sysroot, `--profile=kernel` Ring-0 helper, `stdlib/yamos.matrix`, XSAVE/AVX2 + FXSAVE fallback, `/dev/urandom` CSPRNG | `make verify-p2` PASS (`76/76` conformance parity + Ring-0 audit) |

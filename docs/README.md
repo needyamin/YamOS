@@ -31,6 +31,7 @@ below is the prose version of some part of it.
 | [shell.md](shell.md) | The REPL, VTTY/COM1 consoles, full command reference |
 | [services.md](services.md) | PID 1, the service manager, accounts, `/etc/yamos` |
 | [yamgraph.md](yamgraph.md) | The resource graph: nodes, edges, permissions, channels |
+| [phase2-spid3r-pal.md](phase2-spid3r-pal.md) | `x86_64-unknown-yamos`, PAL sysroot, `--profile=kernel`, `stdlib/yamos.matrix`, XSAVE/AVX2 |
 | [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input |
 | [probes.md](probes.md) | The four probe scripts and how to add another |
 

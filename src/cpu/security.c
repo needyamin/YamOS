@@ -52,8 +52,8 @@ void security_init(void) {
         __atomic_store_n(&g_invpcid_enabled, true, __ATOMIC_RELEASE);
     }
     
-    /* Clear EM (bit 2) and set MP (bit 1) in CR0 */
-    cr0 &= ~(1ULL << 2);
+    /* Clear EM (bit 2) and TS (bit 3); set MP (bit 1) in CR0 */
+    cr0 &= ~((1ULL << 2) | (1ULL << 3));
     cr0 |= (1ULL << 1);
     write_cr0(cr0);
 
@@ -65,23 +65,23 @@ void security_init(void) {
     if (info->has_xsave) {
         cr4 |= CR4_OSXSAVE;
     }
-    
+
     write_cr4(cr4);
 
     if (info->has_xsave) {
-        /* Enable AVX in XCR0 if XSAVE is available and AVX supported */
-        if (info->has_avx) {
-            /* XCR0 bits: 0=x87, 1=SSE, 2=AVX */
-            u32 xcr0_lo = 7; /* Enable x87 + SSE + AVX */
-            u32 xcr0_hi = 0;
-            __asm__ volatile("xsetbv" :: "a"(xcr0_lo), "d"(xcr0_hi), "c"(0));
-            kprintf_color(0xFF00FF88, "[SEC] AVX & XSAVE enabled\n");
+        u32 xcr0_lo = info->xsave_xcr0_lo ? info->xsave_xcr0_lo
+                                          : (info->has_avx ? 7u : 3u);
+        u32 xcr0_hi = 0;
+        __asm__ volatile("xsetbv" :: "a"(xcr0_lo), "d"(xcr0_hi), "c"(0));
+        if (info->has_avx && info->has_avx2) {
+            kprintf_color(0xFF00FF88, "[SEC] AVX2 & XSAVE enabled (XCR0=0x%x size=%u)\n",
+                          xcr0_lo, info->xsave_size);
+        } else if (info->has_avx) {
+            kprintf_color(0xFF00FF88, "[SEC] AVX & XSAVE enabled (XCR0=0x%x size=%u)\n",
+                          xcr0_lo, info->xsave_size);
         } else {
-            /* XCR0 bits: 0=x87, 1=SSE */
-            u32 xcr0_lo = 3; /* Enable x87 + SSE */
-            u32 xcr0_hi = 0;
-            __asm__ volatile("xsetbv" :: "a"(xcr0_lo), "d"(xcr0_hi), "c"(0));
-            kprintf_color(0xFF00FF88, "[SEC] XSAVE enabled (No AVX)\n");
+            kprintf_color(0xFF00FF88, "[SEC] XSAVE enabled (No AVX, XCR0=0x%x size=%u)\n",
+                          xcr0_lo, info->xsave_size);
         }
     } else if (info->has_fxsr) {
         kprintf_color(0xFF00FF88, "[SEC] FXSAVE enabled\n");

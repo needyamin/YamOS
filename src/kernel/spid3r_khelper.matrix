@@ -1,0 +1,50 @@
+// YamOS Ring-0 Spid3r Kernel Helper (`--profile=kernel`, zero-GC freestanding)
+// Compiled into ELF64 relocatable object with -mno-red-zone -mcmodel=kernel -fno-pic -mno-sse
+
+class KernelProbePod {
+    public let tag: int;
+    public let sum: int;
+    public let efer: int;
+}
+
+public fn spid3r_kernel_add_checksum(a: int, b: int) -> int {
+    let pod = new KernelProbePod();
+    pod.tag = 0x53503352;
+    let acc = 0;
+    let i = 0;
+    while i < 8 {
+        acc += (a + i) * (b + 1);
+        i += 1;
+    }
+    pod.sum = acc;
+    return pod.tag + pod.sum;
+}
+
+public fn spid3r_kernel_selftest(scratch_addr: int) -> int {
+    // 1. Verify value-type POD struct & integer loop checksum
+    let csum = spid3r_kernel_add_checksum(10, 3);
+
+    // 2. Exercise volatile MMIO read/write intrinsics on caller scratch word
+    if scratch_addr != 0 {
+        mmio_write64(scratch_addr, 0x1122334455667788);
+        let rb = mmio_read64(scratch_addr);
+        if rb != 0x1122334455667788 {
+            return -1;
+        }
+        mmio_write32(scratch_addr, 0xCAFEBABE);
+        let rb32 = mmio_read32(scratch_addr);
+        if rb32 != 0xCAFEBABE {
+            return -2;
+        }
+    }
+
+    // 3. Exercise x86_64 RDMSR intrinsic on IA32_EFER (0xC0000080): bit 8 (LME) must be set
+    let efer = rdmsr(0xC0000080);
+    if bit_and(efer, 0x100) == 0 {
+        return -3;
+    }
+
+    memory_barrier();
+    cpu_pause();
+    return csum;
+}

@@ -1,0 +1,52 @@
+import "yamos";
+
+fn main() -> int {
+    let pid = yamos_getpid();
+    let abi = os_info_abi_version();
+    let flags = os_info_flags();
+    let cpus = sched_schedulable_cpus();
+    let os_n = os_info_name();
+    let kern_n = os_info_kernel_name();
+    let nofile = yamos_rlimit_nofile();
+
+    if pid <= 0 or abi != 1 or os_n != "YamOS" or kern_n != "YamKernel" or cpus < 1 {
+        println("SPID3R_IPC FAIL os_info invalid");
+        return 1;
+    }
+
+    // Create a YamGraph capability channel connecting self <-> self
+    let chan_name = "spid3r_p2_chan_" + string(pid);
+    let ch = yamgraph_channel_create(chan_name, 0);
+    if ch <= 0 {
+        println("SPID3R_IPC FAIL channel_create");
+        return 2;
+    }
+    let found = yamgraph_channel_lookup(chan_name);
+    if found != ch {
+        println("SPID3R_IPC FAIL channel_lookup mismatch");
+        return 3;
+    }
+
+    let rc = yamgraph_channel_send(ch, 0x42, "hello-yamgraph-spid3r");
+    if rc != 0 {
+        println("SPID3R_IPC FAIL channel_send");
+        return 4;
+    }
+
+    let msg = yamgraph_channel_recv(ch);
+    let mtype = yamgraph_last_msg_type();
+    if msg != "hello-yamgraph-spid3r" or mtype != 0x42 {
+        println("SPID3R_IPC FAIL channel_recv mismatch got=" + msg);
+        return 5;
+    }
+
+    // Negative capability/endpoint check: unknown channel id must fail cleanly
+    let bad = yamgraph_channel_send(999999, 1, "denied");
+    if bad == 0 {
+        println("SPID3R_IPC FAIL expected rejection on invalid channel");
+        return 6;
+    }
+
+    println("SPID3R_IPC PASS os=" + os_n + " kern=" + kern_n + " cpus=" + string(cpus) + " flags=" + string(flags) + " nofile=" + string(nofile) + " msg=" + msg);
+    return 0;
+}

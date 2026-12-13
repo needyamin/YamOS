@@ -1,0 +1,4 @@
+fn main() -> int {
+    println("hello from spid3r on yamos");
+    return 0;
+}

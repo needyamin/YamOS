@@ -1,0 +1,55 @@
+fn urandom_worker() {
+    let b = random_bytes(16);
+    if is_ok(b) {
+        return len(b.unwrap());
+    }
+    return -1;
+}
+
+fn main() -> int {
+    // 1. /dev/urandom entropy check via random_bytes
+    let r1 = random_bytes(32);
+    let r2 = random_bytes(32);
+    if not is_ok(r1) or not is_ok(r2) {
+        println("SPID3R_SVC FAIL random_bytes error");
+        return 1;
+    }
+    let h1 = sha256(r1.unwrap());
+    let h2 = sha256(r2.unwrap());
+    if h1 == h2 or h1.len() != 64 {
+        println("SPID3R_SVC FAIL entropy collision");
+        return 2;
+    }
+
+    // 2. Monotonic clock + VFS round-trip check
+    let t0 = now_ms();
+    let fpath = "/tmp/spid3r_svc_test.txt";
+    let payload = "yamos-spid3r-p2:" + h1;
+    let wr = write_file(fpath, payload);
+    if is_err(wr) {
+        println("SPID3R_SVC FAIL write_file");
+        return 3;
+    }
+    let rd = read_file(fpath);
+    if is_err(rd) or rd.unwrap() != payload {
+        println("SPID3R_SVC FAIL read_file mismatch");
+        return 4;
+    }
+    let _ = remove_file(fpath);
+    let t1 = now_ms();
+    if t1 < t0 {
+        println("SPID3R_SVC FAIL clock went backwards");
+        return 5;
+    }
+
+    // 3. Multi-thread spawn + join check reading /dev/urandom concurrently
+    let t = spawn urandom_worker;
+    let n = t.join();
+    if n != 16 {
+        println("SPID3R_SVC FAIL spawn worker");
+        return 6;
+    }
+
+    println("SPID3R_SVC PASS urandom=" + h1.slice(0, 12) + " dt_ms=" + string(t1 - t0) + " worker_bytes=" + string(n));
+    return 0;
+}

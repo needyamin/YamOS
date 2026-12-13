@@ -564,16 +564,26 @@ static bool elf_setup_static_tls(mm_struct_t *mm, const elf64_ehdr_t *ehdr,
                                  u64 *tls_base_out) {
   *tls_base_out = 0;
   const elf64_phdr_t *tls_ph = elf_find_phdr(ehdr, base, PT_TLS);
-  if (!tls_ph || tls_ph->p_memsz == 0) return true;
-  if (tls_ph->p_offset + tls_ph->p_filesz > file_size ||
-      tls_ph->p_filesz > tls_ph->p_memsz) {
-    return false;
+  usize static_sz = 0;
+  usize align = 16;
+
+  if (tls_ph && tls_ph->p_memsz > 0) {
+    if (tls_ph->p_offset + tls_ph->p_filesz > file_size ||
+        tls_ph->p_filesz > tls_ph->p_memsz) {
+      return false;
+    }
+    align = (usize)tls_ph->p_align;
+    if (align < 16) align = 16;
+    static_sz = ((usize)tls_ph->p_memsz + align - 1) & ~(align - 1);
+    mm->tls_template_vaddr = load_bias + tls_ph->p_vaddr;
+    mm->tls_template_filesz = (usize)tls_ph->p_filesz;
+    mm->tls_template_memsz = (usize)tls_ph->p_memsz;
+    mm->tls_template_align = align;
   }
 
-  usize align = (usize)tls_ph->p_align;
-  if (align < 16) align = 16;
-  usize static_sz = ((usize)tls_ph->p_memsz + align - 1) & ~(align - 1);
-  usize tcb_sz = 2048;
+  /* Always provide a valid self-referential Variant II TCB at FS_BASE so %fs:0
+   * and pthread/libc TLS helpers work even for ELFs without PT_TLS. */
+  usize tcb_sz = 4096;
   usize map_sz = (static_sz + tcb_sz + PAGE_SIZE - 1) & ~(usize)(PAGE_SIZE - 1);
 
   void *region = vmm_mm_mmap(mm, NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE);
@@ -581,14 +591,9 @@ static bool elf_setup_static_tls(mm_struct_t *mm, const elf64_ehdr_t *ehdr,
 
   u64 base_va = (u64)region;
   u64 tcb = base_va + static_sz;
-  u64 tdata_va = tcb - (u64)static_sz;
 
-  mm->tls_template_vaddr = load_bias + tls_ph->p_vaddr;
-  mm->tls_template_filesz = (usize)tls_ph->p_filesz;
-  mm->tls_template_memsz = (usize)tls_ph->p_memsz;
-  mm->tls_template_align = align;
-
-  if (tls_ph->p_filesz > 0) {
+  if (tls_ph && tls_ph->p_filesz > 0) {
+    u64 tdata_va = tcb - (u64)static_sz;
     if (!copy_to_user_mapping(mm->pml4, tdata_va, base + tls_ph->p_offset,
                               (usize)tls_ph->p_filesz)) {
       return false;

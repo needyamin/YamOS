@@ -1,10 +1,14 @@
 /* ============================================================================
  * YamKernel — /dev Device Filesystem
- * Provides /dev/null, /dev/tty0-5, /dev/fb0, /dev/keyboard
+ * Provides /dev/null, /dev/zero, /dev/urandom, /dev/random, /dev/tty0-5,
+ * /dev/fb0, /dev/console
  * ============================================================================ */
 #include "../../lib/kprintf.h"
 #include "../../lib/string.h"
+#include "../../lib/spinlock.h"
 #include "../../mem/heap.h"
+#include "../../cpu/cpuid.h"
+#include "../../cpu/tsc.h"
 #include <nexus/types.h>
 
 /* Forward declarations */
@@ -12,12 +16,133 @@ extern void vtty_write_char(int tty_id, char c);
 extern int  vtty_read_char(int tty_id);
 extern int  g_active_vtty;
 
-/* ---- /dev/null ---- */
+/* ---- /dev/null & /dev/zero ---- */
 static isize devnull_read(const char *p, void *buf, usize count, usize off) {
     (void)p; (void)buf; (void)count; (void)off; return 0;
 }
 static isize devnull_write(const char *p, const void *buf, usize count) {
     (void)p; (void)buf; return (isize)count;
+}
+static isize devzero_read(const char *p, void *buf, usize count, usize off) {
+    (void)p; (void)off;
+    if (buf && count > 0) memset(buf, 0, count);
+    return (isize)count;
+}
+
+/* ---- /dev/urandom ChaCha20 CSPRNG ---- */
+static spinlock_t g_rng_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_FILES, "devfs_rng");
+static u32 g_rng_key[8];
+static u32 g_rng_nonce[2];
+static u64 g_rng_counter = 0;
+static bool g_rng_seeded = false;
+
+static inline u32 rng_rotl32(u32 v, int n) {
+    return (v << n) | (v >> (32 - n));
+}
+
+static void rng_quarter_round(u32 *a, u32 *b, u32 *c, u32 *d) {
+    *a += *b; *d = rng_rotl32(*d ^ *a, 16);
+    *c += *d; *b = rng_rotl32(*b ^ *c, 12);
+    *a += *b; *d = rng_rotl32(*d ^ *a, 8);
+    *c += *d; *b = rng_rotl32(*b ^ *c, 7);
+}
+
+static void rng_chacha20_block(u32 out[16], const u32 key[8], u64 counter, const u32 nonce[2]) {
+    static const u32 sigma[4] = { 0x61707865u, 0x3320646eu, 0x79622d32u, 0x6b206574u };
+    u32 x[16];
+    x[0] = sigma[0]; x[1] = sigma[1]; x[2] = sigma[2]; x[3] = sigma[3];
+    for (int i = 0; i < 8; i++) x[4 + i] = key[i];
+    x[12] = (u32)(counter & 0xFFFFFFFFu);
+    x[13] = (u32)(counter >> 32);
+    x[14] = nonce[0];
+    x[15] = nonce[1];
+    u32 w[16];
+    for (int i = 0; i < 16; i++) w[i] = x[i];
+    for (int i = 0; i < 10; i++) {
+        rng_quarter_round(&w[0], &w[4], &w[8],  &w[12]);
+        rng_quarter_round(&w[1], &w[5], &w[9],  &w[13]);
+        rng_quarter_round(&w[2], &w[6], &w[10], &w[14]);
+        rng_quarter_round(&w[3], &w[7], &w[11], &w[15]);
+        rng_quarter_round(&w[0], &w[5], &w[10], &w[15]);
+        rng_quarter_round(&w[1], &w[6], &w[11], &w[12]);
+        rng_quarter_round(&w[2], &w[7], &w[8],  &w[13]);
+        rng_quarter_round(&w[3], &w[4], &w[9],  &w[14]);
+    }
+    for (int i = 0; i < 16; i++) out[i] = w[i] + x[i];
+}
+
+static u64 rng_hw_entropy(void) {
+    u64 v = tsc_read() ^ (clock_monotonic_ns() * 0x9E3779B97F4A7C15ULL);
+    if (cpuid_get_info()->has_rdrand) {
+        u64 r = 0;
+        unsigned char ok = 0;
+        for (int tries = 0; tries < 8; tries++) {
+            __asm__ volatile("rdrand %0; setc %1" : "=r"(r), "=qm"(ok));
+            if (ok) { v ^= r; break; }
+        }
+    }
+    return v;
+}
+
+static void rng_seed_locked(const u8 *extra, usize len) {
+    for (int i = 0; i < 8; i++) {
+        u64 e = rng_hw_entropy() ^ ((u64)i * 0xBF58476D1CE4E5B9ULL);
+        g_rng_key[i] ^= (u32)(e ^ (e >> 32));
+    }
+    if (extra && len > 0) {
+        for (usize i = 0; i < len; i++) {
+            g_rng_key[i & 7] = rng_rotl32(g_rng_key[i & 7], 5) ^ (u32)extra[i];
+        }
+    }
+    u64 n = rng_hw_entropy();
+    g_rng_nonce[0] ^= (u32)(n & 0xFFFFFFFFu);
+    g_rng_nonce[1] ^= (u32)(n >> 32);
+    g_rng_seeded = true;
+}
+
+static isize devurandom_read(const char *p, void *buf, usize count, usize off) {
+    (void)p; (void)off;
+    if (!buf) return -1;
+    if (count == 0) return 0;
+
+    u8 *out = (u8 *)buf;
+    usize pos = 0;
+    u32 block[16];
+    u32 key[8];
+    u32 nonce[2];
+    u64 ctr_base;
+
+    u64 flags = spin_lock_irqsave(&g_rng_lock);
+    if (!g_rng_seeded) rng_seed_locked(NULL, 0);
+    /* Mix fresh TSC entropy into nonce before taking snapshot */
+    g_rng_nonce[0] ^= (u32)tsc_read();
+    usize blocks = (count + 63u) / 64u;
+    ctr_base = g_rng_counter;
+    g_rng_counter += blocks;
+    for (int i = 0; i < 8; i++) key[i] = g_rng_key[i];
+    nonce[0] = g_rng_nonce[0];
+    nonce[1] = g_rng_nonce[1];
+    spin_unlock_irqrestore(&g_rng_lock, flags);
+
+    for (usize b = 0; b < blocks; b++) {
+        rng_chacha20_block(block, key, ctr_base + b, nonce);
+        usize avail = count - pos;
+        if (avail > 64) avail = 64;
+        memcpy(out + pos, block, avail);
+        pos += avail;
+    }
+    memset(block, 0, sizeof(block));
+    memset(key, 0, sizeof(key));
+    return (isize)count;
+}
+
+static isize devurandom_write(const char *p, const void *buf, usize count) {
+    (void)p;
+    if (!buf && count > 0) return -1;
+    u64 flags = spin_lock_irqsave(&g_rng_lock);
+    rng_seed_locked((const u8 *)buf, count);
+    spin_unlock_irqrestore(&g_rng_lock, flags);
+    return (isize)count;
 }
 
 /* ---- /dev/tty0..5 ---- */
@@ -67,6 +192,8 @@ bool devfs_exists(const char *path) {
     if (path[0] == '/') path++;
     if (strcmp(path, "null") == 0)    return true;
     if (strcmp(path, "zero") == 0)    return true;
+    if (strcmp(path, "urandom") == 0) return true;
+    if (strcmp(path, "random") == 0)  return true;
     if (strcmp(path, "fb0") == 0)     return true;
     if (strcmp(path, "tty") == 0)     return true;
     if (strcmp(path, "console") == 0) return true;
@@ -76,8 +203,12 @@ bool devfs_exists(const char *path) {
 
 isize devfs_read(const char *path, void *buf, usize count, usize offset) {
     if (path[0] == '/') path++;
-    if (strcmp(path, "null") == 0 || strcmp(path, "zero") == 0)
+    if (strcmp(path, "null") == 0)
         return devnull_read(path, buf, count, offset);
+    if (strcmp(path, "zero") == 0)
+        return devzero_read(path, buf, count, offset);
+    if (strcmp(path, "urandom") == 0 || strcmp(path, "random") == 0)
+        return devurandom_read(path, buf, count, offset);
     if (strcmp(path, "fb0") == 0) return devfb_read(path, buf, count, offset);
     /* tty devices */
     return devtty_read(path, buf, count, offset);
@@ -85,11 +216,17 @@ isize devfs_read(const char *path, void *buf, usize count, usize offset) {
 
 isize devfs_write(const char *path, const void *buf, usize count) {
     if (path[0] == '/') path++;
-    if (strcmp(path, "null") == 0) return devnull_write(path, buf, count);
+    if (strcmp(path, "null") == 0 || strcmp(path, "zero") == 0)
+        return devnull_write(path, buf, count);
+    if (strcmp(path, "urandom") == 0 || strcmp(path, "random") == 0)
+        return devurandom_write(path, buf, count);
     if (strcmp(path, "fb0") == 0)  return devfb_write(path, buf, count);
     return devtty_write(path, buf, count);
 }
 
 void devfs_init(void) {
-    kprintf_color(0xFF00FF88, "[DEVFS] /dev ready: null, tty0-5, fb0, console\n");
+    u64 flags = spin_lock_irqsave(&g_rng_lock);
+    rng_seed_locked(NULL, 0);
+    spin_unlock_irqrestore(&g_rng_lock, flags);
+    kprintf_color(0xFF00FF88, "[DEVFS] /dev ready: null, zero, urandom, random, tty0-5, fb0, console\n");
 }

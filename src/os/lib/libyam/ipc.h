@@ -7,10 +7,10 @@
 #define CHANNEL_MSG_MAX_SIZE 256
 
 typedef struct {
-    u32 sender;
-    u32 msg_type;
-    u32 length;
-    u8  data[CHANNEL_MSG_MAX_SIZE];
+    yam_node_id_t sender;
+    u32           msg_type;
+    u32           length;
+    u8            data[CHANNEL_MSG_MAX_SIZE];
 } yam_message_t;
 
 static inline bool yam_channel_send(u32 node_id, u32 msg_type, const void *data, u32 length) {

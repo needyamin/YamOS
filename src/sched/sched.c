@@ -24,6 +24,8 @@
 static kmem_cache_t *task_cache;
 extern void task_trampoline(void);
 extern void fork_child_trampoline(void);
+static u32 fpu_state_size(void);
+static u8 *fpu_state_alloc(void);
 
 /* Linux-style nice-to-weight mapping (subset) */
 static const u32 nice_to_weight[40] = {
@@ -576,14 +578,11 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
         return NULL;
     }
 
-    u32 fpu_sz = cpuid_get_info()->xsave_size;
-    if (fpu_sz == 0) fpu_sz = 512; /* FXSAVE fallback */
-    t->fpu_state = (u8 *)kmalloc(fpu_sz);
+    t->fpu_state = fpu_state_alloc();
     if (!t->fpu_state) {
         sched_destroy_task_resources(t, false, false, true);
         return NULL;
     }
-    memset(t->fpu_state, 0, fpu_sz);
 
     /* Stack frame for context_switch + task_trampoline (IF=0 across switch; task_trampoline does sti) */
     u64 *sp = (u64 *)(t->stack + SCHED_STACK_SIZE);
@@ -732,11 +731,7 @@ void sched_init(void) {
     boot->mm = NULL;
     sched_tg_init_singleton(boot);
 
-    u32 fpu_sz_boot = cpuid_get_info()->xsave_size;
-    if (fpu_sz_boot == 0) fpu_sz_boot = 512;
-    boot->fpu_state = (u8 *)kmalloc(fpu_sz_boot);
-    if (boot->fpu_state)
-        memset(boot->fpu_state, 0, fpu_sz_boot);
+    boot->fpu_state = fpu_state_alloc();
 
     this_cpu()->current = boot;
     this_cpu()->idle    = boot;
@@ -773,10 +768,7 @@ void sched_init_ap(u32 cpu_id) {
     ksnprintf(idle->name, sizeof(idle->name), "idle%u", cpu_id);
     strncpy(idle->cwd, "/", sizeof(idle->cwd) - 1);
 
-    u32 fpu_sz = cpuid_get_info()->xsave_size;
-    if (fpu_sz == 0) fpu_sz = 512;
-    idle->fpu_state = (u8 *)kmalloc(fpu_sz);
-    if (idle->fpu_state) memset(idle->fpu_state, 0, fpu_sz);
+    idle->fpu_state = fpu_state_alloc();
 
     percpu_t *pc = this_cpu();
     pc->current = idle;
@@ -784,26 +776,62 @@ void sched_init_ap(u32 cpu_id) {
     __atomic_store_n(&active_tasks[cpu_id], idle, __ATOMIC_RELEASE);
 }
 
+static u32 fpu_state_size(void) {
+    u32 sz = cpuid_get_info()->xsave_size;
+    if (sz < 512) sz = 512;
+    return (sz + 63u) & ~63u;
+}
+
+static void fpu_state_init_defaults(u8 *state, u32 sz) {
+    if (!state || sz < 512) return;
+    memset(state, 0, sz);
+    /* Architectural reset defaults: FCW=0x037F (mask x87 exceptions), MXCSR=0x1F80 (mask SIMD) */
+    *(u16 *)(state + 0)  = 0x037Fu;
+    *(u32 *)(state + 24) = 0x1F80u;
+    *(u32 *)(state + 28) = 0xFFFFu;
+    if (cpuid_get_info()->has_xsave && sz >= 576) {
+        /* XSTATE_BV = 0x3 (x87 + SSE initialized to clean architectural defaults) */
+        *(u64 *)(state + 512) = 0x3ULL;
+    }
+}
+
+/* Always allocate 64-byte aligned buffers: xsave64/xrstor64 #GP on <64-byte alignment */
+static u8 *fpu_state_alloc(void) {
+    u32 sz = fpu_state_size();
+    u8 *buf = (u8 *)kmemalign(64, sz);
+    if (buf) fpu_state_init_defaults(buf, sz);
+    return buf;
+}
+
+extern void fpu_xsave64(void *buf, u32 lo, u32 hi);
+extern void fpu_xsaveopt64(void *buf, u32 lo, u32 hi);
+extern void fpu_xrstor64(const void *buf, u32 lo, u32 hi);
+extern void fpu_fxsave64(void *buf);
+extern void fpu_fxrstor64(const void *buf);
+
 /* FPU Save/Restore — guards xgetbv behind has_xsave check */
 static inline void fpu_save(u8 *state) {
     if (!state) return;
-    if (cpuid_get_info()->has_xsave) {
+    const cpuid_info_t *ci = cpuid_get_info();
+    if (ci->has_xsave) {
         u32 lo, hi;
         __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-        __asm__ volatile("xsave64 %0" : "=m"(*state) : "a"(lo), "d"(hi) : "memory");
-    } else if (cpuid_get_info()->has_fxsr) {
-        __asm__ volatile("fxsave64 %0" : "=m"(*state) : : "memory");
+        if (ci->has_xsaveopt) fpu_xsaveopt64(state, lo, hi);
+        else fpu_xsave64(state, lo, hi);
+    } else if (ci->has_fxsr) {
+        fpu_fxsave64(state);
     }
 }
 
 static inline void fpu_restore(u8 *state) {
     if (!state) return;
-    if (cpuid_get_info()->has_xsave) {
+    const cpuid_info_t *ci = cpuid_get_info();
+    if (ci->has_xsave) {
         u32 lo, hi;
         __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
-        __asm__ volatile("xrstor64 %0" : : "m"(*state), "a"(lo), "d"(hi) : "memory");
-    } else if (cpuid_get_info()->has_fxsr) {
-        __asm__ volatile("fxrstor64 %0" : : "m"(*state) : "memory");
+        fpu_xrstor64(state, lo, hi);
+    } else if (ci->has_fxsr) {
+        fpu_fxrstor64(state);
     }
 }
 
@@ -1273,16 +1301,16 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     }
     memcpy(child->stack, parent->stack, SCHED_STACK_SIZE);
 
-    /* FPU state */
-    u32 fork_fpu_sz = cpuid_get_info()->xsave_size;
-    if (fork_fpu_sz == 0) fork_fpu_sz = 512;
-    child->fpu_state = (u8 *)kmalloc(fork_fpu_sz);
+    /* FPU state (64-byte aligned for xsave64/xrstor64) */
+    child->fpu_state = fpu_state_alloc();
     if (!child->fpu_state) {
         sched_destroy_task_resources(child, false, false, true);
         return -1;
     }
-    if (parent->fpu_state) memcpy(child->fpu_state, parent->fpu_state, fork_fpu_sz);
-    else memset(child->fpu_state, 0, fork_fpu_sz);
+    if (parent->fpu_state) {
+        if (parent == this_cpu()->current) fpu_save(parent->fpu_state);
+        memcpy(child->fpu_state, parent->fpu_state, fpu_state_size());
+    }
 
     /* CoW address space (refcounted mm_struct) */
     if (parent->mm) {
@@ -1542,16 +1570,13 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     }
     memset(child->stack, 0, SCHED_STACK_SIZE);
 
-    /* FPU state */
-    u32 fork_fpu_sz = cpuid_get_info()->xsave_size;
-    if (fork_fpu_sz == 0) fork_fpu_sz = 512;
-    child->fpu_state = (u8 *)kmalloc(fork_fpu_sz);
+    /* FPU state (64-byte aligned for xsave64/xrstor64) */
+    child->fpu_state = fpu_state_alloc();
     if (!child->fpu_state) {
         sched_destroy_task_resources(child, false, false, true);
         return NULL;
     }
-    if (parent->fpu_state) memcpy(child->fpu_state, parent->fpu_state, fork_fpu_sz);
-    else memset(child->fpu_state, 0, fork_fpu_sz);
+    if (parent->fpu_state) memcpy(child->fpu_state, parent->fpu_state, fpu_state_size());
 
     /* Share address space (refcounted mm_struct, no CoW) */
     child->mm = vmm_mm_get(parent->mm);

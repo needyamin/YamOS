@@ -111,8 +111,9 @@
 #define SYS_GETRLIMIT         98
 #define SYS_SETRLIMIT         99
 #define SYS_ARCH_PRCTL        100
+#define SYS_CHANNEL_CREATE    101
 
-#define SYS_MAX               101
+#define SYS_MAX               102
 
 #define YAM_RLIMIT_NOFILE     7
 

@@ -35,10 +35,14 @@ typedef struct {
     bool has_pcid;
     bool has_tsc_deadline;
     bool has_xsave;
+    bool has_rdrand;
     bool has_invpcid;
+    bool has_avx2;
+    bool has_xsaveopt;
     bool has_invariant_tsc;
     /* Derived/Extended state */
     u32  xsave_size;
+    u32  xsave_xcr0_lo;
     /* Leaf 0x15 TSC/Core Crystal Clock */
     u32  tsc_denom;
     u32  tsc_numer;

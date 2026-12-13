@@ -1,0 +1,46 @@
+fn fp_worker(seed: int) -> int {
+    let acc = float(seed) + 0.25;
+    let i = 0;
+    while i < 4000 {
+        let x = acc * 0.001 + float(i) * 0.0005;
+        let s = sin(x);
+        let c = cos(x);
+        // sin^2 + cos^2 == 1.0 (sensitive to any corrupted XMM/YMM register)
+        let norm = s * s + c * c;
+        if norm < 0.999999 or norm > 1.000001 {
+            return -1;
+        }
+        acc = acc + sqrt(norm + float(i % 7) * 0.125) - 0.1;
+        i += 1;
+    }
+    return int(round(acc * 100.0));
+}
+
+fn main() -> int {
+    let tasks = [];
+    let w = 0;
+    while w < 8 {
+        let idx = w + 1;
+        tasks.push(spawn fn() { return fp_worker(idx); });
+        w += 1;
+    }
+    let ref_val = fp_worker(1);
+    let i = 0;
+    let total = 0;
+    while i < 8 {
+        let got = tasks[i].join();
+        if got < 0 {
+            println("SPID3R_SIMD FAIL trig norm corrupted on worker " + string(i));
+            return 1;
+        }
+        let expected = fp_worker(i + 1);
+        if got != expected {
+            println("SPID3R_SIMD FAIL mismatch worker=" + string(i) + " got=" + string(got) + " exp=" + string(expected));
+            return 2;
+        }
+        total += got;
+        i += 1;
+    }
+    println("SPID3R_SIMD PASS 8-core f64 workers ref=" + string(ref_val) + " total=" + string(total));
+    return 0;
+}
