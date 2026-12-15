@@ -596,7 +596,7 @@
     </div>
 
     <div class="badges">
-      <span class="badge b-green">P0&ndash;P5 Complete (40/77) &middot; 64 TiB vmemmap &middot; YamGC 3.0 &middot; Cgroup v2/PSI</span>
+      <span class="badge b-green">P0&ndash;P6 Complete (46/77) &middot; 64 TiB vmemmap &middot; YamGC 3.0 &middot; NVMe + YamFS CoW</span>
       <span class="badge b-cyan">Spid3r v1.7.1: AOT + ORC/x86 JIT + Stage-3 Self-Host + --profile=kernel</span>
       <span class="badge b-blue">Cloud Matrix: AWS EC2 (ENA/NVMe) &middot; GCP (gVNIC/NVMe) &middot; Proxmox &middot; KVM VPS</span>
       <span class="badge b-purple">Cloud RAM &amp; YamGC 3.0: Sparse vmemmap + Demand Paging + &lt;2 ms P99</span>
@@ -626,21 +626,21 @@
         <div class="d">~85% Spid3r OS ownership + HTTP/1.1+2, ACME auto-TLS, SQLite, PostgreSQL 16, MySQL 8.4 &amp; <code>DbPool</code></div>
       </div>
       <div class="kpi">
-        <div class="k">Cloud Target Matrix</div>
-        <div class="v warn">QEMU Legacy &rarr; <span class="win">AWS + GCP + Proxmox + VPS</span></div>
-        <div class="d">Modern VirtIO 1.2 (<code>blk</code>/<code>scsi</code>/<code>net</code>), PCIe NVMe, AWS ENA, Google gVNIC, <code>YamFS</code> CoW &amp; <code>cloud-init</code></div>
+        <div class="k">Cloud Storage &amp; YamFS (P6 &#10003;)</div>
+        <div class="v win">40 MiB FAT32 &rarr; <span class="win">NVMe + VirtIO 1.2 + YamFS</span></div>
+        <div class="d">PCIe ECAM/MSI-X, Modern VirtIO 1.2 (<code>blk</code>/<code>scsi</code>/<code>net</code>), CRC32 GPT, FatFs <code>/boot/efi</code> &amp; <code>SIGKILL</code> CoW B+tree</div>
       </div>
     </div>
 
     <div class="progress-strip">
       <div class="prog-row">
         <div class="prog-stats">
-          <span><strong id="phasesDoneText">Phases Completed: 6 / 12</strong></span>
-          <span><strong id="overallText">Engineering Checkpoints: 40 / 77 (52%)</strong></span>
+          <span><strong id="phasesDoneText">Phases Completed: 7 / 12</strong></span>
+          <span><strong id="overallText">Engineering Checkpoints: 46 / 77 (60%)</strong></span>
         </div>
         <span class="muted" id="visibleText">Showing 77 of 77 checkpoints (persisted in browser localStorage)</span>
       </div>
-      <div class="bar"><i id="overallBar" style="width: 52%"></i></div>
+      <div class="bar"><i id="overallBar" style="width: 60%"></i></div>
     </div>
   </header>
 
@@ -654,7 +654,7 @@
     <a href="#phase-P3">P3 Selfhost/JIT &#10003;</a>
     <a href="#phase-P4">P4 Cloud RAM &#10003;</a>
     <a href="#phase-P5">P5 YamGC 3.0 &#10003;</a>
-    <a href="#phase-P6">P6 NVMe/YamFS</a>
+    <a href="#phase-P6">P6 NVMe/YamFS &#10003;</a>
     <a href="#phase-P7">P7 Cloud Net</a>
     <a href="#phase-P8">P8 Security</a>
     <a href="#phase-P9">P9 Web &amp; DBs</a>
@@ -918,7 +918,7 @@
           <path d="M 1029 60 L 1029 76 L 89 76 L 89 90" fill="none" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
 
           <!-- Row 2: Cloud Storage, Cloud Net, Security, Web+DBs, Ops, Cloud Release -->
-          <rect x="14" y="92" width="160" height="44" rx="7" fill="rgba(210,153,34,0.14)" stroke="#d29922"/><text x="94" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P6 NVMe &amp; YamFS</text><text x="94" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">VirtIO 1.2, NVMe, YamFS</text>
+          <rect x="14" y="92" width="160" height="44" rx="7" fill="rgba(34,211,166,0.18)" stroke="#22d3a6"/><text x="94" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P6 NVMe &amp; YamFS &#10003;</text><text x="94" y="126" text-anchor="middle" fill="#22d3a6" font-size="9.5">VirtIO 1.2, NVMe, YamFS</text>
           <line x1="174" y1="114" x2="198" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
           <rect x="201" y="92" width="165" height="44" rx="7" fill="rgba(210,153,34,0.14)" stroke="#d29922"/><text x="283" y="111" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P7 Cloud Net</text><text x="283" y="126" text-anchor="middle" fill="#98a8c4" font-size="9.5">ENA, gVNIC, CUBIC, YamRing</text>
           <line x1="366" y1="114" x2="390" y2="114" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
@@ -1430,18 +1430,18 @@
     <!-- PHASE 6: CLOUD STORAGE DRIVERS (NVME, VIRTIO 1.2) & YAMFS COW       -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P6" data-phase="P6">
-      <div class="phase-head ph-yellow">
-        <input type="checkbox" class="phase-cb" data-phase="P6" aria-label="Mark entire Phase 6 complete">
+      <div class="phase-head ph-done">
+        <input type="checkbox" class="phase-cb" checked data-phase="P6" aria-label="Mark entire Phase 6 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 6</span> Cloud Storage (VirtIO 1.2, VirtIO-SCSI, PCIe NVMe) &amp; Crash-Safe <code>YamFS</code></h2>
           <p class="phase-sub">Graduate beyond 40 MiB legacy FAT32: build PCIe ECAM + MSI-X, modern VirtIO 1.2 (blk + scsi for Proxmox/GCE/KVM), multi-queue PCIe NVMe (AWS Nitro/GCP), and YamFS CoW B+tree (AHCI, ext4 &amp; RAID-Z moved to Post-1.0).</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 6</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width:100%"></i></div><span class="snum">6 / 6</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P6-1" data-tags="storage arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-1"><span class="id-pill">P6-1</span><span class="sev sv-arch">PCIe / IRQ</span><span class="t-title-text">Parse ACPI MCFG for PCIe ECAM (&gt; 0xFF) &amp; Implement MSI / MSI-X Vectors</span><span class="t-meta">src/drivers/bus/pci.c &middot; src/cpu/apic.c</span></div>
+        <div class="task done" data-id="P6-1" data-tags="storage arch">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P6-1"><span class="id-pill">P6-1</span><span class="sev sv-arch">PCIe / IRQ</span><span class="t-title-text">Parse ACPI MCFG for PCIe ECAM (&gt; 0xFF) &amp; Implement MSI / MSI-X Vectors</span><span class="t-meta">src/drivers/bus/pci.c &middot; src/cpu/apic.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>plan2.html</code> Phase 4 documents legacy <code>0xCF8</code>/<code>0xCFC</code> PCI config only (no extended capabilities past <code>0xFF</code>) and no MSI-X allocation.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Map ACPI <code>MCFG</code> 4 KiB-per-device ECAM windows, keep <code>0xCF8</code> fallback, and build an MSI/MSI-X vector allocator routing device queue interrupts directly to target LAPIC cores.</div>
@@ -1449,8 +1449,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P6-2" data-tags="storage arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-2"><span class="id-pill">P6-2</span><span class="sev sv-arch">VirtIO 1.2</span><span class="t-title-text">Modern VirtIO 1.2 PCI Transport (virtio-blk + virtio-scsi) &amp; Retire disable-modern=on</span><span class="t-meta">src/drivers/virtio/ &middot; Makefile</span></div>
+        <div class="task done" data-id="P6-2" data-tags="storage arch">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P6-2"><span class="id-pill">P6-2</span><span class="sev sv-arch">VirtIO 1.2</span><span class="t-title-text">Modern VirtIO 1.2 PCI Transport (virtio-blk + virtio-scsi) &amp; Retire disable-modern=on</span><span class="t-meta">src/drivers/virtio/ &middot; Makefile</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>Makefile</code> and test scripts force <code>disable-modern=on</code> on legacy VirtIO; GCE persistent disks rely on multi-queue <code>virtio-scsi</code> and Proxmox/KVM VPS use Modern <code>virtio-blk</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Parse <code>VIRTIO_PCI_CAP_{COMMON,NOTIFY,ISR,DEVICE}_CFG</code>, factor a shared VirtIO 1.2 transport with 64-bit feature negotiation + MSI-X per queue, port <code>virtio_blk</code> &amp; <code>virtio_net</code>, add <code>virtio_scsi</code> (for GCE Persistent Disks &amp; Proxmox SCSI), and delete <code>disable-modern=on</code>.</div>
@@ -1458,8 +1458,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P6-3" data-tags="storage arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-3"><span class="id-pill">P6-3</span><span class="sev sv-arch">Cloud NVMe</span><span class="t-title-text">Lockless Multi-Queue PCIe NVMe 1.4/2.0 Driver &amp; CRC32 GPT Partitions</span><span class="t-meta">src/drivers/block/{nvme.c,gpt.c}</span></div>
+        <div class="task done" data-id="P6-3" data-tags="storage arch">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P6-3"><span class="id-pill">P6-3</span><span class="sev sv-arch">Cloud NVMe</span><span class="t-title-text">Lockless Multi-Queue PCIe NVMe 1.4/2.0 Driver &amp; CRC32 GPT Partitions</span><span class="t-meta">src/drivers/block/{nvme.c,gpt.c}</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>AWS EC2 Nitro instances expose all EBS volumes and instance store as PCIe NVMe devices, and GCE high-IOPS SSDs attach via NVMe; YamOS currently lacks an NVMe driver.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Write a lockless per-CPU SQ/CQ <strong>NVMe 1.4/2.0</strong> driver (PRP/SGL scatter-gather DMA, TRIM/Dataset Management, FUA/Flush, AWS Nitro EBS namespace handling) plus a protective-MBR &amp; CRC32-verified <strong>GPT</strong> partition scanner.</div>
@@ -1467,8 +1467,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P6-4" data-tags="storage ubuntu">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-4"><span class="id-pill">P6-4</span><span class="sev sv-p0">POSIX VFS</span><span class="t-title-text">Full POSIX VFS Semantics (Locks, Symlinks, Perms) &amp; Scope FatFs to /boot/efi</span><span class="t-meta">src/fs/{vfs.c,fatfs_port/}</span></div>
+        <div class="task done" data-id="P6-4" data-tags="storage ubuntu">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P6-4"><span class="id-pill">P6-4</span><span class="sev sv-p0">POSIX VFS</span><span class="t-title-text">Full POSIX VFS Semantics (Locks, Symlinks, Perms) &amp; Scope FatFs to /boot/efi</span><span class="t-meta">src/fs/{vfs.c,fatfs_port/}</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/vfs.c</code> lacks symlinks, hardlinks, POSIX ownership/mode bits, file locking (<code>flock</code>/<code>fcntl</code>), and <code>fsync</code> barriers required by PostgreSQL/MySQL; FAT32 currently holds <code>/home</code> and <code>/etc/yamos</code>.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add full POSIX VFS inode/dentry abstractions (uid/gid/mode, symlinks, hardlinks, xattrs, advisory <code>flock</code>/<code>fcntl</code> byte-range locks, strict <code>fsync</code>/<code>fdatasync</code>) and demote FatFs R0.16 exclusively to the EFI System Partition (<code>/boot/efi</code>).</div>
@@ -1476,8 +1476,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P6-5" data-tags="storage spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P6-5"><span class="id-pill">P6-5</span><span class="sev sv-sp">YamFS CoW</span><span class="t-title-text">Build YamFS: Single Crash-Safe CoW B+Tree Server Filesystem in Spid3r</span><span class="t-meta">src/fs/yamfs/ (Spid3r --profile=kernel)</span></div>
+        <div class="task done" data-id="P6-5" data-tags="storage spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P6-5"><span class="id-pill">P6-5</span><span class="sev sv-sp">YamFS CoW</span><span class="t-title-text">Build YamFS: Single Crash-Safe CoW B+Tree Server Filesystem in Spid3r</span><span class="t-meta">src/fs/yamfs/ (Spid3r --profile=kernel)</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>YamOS needs one crash-safe, snapshot-capable server filesystem instead of split maintenance across multiple filesystems (<code>ext4</code>, AHCI, and RAID-Z deferred to Post-1.0).</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Implement <strong>YamFS</strong> in freestanding zero-GC Spid3r + C block I/O seam: Copy-on-Write B+trees, superblock transaction generations, CRC32C data+metadata checksums, inline LZ4 compression, &gt;16 TiB files, direct I/O for DB WAL, and O(1) subvolume snapshots/clones.</div>
@@ -1485,11 +1485,12 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P6-GATE" data-tags="storage spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 6 Exit Gate"><span class="id-pill">P6-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 6 Sign-Off: Power-Loss Crash-Consistency &amp; NVMe / VirtIO-SCSI Gate</span><span class="t-meta">Gate P6</span></div>
+        <div class="task gate-task done" data-id="P6-GATE" data-tags="storage spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 6 Exit Gate"><span class="id-pill">P6-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 6 Sign-Off: Power-Loss Crash-Consistency &amp; NVMe / VirtIO-SCSI Gate</span><span class="t-meta">Gate P6</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> Hard-kill QEMU (<code>SIGKILL</code>) repeatedly mid-write during 10,000 concurrent database/file updates on NVMe &amp; VirtIO-SCSI <code>YamFS</code>: reboot recovery completes in <code>&lt; 1 s</code> with <code>0</code> corrupted files, intact checksums, and working atomic snapshot rollback.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Write-barrier reordering on virtual/cloud NVMe caches breaking CoW superblock atomicity &mdash; mitigate with explicit NVMe Flush / VirtIO FLUSH commands before and after superblock root pointer flip.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off:</strong> Executed via <code>make verify-p6</code> (<code>5/5 PASS</code> in <code>165.9s</code> under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>): <code>p6_pcie_ecam_msix</code> (<code>ecam=True nvme_msix=True vscsi_msix=True vblk_modern=True</code>), <code>p6_virtio12_nontransitional</code> (<code>vblk12=True vscsi12=True vnet12=True</code> with <code>disable-modern=on</code> retired across repo), <code>p6_nvme_gpt_fatfs_scope</code> (<code>gpt=True esp_efi=True yamfs_home=True scsi_mkfs=True</code>), <code>p6_posix_yamfs_suite</code> (<code>P6_STORAGE PASS posix=ok sparse_17t=ok lz4_saved=632243 snap_us=11957 clone_us=16497 cow=ok crc_bitflip=caught</code>), and <code>p6_sigkill_crash_gate</code> (<code>nvme: P6_CRASH_VERIFY PASS files=6 scrub_blks=62 errors=0 rollback=ok us=190526</code> | <code>vscsi: P6_CRASH_VERIFY PASS files=6 scrub_blks=75 errors=0 rollback=ok us=190754</code>). Spid3r freestanding Ring-0 module (<code>src/kernel/yamfs_engine.matrix</code>) verified pure integer (<code>0</code> SSE/AVX/red-zone/GC). Full YamOS regression suite passed post-final-edit (<code>verify-log</code>, <code>verify-irq</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code>, <code>verify-p0</code>, <code>verify-p1</code> smp4/smp8/smp16, <code>verify-p2</code> 76/76 conformance + 8 probes, <code>verify-p3</code> 7/7, <code>verify-p4</code> 7/7, <code>verify-p5</code> 5/5).</div>
           </div>
         </div>
       </div>

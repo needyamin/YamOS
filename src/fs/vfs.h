@@ -28,6 +28,7 @@ typedef struct file_operations {
     int   (*mmap)(struct file *file, u64 *phys_addr, usize size, usize offset);
     int   (*poll)(struct file *file);
     int   (*close)(struct file *file);
+    /* Filesystem-level sync / close hooks optional; fops->close runs on last ref */
 } file_operations_t;
 
 typedef struct inode {
@@ -131,8 +132,23 @@ int    sys_unlink(const char *pathname);
 int    sys_rename(const char *oldpath, const char *newpath);
 int    sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out);
 int    sys_stat(const char *pathname, yam_stat_t *out);
+int    sys_lstat(const char *pathname, yam_stat_t *out);
 int    sys_fstat(int fd, yam_stat_t *out);
 int    sys_ftruncate(int fd, isize length);
+int    sys_symlink(const char *target, const char *linkpath);
+isize  sys_readlink(const char *pathname, char *buf, usize bufsiz);
+int    sys_link(const char *oldpath, const char *newpath);
+int    sys_chmod(const char *pathname, u32 mode);
+int    sys_chown(const char *pathname, u32 uid, u32 gid);
+int    sys_fsync(int fd);
+int    sys_fdatasync(int fd);
+int    sys_flock(int fd, int operation);
+int    vfs_fcntl_flock(int fd, int cmd, yam_flock_t *fl);
+int    sys_setxattr(const char *pathname, const char *name, const void *val, usize size, int flags);
+isize  sys_getxattr(const char *pathname, const char *name, void *val, usize size);
+isize  sys_listxattr(const char *pathname, char *list, usize size);
+int    sys_removexattr(const char *pathname, const char *name);
+i64    sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len);
 int    sys_chdir(const char *pathname);
 isize  sys_getcwd(char *buf, usize size);
 isize  sys_read(int fd, void *buf, usize count);

@@ -54,7 +54,7 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.nic == "virtio-net":
-        nic_args = ["-device", "virtio-net-pci,netdev=net0,disable-modern=on"]
+        nic_args = ["-device", "virtio-net-pci,netdev=net0"]
     elif args.nic == "e1000":
         nic_args = ["-device", "e1000,netdev=net0"]
     else:
@@ -69,7 +69,7 @@ def main() -> int:
         "qemu-system-x86_64",
         "-cdrom", args.iso,
         "-drive", f"file={args.disk},format=raw,if=none,id=vd0",
-        "-device", "virtio-blk-pci,drive=vd0,disable-modern=on",
+        "-device", "virtio-blk-pci,drive=vd0",
         "-serial", f"unix:{sock_path},server=on,wait=off",
         "-display", "none",
         "-netdev", "user,id=net0",

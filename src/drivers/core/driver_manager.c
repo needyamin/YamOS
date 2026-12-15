@@ -88,6 +88,41 @@ void driver_manager_init(void) {
         .device_id = 0x1042,
         .match_vendor_device = true,
     });
+    driver_register_pci((kernel_driver_t){
+        .name = "virtio-scsi",
+        .subsystem = "block",
+        .vendor_id = 0x1AF4,
+        .device_id = 0x1004,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "virtio-scsi-modern",
+        .subsystem = "block",
+        .vendor_id = 0x1AF4,
+        .device_id = 0x1048,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "virtio-net",
+        .subsystem = "net",
+        .vendor_id = 0x1AF4,
+        .device_id = 0x1000,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "virtio-net-modern",
+        .subsystem = "net",
+        .vendor_id = 0x1AF4,
+        .device_id = 0x1041,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "nvme",
+        .subsystem = "block",
+        .class_id = 0x01,
+        .subclass_id = 0x08,
+        .match_class = true,
+    });
 
     kprintf("[DRIVER] manager initialized: %u built-in driver records\n", g_driver_count);
 }

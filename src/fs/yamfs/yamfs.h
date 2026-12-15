@@ -1,0 +1,91 @@
+/* ============================================================================
+ * YamFS — Crash-Safe CoW B+Tree Server Filesystem (Spid3r --profile=kernel)
+ * ============================================================================ */
+#ifndef YAM_FS_YAMFS_H
+#define YAM_FS_YAMFS_H
+
+#include <nexus/types.h>
+#include "../../drivers/block/block.h"
+#include "../../kernel/api/syscall.h"
+
+#define YAMFS_MAGIC          0x31305F53464D4159ULL /* "YAMFS_01" */
+#define YAMFS_BLOCK_SIZE     4096u
+#define YAMFS_MAX_SNAPSHOTS  32
+#define YAMFS_MAX_NAME       192
+
+typedef struct PACKED {
+    u64 id;
+    u64 root_tree_block;
+    u64 bitmap_index_block;
+    u64 next_ino;
+    u64 gen;
+    u64 created_tick;
+    u64 used_blocks;
+    char name[64];
+} yamfs_snap_entry_t;
+
+typedef struct {
+    u64 magic;
+    u64 gen;
+    u64 total_blocks;
+    u64 free_blocks;
+    u64 root_tree_block;
+    u64 next_ino;
+    u32 snap_count;
+    u32 active_sb_slot;
+    u64 crc_errors;
+    u64 lz4_saved_bytes;
+} yamfs_info_t;
+
+typedef struct yamfs_vol yamfs_vol_t;
+
+/* Probe a block device range for an existing YamFS superblock */
+bool yamfs_probe(block_device_t *dev, u64 part_start_lba, u64 part_sectors);
+
+/* Format a block device range with a fresh YamFS CoW filesystem */
+bool yamfs_format(block_device_t *dev, u64 part_start_lba, u64 part_sectors);
+
+/* Mount / unmount YamFS volume (picks highest valid CRC32C superblock in < 1 ms) */
+bool yamfs_mount(block_device_t *dev, u64 part_start_lba, u64 part_sectors, yamfs_vol_t **out);
+void yamfs_unmount(yamfs_vol_t *vol);
+
+/* Metadata & POSIX operations (paths relative to volume root, e.g. "/home/a.txt") */
+bool  yamfs_stat(yamfs_vol_t *vol, const char *path, yam_stat_t *out, bool follow_last_link);
+int   yamfs_readdir(yamfs_vol_t *vol, const char *path, u32 index,
+                    char *name_out, usize name_cap, usize *size_out, bool *is_dir_out);
+bool  yamfs_mkdir(yamfs_vol_t *vol, const char *path, u32 mode, u32 uid, u32 gid);
+bool  yamfs_create(yamfs_vol_t *vol, const char *path, u32 mode, u32 uid, u32 gid);
+bool  yamfs_unlink(yamfs_vol_t *vol, const char *path);
+bool  yamfs_rename(yamfs_vol_t *vol, const char *oldpath, const char *newpath);
+bool  yamfs_symlink(yamfs_vol_t *vol, const char *target, const char *linkpath, u32 uid, u32 gid);
+isize yamfs_readlink(yamfs_vol_t *vol, const char *path, char *buf, usize cap);
+bool  yamfs_link(yamfs_vol_t *vol, const char *oldpath, const char *newpath);
+bool  yamfs_chmod(yamfs_vol_t *vol, const char *path, u32 mode);
+bool  yamfs_chown(yamfs_vol_t *vol, const char *path, u32 uid, u32 gid);
+int   yamfs_truncate(yamfs_vol_t *vol, const char *path, u64 new_size);
+
+/* Extended attributes */
+int   yamfs_setxattr(yamfs_vol_t *vol, const char *path, const char *name, const void *val, usize size);
+isize yamfs_getxattr(yamfs_vol_t *vol, const char *path, const char *name, void *val, usize size);
+isize yamfs_listxattr(yamfs_vol_t *vol, const char *path, char *list, usize size);
+int   yamfs_removexattr(yamfs_vol_t *vol, const char *path, const char *name);
+
+/* Data I/O (supports >16 TiB sparse offsets, inline LZ4 compression, O_DIRECT WAL, CRC32C) */
+isize yamfs_read_at(yamfs_vol_t *vol, const char *path, void *buf, usize count, u64 offset);
+isize yamfs_write_at(yamfs_vol_t *vol, const char *path, const void *buf, usize count, u64 offset, bool direct_io);
+int   yamfs_sync(yamfs_vol_t *vol);
+
+/* O(1) Subvolumes & Snapshots (<1 ms root capture, atomic CoW clone/rollback) */
+int   yamfs_snapshot_create(yamfs_vol_t *vol, const char *name);
+int   yamfs_snapshot_clone(yamfs_vol_t *vol, const char *src_snap, const char *dst_snap);
+int   yamfs_snapshot_rollback(yamfs_vol_t *vol, const char *name);
+int   yamfs_snapshot_list(yamfs_vol_t *vol, yamfs_snap_entry_t *out, int max);
+int   yamfs_find_snap(yamfs_vol_t *vol, const char *name);
+void  yamfs_select_subvol(yamfs_vol_t *vol, int snap_idx);
+
+/* Telemetry & verification helpers */
+void  yamfs_get_info(yamfs_vol_t *vol, yamfs_info_t *out);
+int   yamfs_corrupt_extent_for_test(yamfs_vol_t *vol, const char *path, u64 offset);
+int   yamfs_scrub(yamfs_vol_t *vol, u64 *checked_blocks_out, u64 *errors_out);
+
+#endif /* YAM_FS_YAMFS_H */

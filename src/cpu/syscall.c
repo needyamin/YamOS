@@ -871,7 +871,133 @@ static i64 sys_fcntl_user(int fd, int cmd, u64 arg) {
         }
         return 0;
     }
+    if (cmd == YAM_F_GETLK || cmd == YAM_F_SETLK || cmd == YAM_F_SETLKW) {
+        yam_flock_t fl;
+        if (copy_from_user(&fl, arg, sizeof(fl)) != 0) return -14;
+        int rc = vfs_fcntl_flock(fd, cmd, &fl);
+        if (rc == 0 && cmd == YAM_F_GETLK) {
+            if (copy_to_user(arg, &fl, sizeof(fl)) != 0) return -14;
+        }
+        return rc;
+    }
     return -1;
+}
+
+static i64 sys_symlink_user(u64 utarget, u64 ulinkpath) {
+    char target[256], linkpath[256];
+    copy_user_string(target, sizeof(target), utarget);
+    copy_user_string(linkpath, sizeof(linkpath), ulinkpath);
+    return sys_symlink(target, linkpath);
+}
+
+static i64 sys_readlink_user(u64 upath, u64 ubuf, usize bufsiz) {
+    char path[256], kbuf[256];
+    copy_user_string(path, sizeof(path), upath);
+    if (!path[0] || !ubuf || bufsiz == 0) return -1;
+    usize cap = bufsiz < sizeof(kbuf) ? bufsiz : sizeof(kbuf);
+    isize n = sys_readlink(path, kbuf, cap);
+    if (n < 0) return -1;
+    usize copy_n = ((usize)n < cap) ? (usize)n : cap;
+    if (copy_to_user(ubuf, kbuf, copy_n) != 0) return -14;
+    return n;
+}
+
+static i64 sys_link_user(u64 uold, u64 unew) {
+    char oldp[256], newp[256];
+    copy_user_string(oldp, sizeof(oldp), uold);
+    copy_user_string(newp, sizeof(newp), unew);
+    return sys_link(oldp, newp);
+}
+
+static i64 sys_chmod_user(u64 upath, u32 mode) {
+    char path[256];
+    copy_user_string(path, sizeof(path), upath);
+    return sys_chmod(path, mode);
+}
+
+static i64 sys_chown_user(u64 upath, u32 uid, u32 gid) {
+    char path[256];
+    copy_user_string(path, sizeof(path), upath);
+    return sys_chown(path, uid, gid);
+}
+
+static i64 sys_lstat_user(u64 upath, u64 uout) {
+    char path[256];
+    yam_stat_t st;
+    copy_user_string(path, sizeof(path), upath);
+    if (!path[0] || !uout) return -1;
+    if (sys_lstat(path, &st) < 0) return -1;
+    return copy_to_user(uout, &st, sizeof(st));
+}
+
+static i64 sys_setxattr_user(u64 upath, u64 uname, u64 uval, usize size, int flags) {
+    char path[256], name[128];
+    u8 kbuf[256];
+    copy_user_string(path, sizeof(path), upath);
+    copy_user_string(name, sizeof(name), uname);
+    if (size > sizeof(kbuf)) return -1;
+    if (size > 0 && copy_from_user(kbuf, uval, size) != 0) return -14;
+    return sys_setxattr(path, name, kbuf, size, flags);
+}
+
+static i64 sys_getxattr_user(u64 upath, u64 uname, u64 uval, usize size) {
+    char path[256], name[128];
+    u8 kbuf[256];
+    copy_user_string(path, sizeof(path), upath);
+    copy_user_string(name, sizeof(name), uname);
+    usize cap = size < sizeof(kbuf) ? size : sizeof(kbuf);
+    isize n = sys_getxattr(path, name, uval ? kbuf : NULL, cap);
+    if (n < 0) return -1;
+    if (uval && size > 0) {
+        usize c = ((usize)n < cap) ? (usize)n : cap;
+        if (c > 0 && copy_to_user(uval, kbuf, c) != 0) return -14;
+    }
+    return n;
+}
+
+static i64 sys_listxattr_user(u64 upath, u64 ulist, usize size) {
+    char path[256], kbuf[512];
+    copy_user_string(path, sizeof(path), upath);
+    usize cap = size < sizeof(kbuf) ? size : sizeof(kbuf);
+    isize n = sys_listxattr(path, ulist ? kbuf : NULL, cap);
+    if (n < 0) return -1;
+    if (ulist && size > 0) {
+        usize c = ((usize)n < cap) ? (usize)n : cap;
+        if (c > 0 && copy_to_user(ulist, kbuf, c) != 0) return -14;
+    }
+    return n;
+}
+
+static i64 sys_removexattr_user(u64 upath, u64 uname) {
+    char path[256], name[128];
+    copy_user_string(path, sizeof(path), upath);
+    copy_user_string(name, sizeof(name), uname);
+    return sys_removexattr(path, name);
+}
+
+static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
+    yamfs_ctl_arg_t karg;
+    if (copy_from_user(&karg, uarg, sizeof(karg)) != 0) return -14;
+    u8 *kextra = NULL;
+    void *ep = NULL;
+    usize elen = extra_len > 4096 ? 4096 : extra_len;
+    if (uextra && elen > 0) {
+        kextra = (u8 *)kmalloc(4096);
+        if (!kextra) return -12;
+        memset(kextra, 0, elen);
+        ep = kextra;
+    }
+    i64 rc = sys_yamfs_ctl(op, &karg, ep, elen);
+    if (copy_to_user(uarg, &karg, sizeof(karg)) != 0) {
+        if (kextra) kfree(kextra);
+        return -14;
+    }
+    if (ep && rc > 0 && copy_to_user(uextra, kextra, elen) != 0) {
+        kfree(kextra);
+        return -14;
+    }
+    if (kextra) kfree(kextra);
+    return rc;
 }
 
 /* ---- select: wait for multiple file descriptors ---- */
@@ -1631,6 +1757,20 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_MADVISE:         return sys_madvise((void *)a1, (usize)a2, (u32)a3);
     case SYS_CGROUP_CTL:      return sys_cgroup_ctl_user(a1, a2, a3);
     case SYS_MEM_PRESSURE:    return sys_mem_pressure_user(a1, a2, a3);
+    case SYS_SYMLINK:         return sys_symlink_user(a1, a2);
+    case SYS_READLINK:        return sys_readlink_user(a1, a2, (usize)a3);
+    case SYS_LINK:            return sys_link_user(a1, a2);
+    case SYS_CHMOD:           return sys_chmod_user(a1, (u32)a2);
+    case SYS_CHOWN:           return sys_chown_user(a1, (u32)a2, (u32)a3);
+    case SYS_FSYNC:           return sys_fsync((int)a1);
+    case SYS_FDATASYNC:       return sys_fdatasync((int)a1);
+    case SYS_FLOCK:           return sys_flock((int)a1, (int)a2);
+    case SYS_LSTAT:           return sys_lstat_user(a1, a2);
+    case SYS_SETXATTR:        return sys_setxattr_user(a1, a2, a3, (usize)a4, (int)a5);
+    case SYS_GETXATTR:        return sys_getxattr_user(a1, a2, a3, (usize)a4);
+    case SYS_LISTXATTR:       return sys_listxattr_user(a1, a2, (usize)a3);
+    case SYS_REMOVEXATTR:     return sys_removexattr_user(a1, a2);
+    case SYS_YAMFS_CTL:       return sys_yamfs_ctl_user((u32)a1, a2, a3, (usize)a4);
 
     default: return -1;
     }

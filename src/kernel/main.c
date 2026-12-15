@@ -48,6 +48,8 @@
 #include "drivers/core/driver_manager.h"
 #include "drivers/block/block.h"
 #include "drivers/block/virtio_blk.h"
+#include "drivers/block/virtio_scsi.h"
+#include "drivers/block/nvme.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/input/evdev.h"
 #include "sched/wait.h"
@@ -411,6 +413,8 @@ void kernel_main(void) {
         driver_bind_pci_inventory();
         block_init();
         virtio_blk_init_all();
+        virtio_scsi_init_all();
+        nvme_init_all();
         block_dump();
         bcache_init();
         vfs_init();

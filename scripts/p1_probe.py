@@ -44,7 +44,7 @@ class QemuSession:
             "qemu-system-x86_64",
             "-cdrom", self.iso,
             "-drive", f"file={self.disk},format=raw,if=none,id=vd0",
-            "-device", "virtio-blk-pci,drive=vd0,disable-modern=on",
+            "-device", "virtio-blk-pci,drive=vd0",
             "-snapshot",
             "-serial", f"unix:{self.sock_path},server=on,wait=off",
             "-display", "none",

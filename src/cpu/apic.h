@@ -6,8 +6,14 @@
 
 #define APIC_VEC_SPURIOUS  0xFF
 #define APIC_VEC_TIMER     0x20   /* same as legacy IRQ0 vector */
+#define APIC_VEC_MSI_BASE  0x30   /* 48..127 reserved for MSI / MSI-X */
+#define APIC_VEC_MSI_END   0x7F
 #define APIC_VEC_TLB       0xF0
 #define APIC_VEC_RESCHED   0xF1
+
+u8   apic_alloc_msi_vector(void);
+u64  apic_msi_address(u32 dest_lapic_id);
+u32  apic_msi_data(u8 vector);
 
 void  apic_init(u64 hhdm);            /* call after acpi_init */
 void  apic_init_local(void);          /* call on every CPU */

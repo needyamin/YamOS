@@ -150,6 +150,22 @@ static void parse_fadt(sdt_hdr_t *t) {
     g_info.has_fadt     = true;
 }
 
+static void parse_mcfg(sdt_hdr_t *t) {
+    /* MCFG: 36-byte sdt_hdr_t + 8-byte reserved + array of 16-byte allocation entries. */
+    if (!t || t->length < 44) return;
+    const u8 *b = (const u8 *)t;
+    u32 avail = t->length - 44;
+    u32 count = avail / 16u;
+    for (u32 i = 0; i < count && g_info.mcfg_count < ACPI_MAX_MCFG_ALLOCS; i++) {
+        const u8 *e = b + 44 + (i * 16u);
+        acpi_mcfg_alloc_t *m = &g_info.mcfg[g_info.mcfg_count++];
+        m->base_addr     = *(const u64 *)(const void *)(e + 0);
+        m->segment_group = *(const u16 *)(const void *)(e + 8);
+        m->start_bus     = e[10];
+        m->end_bus       = e[11];
+    }
+}
+
 void acpi_init(void *rsdp_addr, u64 hhdm_offset) {
     g_hhdm = hhdm_offset;
     if (!rsdp_addr) { kprintf_color(0xFFFF3333, "[ACPI] No RSDP\n"); return; }
@@ -175,12 +191,14 @@ void acpi_init(void *rsdp_addr, u64 hhdm_offset) {
         if (memcmp(t->sig, "APIC", 4) == 0) parse_madt((madt_t *)t);
         if (memcmp(t->sig, "HPET", 4) == 0) parse_hpet((hpet_t *)t);
         if (memcmp(t->sig, "FACP", 4) == 0) parse_fadt(t);
+        if (memcmp(t->sig, "MCFG", 4) == 0) parse_mcfg(t);
     }
 
     kprintf_color(0xFF00FF88,
-        "[ACPI] %s rev=%u  CPUs=%u  IOAPICs=%u  LAPIC=0x%lx HPET=0x%lx\n",
+        "[ACPI] %s rev=%u  CPUs=%u  IOAPICs=%u  LAPIC=0x%lx HPET=0x%lx MCFG=%u\n",
         xsdt ? "XSDT" : "RSDT", r->rev,
-        g_info.cpu_count, g_info.ioapic_count, g_info.lapic_addr, g_info.hpet_addr);
+        g_info.cpu_count, g_info.ioapic_count, g_info.lapic_addr, g_info.hpet_addr,
+        g_info.mcfg_count);
     if (g_info.has_fadt) {
         kprintf_color(0xFF00FF88,
             "[ACPI] FADT PM1a_CNT=0x%x PM1b_CNT=0x%x len=%u (S5 via PM1 control)\n",

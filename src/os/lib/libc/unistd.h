@@ -141,11 +141,29 @@ static inline int dup2(int oldfd, int newfd) {
     return (int)syscall2(SYS_DUP2, (u64)oldfd, (u64)newfd);
 }
 static inline ssize_t readlink(const char *path, char *buf, size_t bufsiz) {
-    (void)path;
-    (void)buf;
-    (void)bufsiz;
-    errno = ENOSYS;
-    return -1;
+    ssize_t rc = (ssize_t)syscall3(SYS_READLINK, (u64)path, (u64)buf, (u64)bufsiz);
+    if (rc < 0) { errno = EINVAL; return -1; }
+    return rc;
+}
+static inline int symlink(const char *target, const char *linkpath) {
+    int rc = (int)syscall2(SYS_SYMLINK, (u64)target, (u64)linkpath);
+    if (rc < 0) errno = EEXIST;
+    return rc;
+}
+static inline int link(const char *oldpath, const char *newpath) {
+    int rc = (int)syscall2(SYS_LINK, (u64)oldpath, (u64)newpath);
+    if (rc < 0) errno = ENOENT;
+    return rc;
+}
+static inline int fsync(int fd) {
+    int rc = (int)syscall1(SYS_FSYNC, (u64)fd);
+    if (rc < 0) errno = EIO;
+    return rc;
+}
+static inline int fdatasync(int fd) {
+    int rc = (int)syscall1(SYS_FDATASYNC, (u64)fd);
+    if (rc < 0) errno = EIO;
+    return rc;
 }
 static inline int close_range(unsigned int first, unsigned int last, int flags) {
     (void)flags;
@@ -170,13 +188,17 @@ static inline char *ctermid(char *s) {
     for (int i = 0; term[i]; i++) s[i] = term[i];
     return s;
 }
-static inline int chown(const char *path, uid_t owner, gid_t group) { (void)path; (void)owner; (void)group; return 0; }
-static inline int fchown(int fd, uid_t owner, gid_t group) { (void)fd; (void)owner; (void)group; return 0; }
-static inline int lchown(const char *path, uid_t owner, gid_t group) { (void)path; (void)owner; (void)group; return 0; }
-static inline int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
-    (void)dirfd; (void)path; (void)owner; (void)group; (void)flags; return 0;
+static inline int chown(const char *path, uid_t owner, gid_t group) {
+    int rc = (int)syscall3(SYS_CHOWN, (u64)path, (u64)owner, (u64)group);
+    if (rc < 0) errno = ENOENT;
+    return rc;
 }
-static inline void sync(void) {}
+static inline int fchown(int fd, uid_t owner, gid_t group) { (void)fd; (void)owner; (void)group; return 0; }
+static inline int lchown(const char *path, uid_t owner, gid_t group) { return chown(path, owner, group); }
+static inline int fchownat(int dirfd, const char *path, uid_t owner, gid_t group, int flags) {
+    (void)dirfd; (void)flags; return chown(path, owner, group);
+}
+static inline void sync(void) { (void)syscall1(SYS_FSYNC, (u64)-1); }
 static inline int nice(int inc) { (void)inc; return 0; }
 static inline int rename(const char *oldpath, const char *newpath) {
     int rc = (int)syscall2(SYS_RENAME, (u64)oldpath, (u64)newpath);

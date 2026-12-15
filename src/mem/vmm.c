@@ -762,6 +762,26 @@ bool vmm_map_huge_page(u64 *pml4, u64 virt, u64 phys, u64 flags) {
     return true;
 }
 
+static u64 g_iomap_next = 0xFFFFF00000000000ULL;
+
+volatile void *vmm_iomap(u64 phys, usize bytes) {
+    if (phys == 0 || bytes == 0) return NULL;
+    u64 off = phys & (PAGE_SIZE - 1);
+    u64 pbase = phys & ~(u64)(PAGE_SIZE - 1);
+    usize mapped = (bytes + off + PAGE_SIZE - 1) & ~(usize)(PAGE_SIZE - 1);
+    u64 vbase = __atomic_fetch_add(&g_iomap_next, (u64)mapped, __ATOMIC_RELAXED);
+    if (vbase + mapped >= 0xFFFFF80000000000ULL) return NULL;
+    u64 *pml4 = vmm_get_kernel_pml4();
+    for (usize i = 0; i < mapped; i += PAGE_SIZE) {
+        if (!vmm_map_page_noshot(pml4, vbase + i, pbase + i,
+                                 VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_NOCACHE)) {
+            return NULL;
+        }
+    }
+    vmm_shootdown_mm_range(NULL, vbase, vbase + mapped, mapped > 64 * PAGE_SIZE);
+    return (volatile void *)(vbase + off);
+}
+
 void vmm_unmap_page_noshot(u64 *pml4, u64 virt) {
     if (!pml4 || !(pml4[pml4_index(virt)] & VMM_FLAG_PRESENT)) return;
     u64 *pdpt = (u64 *)vmm_phys_to_virt(pml4[pml4_index(virt)] & 0x000FFFFFFFFFF000ULL);

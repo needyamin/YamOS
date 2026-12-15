@@ -4,9 +4,17 @@
 
 #include <nexus/types.h>
 
-#define ACPI_MAX_CPUS    256
-#define ACPI_MAX_IOAPICS 8
-#define ACPI_MAX_ISOS    16
+#define ACPI_MAX_CPUS        256
+#define ACPI_MAX_IOAPICS     8
+#define ACPI_MAX_ISOS        16
+#define ACPI_MAX_MCFG_ALLOCS 8
+
+typedef struct {
+    u64 base_addr;
+    u16 segment_group;
+    u8  start_bus;
+    u8  end_bus;
+} acpi_mcfg_alloc_t;
 
 typedef struct {
     u32  apic_id;
@@ -40,6 +48,7 @@ typedef struct {
     u32 cpu_count;
     u32 ioapic_count;
     u32 iso_count;
+    u32 mcfg_count;
     /* FADT-derived power management registers. Zero when there is no FADT. */
     u32 pm1a_cnt_blk;
     u32 pm1b_cnt_blk;
@@ -50,6 +59,7 @@ typedef struct {
     acpi_cpu_t    cpus[ACPI_MAX_CPUS];
     acpi_ioapic_t ioapics[ACPI_MAX_IOAPICS];
     acpi_iso_t    isos[ACPI_MAX_ISOS];
+    acpi_mcfg_alloc_t mcfg[ACPI_MAX_MCFG_ALLOCS];
 } acpi_info_t;
 
 /* rsdp_addr = pointer from limine RSDP request */

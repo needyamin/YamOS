@@ -28,6 +28,10 @@ try {
     & $Spid3rBin build "src\kernel\spid3r_khelper.matrix" --target x86_64-unknown-yamos --profile=kernel --release --emit-obj -o "build\kernel\spid3r_khelper.o"
     if ($LASTEXITCODE -ne 0) { throw "Ring-0 spid3r_khelper build failed ($LASTEXITCODE)" }
 
+    Write-Host "[SPID3R-R0] Building src/kernel/yamfs_engine.matrix..."
+    & $Spid3rBin build "src\kernel\yamfs_engine.matrix" --target x86_64-unknown-yamos --profile=kernel --release --emit-obj -o "build\kernel\yamfs_engine.o"
+    if ($LASTEXITCODE -ne 0) { throw "Ring-0 yamfs_engine build failed ($LASTEXITCODE)" }
+
     $r3Apps = @(
         @{ Src = "src\os\apps\spid3r_hello.matrix"; Out = "build\spid3r-hello.elf" },
         @{ Src = "src\os\apps\spid3r_svc.matrix"; Out = "build\spid3r-svc.elf" },

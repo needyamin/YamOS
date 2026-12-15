@@ -29,6 +29,8 @@
 #define LOCK_RANK_GRAPH       88
 #define LOCK_RANK_BCACHE      90
 #define LOCK_RANK_VBLK        91
+#define LOCK_RANK_VSCSI       91
+#define LOCK_RANK_NVME        91
 #define LOCK_RANK_TLB         92
 #define LOCK_RANK_CONSOLE     95
 #define LOCK_RANK_CONSOLE_SUB 96
@@ -38,6 +40,8 @@ typedef struct {
     u8           rank;
     const char  *name;
 } spinlock_t;
+
+extern void vmm_service_tlb_shootdown_ipi(void);
 
 #define SPINLOCK_INIT { 0, LOCK_RANK_NONE, "anon" }
 #define SPINLOCK_NAMED_INIT(r, n) { 0, (r), (n) }
@@ -60,8 +64,10 @@ ALWAYS_INLINE u64 spin_lock_irqsave(spinlock_t *s) {
 #ifdef YAM_LOCKDEP
     lockdep_on_acquire(s->rank, s->name, false);
 #endif
-    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE))
+    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
+        vmm_service_tlb_shootdown_ipi();
         __asm__ volatile ("pause");
+    }
     return flags;
 }
 
@@ -71,8 +77,10 @@ ALWAYS_INLINE u64 spin_lock_irqsave_nested(spinlock_t *s) {
 #ifdef YAM_LOCKDEP
     lockdep_on_acquire(s->rank, s->name, true);
 #endif
-    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE))
+    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
+        vmm_service_tlb_shootdown_ipi();
         __asm__ volatile ("pause");
+    }
     return flags;
 }
 
@@ -88,16 +96,20 @@ ALWAYS_INLINE void spin_lock(spinlock_t *s) {
 #ifdef YAM_LOCKDEP
     lockdep_on_acquire(s->rank, s->name, false);
 #endif
-    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE))
+    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
+        vmm_service_tlb_shootdown_ipi();
         __asm__ volatile ("pause");
+    }
 }
 
 ALWAYS_INLINE void spin_lock_nested(spinlock_t *s) {
 #ifdef YAM_LOCKDEP
     lockdep_on_acquire(s->rank, s->name, true);
 #endif
-    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE))
+    while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
+        vmm_service_tlb_shootdown_ipi();
         __asm__ volatile ("pause");
+    }
 }
 
 ALWAYS_INLINE bool spin_trylock(spinlock_t *s) {

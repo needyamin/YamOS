@@ -1,0 +1,359 @@
+// ============================================================================
+// YamFS — Freestanding Ring-0 Kernel Storage Engine (--profile=kernel)
+// Zero-GC, pure integer (-mno-sse -mno-red-zone -mcmodel=kernel):
+//   - Castagnoli CRC32C (0x82F63B78) data & metadata verification
+//   - Dual alternating superblock validation & atomic generation seal
+//   - CoW B+tree 4 KiB block verification & header checksum sealing
+//   - Inline LZ4 block compressor & decompressor for extent payloads
+//   - Deterministic FNV-1a key hashing for CoW B+tree directory lookups
+// ============================================================================
+
+public fn yamfs_k_crc32c(buf_addr: int, len: int, seed: int) -> int {
+    let crc = bit_xor(bit_and(seed, 0xFFFFFFFF), 0xFFFFFFFF);
+    let i = 0;
+    while i < len {
+        let b = mmio_read8(buf_addr + i);
+        crc = bit_and(bit_xor(crc, b), 0xFFFFFFFF);
+        let bit = 0;
+        while bit < 8 {
+            let lsb = bit_and(crc, 1);
+            crc = shr(crc, 1);
+            if lsb != 0 {
+                crc = bit_xor(crc, 0x82F63B78);
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    return bit_and(bit_xor(crc, 0xFFFFFFFF), 0xFFFFFFFF);
+}
+
+public fn yamfs_k_name_hash(buf_addr: int, len: int) -> int {
+    // 64-bit FNV-1a offset basis constructed cleanly in signed i64
+    let h = bit_or(shl(0xCBF29CE4, 32), 0x84222325);
+    let i = 0;
+    while i < len {
+        let b = mmio_read8(buf_addr + i);
+        h = bit_xor(h, b);
+        h = h * 0x100000001B3;
+        i += 1;
+    }
+    return bit_and(h, 0x7FFFFFFFFFFFFFFF);
+}
+
+// Superblock layout (first 128 bytes):
+//   +0   u64 magic           ("YAMFS_01" = 0x31305F53464D4159)
+//   +8   u32 version         (1)
+//   +12  u32 block_size      (4096)
+//   +16  u64 gen             (>= 1)
+//   +24..119 metadata fields (total_blocks, free_blocks, root_tree, snap_tbl, bitmap_idx, next_ino...)
+//   +120 u32 crc32c          (CRC32C over bytes 0..120)
+//   +124 u32 reserved
+public fn yamfs_k_superblock_seal(sb_addr: int) -> int {
+    let crc = yamfs_k_crc32c(sb_addr, 120, 0);
+    mmio_write32(sb_addr + 120, crc);
+    memory_barrier();
+    return crc;
+}
+
+public fn yamfs_k_superblock_verify(sb_addr: int) -> int {
+    if sb_addr == 0 {
+        return -1;
+    }
+    let magic = mmio_read64(sb_addr + 0);
+    if magic != 0x31305F53464D4159 {
+        return -1;
+    }
+    let ver = mmio_read32(sb_addr + 8);
+    let bsz = mmio_read32(sb_addr + 12);
+    if ver != 1 || bsz != 4096 {
+        return -1;
+    }
+    let gen = mmio_read64(sb_addr + 16);
+    if gen <= 0 {
+        return -1;
+    }
+    let stored = mmio_read32(sb_addr + 120);
+    let calc = yamfs_k_crc32c(sb_addr, 120, 0);
+    if stored != calc {
+        return -1;
+    }
+    return gen;
+}
+
+public fn yamfs_k_pick_superblock(sb0_addr: int, sb1_addr: int) -> int {
+    let g0 = yamfs_k_superblock_verify(sb0_addr);
+    let g1 = yamfs_k_superblock_verify(sb1_addr);
+    if g0 < 0 && g1 < 0 {
+        return -1;
+    }
+    if g1 > g0 {
+        return 1;
+    }
+    return 0;
+}
+
+// 4096-byte CoW B+tree node / metadata block header (32 bytes):
+//   +0  u32 magic   (0x594E4F44 = "YNOD")
+//   +4  u32 level
+//   +8  u32 nr_items
+//   +12 u32 crc32c  (over [0..12] combined with [16..4096])
+//   +16 u64 gen
+//   +24 u64 self_block
+public fn yamfs_k_block_seal(blk_addr: int) -> int {
+    // Temporarily zero [12..16], CRC whole 4096 bytes, then store CRC at +12
+    mmio_write32(blk_addr + 12, 0);
+    let crc = yamfs_k_crc32c(blk_addr, 4096, 0);
+    mmio_write32(blk_addr + 12, crc);
+    memory_barrier();
+    return crc;
+}
+
+public fn yamfs_k_block_verify(blk_addr: int, expected_gen: int) -> int {
+    if blk_addr == 0 {
+        return 0;
+    }
+    let magic = mmio_read32(blk_addr + 0);
+    if magic != 0x594E4F44 {
+        return 0;
+    }
+    if expected_gen > 0 {
+        let gen = mmio_read64(blk_addr + 16);
+        if gen > expected_gen {
+            return 0;
+        }
+    }
+    let stored = mmio_read32(blk_addr + 12);
+    mmio_write32(blk_addr + 12, 0);
+    let calc = yamfs_k_crc32c(blk_addr, 4096, 0);
+    mmio_write32(blk_addr + 12, stored);
+    if stored != calc {
+        return 0;
+    }
+    return 1;
+}
+
+// CoW B+tree key compare helper (unsigned u64 ordering for objid & offset):
+// key = { u64 objid (+0), u8 type (+8), u64 offset (+16) }
+// Returns -1 (a < b), 0 (a == b), 1 (a > b)
+public fn yamfs_k_key_cmp(a_addr: int, b_addr: int) -> int {
+    let bias = shl(1, 63);
+    let a_obj = bit_xor(mmio_read64(a_addr + 0), bias);
+    let b_obj = bit_xor(mmio_read64(b_addr + 0), bias);
+    if a_obj < b_obj {
+        return -1;
+    }
+    if a_obj > b_obj {
+        return 1;
+    }
+    let a_ty = mmio_read8(a_addr + 8);
+    let b_ty = mmio_read8(b_addr + 8);
+    if a_ty < b_ty {
+        return -1;
+    }
+    if a_ty > b_ty {
+        return 1;
+    }
+    let a_off = bit_xor(mmio_read64(a_addr + 16), bias);
+    let b_off = bit_xor(mmio_read64(b_addr + 16), bias);
+    if a_off < b_off {
+        return -1;
+    }
+    if a_off > b_off {
+        return 1;
+    }
+    return 0;
+}
+
+// Fast inline LZ4-compatible block compressor (with bounded lookback window).
+// Returns compressed byte length (0 < out < src_len), or -1 if incompressible.
+public fn yamfs_k_lz4_compress(src_addr: int, src_len: int, dst_addr: int, dst_cap: int) -> int {
+    if src_len <= 16 || dst_cap < src_len {
+        return -1;
+    }
+    let ip = 0;
+    let op = 0;
+    let anchor = 0;
+    let limit = src_len - 5;
+
+    while ip < limit {
+        let cur32 = mmio_read32(src_addr + ip);
+        let best_off = 0;
+        let best_len = 0;
+        let search_start = ip - 128;
+        if search_start < 0 {
+            search_start = 0;
+        }
+        let cand = ip - 1;
+        while cand >= search_start {
+            if mmio_read32(src_addr + cand) == cur32 {
+                let mlen = 4;
+                while ip + mlen < src_len && cand + mlen < ip && mlen < 64 {
+                    if mmio_read8(src_addr + cand + mlen) != mmio_read8(src_addr + ip + mlen) {
+                        break;
+                    }
+                    mlen += 1;
+                }
+                if mlen > best_len {
+                    best_len = mlen;
+                    best_off = ip - cand;
+                    if mlen >= 32 {
+                        break;
+                    }
+                }
+            }
+            cand -= 1;
+        }
+
+        if best_len < 4 || best_off <= 0 || best_off > 65535 {
+            ip += 1;
+        } else {
+            let lit_len = ip - anchor;
+            let ml_code = best_len - 4;
+            let tok_lit = lit_len;
+            if tok_lit >= 15 {
+                tok_lit = 15;
+            }
+            let tok_ml = ml_code;
+            if tok_ml >= 15 {
+                tok_ml = 15;
+            }
+            // Reserve worst-case space for token + lengths + literals + 2-byte offset
+            if op + 8 + lit_len >= dst_cap {
+                return -1;
+            }
+            mmio_write8(dst_addr + op, bit_or(shl(tok_lit, 4), tok_ml));
+            op += 1;
+            if lit_len >= 15 {
+                let rem_l = lit_len - 15;
+                while rem_l >= 255 {
+                    mmio_write8(dst_addr + op, 255);
+                    op += 1;
+                    rem_l -= 255;
+                }
+                mmio_write8(dst_addr + op, rem_l);
+                op += 1;
+            }
+            let li = 0;
+            while li < lit_len {
+                mmio_write8(dst_addr + op, mmio_read8(src_addr + anchor + li));
+                op += 1;
+                li += 1;
+            }
+            mmio_write8(dst_addr + op, bit_and(best_off, 0xFF));
+            mmio_write8(dst_addr + op + 1, bit_and(shr(best_off, 8), 0xFF));
+            op += 2;
+            if ml_code >= 15 {
+                let rem_m = ml_code - 15;
+                while rem_m >= 255 {
+                    mmio_write8(dst_addr + op, 255);
+                    op += 1;
+                    rem_m -= 255;
+                }
+                mmio_write8(dst_addr + op, rem_m);
+                op += 1;
+            }
+            ip += best_len;
+            anchor = ip;
+        }
+    }
+
+    // Trailing literal block
+    let tail_lit = src_len - anchor;
+    let tok_tail = tail_lit;
+    if tok_tail >= 15 {
+        tok_tail = 15;
+    }
+    if op + 6 + tail_lit >= src_len || op + 6 + tail_lit > dst_cap {
+        return -1;
+    }
+    mmio_write8(dst_addr + op, shl(tok_tail, 4));
+    op += 1;
+    if tail_lit >= 15 {
+        let rem_t = tail_lit - 15;
+        while rem_t >= 255 {
+            mmio_write8(dst_addr + op, 255);
+            op += 1;
+            rem_t -= 255;
+        }
+        mmio_write8(dst_addr + op, rem_t);
+        op += 1;
+    }
+    let ti = 0;
+    while ti < tail_lit {
+        mmio_write8(dst_addr + op, mmio_read8(src_addr + anchor + ti));
+        op += 1;
+        ti += 1;
+    }
+    if op >= src_len {
+        return -1;
+    }
+    return op;
+}
+
+public fn yamfs_k_lz4_decompress(src_addr: int, src_len: int, dst_addr: int, dst_cap: int) -> int {
+    if src_len <= 0 || dst_cap <= 0 {
+        return -1;
+    }
+    let ip = 0;
+    let op = 0;
+    while ip < src_len {
+        let tok = mmio_read8(src_addr + ip);
+        ip += 1;
+        let lit_len = shr(tok, 4);
+        if lit_len == 15 {
+            while ip < src_len {
+                let ext = mmio_read8(src_addr + ip);
+                ip += 1;
+                lit_len += ext;
+                if ext != 255 {
+                    break;
+                }
+            }
+        }
+        if ip + lit_len > src_len || op + lit_len > dst_cap {
+            return -1;
+        }
+        let i = 0;
+        while i < lit_len {
+            mmio_write8(dst_addr + op, mmio_read8(src_addr + ip));
+            op += 1;
+            ip += 1;
+            i += 1;
+        }
+        if ip >= src_len {
+            break;
+        }
+        if ip + 2 > src_len {
+            return -1;
+        }
+        let off_lo = mmio_read8(src_addr + ip);
+        let off_hi = mmio_read8(src_addr + ip + 1);
+        ip += 2;
+        let offset = bit_or(off_lo, shl(off_hi, 8));
+        if offset <= 0 || offset > op {
+            return -1;
+        }
+        let match_len = bit_and(tok, 15) + 4;
+        if bit_and(tok, 15) == 15 {
+            while ip < src_len {
+                let ext_m = mmio_read8(src_addr + ip);
+                ip += 1;
+                match_len += ext_m;
+                if ext_m != 255 {
+                    break;
+                }
+            }
+        }
+        if op + match_len > dst_cap {
+            return -1;
+        }
+        let m = 0;
+        while m < match_len {
+            mmio_write8(dst_addr + op, mmio_read8(dst_addr + op - offset));
+            op += 1;
+            m += 1;
+        }
+    }
+    return op;
+}

@@ -69,6 +69,27 @@ static void lapic_write(u32 r, u32 v) {
     *(volatile u32 *)(g_lapic + r) = v;
 }
 
+static volatile u32 g_next_msi_vec = APIC_VEC_MSI_BASE;
+
+u8 apic_alloc_msi_vector(void) {
+    u32 v = __atomic_fetch_add(&g_next_msi_vec, 1u, __ATOMIC_RELAXED);
+    if (v > APIC_VEC_MSI_END) {
+        /* Wrap within 0x30..0x7F if an extreme device count exhausts 80 vectors */
+        v = APIC_VEC_MSI_BASE + ((v - APIC_VEC_MSI_BASE) % (APIC_VEC_MSI_END - APIC_VEC_MSI_BASE + 1u));
+    }
+    return (u8)v;
+}
+
+u64 apic_msi_address(u32 dest_lapic_id) {
+    /* Standard x86 MSI address format: 0xFEE00000 | (dest_apic_id[7:0] << 12), fixed phys mode */
+    return 0xFEE00000ULL | (((u64)(dest_lapic_id & 0xFFu)) << 12);
+}
+
+u32 apic_msi_data(u8 vector) {
+    /* Edge-triggered, fixed delivery mode (000) */
+    return (u32)vector;
+}
+
 void apic_eoi(void) {
     if (g_x2apic_enabled) { wrmsr(0x80Bu, 0); return; }
     if (g_lapic) lapic_write(LAPIC_EOI, 0);

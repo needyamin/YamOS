@@ -78,7 +78,18 @@ int stat(const char *path, struct stat *st) {
 }
 
 int lstat(const char *path, struct stat *st) {
-    return stat(path, st);
+    if (!path || !st) {
+        errno = EINVAL;
+        return -1;
+    }
+    yam_stat_t yst;
+    int rc = (int)syscall2(SYS_LSTAT, (u64)path, (u64)&yst);
+    if (rc < 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    copy_yam_stat(st, &yst);
+    return 0;
 }
 
 int fstat(int fd, struct stat *st) {

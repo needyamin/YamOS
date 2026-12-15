@@ -102,6 +102,25 @@ ISR_NOERR 46   ; Primary ATA (IRQ 14)
 ISR_NOERR 47   ; Secondary ATA (IRQ 15)
 
 ; ============================================================================
+; MSI / MSI-X dynamic hardware interrupt vectors (48-127)
+; ============================================================================
+%assign msi_vec 48
+%rep 80
+    ISR_NOERR msi_vec
+%assign msi_vec msi_vec + 1
+%endrep
+
+section .rodata
+[global isr_msi_stub_table]
+isr_msi_stub_table:
+%assign msi_vec 48
+%rep 80
+    dq isr_stub_%+ msi_vec
+%assign msi_vec msi_vec + 1
+%endrep
+section .text
+
+; ============================================================================
 ; Local APIC software vectors
 ; ============================================================================
 ISR_NOERR 240  ; TLB shootdown IPI

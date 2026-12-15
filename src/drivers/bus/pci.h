@@ -27,9 +27,11 @@ typedef struct {
     u8  cap_ptr;
     u8  msi_cap;
     u8  msix_cap;
+    u16 pcie_ext_cap_count;
     bool has_capabilities;
     bool has_msi;
     bool has_msix;
+    bool has_ecam;
 } pci_device_t;
 
 typedef enum {
@@ -68,6 +70,16 @@ u8  pci_read_8(u8 bus, u8 slot, u8 func, u8 offset);
 void pci_write_32(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
 void pci_write_16(u8 bus, u8 slot, u8 func, u8 offset, u16 value);
 
+/* Extended PCIe configuration space access (0..4095 via ECAM when available) */
+bool pci_ecam_active(void);
+u64  pci_ecam_base(void);
+u32  pci_read_ext_32(u8 bus, u8 slot, u8 func, u16 offset);
+u16  pci_read_ext_16(u8 bus, u8 slot, u8 func, u16 offset);
+u8   pci_read_ext_8(u8 bus, u8 slot, u8 func, u16 offset);
+void pci_write_ext_32(u8 bus, u8 slot, u8 func, u16 offset, u32 value);
+void pci_write_ext_16(u8 bus, u8 slot, u8 func, u16 offset, u16 value);
+u16  pci_find_ext_capability(pci_device_t *dev, u16 cap_id);
+
 /* Device enablement helpers used by real drivers */
 u16 pci_command(pci_device_t *dev);
 u16 pci_status(pci_device_t *dev);
@@ -79,10 +91,13 @@ void pci_enable_bus_master(pci_device_t *dev);
 void pci_disable_legacy_interrupt(pci_device_t *dev);
 void pci_enable_legacy_interrupt(pci_device_t *dev);
 
-/* PCI capability list helpers. Returns 0 when the capability is absent. */
-u8 pci_find_capability(pci_device_t *dev, u8 cap_id);
+/* PCI capability list & MSI/MSI-X helpers. Returns 0 when absent. */
+u8   pci_find_capability(pci_device_t *dev, u8 cap_id);
 bool pci_has_msi(pci_device_t *dev);
 bool pci_has_msix(pci_device_t *dev);
+u16  pci_msix_table_size(pci_device_t *dev);
+bool pci_enable_msix(pci_device_t *dev, u16 count, const u8 *vectors, const u32 *lapic_ids);
+bool pci_enable_msi(pci_device_t *dev, u8 vector, u32 lapic_id);
 
 /* BAR decoder. Returns false when the BAR is absent or invalid. */
 bool pci_read_bar(pci_device_t *dev, u8 bar_index, pci_bar_t *out);

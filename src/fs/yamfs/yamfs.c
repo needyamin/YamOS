@@ -1,0 +1,2218 @@
+/* ============================================================================
+ * YamFS — Crash-Safe Copy-on-Write B+Tree Server Filesystem
+ * Block/VFS I/O seam paired with freestanding Spid3r (`--profile=kernel`)
+ * functions in src/kernel/yamfs_engine.matrix (CRC32C, LZ4, SB/block seal).
+ * ============================================================================ */
+#include "yamfs.h"
+#include "../../cpu/tsc.h"
+#include "../../drivers/timer/rtc.h"
+#include "../../lib/kprintf.h"
+#include "../../lib/spinlock.h"
+#include "../../lib/string.h"
+#include "../../mem/heap.h"
+#include "../../mem/pmm.h"
+#include "../../mem/vmm.h"
+
+/* External Spid3r Ring-0 (`--profile=kernel`) symbols from yamfs_engine.o */
+extern i64 yamfs_k_crc32c(i64 buf_addr, i64 len, i64 seed);
+extern i64 yamfs_k_name_hash(i64 buf_addr, i64 len);
+extern i64 yamfs_k_superblock_seal(i64 sb_addr);
+extern i64 yamfs_k_superblock_verify(i64 sb_addr);
+extern i64 yamfs_k_pick_superblock(i64 sb0_addr, i64 sb1_addr);
+extern i64 yamfs_k_block_seal(i64 blk_addr);
+extern i64 yamfs_k_block_verify(i64 blk_addr, i64 expected_gen);
+extern i64 yamfs_k_key_cmp(i64 a_addr, i64 b_addr);
+extern i64 yamfs_k_lz4_compress(i64 src_addr, i64 src_len, i64 dst_addr, i64 dst_cap);
+extern i64 yamfs_k_lz4_decompress(i64 src_addr, i64 src_len, i64 dst_addr, i64 dst_cap);
+
+#define YAMFS_NODE_MAGIC      0x594E4F44u /* "YNOD" */
+#define YAMFS_SB_SLOT0_BLK    1ULL
+#define YAMFS_SB_SLOT1_BLK    2ULL
+#define YAMFS_MIN_BLOCKS      64ULL
+#define YAMFS_BITS_PER_BLK    (YAMFS_BLOCK_SIZE * 8u)
+#define YAMFS_MAX_BMP_BLOCKS  512u
+#define YAMFS_ROOT_INO        1ULL
+
+#define YAMFS_KEY_INODE       1u
+#define YAMFS_KEY_DIR         2u
+#define YAMFS_KEY_EXTENT      3u
+#define YAMFS_KEY_XATTR       4u
+
+#define YAMFS_EXT_LZ4         (1u << 0)
+#define YAMFS_EXT_DIRECT      (1u << 1)
+
+#define YAMFS_MAX_INTERNAL_KEYS 126u
+
+typedef struct PACKED {
+    u64 magic;
+    u32 version;
+    u32 block_size;
+    u64 gen;
+    u64 total_blocks;
+    u64 free_blocks;
+    u64 root_tree_block;
+    u64 snap_table_block;
+    u64 bitmap_index_block;
+    u64 next_ino;
+    u64 flags;
+    u64 root_ino;
+    u8  pad[32];
+    u32 crc32c;
+    u32 rsvd2;
+    u8  tail[YAMFS_BLOCK_SIZE - 128];
+} yamfs_sb_t;
+
+_Static_assert(sizeof(yamfs_sb_t) == YAMFS_BLOCK_SIZE, "superblock must be 4096 B");
+_Static_assert(__builtin_offsetof(yamfs_sb_t, crc32c) == 120, "crc32c offset must be 120");
+
+typedef struct PACKED {
+    u32 magic;
+    u32 level;
+    u32 nr_items;
+    u32 crc32c;
+    u64 gen;
+    u64 self_block;
+} yamfs_node_hdr_t;
+
+typedef struct PACKED {
+    u64 objectid;
+    u8  type;
+    u8  pad[7];
+    u64 offset;
+} yamfs_key_t;
+
+typedef struct PACKED {
+    yamfs_key_t key;
+    u64         child_block;
+} yamfs_key_ptr_t;
+
+typedef struct PACKED {
+    yamfs_key_t key;
+    u16         data_off;
+    u16         data_len;
+    u32         reserved;
+} yamfs_leaf_item_t;
+
+typedef struct PACKED {
+    u64 ino;
+    u32 mode;
+    u32 nlink;
+    u32 uid;
+    u32 gid;
+    u64 size;
+    u64 blocks;
+    i64 atime;
+    i64 mtime;
+    i64 ctime;
+    u16 target_len;
+    u8  pad[6];
+} yamfs_inode_val_t;
+
+typedef struct PACKED {
+    u64 child_ino;
+    u8  file_type;
+    u8  name_len;
+    char name[];
+} yamfs_dir_val_t;
+
+typedef struct PACKED {
+    u64 disk_block;
+    u32 raw_len;
+    u32 disk_len;
+    u32 flags;
+    u32 data_crc32c;
+} yamfs_extent_val_t;
+
+typedef struct PACKED {
+    u8  name_len;
+    u8  rsvd;
+    u16 val_len;
+    u8  payload[];
+} yamfs_xattr_val_t;
+
+typedef struct PACKED {
+    yamfs_node_hdr_t hdr;
+    u64              ptrs[(YAMFS_BLOCK_SIZE - sizeof(yamfs_node_hdr_t)) / 8u];
+} yamfs_bmp_index_t;
+
+typedef struct PACKED {
+    yamfs_node_hdr_t   hdr;
+    yamfs_snap_entry_t entries[YAMFS_MAX_SNAPSHOTS];
+    u8                 pad[YAMFS_BLOCK_SIZE - sizeof(yamfs_node_hdr_t) -
+                           YAMFS_MAX_SNAPSHOTS * sizeof(yamfs_snap_entry_t)];
+} yamfs_snap_blk_t;
+
+_Static_assert(sizeof(yamfs_bmp_index_t) == YAMFS_BLOCK_SIZE, "bmp index must be 4096 B");
+_Static_assert(sizeof(yamfs_snap_blk_t) == YAMFS_BLOCK_SIZE, "snap blk must be 4096 B");
+
+struct yamfs_vol {
+    block_device_t    *dev;
+    u64                part_start_lba;
+    u64                part_sectors;
+    u32                sec_per_blk;
+    u64                total_blocks;
+    u64                free_blocks;
+    u64                gen;
+    u64                root_tree_block;
+    u64                snap_table_block;
+    u64                bitmap_index_block;
+    u64                next_ino;
+    u32                active_sb_slot;
+    u32                bmp_blk_count;
+    u8                *live_bmp;
+    u8                *pre_tx_bmp;
+    u8                *snap_pin_bmp;
+    yamfs_snap_entry_t snaps[YAMFS_MAX_SNAPSHOTS];
+    u32                snap_count;
+    u64                crc_errors;
+    u64                lz4_saved_bytes;
+    u64                alloc_cursor;
+    int                active_subvol;
+    bool               tx_dirty;
+    bool               mounted;
+    spinlock_t         lock;
+};
+
+static inline u64 yamfs_cur_root(const yamfs_vol_t *v) {
+    if (v->active_subvol >= 0 && (u32)v->active_subvol < v->snap_count) {
+        return v->snaps[v->active_subvol].root_tree_block;
+    }
+    return v->root_tree_block;
+}
+
+static inline void yamfs_set_cur_root(yamfs_vol_t *v, u64 blk) {
+    if (v->active_subvol >= 0 && (u32)v->active_subvol < v->snap_count) {
+        v->snaps[v->active_subvol].root_tree_block = blk;
+    } else {
+        v->root_tree_block = blk;
+    }
+}
+
+static inline i64 saddr(const void *p) { return (i64)(uintptr_t)p; }
+
+static i64 yamfs_now_sec(void) {
+    rtc_time_t t;
+    rtc_read(&t);
+    if (t.year >= 1970) {
+        return (i64)((t.year - 1970) * 31536000LL + t.month * 2592000LL + t.day * 86400LL +
+                     t.hour * 3600LL + t.minute * 60LL + t.second);
+    }
+    return (i64)(clock_monotonic_ns() / 1000000000ULL);
+}
+
+static bool yamfs_dev_read_blk(yamfs_vol_t *v, u64 blk, void *buf) {
+    if (!v || !v->dev || !v->dev->read || blk >= v->total_blocks) return false;
+    u64 lba = v->part_start_lba + blk * v->sec_per_blk;
+    return v->dev->read(v->dev, lba, v->sec_per_blk, buf) == 0;
+}
+
+static bool yamfs_dev_write_blk(yamfs_vol_t *v, u64 blk, const void *buf) {
+    if (!v || !v->dev || !v->dev->write || blk >= v->total_blocks) return false;
+    u64 lba = v->part_start_lba + blk * v->sec_per_blk;
+    return v->dev->write(v->dev, lba, v->sec_per_blk, buf) == 0;
+}
+
+static void yamfs_dev_flush(yamfs_vol_t *v) {
+    if (v && v->dev && v->dev->flush) (void)v->dev->flush(v->dev);
+}
+
+static inline bool bmp_get(const u8 *bmp, u64 b) {
+    return (bmp[b >> 3] & (1u << (b & 7u))) != 0;
+}
+static inline void bmp_set(u8 *bmp, u64 b) {
+    bmp[b >> 3] |= (u8)(1u << (b & 7u));
+}
+static inline void bmp_clr(u8 *bmp, u64 b) {
+    bmp[b >> 3] &= (u8)~(1u << (b & 7u));
+}
+
+static u64 yamfs_alloc_blk(yamfs_vol_t *v) {
+    if (!v || v->free_blocks == 0) return 0;
+    u64 start = v->alloc_cursor < 4 ? 4 : v->alloc_cursor;
+    for (u64 pass = 0; pass < 2; pass++) {
+        u64 lo = (pass == 0) ? start : 4;
+        u64 hi = (pass == 0) ? v->total_blocks : start;
+        for (u64 b = lo; b < hi; b++) {
+            if (!bmp_get(v->live_bmp, b) &&
+                !bmp_get(v->pre_tx_bmp, b) &&
+                !bmp_get(v->snap_pin_bmp, b)) {
+                bmp_set(v->live_bmp, b);
+                v->free_blocks--;
+                v->alloc_cursor = (b + 1 < v->total_blocks) ? (b + 1) : 4;
+                v->tx_dirty = true;
+                return b;
+            }
+        }
+    }
+    return 0;
+}
+
+static void yamfs_free_blk(yamfs_vol_t *v, u64 b) {
+    if (!v || b < 4 || b >= v->total_blocks) return;
+    if (bmp_get(v->live_bmp, b)) {
+        bmp_clr(v->live_bmp, b);
+        v->free_blocks++;
+        v->tx_dirty = true;
+    }
+}
+
+/* Snapshot pinning marks live blocks so snapshots stay immutable under CoW */
+static void yamfs_recompute_snap_pins(yamfs_vol_t *v) {
+    usize bmp_bytes = (usize)v->bmp_blk_count * YAMFS_BLOCK_SIZE;
+    memset(v->snap_pin_bmp, 0, bmp_bytes);
+    yamfs_bmp_index_t *idx = (yamfs_bmp_index_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *tmp = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!idx || !tmp) {
+        if (idx) kfree(idx);
+        if (tmp) kfree(tmp);
+        return;
+    }
+    for (u32 s = 0; s < v->snap_count; s++) {
+        u64 idx_blk = v->snaps[s].bitmap_index_block;
+        if (!idx_blk || idx_blk >= v->total_blocks) continue;
+        if (!yamfs_dev_read_blk(v, idx_blk, idx)) continue;
+        if (!yamfs_k_block_verify(saddr(idx), 0)) continue;
+        bmp_set(v->snap_pin_bmp, idx_blk);
+        for (u32 i = 0; i < v->bmp_blk_count && i < 508; i++) {
+            if (idx->ptrs[i] == 0) continue;
+            bmp_set(v->snap_pin_bmp, idx->ptrs[i]);
+            if (yamfs_dev_read_blk(v, idx->ptrs[i], tmp)) {
+                usize off = (usize)i * YAMFS_BLOCK_SIZE;
+                for (usize k = 0; k < YAMFS_BLOCK_SIZE && (off + k) < bmp_bytes; k++) {
+                    v->snap_pin_bmp[off + k] |= tmp[k];
+                }
+            }
+        }
+    }
+    kfree(tmp);
+    kfree(idx);
+}
+
+static bool yamfs_commit_tx(yamfs_vol_t *v) {
+    if (!v || !v->mounted) return false;
+    if (!v->tx_dirty) return true;
+
+    u64 new_gen = v->gen + 1ULL;
+
+    /* 1. CoW allocate and write snapshot table */
+    yamfs_snap_blk_t *sblk = (yamfs_snap_blk_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    yamfs_bmp_index_t *bidx = (yamfs_bmp_index_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *bmp_chunk = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    yamfs_sb_t *sb = (yamfs_sb_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!sblk || !bidx || !bmp_chunk || !sb) {
+        if (sblk) kfree(sblk);
+        if (bidx) kfree(bidx);
+        if (bmp_chunk) kfree(bmp_chunk);
+        if (sb) kfree(sb);
+        return false;
+    }
+
+    if (v->snap_table_block >= 4) yamfs_free_blk(v, v->snap_table_block);
+    if (v->bitmap_index_block >= 4) yamfs_free_blk(v, v->bitmap_index_block);
+
+    /* Reuse bidx briefly to free previous bitmap chunks, avoiding stack allocation */
+    memset(bidx, 0, YAMFS_BLOCK_SIZE);
+    if (v->bitmap_index_block >= 4 &&
+        yamfs_dev_read_blk(v, v->bitmap_index_block, bidx) &&
+        yamfs_k_block_verify(saddr(bidx), 0)) {
+        for (u32 i = 0; i < v->bmp_blk_count && i < 508; i++) {
+            if (bidx->ptrs[i] >= 4) yamfs_free_blk(v, bidx->ptrs[i]);
+        }
+    }
+
+    u64 new_snap_blk = yamfs_alloc_blk(v);
+    u64 new_bidx_blk = yamfs_alloc_blk(v);
+    u64 *new_bmp_blks = (u64 *)bmp_chunk;
+    memset(new_bmp_blks, 0, YAMFS_MAX_BMP_BLOCKS * sizeof(u64));
+    bool alloc_ok = (new_snap_blk != 0 && new_bidx_blk != 0);
+    for (u32 i = 0; i < v->bmp_blk_count && alloc_ok; i++) {
+        new_bmp_blks[i] = yamfs_alloc_blk(v);
+        if (!new_bmp_blks[i]) alloc_ok = false;
+    }
+    if (!alloc_ok) {
+        kfree(sblk); kfree(bidx); kfree(bmp_chunk); kfree(sb);
+        return false;
+    }
+
+    memset(sblk, 0, YAMFS_BLOCK_SIZE);
+    sblk->hdr.magic = YAMFS_NODE_MAGIC;
+    sblk->hdr.nr_items = v->snap_count;
+    sblk->hdr.gen = new_gen;
+    sblk->hdr.self_block = new_snap_blk;
+    for (u32 i = 0; i < v->snap_count && i < YAMFS_MAX_SNAPSHOTS; i++) {
+        sblk->entries[i] = v->snaps[i];
+    }
+    (void)yamfs_k_block_seal(saddr(sblk));
+
+    memset(bidx, 0, YAMFS_BLOCK_SIZE);
+    bidx->hdr.magic = YAMFS_NODE_MAGIC;
+    bidx->hdr.nr_items = v->bmp_blk_count;
+    bidx->hdr.gen = new_gen;
+    bidx->hdr.self_block = new_bidx_blk;
+    for (u32 i = 0; i < v->bmp_blk_count; i++) {
+        bidx->ptrs[i] = new_bmp_blks[i];
+    }
+    (void)yamfs_k_block_seal(saddr(bidx));
+
+    /* Write CoW bitmap chunks (read block numbers from bidx since bmp_chunk is overwritten) */
+    for (u32 i = 0; i < v->bmp_blk_count; i++) {
+        memcpy(bmp_chunk, v->live_bmp + (usize)i * YAMFS_BLOCK_SIZE, YAMFS_BLOCK_SIZE);
+        if (!yamfs_dev_write_blk(v, bidx->ptrs[i], bmp_chunk)) {
+            kfree(sblk); kfree(bidx); kfree(bmp_chunk); kfree(sb);
+            return false;
+        }
+    }
+    if (!yamfs_dev_write_blk(v, new_bidx_blk, bidx) ||
+        !yamfs_dev_write_blk(v, new_snap_blk, sblk)) {
+        kfree(sblk); kfree(bidx); kfree(bmp_chunk); kfree(sb);
+        return false;
+    }
+
+    /* Barrier 1 before alternating superblock root flip */
+    yamfs_dev_flush(v);
+
+    memset(sb, 0, YAMFS_BLOCK_SIZE);
+    sb->magic              = YAMFS_MAGIC;
+    sb->version            = 1;
+    sb->block_size         = YAMFS_BLOCK_SIZE;
+    sb->gen                = new_gen;
+    sb->total_blocks       = v->total_blocks;
+    sb->free_blocks        = v->free_blocks;
+    sb->root_tree_block    = v->root_tree_block;
+    sb->snap_table_block   = new_snap_blk;
+    sb->bitmap_index_block = new_bidx_blk;
+    sb->next_ino           = v->next_ino;
+    sb->root_ino           = YAMFS_ROOT_INO;
+    (void)yamfs_k_superblock_seal(saddr(sb));
+
+    u64 sb_blk = (new_gen & 1ULL) ? YAMFS_SB_SLOT0_BLK : YAMFS_SB_SLOT1_BLK;
+    bool sb_ok = yamfs_dev_write_blk(v, sb_blk, sb);
+    yamfs_dev_flush(v);
+
+    kfree(sblk); kfree(bidx); kfree(bmp_chunk); kfree(sb);
+    if (!sb_ok) return false;
+
+    v->gen                = new_gen;
+    v->snap_table_block   = new_snap_blk;
+    v->bitmap_index_block = new_bidx_blk;
+    v->active_sb_slot     = (u32)((new_gen & 1ULL) ? 0u : 1u);
+    memcpy(v->pre_tx_bmp, v->live_bmp, (usize)v->bmp_blk_count * YAMFS_BLOCK_SIZE);
+    v->tx_dirty = false;
+    return true;
+}
+
+/* ---- CoW B+Tree Engine ---- */
+
+static bool btree_read_verify(yamfs_vol_t *v, u64 blk, u8 *buf) {
+    if (!v || !blk || !yamfs_dev_read_blk(v, blk, buf)) return false;
+    if (!yamfs_k_block_verify(saddr(buf), (i64)v->gen + 1LL)) {
+        v->crc_errors++;
+        kprintf("[YAMFS] CRC32C metadata mismatch on block=%lu\n", blk);
+        return false;
+    }
+    return true;
+}
+
+static bool btree_lookup_exact(yamfs_vol_t *v, const yamfs_key_t *key,
+                               void *val_out, u16 *len_out) {
+    u64 root_blk = v ? yamfs_cur_root(v) : 0;
+    if (!v || !key || !root_blk) return false;
+    u8 *node = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!node) return false;
+
+    u64 blk = root_blk;
+    for (u32 depth = 0; depth < 16; depth++) {
+        if (!btree_read_verify(v, blk, node)) {
+            kfree(node);
+            return false;
+        }
+        yamfs_node_hdr_t *hdr = (yamfs_node_hdr_t *)node;
+        if (hdr->level == 0) {
+            yamfs_leaf_item_t *items = (yamfs_leaf_item_t *)(node + sizeof(yamfs_node_hdr_t));
+            for (u32 i = 0; i < hdr->nr_items; i++) {
+                i64 c = yamfs_k_key_cmp(saddr(&items[i].key), saddr(key));
+                if (c == 0) {
+                    if (val_out && items[i].data_len > 0) {
+                        u16 copy = items[i].data_len;
+                        if (len_out && *len_out < copy) copy = *len_out;
+                        memcpy(val_out, node + items[i].data_off, copy);
+                    }
+                    if (len_out) *len_out = items[i].data_len;
+                    kfree(node);
+                    return true;
+                }
+                if (c > 0) break;
+            }
+            kfree(node);
+            return false;
+        }
+        yamfs_key_ptr_t *ptrs = (yamfs_key_ptr_t *)(node + sizeof(yamfs_node_hdr_t));
+        if (hdr->nr_items == 0) {
+            kfree(node);
+            return false;
+        }
+        u32 child_idx = 0;
+        for (u32 i = 1; i < hdr->nr_items; i++) {
+            if (yamfs_k_key_cmp(saddr(&ptrs[i].key), saddr(key)) <= 0) child_idx = i;
+            else break;
+        }
+        blk = ptrs[child_idx].child_block;
+    }
+
+    kfree(node);
+    return false;
+}
+
+/* Enumerate leaves in sorted key order starting >= min_key; callback stops if returns false */
+typedef bool (*btree_iter_cb)(const yamfs_key_t *key, const void *val, u16 len, void *ctx);
+
+static bool btree_walk_node(yamfs_vol_t *v, u64 blk, const yamfs_key_t *min_key,
+                            const yamfs_key_t *max_key, btree_iter_cb cb, void *ctx, bool *stop) {
+    if (*stop || !blk) return true;
+    u8 *node = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!node) return false;
+    if (!btree_read_verify(v, blk, node)) {
+        kfree(node);
+        return false;
+    }
+    yamfs_node_hdr_t *hdr = (yamfs_node_hdr_t *)node;
+    if (hdr->level == 0) {
+        yamfs_leaf_item_t *items = (yamfs_leaf_item_t *)(node + sizeof(yamfs_node_hdr_t));
+        for (u32 i = 0; i < hdr->nr_items && !*stop; i++) {
+            if (min_key && yamfs_k_key_cmp(saddr(&items[i].key), saddr(min_key)) < 0) continue;
+            if (max_key && yamfs_k_key_cmp(saddr(&items[i].key), saddr(max_key)) > 0) {
+                *stop = true;
+                break;
+            }
+            if (!cb(&items[i].key, node + items[i].data_off, items[i].data_len, ctx)) {
+                *stop = true;
+                break;
+            }
+        }
+        kfree(node);
+        return true;
+    }
+
+    yamfs_key_ptr_t *ptrs = (yamfs_key_ptr_t *)(node + sizeof(yamfs_node_hdr_t));
+    for (u32 i = 0; i < hdr->nr_items && !*stop; i++) {
+        if (max_key && i > 0 && yamfs_k_key_cmp(saddr(&ptrs[i].key), saddr(max_key)) > 0) {
+            *stop = true;
+            break;
+        }
+        if (min_key && i + 1 < hdr->nr_items &&
+            yamfs_k_key_cmp(saddr(&ptrs[i + 1].key), saddr(min_key)) <= 0) {
+            continue;
+        }
+        if (!btree_walk_node(v, ptrs[i].child_block, min_key, max_key, cb, ctx, stop)) {
+            kfree(node);
+            return false;
+        }
+    }
+    kfree(node);
+    return true;
+}
+
+typedef struct {
+    yamfs_key_t key;
+    u16         len;
+    u8         *data;
+} leaf_mem_item_t;
+
+static bool leaf_write_packed(yamfs_vol_t *v, leaf_mem_item_t *items, u32 start, u32 count,
+                              u64 *out_blk, yamfs_key_t *out_min_key) {
+    u8 *buf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!buf) return false;
+    memset(buf, 0, YAMFS_BLOCK_SIZE);
+
+    u64 b = yamfs_alloc_blk(v);
+    if (!b) { kfree(buf); return false; }
+
+    yamfs_node_hdr_t *hdr = (yamfs_node_hdr_t *)buf;
+    hdr->magic      = YAMFS_NODE_MAGIC;
+    hdr->level      = 0;
+    hdr->nr_items   = count;
+    hdr->gen        = v->gen + 1ULL;
+    hdr->self_block = b;
+
+    yamfs_leaf_item_t *slots = (yamfs_leaf_item_t *)(buf + sizeof(yamfs_node_hdr_t));
+    u32 tail = YAMFS_BLOCK_SIZE;
+    for (u32 i = 0; i < count; i++) {
+        leaf_mem_item_t *it = &items[start + i];
+        tail -= it->len;
+        slots[i].key      = it->key;
+        slots[i].data_off = (u16)tail;
+        slots[i].data_len = it->len;
+        if (it->len > 0 && it->data) memcpy(buf + tail, it->data, it->len);
+    }
+
+    if (out_min_key && count > 0) *out_min_key = items[start].key;
+    (void)yamfs_k_block_seal(saddr(buf));
+    bool ok = yamfs_dev_write_blk(v, b, buf);
+    kfree(buf);
+    if (!ok) { yamfs_free_blk(v, b); return false; }
+    *out_blk = b;
+    return true;
+}
+
+static bool btree_cow_upsert_node(yamfs_vol_t *v, u64 blk, const yamfs_key_t *key,
+                                  const void *val, u16 val_len,
+                                  u64 *out_blk, yamfs_key_t *out_min_key,
+                                  u64 *split_blk, yamfs_key_t *split_key) {
+    *split_blk = 0;
+    u8 *node = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!node) return false;
+    if (!btree_read_verify(v, blk, node)) { kfree(node); return false; }
+
+    yamfs_node_hdr_t *hdr = (yamfs_node_hdr_t *)node;
+    if (hdr->level == 0) {
+        u32 n = hdr->nr_items;
+        leaf_mem_item_t *arr = (leaf_mem_item_t *)kmalloc((usize)(n + 1u) * sizeof(leaf_mem_item_t));
+        if (!arr) { kfree(node); return false; }
+        memset(arr, 0, (usize)(n + 1u) * sizeof(leaf_mem_item_t));
+
+        yamfs_leaf_item_t *slots = (yamfs_leaf_item_t *)(node + sizeof(yamfs_node_hdr_t));
+        bool replaced = false;
+        u32 out_n = 0;
+        usize total_payload = val_len;
+        for (u32 i = 0; i < n; i++) {
+            i64 cmp = yamfs_k_key_cmp(saddr(&slots[i].key), saddr(key));
+            if (cmp == 0) {
+                arr[out_n].key  = *key;
+                arr[out_n].len  = val_len;
+                arr[out_n].data = (u8 *)val;
+                out_n++;
+                replaced = true;
+            } else {
+                if (!replaced && cmp > 0) {
+                    arr[out_n].key  = *key;
+                    arr[out_n].len  = val_len;
+                    arr[out_n].data = (u8 *)val;
+                    out_n++;
+                    replaced = true;
+                }
+                arr[out_n].key  = slots[i].key;
+                arr[out_n].len  = slots[i].data_len;
+                arr[out_n].data = node + slots[i].data_off;
+                total_payload += slots[i].data_len;
+                out_n++;
+            }
+        }
+        if (!replaced) {
+            arr[out_n].key  = *key;
+            arr[out_n].len  = val_len;
+            arr[out_n].data = (u8 *)val;
+            out_n++;
+        }
+
+        usize need = sizeof(yamfs_node_hdr_t) + (usize)out_n * sizeof(yamfs_leaf_item_t) + total_payload;
+        bool ok = false;
+        if (need <= YAMFS_BLOCK_SIZE) {
+            ok = leaf_write_packed(v, arr, 0, out_n, out_blk, out_min_key);
+        } else if (out_n >= 2) {
+            u32 mid = out_n / 2u;
+            /* Ensure left fits cleanly within 4096 B */
+            while (mid > 1) {
+                usize lsz = sizeof(yamfs_node_hdr_t) + (usize)mid * sizeof(yamfs_leaf_item_t);
+                for (u32 k = 0; k < mid; k++) lsz += arr[k].len;
+                if (lsz <= YAMFS_BLOCK_SIZE) break;
+                mid--;
+            }
+            if (leaf_write_packed(v, arr, 0, mid, out_blk, out_min_key) &&
+                leaf_write_packed(v, arr, mid, out_n - mid, split_blk, split_key)) {
+                ok = true;
+            }
+        }
+        kfree(arr);
+        kfree(node);
+        if (ok) yamfs_free_blk(v, blk);
+        return ok;
+    }
+
+    /* Internal node CoW */
+    yamfs_key_ptr_t *ptrs = (yamfs_key_ptr_t *)(node + sizeof(yamfs_node_hdr_t));
+    u32 n = hdr->nr_items;
+    u32 cidx = 0;
+    for (u32 i = 1; i < n; i++) {
+        if (yamfs_k_key_cmp(saddr(&ptrs[i].key), saddr(key)) <= 0) cidx = i;
+        else break;
+    }
+
+    u64 child_new = 0, child_split_blk = 0;
+    yamfs_key_t child_min_key, child_split_key;
+    memset(&child_min_key, 0, sizeof(child_min_key));
+    memset(&child_split_key, 0, sizeof(child_split_key));
+
+    if (!btree_cow_upsert_node(v, ptrs[cidx].child_block, key, val, val_len,
+                               &child_new, &child_min_key, &child_split_blk, &child_split_key)) {
+        kfree(node);
+        return false;
+    }
+
+    yamfs_key_ptr_t *np = (yamfs_key_ptr_t *)kmalloc((usize)(n + 1u) * sizeof(yamfs_key_ptr_t));
+    if (!np) { kfree(node); return false; }
+
+    u32 out_n = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (i == cidx) {
+            np[out_n].key = child_min_key;
+            np[out_n].child_block = child_new;
+            out_n++;
+            if (child_split_blk) {
+                np[out_n].key = child_split_key;
+                np[out_n].child_block = child_split_blk;
+                out_n++;
+            }
+        } else {
+            np[out_n++] = ptrs[i];
+        }
+    }
+
+    bool ok = false;
+    if (out_n <= YAMFS_MAX_INTERNAL_KEYS) {
+        u8 *nbuf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        u64 nb = yamfs_alloc_blk(v);
+        if (nbuf && nb) {
+            memset(nbuf, 0, YAMFS_BLOCK_SIZE);
+            yamfs_node_hdr_t *nh = (yamfs_node_hdr_t *)nbuf;
+            nh->magic = YAMFS_NODE_MAGIC;
+            nh->level = hdr->level;
+            nh->nr_items = out_n;
+            nh->gen = v->gen + 1ULL;
+            nh->self_block = nb;
+            memcpy(nbuf + sizeof(yamfs_node_hdr_t), np, (usize)out_n * sizeof(yamfs_key_ptr_t));
+            (void)yamfs_k_block_seal(saddr(nbuf));
+            if (yamfs_dev_write_blk(v, nb, nbuf)) {
+                *out_blk = nb;
+                if (out_min_key) *out_min_key = np[0].key;
+                ok = true;
+            }
+        }
+        if (nbuf) kfree(nbuf);
+    } else {
+        u32 mid = out_n / 2u;
+        u8 *lb = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        u8 *rb = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        u64 lnum = yamfs_alloc_blk(v);
+        u64 rnum = yamfs_alloc_blk(v);
+        if (lb && rb && lnum && rnum) {
+            memset(lb, 0, YAMFS_BLOCK_SIZE);
+            memset(rb, 0, YAMFS_BLOCK_SIZE);
+            yamfs_node_hdr_t *lh = (yamfs_node_hdr_t *)lb;
+            lh->magic = YAMFS_NODE_MAGIC; lh->level = hdr->level; lh->nr_items = mid;
+            lh->gen = v->gen + 1ULL; lh->self_block = lnum;
+            memcpy(lb + sizeof(yamfs_node_hdr_t), np, (usize)mid * sizeof(yamfs_key_ptr_t));
+            (void)yamfs_k_block_seal(saddr(lb));
+
+            yamfs_node_hdr_t *rh = (yamfs_node_hdr_t *)rb;
+            rh->magic = YAMFS_NODE_MAGIC; rh->level = hdr->level; rh->nr_items = out_n - mid;
+            rh->gen = v->gen + 1ULL; rh->self_block = rnum;
+            memcpy(rb + sizeof(yamfs_node_hdr_t), np + mid, (usize)(out_n - mid) * sizeof(yamfs_key_ptr_t));
+            (void)yamfs_k_block_seal(saddr(rb));
+
+            if (yamfs_dev_write_blk(v, lnum, lb) && yamfs_dev_write_blk(v, rnum, rb)) {
+                *out_blk = lnum;
+                if (out_min_key) *out_min_key = np[0].key;
+                *split_blk = rnum;
+                *split_key = np[mid].key;
+                ok = true;
+            }
+        }
+        if (lb) kfree(lb);
+        if (rb) kfree(rb);
+    }
+
+    kfree(np);
+    kfree(node);
+    if (ok) yamfs_free_blk(v, blk);
+    return ok;
+}
+
+static bool btree_upsert(yamfs_vol_t *v, const yamfs_key_t *key, const void *val, u16 val_len) {
+    u64 new_root = 0, split_blk = 0;
+    yamfs_key_t min_k, split_k;
+    memset(&min_k, 0, sizeof(min_k));
+    memset(&split_k, 0, sizeof(split_k));
+
+    if (!btree_cow_upsert_node(v, yamfs_cur_root(v), key, val, val_len,
+                               &new_root, &min_k, &split_blk, &split_k)) {
+        return false;
+    }
+
+    if (split_blk == 0) {
+        yamfs_set_cur_root(v, new_root);
+        return true;
+    }
+
+    /* Promote root height */
+    u8 *rbuf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u64 rblk = yamfs_alloc_blk(v);
+    if (!rbuf || !rblk) {
+        if (rbuf) kfree(rbuf);
+        return false;
+    }
+    u32 old_lvl = 0;
+    if (yamfs_dev_read_blk(v, new_root, rbuf)) {
+        old_lvl = ((yamfs_node_hdr_t *)rbuf)->level;
+    }
+    memset(rbuf, 0, YAMFS_BLOCK_SIZE);
+    yamfs_node_hdr_t *rh = (yamfs_node_hdr_t *)rbuf;
+    rh->magic      = YAMFS_NODE_MAGIC;
+    rh->level      = old_lvl + 1u;
+    rh->nr_items   = 2;
+    rh->gen        = v->gen + 1ULL;
+    rh->self_block = rblk;
+    yamfs_key_ptr_t *ptrs = (yamfs_key_ptr_t *)(rbuf + sizeof(yamfs_node_hdr_t));
+    ptrs[0].key = min_k;   ptrs[0].child_block = new_root;
+    ptrs[1].key = split_k; ptrs[1].child_block = split_blk;
+    (void)yamfs_k_block_seal(saddr(rbuf));
+    bool ok = yamfs_dev_write_blk(v, rblk, rbuf);
+    kfree(rbuf);
+    if (ok) yamfs_set_cur_root(v, rblk);
+    return ok;
+}
+
+static bool btree_cow_delete_node(yamfs_vol_t *v, u64 blk, const yamfs_key_t *key,
+                                  bool *deleted, u64 *out_blk, yamfs_key_t *out_min_key) {
+    u8 *node = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!node) return false;
+    if (!btree_read_verify(v, blk, node)) { kfree(node); return false; }
+
+    yamfs_node_hdr_t *hdr = (yamfs_node_hdr_t *)node;
+    if (hdr->level == 0) {
+        u32 n = hdr->nr_items;
+        leaf_mem_item_t *arr = (leaf_mem_item_t *)kmalloc((usize)(n + 1u) * sizeof(leaf_mem_item_t));
+        if (!arr) { kfree(node); return false; }
+        yamfs_leaf_item_t *slots = (yamfs_leaf_item_t *)(node + sizeof(yamfs_node_hdr_t));
+        u32 out_n = 0;
+        for (u32 i = 0; i < n; i++) {
+            if (yamfs_k_key_cmp(saddr(&slots[i].key), saddr(key)) == 0) {
+                *deleted = true;
+                continue;
+            }
+            arr[out_n].key  = slots[i].key;
+            arr[out_n].len  = slots[i].data_len;
+            arr[out_n].data = node + slots[i].data_off;
+            out_n++;
+        }
+        bool ok = true;
+        if (*deleted) {
+            ok = leaf_write_packed(v, arr, 0, out_n, out_blk, out_min_key);
+            if (ok) yamfs_free_blk(v, blk);
+        } else {
+            *out_blk = blk;
+        }
+        kfree(arr);
+        kfree(node);
+        return ok;
+    }
+
+    yamfs_key_ptr_t *ptrs = (yamfs_key_ptr_t *)(node + sizeof(yamfs_node_hdr_t));
+    u32 n = hdr->nr_items;
+    u32 cidx = 0;
+    for (u32 i = 1; i < n; i++) {
+        if (yamfs_k_key_cmp(saddr(&ptrs[i].key), saddr(key)) <= 0) cidx = i;
+        else break;
+    }
+    u64 child_new = ptrs[cidx].child_block;
+    yamfs_key_t cmin;
+    memset(&cmin, 0, sizeof(cmin));
+    if (!btree_cow_delete_node(v, ptrs[cidx].child_block, key, deleted, &child_new, &cmin)) {
+        kfree(node);
+        return false;
+    }
+    if (!*deleted) {
+        *out_blk = blk;
+        kfree(node);
+        return true;
+    }
+
+    u8 *nbuf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u64 nb = yamfs_alloc_blk(v);
+    if (!nbuf || !nb) {
+        if (nbuf) kfree(nbuf);
+        kfree(node);
+        return false;
+    }
+    memcpy(nbuf, node, YAMFS_BLOCK_SIZE);
+    yamfs_node_hdr_t *nh = (yamfs_node_hdr_t *)nbuf;
+    nh->gen = v->gen + 1ULL;
+    nh->self_block = nb;
+    yamfs_key_ptr_t *nptrs = (yamfs_key_ptr_t *)(nbuf + sizeof(yamfs_node_hdr_t));
+    nptrs[cidx].child_block = child_new;
+    (void)yamfs_k_block_seal(saddr(nbuf));
+    bool ok = yamfs_dev_write_blk(v, nb, nbuf);
+    kfree(nbuf);
+    kfree(node);
+    if (ok) {
+        yamfs_free_blk(v, blk);
+        *out_blk = nb;
+        if (out_min_key) *out_min_key = nptrs[0].key;
+    }
+    return ok;
+}
+
+static bool btree_delete(yamfs_vol_t *v, const yamfs_key_t *key) {
+    bool deleted = false;
+    u64 cur_root = yamfs_cur_root(v);
+    u64 new_root = cur_root;
+    yamfs_key_t mk;
+    memset(&mk, 0, sizeof(mk));
+    if (!btree_cow_delete_node(v, cur_root, key, &deleted, &new_root, &mk)) return false;
+    if (deleted) yamfs_set_cur_root(v, new_root);
+    return deleted;
+}
+
+/* ---- POSIX Path / Inode / Dir Helpers ---- */
+
+static inline yamfs_key_t make_inode_key(u64 ino) {
+    yamfs_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.objectid = ino;
+    k.type     = YAMFS_KEY_INODE;
+    return k;
+}
+
+static inline yamfs_key_t make_extent_key(u64 ino, u64 aligned_off) {
+    yamfs_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.objectid = ino;
+    k.type     = YAMFS_KEY_EXTENT;
+    k.offset   = aligned_off;
+    return k;
+}
+
+typedef struct {
+    const char *name;
+    usize       name_len;
+    bool        found;
+    yamfs_key_t found_key;
+    u64         child_ino;
+    u8          file_type;
+    u64         max_seq_plus1;
+} dir_find_ctx_t;
+
+static bool dir_find_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    dir_find_ctx_t *ctx = (dir_find_ctx_t *)p;
+    if (len < sizeof(yamfs_dir_val_t)) return true;
+    const yamfs_dir_val_t *dv = (const yamfs_dir_val_t *)val;
+    u64 seq = key->offset & 0xFFULL;
+    if (seq + 1ULL > ctx->max_seq_plus1) ctx->max_seq_plus1 = seq + 1ULL;
+    if (dv->name_len == ctx->name_len &&
+        memcmp(dv->name, ctx->name, ctx->name_len) == 0) {
+        ctx->found     = true;
+        ctx->found_key = *key;
+        ctx->child_ino = dv->child_ino;
+        ctx->file_type = dv->file_type;
+        return false;
+    }
+    return true;
+}
+
+static bool yamfs_dir_lookup_child(yamfs_vol_t *v, u64 dir_ino, const char *name,
+                                   u64 *child_ino_out, yamfs_key_t *key_out,
+                                   u64 *next_free_offset_out) {
+    usize nlen = strlen(name);
+    u64 h = (u64)yamfs_k_name_hash(saddr(name), (i64)nlen) & ~0xFFULL;
+    yamfs_key_t lo, hi;
+    memset(&lo, 0, sizeof(lo));
+    memset(&hi, 0, sizeof(hi));
+    lo.objectid = dir_ino; lo.type = YAMFS_KEY_DIR; lo.offset = h;
+    hi.objectid = dir_ino; hi.type = YAMFS_KEY_DIR; hi.offset = h | 0xFFULL;
+
+    dir_find_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.name     = name;
+    ctx.name_len = nlen;
+    bool stop = false;
+    if (!btree_walk_node(v, yamfs_cur_root(v), &lo, &hi, dir_find_cb, &ctx, &stop)) return false;
+    if (next_free_offset_out) *next_free_offset_out = h | (ctx.max_seq_plus1 & 0xFFULL);
+    if (!ctx.found) return false;
+    if (child_ino_out) *child_ino_out = ctx.child_ino;
+    if (key_out) *key_out = ctx.found_key;
+    return true;
+}
+
+static bool yamfs_get_inode_full(yamfs_vol_t *v, u64 ino, yamfs_inode_val_t *iv,
+                                 char *target_out, usize target_cap) {
+    u8 buf[384];
+    u16 len = sizeof(buf);
+    yamfs_key_t k = make_inode_key(ino);
+    if (!btree_lookup_exact(v, &k, buf, &len) || len < sizeof(yamfs_inode_val_t)) return false;
+    memcpy(iv, buf, sizeof(*iv));
+    if (target_out && target_cap > 0) {
+        u16 tlen = iv->target_len;
+        if ((u16)(sizeof(*iv) + tlen) > len) tlen = (u16)(len - sizeof(*iv));
+        if ((usize)tlen + 1u > target_cap) tlen = (u16)(target_cap - 1u);
+        if (tlen > 0) memcpy(target_out, buf + sizeof(*iv), tlen);
+        target_out[tlen] = 0;
+    }
+    return true;
+}
+
+static bool yamfs_put_inode_full(yamfs_vol_t *v, const yamfs_inode_val_t *iv, const char *target) {
+    u8 buf[384];
+    u16 tlen = (target && iv->target_len > 0) ? iv->target_len : 0;
+    if (sizeof(*iv) + tlen > sizeof(buf)) tlen = (u16)(sizeof(buf) - sizeof(*iv));
+    yamfs_inode_val_t tmp = *iv;
+    tmp.target_len = tlen;
+    memcpy(buf, &tmp, sizeof(tmp));
+    if (tlen > 0) memcpy(buf + sizeof(tmp), target, tlen);
+    yamfs_key_t k = make_inode_key(iv->ino);
+    return btree_upsert(v, &k, buf, (u16)(sizeof(tmp) + tlen));
+}
+
+static bool yamfs_put_dir_entry(yamfs_vol_t *v, u64 parent_ino, const char *name, u64 child_ino, u8 ftype) {
+    u64 free_off = 0;
+    u64 existing = 0;
+    if (yamfs_dir_lookup_child(v, parent_ino, name, &existing, NULL, &free_off)) return false;
+    usize nlen = strlen(name);
+    if (nlen == 0 || nlen >= YAMFS_MAX_NAME) return false;
+    u8 buf[256];
+    yamfs_dir_val_t *dv = (yamfs_dir_val_t *)buf;
+    dv->child_ino = child_ino;
+    dv->file_type = ftype;
+    dv->name_len  = (u8)nlen;
+    memcpy(dv->name, name, nlen);
+    yamfs_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.objectid = parent_ino;
+    k.type     = YAMFS_KEY_DIR;
+    k.offset   = free_off;
+    return btree_upsert(v, &k, buf, (u16)(sizeof(yamfs_dir_val_t) + nlen));
+}
+
+static void split_parent_base(const char *path, char *parent, usize pcap, char *base, usize bcap) {
+    parent[0] = 0; base[0] = 0;
+    if (!path || path[0] != '/') return;
+    usize len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--;
+    usize last = 0;
+    for (usize i = 1; i < len; i++) {
+        if (path[i] == '/') last = i;
+    }
+    if (last == 0) {
+        strncpy(parent, "/", pcap - 1); parent[pcap - 1] = 0;
+        usize blen = len - 1;
+        if (blen >= bcap) blen = bcap - 1;
+        memcpy(base, path + 1, blen); base[blen] = 0;
+        return;
+    }
+    usize plen = last < pcap - 1 ? last : pcap - 1;
+    memcpy(parent, path, plen); parent[plen] = 0;
+    usize blen = len - last - 1;
+    if (blen >= bcap) blen = bcap - 1;
+    memcpy(base, path + last + 1, blen); base[blen] = 0;
+}
+
+static bool yamfs_resolve_locked(yamfs_vol_t *v, const char *path, bool follow_last,
+                                 u64 *ino_out, u64 *parent_ino_out, int depth) {
+    if (!v || !path || path[0] != '/' || depth > 8) return false;
+    if (strcmp(path, "/") == 0) {
+        if (ino_out) *ino_out = YAMFS_ROOT_INO;
+        if (parent_ino_out) *parent_ino_out = YAMFS_ROOT_INO;
+        return true;
+    }
+
+    u64 cur = YAMFS_ROOT_INO;
+    u64 par = YAMFS_ROOT_INO;
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        char comp[YAMFS_MAX_NAME];
+        usize n = 0;
+        while (*p && *p != '/' && n + 1 < sizeof(comp)) comp[n++] = *p++;
+        comp[n] = 0;
+        while (*p && *p != '/') p++;
+        bool is_last = true;
+        for (const char *q = p; *q; q++) {
+            if (*q != '/') { is_last = false; break; }
+        }
+        if (strcmp(comp, ".") == 0) continue;
+        par = cur;
+        u64 child = 0;
+        if (!yamfs_dir_lookup_child(v, cur, comp, &child, NULL, NULL)) return false;
+
+        yamfs_inode_val_t iv;
+        char target[256];
+        if (!yamfs_get_inode_full(v, child, &iv, target, sizeof(target))) return false;
+        if ((iv.mode & YAM_S_IFMT) == YAM_S_IFLNK && (!is_last || follow_last)) {
+            char next_path[384];
+            if (target[0] == '/') {
+                ksnprintf(next_path, sizeof(next_path), "%s%s", target, p);
+            } else {
+                /* Relative symlink against current path prefix up to parent */
+                usize prefix_len = (usize)(p - path) - n;
+                if (prefix_len >= sizeof(next_path)) prefix_len = sizeof(next_path) - 1;
+                memcpy(next_path, path, prefix_len);
+                next_path[prefix_len] = 0;
+                ksnprintf(next_path + prefix_len, sizeof(next_path) - prefix_len, "%s%s", target, p);
+            }
+            u64 resolved = 0, rpar = 0;
+            if (!yamfs_resolve_locked(v, next_path, follow_last, &resolved, &rpar, depth + 1)) {
+                return false;
+            }
+            cur = resolved;
+            par = rpar;
+            break;
+        }
+        cur = child;
+    }
+
+    if (ino_out) *ino_out = cur;
+    if (parent_ino_out) *parent_ino_out = par;
+    return true;
+}
+
+/* ---- Probe / Format / Mount / Unmount ---- */
+
+bool yamfs_probe(block_device_t *dev, u64 part_start_lba, u64 part_sectors) {
+    if (!dev || !dev->read || dev->sector_size == 0) return false;
+    u32 spb = YAMFS_BLOCK_SIZE / dev->sector_size;
+    if (spb == 0) spb = 1;
+    if (part_sectors / spb < YAMFS_MIN_BLOCKS) return false;
+
+    u8 *b0 = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *b1 = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!b0 || !b1) {
+        if (b0) kfree(b0);
+        if (b1) kfree(b1);
+        return false;
+    }
+    bool ok0 = dev->read(dev, part_start_lba + YAMFS_SB_SLOT0_BLK * spb, spb, b0) == 0;
+    bool ok1 = dev->read(dev, part_start_lba + YAMFS_SB_SLOT1_BLK * spb, spb, b1) == 0;
+    i64 pick = -1;
+    if (ok0 && ok1) pick = yamfs_k_pick_superblock(saddr(b0), saddr(b1));
+    else if (ok0 && yamfs_k_superblock_verify(saddr(b0)) > 0) pick = 0;
+    else if (ok1 && yamfs_k_superblock_verify(saddr(b1)) > 0) pick = 1;
+
+    kfree(b0);
+    kfree(b1);
+    return pick >= 0;
+}
+
+bool yamfs_format(block_device_t *dev, u64 part_start_lba, u64 part_sectors) {
+    if (!dev || !dev->write || !dev->read || dev->read_only || dev->sector_size == 0) return false;
+    u32 spb = YAMFS_BLOCK_SIZE / dev->sector_size;
+    if (spb == 0) spb = 1;
+    u64 total_blocks = part_sectors / spb;
+    if (total_blocks < YAMFS_MIN_BLOCKS) return false;
+
+    u32 bmp_blks = (u32)((total_blocks + YAMFS_BITS_PER_BLK - 1ULL) / YAMFS_BITS_PER_BLK);
+    if (bmp_blks == 0) bmp_blks = 1;
+    if (bmp_blks > YAMFS_MAX_BMP_BLOCKS) bmp_blks = YAMFS_MAX_BMP_BLOCKS;
+
+    usize bmp_bytes = (usize)bmp_blks * YAMFS_BLOCK_SIZE;
+    u8 *bmp = (u8 *)kmalloc(bmp_bytes);
+    yamfs_sb_t *sb = (yamfs_sb_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    yamfs_snap_blk_t *sblk = (yamfs_snap_blk_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    yamfs_bmp_index_t *bidx = (yamfs_bmp_index_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *root_node = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!bmp || !sb || !sblk || !bidx || !root_node) {
+        if (bmp) kfree(bmp);
+        if (sb) kfree(sb);
+        if (sblk) kfree(sblk);
+        if (bidx) kfree(bidx);
+        if (root_node) kfree(root_node);
+        return false;
+    }
+
+    memset(bmp, 0, bmp_bytes);
+    /* Reserve blocks 0 (boot/PMBR), 1 (SB0), 2 (SB1) */
+    bmp_set(bmp, 0);
+    bmp_set(bmp, YAMFS_SB_SLOT0_BLK);
+    bmp_set(bmp, YAMFS_SB_SLOT1_BLK);
+
+    u64 cur_blk = 4;
+    u64 root_tree_blk  = cur_blk++;
+    u64 snap_tbl_blk   = cur_blk++;
+    u64 bmp_idx_blk    = cur_blk++;
+    for (u64 b = 4; b < cur_blk + bmp_blks; b++) bmp_set(bmp, b);
+
+    /* Root leaf containing root directory inode 1 */
+    memset(root_node, 0, YAMFS_BLOCK_SIZE);
+    yamfs_node_hdr_t *nh = (yamfs_node_hdr_t *)root_node;
+    nh->magic = YAMFS_NODE_MAGIC;
+    nh->level = 0;
+    nh->nr_items = 1;
+    nh->gen = 1;
+    nh->self_block = root_tree_blk;
+
+    yamfs_inode_val_t root_iv;
+    memset(&root_iv, 0, sizeof(root_iv));
+    root_iv.ino   = YAMFS_ROOT_INO;
+    root_iv.mode  = YAM_S_IFDIR | 0755;
+    root_iv.nlink = 2;
+    root_iv.atime = root_iv.mtime = root_iv.ctime = yamfs_now_sec();
+
+    u32 tail = YAMFS_BLOCK_SIZE - sizeof(root_iv);
+    memcpy(root_node + tail, &root_iv, sizeof(root_iv));
+    yamfs_leaf_item_t *slot0 = (yamfs_leaf_item_t *)(root_node + sizeof(yamfs_node_hdr_t));
+    slot0->key      = make_inode_key(YAMFS_ROOT_INO);
+    slot0->data_off = (u16)tail;
+    slot0->data_len = sizeof(root_iv);
+    (void)yamfs_k_block_seal(saddr(root_node));
+
+    memset(sblk, 0, YAMFS_BLOCK_SIZE);
+    sblk->hdr.magic = YAMFS_NODE_MAGIC;
+    sblk->hdr.gen   = 1;
+    sblk->hdr.self_block = snap_tbl_blk;
+    (void)yamfs_k_block_seal(saddr(sblk));
+
+    memset(bidx, 0, YAMFS_BLOCK_SIZE);
+    bidx->hdr.magic = YAMFS_NODE_MAGIC;
+    bidx->hdr.nr_items = bmp_blks;
+    bidx->hdr.gen = 1;
+    bidx->hdr.self_block = bmp_idx_blk;
+    for (u32 i = 0; i < bmp_blks; i++) bidx->ptrs[i] = cur_blk + i;
+    (void)yamfs_k_block_seal(saddr(bidx));
+
+    u64 used = 3ULL + (cur_blk - 4ULL) + bmp_blks;
+    u64 free_b = total_blocks - used;
+
+    memset(sb, 0, YAMFS_BLOCK_SIZE);
+    sb->magic              = YAMFS_MAGIC;
+    sb->version            = 1;
+    sb->block_size         = YAMFS_BLOCK_SIZE;
+    sb->gen                = 1;
+    sb->total_blocks       = total_blocks;
+    sb->free_blocks        = free_b;
+    sb->root_tree_block    = root_tree_blk;
+    sb->snap_table_block   = snap_tbl_blk;
+    sb->bitmap_index_block = bmp_idx_blk;
+    sb->next_ino           = 2;
+    sb->root_ino           = YAMFS_ROOT_INO;
+    (void)yamfs_k_superblock_seal(saddr(sb));
+
+    bool ok = true;
+    ok &= dev->write(dev, part_start_lba + root_tree_blk * spb, spb, root_node) == 0;
+    ok &= dev->write(dev, part_start_lba + snap_tbl_blk * spb, spb, sblk) == 0;
+    ok &= dev->write(dev, part_start_lba + bmp_idx_blk * spb, spb, bidx) == 0;
+    for (u32 i = 0; i < bmp_blks && ok; i++) {
+        ok &= dev->write(dev, part_start_lba + (cur_blk + i) * spb, spb,
+                         bmp + (usize)i * YAMFS_BLOCK_SIZE) == 0;
+    }
+    if (dev->flush) (void)dev->flush(dev);
+    ok &= dev->write(dev, part_start_lba + YAMFS_SB_SLOT0_BLK * spb, spb, sb) == 0;
+    /* Clear slot 1 so stale prior images cannot compete */
+    memset(sb, 0, YAMFS_BLOCK_SIZE);
+    ok &= dev->write(dev, part_start_lba + YAMFS_SB_SLOT1_BLK * spb, spb, sb) == 0;
+    if (dev->flush) (void)dev->flush(dev);
+
+    kfree(bmp); kfree(sb); kfree(sblk); kfree(bidx); kfree(root_node);
+    if (ok) {
+        kprintf("[YAMFS] Formatted %s lba=%lu blocks=%lu free=%lu (CoW B+tree + CRC32C + LZ4)\n",
+                dev->name, part_start_lba, total_blocks, free_b);
+    }
+    return ok;
+}
+
+bool yamfs_mount(block_device_t *dev, u64 part_start_lba, u64 part_sectors, yamfs_vol_t **out) {
+    if (!dev || !dev->read || !out || dev->sector_size == 0) return false;
+    u32 spb = YAMFS_BLOCK_SIZE / dev->sector_size;
+    if (spb == 0) spb = 1;
+    u64 total_blocks = part_sectors / spb;
+    if (total_blocks < YAMFS_MIN_BLOCKS) return false;
+
+    yamfs_sb_t *sb0 = (yamfs_sb_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    yamfs_sb_t *sb1 = (yamfs_sb_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!sb0 || !sb1) {
+        if (sb0) kfree(sb0);
+        if (sb1) kfree(sb1);
+        return false;
+    }
+    bool r0 = dev->read(dev, part_start_lba + YAMFS_SB_SLOT0_BLK * spb, spb, sb0) == 0;
+    bool r1 = dev->read(dev, part_start_lba + YAMFS_SB_SLOT1_BLK * spb, spb, sb1) == 0;
+    i64 pick = -1;
+    if (r0 && r1) pick = yamfs_k_pick_superblock(saddr(sb0), saddr(sb1));
+    else if (r0 && yamfs_k_superblock_verify(saddr(sb0)) > 0) pick = 0;
+    else if (r1 && yamfs_k_superblock_verify(saddr(sb1)) > 0) pick = 1;
+
+    if (pick < 0) {
+        kfree(sb0); kfree(sb1);
+        return false;
+    }
+
+    const yamfs_sb_t *chosen = (pick == 0) ? sb0 : sb1;
+    yamfs_vol_t *v = (yamfs_vol_t *)kmalloc(sizeof(yamfs_vol_t));
+    if (!v) { kfree(sb0); kfree(sb1); return false; }
+    memset(v, 0, sizeof(*v));
+    spin_init_ranked(&v->lock, LOCK_RANK_FATFS, "yamfs");
+
+    v->dev                = dev;
+    v->part_start_lba     = part_start_lba;
+    v->part_sectors       = part_sectors;
+    v->sec_per_blk        = spb;
+    v->total_blocks       = chosen->total_blocks <= total_blocks ? chosen->total_blocks : total_blocks;
+    v->free_blocks        = chosen->free_blocks;
+    v->gen                = chosen->gen;
+    v->root_tree_block    = chosen->root_tree_block;
+    v->snap_table_block   = chosen->snap_table_block;
+    v->bitmap_index_block = chosen->bitmap_index_block;
+    v->next_ino           = chosen->next_ino;
+    v->active_sb_slot     = (u32)pick;
+
+    u32 bmp_blks = (u32)((v->total_blocks + YAMFS_BITS_PER_BLK - 1ULL) / YAMFS_BITS_PER_BLK);
+    if (bmp_blks == 0) bmp_blks = 1;
+    if (bmp_blks > YAMFS_MAX_BMP_BLOCKS) bmp_blks = YAMFS_MAX_BMP_BLOCKS;
+    v->bmp_blk_count = bmp_blks;
+
+    usize bmp_bytes = (usize)bmp_blks * YAMFS_BLOCK_SIZE;
+    v->live_bmp     = (u8 *)kmalloc(bmp_bytes);
+    v->pre_tx_bmp   = (u8 *)kmalloc(bmp_bytes);
+    v->snap_pin_bmp = (u8 *)kmalloc(bmp_bytes);
+    if (!v->live_bmp || !v->pre_tx_bmp || !v->snap_pin_bmp) {
+        yamfs_unmount(v);
+        kfree(sb0); kfree(sb1);
+        return false;
+    }
+    memset(v->live_bmp, 0, bmp_bytes);
+
+    yamfs_bmp_index_t *bidx = (yamfs_bmp_index_t *)sb0;
+    if (!yamfs_dev_read_blk(v, v->bitmap_index_block, bidx) ||
+        !yamfs_k_block_verify(saddr(bidx), (i64)v->gen + 1LL)) {
+        yamfs_unmount(v);
+        kfree(sb0); kfree(sb1);
+        return false;
+    }
+    for (u32 i = 0; i < bmp_blks && i < 508; i++) {
+        if (!bidx->ptrs[i] ||
+            !yamfs_dev_read_blk(v, bidx->ptrs[i], v->live_bmp + (usize)i * YAMFS_BLOCK_SIZE)) {
+            yamfs_unmount(v);
+            kfree(sb0); kfree(sb1);
+            return false;
+        }
+    }
+    memcpy(v->pre_tx_bmp, v->live_bmp, bmp_bytes);
+
+    yamfs_snap_blk_t *sblk = (yamfs_snap_blk_t *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (sblk && yamfs_dev_read_blk(v, v->snap_table_block, sblk) &&
+        yamfs_k_block_verify(saddr(sblk), (i64)v->gen + 1LL)) {
+        v->snap_count = sblk->hdr.nr_items < YAMFS_MAX_SNAPSHOTS ? sblk->hdr.nr_items : YAMFS_MAX_SNAPSHOTS;
+        for (u32 s = 0; s < v->snap_count; s++) v->snaps[s] = sblk->entries[s];
+    }
+    if (sblk) kfree(sblk);
+
+    yamfs_recompute_snap_pins(v);
+    v->active_subvol = -1;
+    v->mounted = true;
+    kfree(sb0);
+    kfree(sb1);
+
+    kprintf("[YAMFS] Mounted %s lba=%lu gen=%lu sb_slot=%u root_blk=%lu snaps=%u free=%lu/%lu\n",
+            dev->name, part_start_lba, v->gen, v->active_sb_slot, v->root_tree_block,
+            v->snap_count, v->free_blocks, v->total_blocks);
+    *out = v;
+    return true;
+}
+
+void yamfs_unmount(yamfs_vol_t *v) {
+    if (!v) return;
+    if (v->mounted && v->tx_dirty) (void)yamfs_commit_tx(v);
+    if (v->live_bmp) kfree(v->live_bmp);
+    if (v->pre_tx_bmp) kfree(v->pre_tx_bmp);
+    if (v->snap_pin_bmp) kfree(v->snap_pin_bmp);
+    kfree(v);
+}
+
+/* ---- Public VFS / POSIX Operations ---- */
+
+bool yamfs_stat(yamfs_vol_t *v, const char *path, yam_stat_t *out, bool follow_last_link) {
+    if (!v || !path || !out) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    bool ok = yamfs_resolve_locked(v, path, follow_last_link, &ino, NULL, 0) &&
+              yamfs_get_inode_full(v, ino, &iv, NULL, 0);
+    spin_unlock_irqrestore(&v->lock, f);
+    if (!ok) return false;
+
+    memset(out, 0, sizeof(*out));
+    out->dev     = 2;
+    out->ino     = iv.ino;
+    out->mode    = iv.mode;
+    out->nlink   = iv.nlink;
+    out->uid     = iv.uid;
+    out->gid     = iv.gid;
+    out->size    = (i64)iv.size;
+    out->blksize = YAMFS_BLOCK_SIZE;
+    out->blocks  = (i64)((iv.size + 511ULL) / 512ULL);
+    out->atime   = iv.atime;
+    out->mtime   = iv.mtime;
+    out->ctime   = iv.ctime;
+    return true;
+}
+
+typedef struct {
+    u32   target_idx;
+    u32   seen;
+    bool  found;
+    char *name_out;
+    usize name_cap;
+    usize *size_out;
+    bool  *is_dir_out;
+    yamfs_vol_t *vol;
+} readdir_ctx_t;
+
+static bool readdir_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    (void)key;
+    readdir_ctx_t *ctx = (readdir_ctx_t *)p;
+    if (len < sizeof(yamfs_dir_val_t)) return true;
+    const yamfs_dir_val_t *dv = (const yamfs_dir_val_t *)val;
+    if (ctx->seen == ctx->target_idx) {
+        usize n = dv->name_len;
+        if (n + 1 > ctx->name_cap) n = ctx->name_cap - 1;
+        memcpy(ctx->name_out, dv->name, n);
+        ctx->name_out[n] = 0;
+        yamfs_inode_val_t child_iv;
+        bool is_d = (dv->file_type == 4);
+        usize sz = 0;
+        if (yamfs_get_inode_full(ctx->vol, dv->child_ino, &child_iv, NULL, 0)) {
+            is_d = ((child_iv.mode & YAM_S_IFMT) == YAM_S_IFDIR);
+            sz   = (usize)child_iv.size;
+        }
+        if (ctx->size_out) *ctx->size_out = sz;
+        if (ctx->is_dir_out) *ctx->is_dir_out = is_d;
+        ctx->found = true;
+        return false;
+    }
+    ctx->seen++;
+    return true;
+}
+
+int yamfs_readdir(yamfs_vol_t *v, const char *path, u32 index,
+                  char *name_out, usize name_cap, usize *size_out, bool *is_dir_out) {
+    if (!v || !path || !name_out || name_cap == 0) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, NULL, 0) ||
+        (iv.mode & YAM_S_IFMT) != YAM_S_IFDIR) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+
+    yamfs_key_t lo, hi;
+    memset(&lo, 0, sizeof(lo));
+    memset(&hi, 0, sizeof(hi));
+    lo.objectid = ino; lo.type = YAMFS_KEY_DIR; lo.offset = 0;
+    hi.objectid = ino; hi.type = YAMFS_KEY_DIR; hi.offset = 0xFFFFFFFFFFFFFFFFULL;
+
+    readdir_ctx_t ctx = { index, 0, false, name_out, name_cap, size_out, is_dir_out, v };
+    bool stop = false;
+    (void)btree_walk_node(v, yamfs_cur_root(v), &lo, &hi, readdir_cb, &ctx, &stop);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ctx.found ? 0 : -1;
+}
+
+static bool yamfs_create_obj(yamfs_vol_t *v, const char *path, u32 mode, u32 uid, u32 gid,
+                             const char *sym_target) {
+    char parent[256], base[YAMFS_MAX_NAME];
+    split_parent_base(path, parent, sizeof(parent), base, sizeof(base));
+    if (!base[0]) return false;
+
+    u64 par_ino = 0;
+    if (!yamfs_resolve_locked(v, parent, true, &par_ino, NULL, 0)) return false;
+    u64 exist = 0;
+    if (yamfs_dir_lookup_child(v, par_ino, base, &exist, NULL, NULL)) return false;
+
+    u64 new_ino = v->next_ino++;
+    i64 now = yamfs_now_sec();
+    yamfs_inode_val_t iv;
+    memset(&iv, 0, sizeof(iv));
+    iv.ino   = new_ino;
+    iv.mode  = mode;
+    iv.nlink = ((mode & YAM_S_IFMT) == YAM_S_IFDIR) ? 2 : 1;
+    iv.uid   = uid;
+    iv.gid   = gid;
+    iv.atime = iv.mtime = iv.ctime = now;
+    if (sym_target) {
+        usize slen = strlen(sym_target);
+        if (slen > 255) slen = 255;
+        iv.size       = slen;
+        iv.target_len = (u16)slen;
+    }
+
+    u8 ftype = ((mode & YAM_S_IFMT) == YAM_S_IFDIR) ? 4 :
+               ((mode & YAM_S_IFMT) == YAM_S_IFLNK) ? 10 : 8;
+    bool ok = yamfs_put_inode_full(v, &iv, sym_target) &&
+              yamfs_put_dir_entry(v, par_ino, base, new_ino, ftype) &&
+              yamfs_commit_tx(v);
+    return ok;
+}
+
+bool yamfs_mkdir(yamfs_vol_t *v, const char *path, u32 mode, u32 uid, u32 gid) {
+    if (!v || !path) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    bool ok = yamfs_create_obj(v, path, YAM_S_IFDIR | (mode ? (mode & 07777u) : 0755u), uid, gid, NULL);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+bool yamfs_create(yamfs_vol_t *v, const char *path, u32 mode, u32 uid, u32 gid) {
+    if (!v || !path) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    bool ok = yamfs_create_obj(v, path, YAM_S_IFREG | (mode ? (mode & 07777u) : 0644u), uid, gid, NULL);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+bool yamfs_symlink(yamfs_vol_t *v, const char *target, const char *linkpath, u32 uid, u32 gid) {
+    if (!v || !target || !linkpath) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    bool ok = yamfs_create_obj(v, linkpath, YAM_S_IFLNK | 0777u, uid, gid, target);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+isize yamfs_readlink(yamfs_vol_t *v, const char *path, char *buf, usize cap) {
+    if (!v || !path || !buf || cap == 0) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_resolve_locked(v, path, false, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, target, sizeof(target)) ||
+        (iv.mode & YAM_S_IFMT) != YAM_S_IFLNK) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    spin_unlock_irqrestore(&v->lock, f);
+    usize len = strlen(target);
+    if (len > cap) len = cap;
+    memcpy(buf, target, len);
+    if (len < cap) buf[len] = 0;
+    return (isize)len;
+}
+
+bool yamfs_link(yamfs_vol_t *v, const char *oldpath, const char *newpath) {
+    if (!v || !oldpath || !newpath) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 target_ino = 0, par_ino = 0;
+    yamfs_inode_val_t iv;
+    char parent[256], base[YAMFS_MAX_NAME];
+    split_parent_base(newpath, parent, sizeof(parent), base, sizeof(base));
+    if (!base[0] ||
+        !yamfs_resolve_locked(v, oldpath, false, &target_ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, target_ino, &iv, NULL, 0) ||
+        (iv.mode & YAM_S_IFMT) == YAM_S_IFDIR ||
+        !yamfs_resolve_locked(v, parent, true, &par_ino, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+    iv.nlink++;
+    iv.ctime = yamfs_now_sec();
+    bool ok = yamfs_put_dir_entry(v, par_ino, base, target_ino, 8) &&
+              yamfs_put_inode_full(v, &iv, NULL) &&
+              yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+typedef struct {
+    yamfs_vol_t *vol;
+    yamfs_key_t  keys[64];
+    u64          blks[64];
+    u32          count;
+} collect_keys_t;
+
+static bool collect_item_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    collect_keys_t *ck = (collect_keys_t *)p;
+    if (ck->count < 64) {
+        ck->keys[ck->count] = *key;
+        if (key->type == YAMFS_KEY_EXTENT && len >= sizeof(yamfs_extent_val_t)) {
+            ck->blks[ck->count] = ((const yamfs_extent_val_t *)val)->disk_block;
+        } else {
+            ck->blks[ck->count] = 0;
+        }
+        ck->count++;
+    }
+    return ck->count < 64;
+}
+
+bool yamfs_unlink(yamfs_vol_t *v, const char *path) {
+    if (!v || !path || strcmp(path, "/") == 0) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    char parent[256], base[YAMFS_MAX_NAME];
+    split_parent_base(path, parent, sizeof(parent), base, sizeof(base));
+    u64 par_ino = 0, child_ino = 0;
+    yamfs_key_t dkey;
+    if (!base[0] ||
+        !yamfs_resolve_locked(v, parent, true, &par_ino, NULL, 0) ||
+        !yamfs_dir_lookup_child(v, par_ino, base, &child_ino, &dkey, NULL)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_get_inode_full(v, child_ino, &iv, target, sizeof(target))) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+    if (!btree_delete(v, &dkey)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+
+    if (iv.nlink > 1) {
+        iv.nlink--;
+        iv.ctime = yamfs_now_sec();
+        (void)yamfs_put_inode_full(v, &iv, target);
+    } else {
+        /* Free extents & inode key */
+        for (;;) {
+            yamfs_key_t lo, hi;
+            memset(&lo, 0, sizeof(lo)); memset(&hi, 0, sizeof(hi));
+            lo.objectid = child_ino; lo.type = YAMFS_KEY_EXTENT; lo.offset = 0;
+            hi.objectid = child_ino; hi.type = YAMFS_KEY_XATTR;  hi.offset = 0xFFFFFFFFFFFFFFFFULL;
+            collect_keys_t ck;
+            memset(&ck, 0, sizeof(ck));
+            ck.vol = v;
+            bool stop = false;
+            (void)btree_walk_node(v, yamfs_cur_root(v), &lo, &hi, collect_item_cb, &ck, &stop);
+            if (ck.count == 0) break;
+            for (u32 i = 0; i < ck.count; i++) {
+                if (ck.blks[i] >= 4) yamfs_free_blk(v, ck.blks[i]);
+                (void)btree_delete(v, &ck.keys[i]);
+            }
+        }
+        yamfs_key_t ik = make_inode_key(child_ino);
+        (void)btree_delete(v, &ik);
+    }
+
+    bool ok = yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+bool yamfs_rename(yamfs_vol_t *v, const char *oldpath, const char *newpath) {
+    if (!v || !oldpath || !newpath) return false;
+    if (strcmp(oldpath, newpath) == 0) return true;
+    u64 f = spin_lock_irqsave(&v->lock);
+
+    char opar_s[256], obase[YAMFS_MAX_NAME], npar_s[256], nbase[YAMFS_MAX_NAME];
+    split_parent_base(oldpath, opar_s, sizeof(opar_s), obase, sizeof(obase));
+    split_parent_base(newpath, npar_s, sizeof(npar_s), nbase, sizeof(nbase));
+
+    u64 opar = 0, npar = 0, child_ino = 0;
+    yamfs_key_t old_dkey;
+    if (!obase[0] || !nbase[0] ||
+        !yamfs_resolve_locked(v, opar_s, true, &opar, NULL, 0) ||
+        !yamfs_dir_lookup_child(v, opar, obase, &child_ino, &old_dkey, NULL) ||
+        !yamfs_resolve_locked(v, npar_s, true, &npar, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+
+    /* Unlink destination if it exists */
+    u64 dst_ino = 0;
+    yamfs_key_t dst_dkey;
+    if (yamfs_dir_lookup_child(v, npar, nbase, &dst_ino, &dst_dkey, NULL)) {
+        (void)btree_delete(v, &dst_dkey);
+    }
+
+    yamfs_inode_val_t iv;
+    u8 ftype = 8;
+    if (yamfs_get_inode_full(v, child_ino, &iv, NULL, 0)) {
+        ftype = ((iv.mode & YAM_S_IFMT) == YAM_S_IFDIR) ? 4 :
+                ((iv.mode & YAM_S_IFMT) == YAM_S_IFLNK) ? 10 : 8;
+    }
+
+    bool ok = yamfs_put_dir_entry(v, npar, nbase, child_ino, ftype) &&
+              btree_delete(v, &old_dkey) &&
+              yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+bool yamfs_chmod(yamfs_vol_t *v, const char *path, u32 mode) {
+    if (!v || !path) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, target, sizeof(target))) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+    iv.mode = (iv.mode & YAM_S_IFMT) | (mode & 07777u);
+    iv.ctime = yamfs_now_sec();
+    bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+bool yamfs_chown(yamfs_vol_t *v, const char *path, u32 uid, u32 gid) {
+    if (!v || !path) return false;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_resolve_locked(v, path, false, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, target, sizeof(target))) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return false;
+    }
+    if (uid != 0xFFFFFFFFu) iv.uid = uid;
+    if (gid != 0xFFFFFFFFu) iv.gid = gid;
+    iv.ctime = yamfs_now_sec();
+    bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok;
+}
+
+int yamfs_truncate(yamfs_vol_t *v, const char *path, u64 new_size) {
+    if (!v || !path) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, target, sizeof(target)) ||
+        (iv.mode & YAM_S_IFMT) == YAM_S_IFDIR) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    if (new_size < iv.size) {
+        u64 drop_from = (new_size + YAMFS_BLOCK_SIZE - 1ULL) & ~(u64)(YAMFS_BLOCK_SIZE - 1ULL);
+        yamfs_key_t lo = make_extent_key(ino, drop_from);
+        yamfs_key_t hi = make_extent_key(ino, 0xFFFFFFFFFFFFFFFFULL);
+        collect_keys_t ck;
+        memset(&ck, 0, sizeof(ck));
+        ck.vol = v;
+        bool stop = false;
+        (void)btree_walk_node(v, yamfs_cur_root(v), &lo, &hi, collect_item_cb, &ck, &stop);
+        for (u32 i = 0; i < ck.count; i++) {
+            if (ck.blks[i] >= 4) yamfs_free_blk(v, ck.blks[i]);
+            (void)btree_delete(v, &ck.keys[i]);
+        }
+    }
+    iv.size = new_size;
+    iv.mtime = iv.ctime = yamfs_now_sec();
+    bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+/* ---- Xattrs ---- */
+
+int yamfs_setxattr(yamfs_vol_t *v, const char *path, const char *name, const void *val, usize size) {
+    if (!v || !path || !name || size > 256) return -1;
+    usize nlen = strlen(name);
+    if (nlen == 0 || nlen > 64) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    u8 buf[sizeof(yamfs_xattr_val_t) + 64 + 256];
+    yamfs_xattr_val_t *xv = (yamfs_xattr_val_t *)buf;
+    xv->name_len = (u8)nlen;
+    xv->rsvd     = 0;
+    xv->val_len  = (u16)size;
+    memcpy(xv->payload, name, nlen);
+    if (size > 0 && val) memcpy(xv->payload + nlen, val, size);
+    yamfs_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.objectid = ino;
+    k.type     = YAMFS_KEY_XATTR;
+    k.offset   = (u64)yamfs_k_name_hash(saddr(name), (i64)nlen);
+    bool ok = btree_upsert(v, &k, buf, (u16)(sizeof(*xv) + nlen + size)) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+isize yamfs_getxattr(yamfs_vol_t *v, const char *path, const char *name, void *val, usize size) {
+    if (!v || !path || !name) return -1;
+    usize nlen = strlen(name);
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    yamfs_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.objectid = ino;
+    k.type     = YAMFS_KEY_XATTR;
+    k.offset   = (u64)yamfs_k_name_hash(saddr(name), (i64)nlen);
+    u8 buf[sizeof(yamfs_xattr_val_t) + 64 + 256];
+    u16 blen = sizeof(buf);
+    if (!btree_lookup_exact(v, &k, buf, &blen) || blen < sizeof(yamfs_xattr_val_t)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    yamfs_xattr_val_t *xv = (yamfs_xattr_val_t *)buf;
+    isize res = (isize)xv->val_len;
+    if (val && size > 0) {
+        usize c = xv->val_len < size ? xv->val_len : size;
+        memcpy(val, xv->payload + xv->name_len, c);
+    }
+    spin_unlock_irqrestore(&v->lock, f);
+    return res;
+}
+
+typedef struct {
+    char *dst;
+    usize cap;
+    usize used;
+} listxattr_ctx_t;
+
+static bool listxattr_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    (void)key;
+    listxattr_ctx_t *ctx = (listxattr_ctx_t *)p;
+    if (len < sizeof(yamfs_xattr_val_t)) return true;
+    const yamfs_xattr_val_t *xv = (const yamfs_xattr_val_t *)val;
+    if (ctx->dst && ctx->used + xv->name_len + 1 <= ctx->cap) {
+        memcpy(ctx->dst + ctx->used, xv->payload, xv->name_len);
+        ctx->dst[ctx->used + xv->name_len] = 0;
+    }
+    ctx->used += xv->name_len + 1;
+    return true;
+}
+
+isize yamfs_listxattr(yamfs_vol_t *v, const char *path, char *list, usize size) {
+    if (!v || !path) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    yamfs_key_t lo, hi;
+    memset(&lo, 0, sizeof(lo)); memset(&hi, 0, sizeof(hi));
+    lo.objectid = ino; lo.type = YAMFS_KEY_XATTR; lo.offset = 0;
+    hi.objectid = ino; hi.type = YAMFS_KEY_XATTR; hi.offset = 0xFFFFFFFFFFFFFFFFULL;
+    listxattr_ctx_t ctx = { list, size, 0 };
+    bool stop = false;
+    (void)btree_walk_node(v, yamfs_cur_root(v), &lo, &hi, listxattr_cb, &ctx, &stop);
+    spin_unlock_irqrestore(&v->lock, f);
+    return (isize)ctx.used;
+}
+
+int yamfs_removexattr(yamfs_vol_t *v, const char *path, const char *name) {
+    if (!v || !path || !name) return -1;
+    usize nlen = strlen(name);
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    yamfs_key_t k;
+    memset(&k, 0, sizeof(k));
+    k.objectid = ino;
+    k.type     = YAMFS_KEY_XATTR;
+    k.offset   = (u64)yamfs_k_name_hash(saddr(name), (i64)nlen);
+    bool ok = btree_delete(v, &k) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+/* ---- Extent Read / Write (CRC32C + LZ4 + >16 TiB sparse + O_DIRECT) ---- */
+
+static bool yamfs_read_extent_page(yamfs_vol_t *v, const yamfs_extent_val_t *ev, u8 *page4k) {
+    memset(page4k, 0, YAMFS_BLOCK_SIZE);
+    u8 *disk_buf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!disk_buf) return false;
+    if (!yamfs_dev_read_blk(v, ev->disk_block, disk_buf)) {
+        kfree(disk_buf);
+        return false;
+    }
+    u32 stored_len = ev->disk_len <= YAMFS_BLOCK_SIZE ? ev->disk_len : YAMFS_BLOCK_SIZE;
+    u32 crc = (u32)yamfs_k_crc32c(saddr(disk_buf), stored_len, 0);
+    if (crc != ev->data_crc32c) {
+        v->crc_errors++;
+        kprintf("[YAMFS] CRC32C data mismatch block=%lu expected=0x%x got=0x%x\n",
+                ev->disk_block, ev->data_crc32c, crc);
+        kfree(disk_buf);
+        return false;
+    }
+    if (ev->flags & YAMFS_EXT_LZ4) {
+        i64 dlen = yamfs_k_lz4_decompress(saddr(disk_buf), stored_len,
+                                          saddr(page4k), YAMFS_BLOCK_SIZE);
+        if (dlen < 0) {
+            v->crc_errors++;
+            kfree(disk_buf);
+            return false;
+        }
+    } else {
+        u32 rlen = ev->raw_len <= YAMFS_BLOCK_SIZE ? ev->raw_len : YAMFS_BLOCK_SIZE;
+        memcpy(page4k, disk_buf, rlen);
+    }
+    kfree(disk_buf);
+    return true;
+}
+
+isize yamfs_read_at(yamfs_vol_t *v, const char *path, void *buf, usize count, u64 offset) {
+    if (!v || !path || (!buf && count > 0)) return -1;
+    if (count == 0) return 0;
+
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, NULL, 0)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    if (offset >= iv.size) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return 0;
+    }
+    usize avail = (iv.size - offset < count) ? (usize)(iv.size - offset) : count;
+    u8 *page4k = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!page4k) { spin_unlock_irqrestore(&v->lock, f); return -1; }
+
+    u8 *dst = (u8 *)buf;
+    usize done = 0;
+    while (done < avail) {
+        u64 cur_off = offset + done;
+        u64 blk_off = cur_off & ~(u64)(YAMFS_BLOCK_SIZE - 1u);
+        usize in_blk = (usize)(cur_off & (YAMFS_BLOCK_SIZE - 1u));
+        usize chunk = YAMFS_BLOCK_SIZE - in_blk;
+        if (chunk > avail - done) chunk = avail - done;
+
+        yamfs_key_t ek = make_extent_key(ino, blk_off);
+        yamfs_extent_val_t ev;
+        u16 elen = sizeof(ev);
+        if (btree_lookup_exact(v, &ek, &ev, &elen) && elen == sizeof(ev)) {
+            if (!yamfs_read_extent_page(v, &ev, page4k)) {
+                kfree(page4k);
+                spin_unlock_irqrestore(&v->lock, f);
+                return -5; /* -EIO on CRC32C checksum failure */
+            }
+            memcpy(dst + done, page4k + in_blk, chunk);
+        } else {
+            /* Sparse unwritten hole */
+            memset(dst + done, 0, chunk);
+        }
+        done += chunk;
+    }
+    kfree(page4k);
+    spin_unlock_irqrestore(&v->lock, f);
+    return (isize)done;
+}
+
+isize yamfs_write_at(yamfs_vol_t *v, const char *path, const void *buf, usize count, u64 offset, bool direct_io) {
+    if (!v || !path || (!buf && count > 0) || !v->dev || v->dev->read_only) return -1;
+    if (count == 0) return 0;
+
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, target, sizeof(target)) ||
+        (iv.mode & YAM_S_IFMT) == YAM_S_IFDIR) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+
+    u8 *raw4k = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *comp4k = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!raw4k || !comp4k) {
+        if (raw4k) kfree(raw4k);
+        if (comp4k) kfree(comp4k);
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+
+    const u8 *src = (const u8 *)buf;
+    usize done = 0;
+    bool io_err = false;
+    while (done < count) {
+        u64 cur_off = offset + done;
+        u64 blk_off = cur_off & ~(u64)(YAMFS_BLOCK_SIZE - 1u);
+        usize in_blk = (usize)(cur_off & (YAMFS_BLOCK_SIZE - 1u));
+        usize chunk = YAMFS_BLOCK_SIZE - in_blk;
+        if (chunk > count - done) chunk = count - done;
+
+        yamfs_key_t ek = make_extent_key(ino, blk_off);
+        yamfs_extent_val_t old_ev, new_ev;
+        u16 elen = sizeof(old_ev);
+        bool had_old = btree_lookup_exact(v, &ek, &old_ev, &elen) && elen == sizeof(old_ev);
+
+        memset(raw4k, 0, YAMFS_BLOCK_SIZE);
+        if (chunk < YAMFS_BLOCK_SIZE && had_old) {
+            if (!yamfs_read_extent_page(v, &old_ev, raw4k)) {
+                io_err = true;
+                break;
+            }
+        }
+        memcpy(raw4k + in_blk, src + done, chunk);
+
+        u32 raw_len = YAMFS_BLOCK_SIZE;
+        u64 dst_blk = yamfs_alloc_blk(v);
+        if (!dst_blk) { io_err = true; break; }
+
+        memset(&new_ev, 0, sizeof(new_ev));
+        new_ev.disk_block = dst_blk;
+        new_ev.raw_len    = raw_len;
+
+        i64 clen = -1;
+        if (!direct_io) {
+            clen = yamfs_k_lz4_compress(saddr(raw4k), raw_len, saddr(comp4k), YAMFS_BLOCK_SIZE);
+        }
+        if (clen > 0 && clen < (i64)raw_len) {
+            u32 c32 = (u32)clen;
+            if (c32 < YAMFS_BLOCK_SIZE) memset(comp4k + c32, 0, YAMFS_BLOCK_SIZE - c32);
+            new_ev.disk_len    = c32;
+            new_ev.flags       = YAMFS_EXT_LZ4;
+            new_ev.data_crc32c = (u32)yamfs_k_crc32c(saddr(comp4k), c32, 0);
+            if (!yamfs_dev_write_blk(v, dst_blk, comp4k)) { io_err = true; break; }
+            v->lz4_saved_bytes += (u64)(raw_len - c32);
+        } else {
+            new_ev.disk_len    = raw_len;
+            new_ev.flags       = direct_io ? YAMFS_EXT_DIRECT : 0u;
+            new_ev.data_crc32c = (u32)yamfs_k_crc32c(saddr(raw4k), raw_len, 0);
+            if (!yamfs_dev_write_blk(v, dst_blk, raw4k)) { io_err = true; break; }
+        }
+
+        if (!btree_upsert(v, &ek, &new_ev, sizeof(new_ev))) {
+            io_err = true;
+            break;
+        }
+        if (had_old && old_ev.disk_block >= 4) yamfs_free_blk(v, old_ev.disk_block);
+        done += chunk;
+    }
+
+    kfree(raw4k);
+    kfree(comp4k);
+    if (io_err) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -5;
+    }
+
+    if (offset + done > iv.size) iv.size = offset + done;
+    iv.blocks = (iv.size + YAMFS_BLOCK_SIZE - 1ULL) / YAMFS_BLOCK_SIZE;
+    iv.mtime = iv.ctime = yamfs_now_sec();
+    bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? (isize)done : -1;
+}
+
+int yamfs_sync(yamfs_vol_t *v) {
+    if (!v) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    bool ok = yamfs_commit_tx(v);
+    yamfs_dev_flush(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+/* ---- O(1) Snapshots & CoW Clones ---- */
+
+int yamfs_snapshot_create(yamfs_vol_t *v, const char *name) {
+    if (!v || !name || !name[0]) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    if (v->snap_count >= YAMFS_MAX_SNAPSHOTS) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    for (u32 i = 0; i < v->snap_count; i++) {
+        if (strcmp(v->snaps[i].name, name) == 0) {
+            spin_unlock_irqrestore(&v->lock, f);
+            return -1;
+        }
+    }
+    if (!yamfs_commit_tx(v)) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    yamfs_snap_entry_t *s = &v->snaps[v->snap_count++];
+    memset(s, 0, sizeof(*s));
+    s->id                 = v->snap_count;
+    s->root_tree_block    = v->root_tree_block;
+    s->bitmap_index_block = v->bitmap_index_block;
+    s->next_ino           = v->next_ino;
+    s->gen                = v->gen;
+    s->created_tick       = clock_monotonic_ns() / 1000000ULL;
+    s->used_blocks        = v->total_blocks - v->free_blocks;
+    strncpy(s->name, name, sizeof(s->name) - 1);
+
+    yamfs_recompute_snap_pins(v);
+    v->tx_dirty = true;
+    bool ok = yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+int yamfs_snapshot_clone(yamfs_vol_t *v, const char *src_snap, const char *dst_snap) {
+    if (!v || !src_snap || !dst_snap || !src_snap[0] || !dst_snap[0]) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    if (v->snap_count >= YAMFS_MAX_SNAPSHOTS) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    int src_idx = -1;
+    for (u32 i = 0; i < v->snap_count; i++) {
+        if (strcmp(v->snaps[i].name, src_snap) == 0) src_idx = (int)i;
+        if (strcmp(v->snaps[i].name, dst_snap) == 0) {
+            spin_unlock_irqrestore(&v->lock, f);
+            return -1;
+        }
+    }
+    if (src_idx < 0) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    yamfs_snap_entry_t *d = &v->snaps[v->snap_count++];
+    *d = v->snaps[src_idx];
+    d->id = v->snap_count;
+    d->created_tick = clock_monotonic_ns() / 1000000ULL;
+    memset(d->name, 0, sizeof(d->name));
+    strncpy(d->name, dst_snap, sizeof(d->name) - 1);
+    yamfs_recompute_snap_pins(v);
+    v->tx_dirty = true;
+    bool ok = yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+int yamfs_snapshot_rollback(yamfs_vol_t *v, const char *name) {
+    if (!v || !name || !name[0]) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    int idx = -1;
+    for (u32 i = 0; i < v->snap_count; i++) {
+        if (strcmp(v->snaps[i].name, name) == 0) { idx = (int)i; break; }
+    }
+    if (idx < 0) { spin_unlock_irqrestore(&v->lock, f); return -1; }
+
+    /* Restore snapshot bitmap so rolled-back blocks stay allocated */
+    u64 bidx_blk = v->snaps[idx].bitmap_index_block;
+    if (bidx_blk >= 4 && bidx_blk < v->total_blocks) {
+        yamfs_bmp_index_t *bidx = (yamfs_bmp_index_t *)kmalloc(YAMFS_BLOCK_SIZE);
+        u8 *tmp = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        if (bidx && tmp && yamfs_dev_read_blk(v, bidx_blk, bidx) &&
+            yamfs_k_block_verify(saddr(bidx), 0)) {
+            for (u32 i = 0; i < v->bmp_blk_count && i < 508; i++) {
+                if (bidx->ptrs[i] && yamfs_dev_read_blk(v, bidx->ptrs[i], tmp)) {
+                    usize off = (usize)i * YAMFS_BLOCK_SIZE;
+                    for (usize k = 0; k < YAMFS_BLOCK_SIZE; k++) {
+                        v->live_bmp[off + k] |= tmp[k];
+                    }
+                }
+            }
+        }
+        if (tmp) kfree(tmp);
+        if (bidx) kfree(bidx);
+    }
+
+    v->root_tree_block = v->snaps[idx].root_tree_block;
+    v->next_ino        = v->snaps[idx].next_ino;
+    v->active_subvol   = -1;
+    v->tx_dirty        = true;
+    bool ok = yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+int yamfs_snapshot_list(yamfs_vol_t *v, yamfs_snap_entry_t *out, int max) {
+    if (!v || !out || max <= 0) return 0;
+    u64 f = spin_lock_irqsave(&v->lock);
+    int n = (int)v->snap_count < max ? (int)v->snap_count : max;
+    for (int i = 0; i < n; i++) out[i] = v->snaps[i];
+    spin_unlock_irqrestore(&v->lock, f);
+    return n;
+}
+
+int yamfs_find_snap(yamfs_vol_t *v, const char *name) {
+    if (!v || !name) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    int res = -1;
+    for (u32 i = 0; i < v->snap_count; i++) {
+        if (strcmp(v->snaps[i].name, name) == 0) { res = (int)i; break; }
+    }
+    spin_unlock_irqrestore(&v->lock, f);
+    return res;
+}
+
+void yamfs_select_subvol(yamfs_vol_t *v, int snap_idx) {
+    if (!v) return;
+    u64 f = spin_lock_irqsave(&v->lock);
+    v->active_subvol = snap_idx;
+    spin_unlock_irqrestore(&v->lock, f);
+}
+
+void yamfs_get_info(yamfs_vol_t *v, yamfs_info_t *out) {
+    if (!v || !out) return;
+    u64 f = spin_lock_irqsave(&v->lock);
+    out->magic           = YAMFS_MAGIC;
+    out->gen             = v->gen;
+    out->total_blocks    = v->total_blocks;
+    out->free_blocks     = v->free_blocks;
+    out->root_tree_block = v->root_tree_block;
+    out->next_ino        = v->next_ino;
+    out->snap_count      = v->snap_count;
+    out->active_sb_slot  = v->active_sb_slot;
+    out->crc_errors      = v->crc_errors;
+    out->lz4_saved_bytes = v->lz4_saved_bytes;
+    spin_unlock_irqrestore(&v->lock, f);
+}
+
+int yamfs_corrupt_extent_for_test(yamfs_vol_t *v, const char *path, u64 offset) {
+    if (!v || !path) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_extent_val_t ev;
+    u16 elen = sizeof(ev);
+    yamfs_key_t ek;
+    u8 *blk = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!blk ||
+        !yamfs_resolve_locked(v, path, true, &ino, NULL, 0)) {
+        if (blk) kfree(blk);
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    ek = make_extent_key(ino, offset & ~(u64)(YAMFS_BLOCK_SIZE - 1u));
+    if (!btree_lookup_exact(v, &ek, &ev, &elen) ||
+        !yamfs_dev_read_blk(v, ev.disk_block, blk)) {
+        kfree(blk);
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    /* Deliberate 1-bit flip in stored extent sector without updating CRC32C */
+    blk[0] ^= 0x01u;
+    bool ok = yamfs_dev_write_blk(v, ev.disk_block, blk);
+    yamfs_dev_flush(v);
+    kfree(blk);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
+typedef struct {
+    yamfs_vol_t *vol;
+    u64          checked;
+    u64          errors;
+} scrub_ctx_t;
+
+static bool scrub_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    scrub_ctx_t *ctx = (scrub_ctx_t *)p;
+    if (key->type == YAMFS_KEY_EXTENT && len >= sizeof(yamfs_extent_val_t)) {
+        const yamfs_extent_val_t *ev = (const yamfs_extent_val_t *)val;
+        u8 *page = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        if (page) {
+            ctx->checked++;
+            if (!yamfs_read_extent_page(ctx->vol, ev, page)) ctx->errors++;
+            kfree(page);
+        }
+    }
+    return true;
+}
+
+int yamfs_scrub(yamfs_vol_t *v, u64 *checked_blocks_out, u64 *errors_out) {
+    if (!v) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    scrub_ctx_t ctx = { v, 0, 0 };
+    bool stop = false;
+    (void)btree_walk_node(v, yamfs_cur_root(v), NULL, NULL, scrub_cb, &ctx, &stop);
+    spin_unlock_irqrestore(&v->lock, f);
+    if (checked_blocks_out) *checked_blocks_out = ctx.checked;
+    if (errors_out) *errors_out = ctx.errors;
+    return (ctx.errors == 0) ? 0 : -1;
+}

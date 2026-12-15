@@ -1811,6 +1811,123 @@ static void cmd_mounts(void) {
                   "  %d of %d mount(s) on persistent storage\n\n", persistent, n);
 }
 
+static char *sh_next_tok(char **p) {
+    if (!p || !*p) return NULL;
+    char *s = *p;
+    while (*s == ' ') s++;
+    if (!*s) { *p = s; return NULL; }
+    char *tok = s;
+    while (*s && *s != ' ') s++;
+    if (*s) *s++ = 0;
+    *p = s;
+    return tok;
+}
+
+static void cmd_yamfs(char *args) {
+    yamfs_ctl_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    char *p = args;
+    char *sub = sh_next_tok(&p);
+    if (!sub || strcmp(sub, "info") == 0) {
+        char *vol = sh_next_tok(&p);
+        if (vol) strncpy(arg.volume, vol, sizeof(arg.volume) - 1);
+        if (sys_yamfs_ctl(YAMFS_CTL_INFO, &arg, NULL, 0) < 0) {
+            kprintf_color(C_ERROR, "  yamfs: no mounted YamFS volume\n");
+            return;
+        }
+        kprintf_color(C_OK, "  yamfs info: gen=%lu blocks=%lu/%lu root=%lu sb_slot=%u snaps=%u crc_err=%lu lz4_saved=%lu\n",
+                      (unsigned long)arg.gen, (unsigned long)arg.free_blocks,
+                      (unsigned long)arg.total_blocks, (unsigned long)arg.root_tree_block,
+                      arg.active_sb_slot, arg.snap_count,
+                      (unsigned long)arg.crc_errors, (unsigned long)arg.lz4_saved_bytes);
+        return;
+    }
+    if (strcmp(sub, "mkfs") == 0) {
+        char *dev = sh_next_tok(&p);
+        char *mp  = sh_next_tok(&p);
+        if (!dev) { kprintf_color(C_ERROR, "  usage: yamfs mkfs <dev> [mount]\n"); return; }
+        strncpy(arg.volume, dev, sizeof(arg.volume) - 1);
+        if (mp) strncpy(arg.name, mp, sizeof(arg.name) - 1);
+        if (sys_yamfs_ctl(YAMFS_CTL_MKFS, &arg, NULL, 0) < 0) {
+            kprintf_color(C_ERROR, "  yamfs: mkfs failed on %s\n", dev);
+            return;
+        }
+        kprintf_color(C_OK, "  yamfs mkfs %s PASS\n", dev);
+        return;
+    }
+    if (strcmp(sub, "scrub") == 0) {
+        char *vol = sh_next_tok(&p);
+        if (vol) strncpy(arg.volume, vol, sizeof(arg.volume) - 1);
+        i64 rc = sys_yamfs_ctl(YAMFS_CTL_SCRUB, &arg, NULL, 0);
+        kprintf_color(rc == 0 ? C_OK : C_ERROR,
+                      "  yamfs scrub: checked=%lu errors=%lu %s\n",
+                      (unsigned long)arg.uarg1, (unsigned long)arg.uarg2,
+                      rc == 0 ? "PASS" : "FAIL");
+        return;
+    }
+    if (strcmp(sub, "snapshot") == 0) {
+        char *op = sh_next_tok(&p);
+        if (!op) { kprintf_color(C_ERROR, "  usage: yamfs snapshot <create|clone|rollback|list> ...\n"); return; }
+        if (strcmp(op, "create") == 0) {
+            char *name = sh_next_tok(&p);
+            char *vol  = sh_next_tok(&p);
+            if (!name) { kprintf_color(C_ERROR, "  usage: yamfs snapshot create <name> [vol]\n"); return; }
+            strncpy(arg.name, name, sizeof(arg.name) - 1);
+            if (vol) strncpy(arg.volume, vol, sizeof(arg.volume) - 1);
+            u64 t0 = clock_monotonic_ns();
+            i64 rc = sys_yamfs_ctl(YAMFS_CTL_SNAP_CREATE, &arg, NULL, 0);
+            u64 us = (clock_monotonic_ns() - t0) / 1000ULL;
+            kprintf_color(rc == 0 ? C_OK : C_ERROR,
+                          "  yamfs snapshot create %s %s us=%lu\n",
+                          name, rc == 0 ? "PASS" : "FAIL", (unsigned long)us);
+            return;
+        }
+        if (strcmp(op, "clone") == 0) {
+            char *src = sh_next_tok(&p);
+            char *dst = sh_next_tok(&p);
+            char *vol = sh_next_tok(&p);
+            if (!src || !dst) { kprintf_color(C_ERROR, "  usage: yamfs snapshot clone <src> <dst> [vol]\n"); return; }
+            strncpy(arg.name, src, sizeof(arg.name) - 1);
+            strncpy(arg.name2, dst, sizeof(arg.name2) - 1);
+            if (vol) strncpy(arg.volume, vol, sizeof(arg.volume) - 1);
+            u64 t0 = clock_monotonic_ns();
+            i64 rc = sys_yamfs_ctl(YAMFS_CTL_SNAP_CLONE, &arg, NULL, 0);
+            u64 us = (clock_monotonic_ns() - t0) / 1000ULL;
+            kprintf_color(rc == 0 ? C_OK : C_ERROR,
+                          "  yamfs snapshot clone %s -> %s (/mnt/%s) %s us=%lu\n",
+                          src, dst, dst, rc == 0 ? "PASS" : "FAIL", (unsigned long)us);
+            return;
+        }
+        if (strcmp(op, "rollback") == 0) {
+            char *name = sh_next_tok(&p);
+            char *vol  = sh_next_tok(&p);
+            if (!name) { kprintf_color(C_ERROR, "  usage: yamfs snapshot rollback <name> [vol]\n"); return; }
+            strncpy(arg.name, name, sizeof(arg.name) - 1);
+            if (vol) strncpy(arg.volume, vol, sizeof(arg.volume) - 1);
+            i64 rc = sys_yamfs_ctl(YAMFS_CTL_SNAP_ROLLBACK, &arg, NULL, 0);
+            kprintf_color(rc == 0 ? C_OK : C_ERROR,
+                          "  yamfs snapshot rollback %s %s\n",
+                          name, rc == 0 ? "PASS" : "FAIL");
+            return;
+        }
+        if (strcmp(op, "list") == 0) {
+            static u8 snap_raw[32 * 120];
+            char *vol = sh_next_tok(&p);
+            if (vol) strncpy(arg.volume, vol, sizeof(arg.volume) - 1);
+            i64 n = sys_yamfs_ctl(YAMFS_CTL_SNAP_LIST, &arg, snap_raw, sizeof(snap_raw));
+            kprintf_color(C_HEADER, "  yamfs snapshots (%ld):\n", (long)n);
+            for (i64 i = 0; i < n; i++) {
+                u64 root_b = *(u64 *)(snap_raw + i * 120 + 8);
+                u64 gen    = *(u64 *)(snap_raw + i * 120 + 32);
+                const char *nm = (const char *)(snap_raw + i * 120 + 56);
+                kprintf_color(C_TEXT, "    %s root=%lu gen=%lu\n", nm, (unsigned long)root_b, (unsigned long)gen);
+            }
+            return;
+        }
+    }
+    kprintf_color(C_ERROR, "  yamfs: unknown subcommand '%s'\n", sub);
+}
+
 /* ============================================================================
  * COMMAND: ypkg — update / list / install / remove
  * ============================================================================ */
@@ -2202,6 +2319,10 @@ static void parse_command_inner(char *cmd) {
         cmd_dmesg(cmd + 6);
     } else if (strcmp(cmd, "mounts") == 0 || strcmp(cmd, "df") == 0) {
         cmd_mounts();
+    } else if (strcmp(cmd, "yamfs") == 0) {
+        cmd_yamfs(NULL);
+    } else if (strncmp(cmd, "yamfs ", 6) == 0) {
+        cmd_yamfs(cmd + 6);
     /* ---- Server console: users, hostname, services (Phase 4) ---- */
     } else if (strcmp(cmd, "su") == 0) {
         cmd_su(NULL);

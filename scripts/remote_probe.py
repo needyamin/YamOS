@@ -161,7 +161,7 @@ def main():
         "qemu-system-x86_64",
         "-cdrom", args.iso,
         "-drive", "file=%s,format=raw,if=none,id=vd0" % args.disk,
-        "-device", "virtio-blk-pci,drive=vd0,disable-modern=on",
+        "-device", "virtio-blk-pci,drive=vd0",
         "-serial", "unix:%s,server=on,wait=off" % ser_path,
         "-display", "none",
         "-netdev", "user,id=net0,hostfwd=tcp::%d-:2323,hostfwd=tcp::%d-:80"

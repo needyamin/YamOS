@@ -140,6 +140,9 @@ u64 *vmm_get_kernel_pml4(void);
 /* Convert physical address to virtual (using HHDM) */
 void *vmm_phys_to_virt(u64 phys);
 
+/* Map a physical MMIO / PCIe ECAM region as uncacheable kernel VA */
+volatile void *vmm_iomap(u64 phys, usize bytes);
+
 /* Convert virtual HHDM address back to physical */
 u64   vmm_virt_hhdm_to_phys(void *virt);
 

@@ -26,6 +26,7 @@ struct stat {
 };
 
 #define S_IFMT  0170000
+#define S_IFLNK 0120000
 #define S_IFDIR 0040000
 #define S_IFCHR 0020000
 #define S_IFREG 0100000
@@ -38,6 +39,7 @@ struct stat {
 #define AT_EACCESS 0x200
 #define AT_REMOVEDIR 0x200
 
+#define S_ISLNK(m) (((m) & S_IFMT) == S_IFLNK)
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
 #define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
@@ -73,7 +75,11 @@ static inline int faccessat(int dirfd, const char *path, int mode, int flags) {
     return access(path, mode);
 }
 static inline int fchmod(int fd, mode_t mode) { (void)fd; (void)mode; return 0; }
-static inline int chmod(const char *path, mode_t mode) { (void)path; (void)mode; return 0; }
+static inline int chmod(const char *path, mode_t mode) {
+    int rc = (int)syscall2(SYS_CHMOD, (u64)path, (u64)mode);
+    if (rc < 0) errno = ENOENT;
+    return rc;
+}
 static inline int lchmod(const char *path, mode_t mode) { (void)path; (void)mode; return 0; }
 static inline int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
     (void)dirfd; (void)path; (void)mode; (void)flags; return 0;

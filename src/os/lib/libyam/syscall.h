@@ -99,6 +99,70 @@
 #define SYS_MADVISE           106
 #define SYS_CGROUP_CTL        107
 #define SYS_MEM_PRESSURE      108
+#define SYS_SYMLINK           109
+#define SYS_READLINK          110
+#define SYS_LINK              111
+#define SYS_CHMOD             112
+#define SYS_CHOWN             113
+#define SYS_FSYNC             114
+#define SYS_FDATASYNC         115
+#define SYS_FLOCK             116
+#define SYS_LSTAT             117
+#define SYS_SETXATTR          118
+#define SYS_GETXATTR          119
+#define SYS_LISTXATTR         120
+#define SYS_REMOVEXATTR       121
+#define SYS_YAMFS_CTL         122
+
+#ifndef YAM_POSIX_LOCK_DEFINED
+#define YAM_POSIX_LOCK_DEFINED
+#define YAM_O_DIRECT    0x4000u
+#define YAM_F_RDLCK     0
+#define YAM_F_WRLCK     1
+#define YAM_F_UNLCK     2
+#define YAM_F_GETLK     5
+#define YAM_F_SETLK     6
+#define YAM_F_SETLKW    7
+#define YAM_LOCK_SH     1
+#define YAM_LOCK_EX     2
+#define YAM_LOCK_NB     4
+#define YAM_LOCK_UN     8
+
+typedef struct {
+    i16 l_type;
+    i16 l_whence;
+    i32 _pad;
+    i64 l_start;
+    i64 l_len;
+    i64 l_pid;
+} yam_flock_t;
+
+#define YAMFS_CTL_INFO           1u
+#define YAMFS_CTL_SNAP_CREATE    2u
+#define YAMFS_CTL_SNAP_CLONE     3u
+#define YAMFS_CTL_SNAP_ROLLBACK  4u
+#define YAMFS_CTL_SNAP_LIST      5u
+#define YAMFS_CTL_SCRUB          6u
+#define YAMFS_CTL_CORRUPT_TEST   7u
+#define YAMFS_CTL_MKFS           8u
+#define YAMFS_CTL_SYNC           9u
+
+typedef struct {
+    char volume[64];
+    char name[64];
+    char name2[64];
+    u64  uarg1;
+    u64  uarg2;
+    u64  gen;
+    u64  total_blocks;
+    u64  free_blocks;
+    u64  root_tree_block;
+    u64  crc_errors;
+    u64  lz4_saved_bytes;
+    u32  snap_count;
+    u32  active_sb_slot;
+} yamfs_ctl_arg_t;
+#endif
 
 #ifndef YAM_MADV_OPS_DEFINED
 #define YAM_MADV_OPS_DEFINED

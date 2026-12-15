@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# Phase 7 stage C — prove the console listener on 2323 actually speaks TLS.
+# Phase 7 stage C â€” prove the console listener on 2323 actually speaks TLS.
 #
 # verify-log cannot cover this: it boots without host forwarding, so no client
 # ever reaches the port. This boots a second time with tcp::2323 forwarded and
@@ -23,7 +23,7 @@ DISK=build/yamos-fat32.disk
 NIC=${YAMOS_NIC:-e1000}
 case "$NIC" in
     e1000)      NIC_ARGS="-device e1000,netdev=net0" ;;
-    virtio-net) NIC_ARGS="-device virtio-net-pci,netdev=net0,disable-modern=on" ;;
+    virtio-net) NIC_ARGS="-device virtio-net-pci,netdev=net0" ;;
     *) echo "[TLS-PROBE] unknown YAMOS_NIC=$NIC (want e1000 or virtio-net)"; exit 1 ;;
 esac
 
@@ -55,7 +55,7 @@ fi
 qemu-system-x86_64 \
     -cdrom build/yamkernel.iso \
     -drive file=$DISK,format=raw,if=none,id=vd0 \
-    -device virtio-blk-pci,drive=vd0,disable-modern=on \
+    -device virtio-blk-pci,drive=vd0 \
     -serial file:"$LOG" \
     -display none \
     -netdev user,id=net0,hostfwd=tcp::2323-:2323 \

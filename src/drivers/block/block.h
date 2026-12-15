@@ -10,6 +10,7 @@ typedef enum {
     BLOCK_DEVICE_UNKNOWN = 0,
     BLOCK_DEVICE_NVME,
     BLOCK_DEVICE_VIRTIO,
+    BLOCK_DEVICE_SCSI,
     BLOCK_DEVICE_RAM,
 } block_device_kind_t;
 
@@ -18,6 +19,7 @@ typedef struct block_device block_device_t;
 typedef int (*block_read_fn)(block_device_t *dev, u64 lba, u32 count, void *buf);
 typedef int (*block_write_fn)(block_device_t *dev, u64 lba, u32 count, const void *buf);
 typedef int (*block_flush_fn)(block_device_t *dev);
+typedef int (*block_trim_fn)(block_device_t *dev, u64 lba, u32 count);
 
 struct block_device {
     char name[BLOCK_DEVICE_NAME_MAX];
@@ -29,6 +31,7 @@ struct block_device {
     block_read_fn read;
     block_write_fn write;
     block_flush_fn flush;
+    block_trim_fn trim;
 };
 
 void block_init(void);

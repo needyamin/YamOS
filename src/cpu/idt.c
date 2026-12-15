@@ -297,6 +297,11 @@ void idt_init(void) {
         idt_set_gate(i, isr_stubs[i], ist, 0x8E);
     }
 
+    extern u64 isr_msi_stub_table[80];
+    for (int i = 0; i < 80; i++) {
+        idt_set_gate((u8)(48 + i), (void (*)(void))(usize)isr_msi_stub_table[i], 0, 0x8E);
+    }
+
     idt_set_gate(APIC_VEC_TLB, isr_stub_240, 0, 0x8E);
     idt_register_handler(APIC_VEC_TLB, (isr_handler_t)apic_handle_tlb_shootdown);
     idt_set_gate(APIC_VEC_RESCHED, isr_stub_241, 0, 0x8E);
