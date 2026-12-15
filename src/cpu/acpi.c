@@ -166,6 +166,45 @@ static void parse_mcfg(sdt_hdr_t *t) {
     }
 }
 
+static void parse_dmar(sdt_hdr_t *t) {
+    /* DMAR: 36B sdt_hdr_t + haw(1) + flags(1) + reserved(10) = 48B */
+    if (!t || t->length < 48) return;
+    const u8 *b = (const u8 *)t;
+    g_info.dmar_haw   = b[36];
+    g_info.dmar_flags = b[37];
+    u32 off = 48;
+    while (off + 4 <= t->length) {
+        u16 type = *(const u16 *)(const void *)(b + off);
+        u16 len  = *(const u16 *)(const void *)(b + off + 2);
+        if (len < 4 || off + len > t->length) break;
+        if (type == 0 && len >= 16 && g_info.dmar_count < ACPI_MAX_DMAR_UNITS) {
+            acpi_dmar_unit_t *u = &g_info.dmar[g_info.dmar_count++];
+            u->flags         = b[off + 4];
+            u->segment_group = *(const u16 *)(const void *)(b + off + 6);
+            u->base_addr     = *(const u64 *)(const void *)(b + off + 8);
+        }
+        off += len;
+    }
+}
+
+static void parse_ivrs(sdt_hdr_t *t) {
+    /* IVRS: 36B sdt_hdr_t + IVinfo(4) + reserved(8) = 48B */
+    if (!t || t->length < 48) return;
+    const u8 *b = (const u8 *)t;
+    u32 off = 48;
+    while (off + 4 <= t->length) {
+        u8  type = b[off];
+        u16 len  = *(const u16 *)(const void *)(b + off + 2);
+        if (len < 4 || off + len > t->length) break;
+        if ((type == 0x10 || type == 0x11 || type == 0x40) && len >= 16) {
+            g_info.has_ivrs = true;
+            g_info.ivrs_base_addr = *(const u64 *)(const void *)(b + off + 8);
+            break;
+        }
+        off += len;
+    }
+}
+
 void acpi_init(void *rsdp_addr, u64 hhdm_offset) {
     g_hhdm = hhdm_offset;
     if (!rsdp_addr) { kprintf_color(0xFFFF3333, "[ACPI] No RSDP\n"); return; }
@@ -192,6 +231,8 @@ void acpi_init(void *rsdp_addr, u64 hhdm_offset) {
         if (memcmp(t->sig, "HPET", 4) == 0) parse_hpet((hpet_t *)t);
         if (memcmp(t->sig, "FACP", 4) == 0) parse_fadt(t);
         if (memcmp(t->sig, "MCFG", 4) == 0) parse_mcfg(t);
+        if (memcmp(t->sig, "DMAR", 4) == 0) parse_dmar(t);
+        if (memcmp(t->sig, "IVRS", 4) == 0) parse_ivrs(t);
     }
 
     kprintf_color(0xFF00FF88,

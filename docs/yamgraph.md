@@ -102,12 +102,10 @@ parent's permissions, so a holder cannot grant more than it has.
 
 ## Honest status
 
-The graph is real — nodes, edges, walks and permission checks are implemented and
-exercised by the self-test and the `graph` command. It is **not** yet the
-enforcement boundary for the system: `login`/`useradd`/`service` check a boolean
-`admin` flag from `passwd`, not a capability. Treat YamGraph as the resource
-model that exists and is inspectable, not as a security mechanism that gates
-syscalls today.
+Since Phase 8 (`P8-1` / `P8-2`), YamGraph is both the live resource topology **and** the mandatory Ring-0 syscall reference monitor (`src/nexus/graph.c`, `src/nexus/capability.c`, `src/cpu/syscall.c`):
+
+- **Syscall enforcement (`YAM_CAP_*`)**: security-sensitive syscalls (`open` on protected paths such as `/etc/yamos/shadow` and `/var/log/audit.yamlog`, `socket`/`bind`, `mmap(PROT_EXEC)`, `kill`, `SYS_CHANNEL_SEND`, `SYS_AUDIT_LOG`, `SYS_CAP_CTL`, `SYS_SETUID`) verify live `YAM_EDGE_CAPABILITY` grants via an O(1) epoch-cached task bitmask and fail with `-EPERM` when stripped.
+- **Hierarchical delegation & transitive revocation**: `cap_delegate()`, `cap_attenuate()`, and `cap_revoke()` narrow masks and increment the global revocation generation atomically so downstream delegated capabilities invalidate immediately without restarting host services.
 
 ## Files
 

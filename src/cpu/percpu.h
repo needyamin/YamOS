@@ -27,6 +27,8 @@ typedef struct percpu {
     u8  lock_ranks[PERCPU_LOCKDEP_DEPTH];
     const char *lock_names[PERCPU_LOCKDEP_DEPTH];
     u64 syscall_resume_rsp; /* legacy offset compat if needed */
+    u64 uaccess_fixup_rip;  /* non-zero: #PF during guarded user copy jumps here */
+    volatile u8 audit_bypass; /* non-zero only inside Ring-0 audit_flush() */
 } percpu_t;
 
 _Static_assert(__builtin_offsetof(percpu_t, user_rsp_save) == 32, "gs:[32] offset");

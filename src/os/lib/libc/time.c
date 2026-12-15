@@ -83,15 +83,39 @@ int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *reques
 
 struct tm *localtime(const time_t *timep) {
     static struct tm tm;
-    time_t t = timep ? *timep : time(NULL);
-    tm.tm_sec = (int)(t % 60);
-    tm.tm_min = (int)((t / 60) % 60);
-    tm.tm_hour = (int)((t / 3600) % 24);
-    tm.tm_mday = 1;
-    tm.tm_mon = 0;
-    tm.tm_year = 70;
-    tm.tm_wday = 4;
-    tm.tm_yday = 0;
+    i64 t = (i64)(timep ? *timep : time(NULL));
+    i64 days = t / 86400;
+    i64 rem = t % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        days -= 1;
+    }
+    tm.tm_hour = (int)(rem / 3600);
+    tm.tm_min = (int)((rem % 3600) / 60);
+    tm.tm_sec = (int)(rem % 60);
+
+    /* Howard Hinnant civil-from-days UTC breakdown (accurate across leap years) */
+    i64 wday = (days + 4) % 7;
+    if (wday < 0) wday += 7;
+    tm.tm_wday = (int)wday;
+
+    i64 z = days + 719468;
+    i64 era = (z >= 0 ? z : z - 146096) / 146097;
+    i64 doe = z - era * 146097;
+    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    i64 y = yoe + era * 400;
+    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    i64 mp = (5 * doy + 2) / 153;
+    i64 d = doy - (153 * mp + 2) / 5 + 1;
+    i64 m = mp + (mp < 10 ? 3 : -9);
+    y += (m <= 2);
+
+    int is_leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 1 : 0;
+    static const int cum_days[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    tm.tm_year = (int)(y - 1900);
+    tm.tm_mon = (int)(m - 1);
+    tm.tm_mday = (int)d;
+    tm.tm_yday = cum_days[tm.tm_mon] + (int)(d - 1) + ((tm.tm_mon >= 2) ? is_leap : 0);
     tm.tm_isdst = 0;
     tm.tm_gmtoff = 0;
     tm.tm_zone = "UTC";

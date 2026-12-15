@@ -112,6 +112,11 @@ typedef struct task {
     u64           jit_cap_edge;
     u64           syscall_rip;
     u32           sec_flags;
+    u8            cap_enforced;      /* 1 = YamGraph mandatory reference monitor active */
+    u8            cap_profile;       /* yam_cap_profile_t */
+    u32           cap_cache[8];      /* Per-slot cached YAM_PERM_* bitmasks */
+    u64           cap_edges[8];      /* Per-slot backing YAM_EDGE_CAPABILITY edge IDs */
+    u64           cap_epoch;         /* Epoch when cap_cache was last refreshed */
 
 #define TASK_SEC_NO_JIT (1u << 0)
 

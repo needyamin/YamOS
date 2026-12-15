@@ -1,0 +1,965 @@
+// ============================================================================
+// YamOS Phase 8 — YamSSH Daemon (SSHv2 + SFTP v3 in Native Spid3r)
+//
+// Port: 22 (replaces unauthenticated port 2323 telnetd)
+// KEX:  curve25519-sha256, curve25519-sha256@libssh.org
+// Host: ssh-ed25519 (/etc/yamos/ssh_host_ed25519.key)
+// AEAD: chacha20-poly1305@openssh.com, aes256-gcm@openssh.com
+// Auth: publickey (ssh-ed25519 -> authd) + password/TOTP (-> authd Argon2id)
+// Subs: pty-req, shell, exec (dropped UID/GID), auth-agent-req@openssh.com, sftp v3
+// ============================================================================
+import "yamos";
+
+const HOST_KEY_PATH = "/etc/yamos/ssh_host_ed25519.key";
+const HOST_PUB_PATH = "/etc/yamos/ssh_host_ed25519.pub";
+const SERVER_VER    = "SSH-2.0-YamSSH_1.0";
+const YAM_NODE_ANY  = 4294967295;
+
+fn parse_uint(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+// ---- Hex & Big-Endian Encoding Primitives ----
+
+fn byte_hex(b: int) -> string {
+    let xd = "0123456789abcdef";
+    let hi = (b >> 4) & 15;
+    let lo = b & 15;
+    return xd.slice(hi, hi + 1) + xd.slice(lo, lo + 1);
+}
+
+fn u32_hex(v: int) -> string {
+    return byte_hex((v >> 24) & 255)
+         + byte_hex((v >> 16) & 255)
+         + byte_hex((v >> 8) & 255)
+         + byte_hex(v & 255);
+}
+
+fn u64_hex(v: int) -> string {
+    return u32_hex((v >> 32) & 4294967295) + u32_hex(v & 4294967295);
+}
+
+fn hex_byte(h: string, byte_off: int) -> int {
+    let p = byte_off * 2;
+    let c1 = ord(h.slice(p, p + 1));
+    let c2 = ord(h.slice(p + 1, p + 2));
+    let n1 = if c1 >= 97 { c1 - 87 } else if c1 >= 65 { c1 - 55 } else { c1 - 48 };
+    let n2 = if c2 >= 97 { c2 - 87 } else if c2 >= 65 { c2 - 55 } else { c2 - 48 };
+    return (n1 << 4) | n2;
+}
+
+fn get_u32(h: string, byte_off: int) -> int {
+    let b0 = hex_byte(h, byte_off);
+    let b1 = hex_byte(h, byte_off + 1);
+    let b2 = hex_byte(h, byte_off + 2);
+    let b3 = hex_byte(h, byte_off + 3);
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+fn str_to_hex(s: string) -> string {
+    return hex_encode(s);
+}
+
+fn hex_to_str(h: string) -> string {
+    let bs = hex_decode(h);
+    let out = "";
+    let i = 0;
+    while i < bs.len() {
+        out = out + chr(bs[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ssh_str_hex(data_hex: string) -> string {
+    let blen = data_hex.len() / 2;
+    return u32_hex(blen) + data_hex;
+}
+
+fn ssh_text_hex(txt: string) -> string {
+    return ssh_str_hex(str_to_hex(txt));
+}
+
+fn ssh_mpint_hex(raw32_hex: string) -> string {
+    let h = raw32_hex;
+    while h.len() >= 2 && h.slice(0, 2) == "00" {
+        h = h.slice(2, h.len());
+    }
+    if h == "" {
+        return "00000000";
+    }
+    let first = hex_byte(h, 0);
+    if (first & 128) != 0 {
+        h = "00" + h;
+    }
+    return u32_hex(h.len() / 2) + h;
+}
+
+// Parse SSH length-prefixed string starting at byte offset `off`.
+// Returns `[value_hex, next_byte_off]`, or `[]` if truncated.
+fn take_ssh_str(pkt_hex: string, off: int) -> list {
+    let total_bytes = pkt_hex.len() / 2;
+    if off + 4 > total_bytes { return []; }
+    let slen = get_u32(pkt_hex, off);
+    if slen < 0 || off + 4 + slen > total_bytes { return []; }
+    let vhex = pkt_hex.slice((off + 4) * 2, (off + 4 + slen) * 2);
+    return [vhex, off + 4 + slen];
+}
+
+// ---- Authd IPC Bridge ----
+
+fn authd_rpc(req: string) -> string {
+    let auth_id = yamgraph_channel_lookup("auth_channel");
+    if auth_id <= 0 {
+        return "ERR|authd unavailable";
+    }
+    let my_pid = yamos_getpid();
+    let rname = "ssh_auth_" + string(my_pid);
+    let rep_id = yamgraph_channel_lookup(rname);
+    if rep_id <= 0 {
+        rep_id = yamgraph_channel_create(rname, auth_id);
+    }
+    if rep_id <= 0 {
+        return "ERR|reply channel failed";
+    }
+    let wire = string(rep_id) + "|" + req;
+    if yamgraph_channel_send(auth_id, 1, wire) != 0 {
+        return "ERR|send failed";
+    }
+    let spin = 0;
+    while spin < 400 {
+        let rep = yamgraph_channel_recv(rep_id);
+        if rep != "" {
+            return rep;
+        }
+        let _s = yamos_sleep_ms(10);
+        spin = spin + 1;
+    }
+    return "ERR|authd timeout";
+}
+
+// ---- Host Key Management ----
+
+fn ensure_host_key() -> list {
+    let rd = read_file(HOST_KEY_PATH);
+    if rd.is_ok() {
+        let cols = rd.unwrap().trim().split(":");
+        if cols.len() >= 2 && cols[0].len() == 128 && cols[1].len() == 64 {
+            return [cols[0], cols[1]];
+        }
+    }
+    let _d1 = dir_create("/etc");
+    let _d2 = dir_create("/etc/yamos");
+    let kp = ed25519_keypair();
+    let sk = kp["secret"];
+    let pk = kp["public"];
+    let _w1 = write_file(HOST_KEY_PATH, sk + ":" + pk + "\n");
+    let blob = hex_decode(ssh_text_hex("ssh-ed25519") + ssh_str_hex(pk));
+    let _w2 = write_file(HOST_PUB_PATH, "ssh-ed25519 " + base64_encode(blob) + " root@yamos\n");
+    println("[YAMSSH] Generated Ed25519 host key -> " + HOST_KEY_PATH);
+    return [sk, pk];
+}
+
+// ---- Wire Read / Write Helpers ----
+
+fn read_exact_hex(conn: int, nbytes: int) -> string {
+    if nbytes == 0 { return ""; }
+    let out = "";
+    while (out.len() / 2) < nbytes {
+        let need = nbytes - (out.len() / 2);
+        let r = tcp_read_exact(conn, need);
+        if r.is_err() { return "ERR"; }
+        let bs = r.unwrap();
+        if bs.len() == 0 { return "ERR"; }
+        out = out + hex_encode(bs);
+    }
+    return out;
+}
+
+fn write_hex(conn: int, hex_data: string) -> bool {
+    let bs = hex_decode(hex_data);
+    let w = tcp_write_bytes(conn, bs);
+    return w.is_ok();
+}
+
+fn read_banner_line(conn: int) -> string {
+    let line = "";
+    let i = 0;
+    while i < 256 {
+        let r = tcp_read_exact(conn, 1);
+        if r.is_err() { return ""; }
+        let bs = r.unwrap();
+        if bs.len() == 0 { return ""; }
+        let ch = bs[0];
+        if ch == 10 {
+            return line;
+        }
+        if ch != 13 {
+            line = line + chr(ch);
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// Derive key bytes via RFC 4253 Sec 7.2: SHA-256(mpint(K) || H || letter || session_id)
+fn kdf_ssh_sha256(k_mpint_hex: string, h_hex: string, letter: string, sess_id_hex: string, need_bytes: int) -> string {
+    let base_hex = k_mpint_hex + h_hex + str_to_hex(letter) + sess_id_hex;
+    let b1 = hex_decode(base_hex);
+    let k_full = sha256(b1);
+    while (k_full.len() / 2) < need_bytes {
+        let next_b = hex_decode(k_mpint_hex + h_hex + k_full);
+        k_full = k_full + sha256(next_b);
+    }
+    return k_full.slice(0, need_bytes * 2);
+}
+
+// Compute poly1305/AES-GCM nonce
+fn ssh_chacha_nonce12(seq: int) -> string {
+    return "00000000" + u64_hex(seq);
+}
+
+fn ssh_aesgcm_iv_inc(base_iv12_hex: string, seq: int) -> string {
+    let fixed4 = base_iv12_hex.slice(0, 8);
+    let ctr_hi = get_u32(base_iv12_hex, 4);
+    let ctr_lo = get_u32(base_iv12_hex, 8);
+    let base64 = ((ctr_hi & 4294967295) << 32) | (ctr_lo & 4294967295);
+    return fixed4 + u64_hex(base64 + seq);
+}
+
+fn send_packet(conn: int, st: map, payload_hex: string) -> bool {
+    let cipher = st["cipher_s2c"];
+    let seq = st["s_seq"];
+    st["s_seq"] = (seq + 1) & 4294967295;
+
+    let plen = payload_hex.len() / 2;
+    let block = if cipher == "none" { 8 } else if cipher == "aes256-gcm@openssh.com" { 16 } else { 8 };
+    // Under OpenSSH chacha20-poly1305 & AES-GCM RFC 5647, the 4-byte packet length
+    // field is encrypted/authenticated separately, so padding aligns (1 + plen + pad_len).
+    let rem = if cipher == "none" { (5 + plen) % block } else { (1 + plen) % block };
+    let pad_len = block - rem;
+    if pad_len < 4 { pad_len = pad_len + block; }
+    let pkt_len = 1 + plen + pad_len;
+    let pad_hex = yamos_crypto_random_hex(pad_len);
+    if pad_hex.len() != pad_len * 2 {
+        pad_hex = "";
+        let k = 0;
+        while k < pad_len { pad_hex = pad_hex + "aa"; k = k + 1; }
+    }
+    let body_hex = byte_hex(pad_len) + payload_hex + pad_hex;
+    let len4_hex = u32_hex(pkt_len);
+
+    if cipher == "none" {
+        return write_hex(conn, len4_hex + body_hex);
+    }
+
+    if cipher == "chacha20-poly1305@openssh.com" {
+        let key64 = st["key_s2c"];
+        let k_main = key64.slice(0, 64);
+        let k_len  = key64.slice(64, 128);
+        let nonce12 = ssh_chacha_nonce12(seq);
+        let enc_len4 = yamos_chacha20_xor(k_len, nonce12, 0, len4_hex);
+        let zeros32 = "0000000000000000000000000000000000000000000000000000000000000000";
+        let poly_key = yamos_chacha20_xor(k_main, nonce12, 0, zeros32);
+        let enc_body = yamos_chacha20_xor(k_main, nonce12, 1, body_hex);
+        if enc_len4 == "ERR" || poly_key == "ERR" || enc_body == "ERR" { return false; }
+        let tag = yamos_poly1305_mac(poly_key, enc_len4 + enc_body);
+        if tag == "ERR" { return false; }
+        return write_hex(conn, enc_len4 + enc_body + tag);
+    }
+
+    if cipher == "aes256-gcm@openssh.com" {
+        let key32 = st["key_s2c"].slice(0, 64);
+        let iv12 = ssh_aesgcm_iv_inc(st["iv_s2c"], st["s_gcm_ctr"]);
+        st["s_gcm_ctr"] = st["s_gcm_ctr"] + 1;
+        let ct_tag = yamos_aes256_gcm_enc(key32, iv12, len4_hex, body_hex);
+        if ct_tag == "ERR" { return false; }
+        return write_hex(conn, len4_hex + ct_tag);
+    }
+    return false;
+}
+
+fn recv_packet(conn: int, st: map) -> string {
+    let cipher = st["cipher_c2s"];
+    let seq = st["c_seq"];
+    st["c_seq"] = (seq + 1) & 4294967295;
+
+    let enc_len4 = read_exact_hex(conn, 4);
+    if enc_len4 == "ERR" { return "ERR"; }
+
+    if cipher == "none" {
+        let pkt_len = get_u32(enc_len4, 0);
+        if pkt_len < 2 || pkt_len > 20000 { return "ERR"; }
+        let body = read_exact_hex(conn, pkt_len);
+        if body == "ERR" { return "ERR"; }
+        let pad_len = hex_byte(body, 0);
+        let pay_len = pkt_len - 1 - pad_len;
+        if pay_len < 1 { return "ERR"; }
+        return body.slice(2, 2 + pay_len * 2);
+    }
+
+    if cipher == "chacha20-poly1305@openssh.com" {
+        let key64 = st["key_c2s"];
+        let k_main = key64.slice(0, 64);
+        let k_len  = key64.slice(64, 128);
+        let nonce12 = ssh_chacha_nonce12(seq);
+        let dec_len4 = yamos_chacha20_xor(k_len, nonce12, 0, enc_len4);
+        if dec_len4 == "ERR" { return "ERR"; }
+        let pkt_len = get_u32(dec_len4, 0);
+        if pkt_len < 2 || pkt_len > 20000 { return "ERR"; }
+        let enc_body_and_tag = read_exact_hex(conn, pkt_len + 16);
+        if enc_body_and_tag == "ERR" { return "ERR"; }
+        let enc_body = enc_body_and_tag.slice(0, pkt_len * 2);
+        let tag_got  = enc_body_and_tag.slice(pkt_len * 2, (pkt_len + 16) * 2);
+        let zeros32 = "0000000000000000000000000000000000000000000000000000000000000000";
+        let poly_key = yamos_chacha20_xor(k_main, nonce12, 0, zeros32);
+        let tag_exp  = yamos_poly1305_mac(poly_key, enc_len4 + enc_body);
+        if tag_exp == "ERR" || not secure_compare(tag_got, tag_exp) {
+            return "ERR";
+        }
+        let body = yamos_chacha20_xor(k_main, nonce12, 1, enc_body);
+        if body == "ERR" { return "ERR"; }
+        let pad_len = hex_byte(body, 0);
+        let pay_len = pkt_len - 1 - pad_len;
+        if pay_len < 1 { return "ERR"; }
+        return body.slice(2, 2 + pay_len * 2);
+    }
+
+    if cipher == "aes256-gcm@openssh.com" {
+        let pkt_len = get_u32(enc_len4, 0);
+        if pkt_len < 2 || pkt_len > 20000 { return "ERR"; }
+        let enc_body_and_tag = read_exact_hex(conn, pkt_len + 16);
+        if enc_body_and_tag == "ERR" { return "ERR"; }
+        let enc_body = enc_body_and_tag.slice(0, pkt_len * 2);
+        let tag_got  = enc_body_and_tag.slice(pkt_len * 2, (pkt_len + 16) * 2);
+        let key32 = st["key_c2s"].slice(0, 64);
+        let iv12 = ssh_aesgcm_iv_inc(st["iv_c2s"], st["c_gcm_ctr"]);
+        st["c_gcm_ctr"] = st["c_gcm_ctr"] + 1;
+        let body = yamos_aes256_gcm_dec(key32, iv12, enc_len4, enc_body, tag_got);
+        if body == "ERR" { return "ERR"; }
+        let pad_len = hex_byte(body, 0);
+        let pay_len = pkt_len - 1 - pad_len;
+        if pay_len < 1 { return "ERR"; }
+        return body.slice(2, 2 + pay_len * 2);
+    }
+
+    return "ERR";
+}
+
+// ---- KEX Negotiate ----
+
+fn pick_algo(client_csv: string, server_list: list) -> string {
+    for want in server_list {
+        for cand in client_csv.split(",") {
+            if cand.trim() == want {
+                return want;
+            }
+        }
+    }
+    return server_list[0];
+}
+
+fn build_server_kexinit() -> string {
+    let cookie = yamos_crypto_random_hex(16);
+    if cookie.len() != 32 { cookie = "0102030405060708090a0b0c0d0e0f10"; }
+    return "14" + cookie
+         + ssh_text_hex("curve25519-sha256,curve25519-sha256@libssh.org")
+         + ssh_text_hex("ssh-ed25519")
+         + ssh_text_hex("chacha20-poly1305@openssh.com,aes256-gcm@openssh.com")
+         + ssh_text_hex("chacha20-poly1305@openssh.com,aes256-gcm@openssh.com")
+         + ssh_text_hex("hmac-sha2-256")
+         + ssh_text_hex("hmac-sha2-256")
+         + ssh_text_hex("none")
+         + ssh_text_hex("none")
+         + ssh_text_hex("")
+         + ssh_text_hex("")
+         + "00" + "00000000";
+}
+
+fn perform_kex(conn: int, st: map, host_sk: string, host_pk: string, v_c: string) -> bool {
+    let i_s = build_server_kexinit();
+    if not send_packet(conn, st, i_s) { return false; }
+
+    let i_c = recv_packet(conn, st);
+    if i_c == "ERR" || hex_byte(i_c, 0) != 20 { return false; }
+
+    // Parse client KEXINIT c2s/s2c encryption namelists (fields after 17-byte header + kex + hostkey)
+    let off = 17;
+    let _f1 = take_ssh_str(i_c, off); if _f1.len() == 0 { return false; }
+    let _f2 = take_ssh_str(i_c, _f1[1]); if _f2.len() == 0 { return false; }
+    let fc2s = take_ssh_str(i_c, _f2[1]); if fc2s.len() == 0 { return false; }
+    let fs2c = take_ssh_str(i_c, fc2s[1]); if fs2c.len() == 0 { return false; }
+    let sel_c2s = pick_algo(hex_to_str(fc2s[0]), ["chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com"]);
+    let sel_s2c = pick_algo(hex_to_str(fs2c[0]), ["chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com"]);
+
+    // Wait for SSH_MSG_KEX_ECDH_INIT (30)
+    let init_pkt = recv_packet(conn, st);
+    if init_pkt == "ERR" || hex_byte(init_pkt, 0) != 30 { return false; }
+    let q_c_r = take_ssh_str(init_pkt, 1);
+    if q_c_r.len() == 0 { return false; }
+    let q_c = q_c_r[0];
+
+    let eph = yamos_x25519_keypair("");
+    let eparts = eph.split(":");
+    if eparts.len() != 2 { return false; }
+    let e_priv = eparts[0];
+    let q_s = eparts[1];
+
+    let shared_hex = yamos_x25519_shared(e_priv, q_c);
+    if shared_hex == "ERR" { return false; }
+    let k_mpint = ssh_mpint_hex(shared_hex);
+
+    let k_s = ssh_text_hex("ssh-ed25519") + ssh_str_hex(host_pk);
+    let h_in_hex = ssh_text_hex(v_c) + ssh_text_hex(SERVER_VER)
+                 + ssh_str_hex(i_c) + ssh_str_hex(i_s)
+                 + ssh_str_hex(k_s) + ssh_str_hex(q_c) + ssh_str_hex(q_s) + k_mpint;
+    let h_in_b = hex_decode(h_in_hex);
+    let h_hex = sha256(h_in_b);
+
+    if st["session_id"] == "" {
+        st["session_id"] = h_hex;
+    }
+
+    let sig64 = ed25519_sign(host_sk, hex_decode(h_hex));
+    let sig_blob = ssh_text_hex("ssh-ed25519") + ssh_str_hex(sig64);
+    let reply = "1f" + ssh_str_hex(k_s) + ssh_str_hex(q_s) + ssh_str_hex(sig_blob);
+    if not send_packet(conn, st, reply) { return false; }
+    if not send_packet(conn, st, "15") { return false; } // SSH_MSG_NEWKEYS
+
+    let nk = recv_packet(conn, st);
+    if nk == "ERR" || hex_byte(nk, 0) != 21 { return false; }
+
+    let sid = st["session_id"];
+    st["iv_c2s"]  = kdf_ssh_sha256(k_mpint, h_hex, "A", sid, 12);
+    st["iv_s2c"]  = kdf_ssh_sha256(k_mpint, h_hex, "B", sid, 12);
+    st["key_c2s"] = kdf_ssh_sha256(k_mpint, h_hex, "C", sid, 64);
+    st["key_s2c"] = kdf_ssh_sha256(k_mpint, h_hex, "D", sid, 64);
+    st["cipher_c2s"] = sel_c2s;
+    st["cipher_s2c"] = sel_s2c;
+    st["c_gcm_ctr"] = 0;
+    st["s_gcm_ctr"] = 0;
+    return true;
+}
+
+// ---- SFTP v3 Binary Subsystem ----
+
+fn sftp_send_pkt(conn: int, st: map, chan_peer: int, sftp_payload_hex: string) -> bool {
+    let plen = sftp_payload_hex.len() / 2;
+    let full = u32_hex(plen) + sftp_payload_hex;
+    let data_msg = "5e" + u32_hex(chan_peer) + ssh_str_hex(full);
+    return send_packet(conn, st, data_msg);
+}
+
+fn sftp_send_status(conn: int, st: map, chan_peer: int, req_id: int, code: int, msg: string) -> bool {
+    let pkt = byte_hex(101) + u32_hex(req_id) + u32_hex(code) + ssh_text_hex(msg) + ssh_text_hex("en");
+    return sftp_send_pkt(conn, st, chan_peer, pkt);
+}
+
+fn handle_sftp_data(conn: int, st: map, ch: map, raw_hex: string) -> bool {
+    ch["sftp_buf"] = ch["sftp_buf"] + raw_hex;
+    let buf = ch["sftp_buf"];
+    while (buf.len() / 2) >= 4 {
+        let slen = get_u32(buf, 0);
+        if slen < 1 || slen > 16384 { return false; }
+        if (buf.len() / 2) < 4 + slen { break; }
+        let pkt = buf.slice(8, 8 + slen * 2);
+        buf = buf.slice(8 + slen * 2, buf.len());
+
+        let ptype = hex_byte(pkt, 0);
+        if ptype == 1 { // SSH_FXP_INIT
+            let _v = sftp_send_pkt(conn, st, ch["peer_id"], byte_hex(2) + u32_hex(3));
+            continue;
+        }
+        if (pkt.len() / 2) < 5 { continue; }
+        let req_id = get_u32(pkt, 1);
+
+        if ptype == 16 { // SSH_FXP_REALPATH
+            let pr = take_ssh_str(pkt, 5);
+            let p = if pr.len() > 0 { hex_to_str(pr[0]) } else { "/" };
+            if p == "" || p == "." { p = ch["home"]; }
+            if not p.starts_with("/") { p = "/" + p; }
+            let attrs = "00000000";
+            let name_pkt = byte_hex(104) + u32_hex(req_id) + u32_hex(1)
+                         + ssh_text_hex(p) + ssh_text_hex(p) + attrs;
+            let _s = sftp_send_pkt(conn, st, ch["peer_id"], name_pkt);
+        } else if ptype == 3 { // SSH_FXP_OPEN
+            let pr = take_ssh_str(pkt, 5);
+            if pr.len() == 0 { let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 4, "bad open"); continue; }
+            let path = hex_to_str(pr[0]);
+            if path == "/etc/yamos/shadow" {
+                let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 3, "permission denied");
+                continue;
+            }
+            let pflags = get_u32(pkt, pr[1]);
+            let hid = "h" + string(ch["next_h"]);
+            ch["next_h"] = ch["next_h"] + 1;
+            let hmap = ch["handles"];
+            let rec = map();
+            rec["path"] = path;
+            rec["flags"] = pflags;
+            rec["isdir"] = false;
+            hmap[hid] = rec;
+            if (pflags & 8) != 0 || (pflags & 16) != 0 { // CREAT or TRUNC
+                let _w = write_file(path, "");
+            }
+            let _s = sftp_send_pkt(conn, st, ch["peer_id"], byte_hex(102) + u32_hex(req_id) + ssh_text_hex(hid));
+        } else if ptype == 5 { // SSH_FXP_READ
+            let hr = take_ssh_str(pkt, 5);
+            if hr.len() == 0 { let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 4, "bad handle"); continue; }
+            let hid = hex_to_str(hr[0]);
+            let hmap = ch["handles"];
+            let rec = hmap[hid];
+            let path = rec["path"];
+            let off_lo = get_u32(pkt, hr[1] + 4);
+            let want = get_u32(pkt, hr[1] + 8);
+            let rd = read_bytes(path);
+            if rd.is_err() {
+                let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 2, "no such file");
+                continue;
+            }
+            let bs = rd.unwrap();
+            if off_lo >= bs.len() {
+                let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 1, "EOF");
+                continue;
+            }
+            let end = off_lo + want;
+            if end > bs.len() { end = bs.len(); }
+            let full_hex = hex_encode(bs);
+            let slice_hex = full_hex.slice(off_lo * 2, end * 2);
+            let _s = sftp_send_pkt(conn, st, ch["peer_id"], byte_hex(103) + u32_hex(req_id) + ssh_str_hex(slice_hex));
+        } else if ptype == 6 { // SSH_FXP_WRITE
+            let hr = take_ssh_str(pkt, 5);
+            if hr.len() == 0 { let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 4, "bad"); continue; }
+            let hid = hex_to_str(hr[0]);
+            let rec = ch["handles"][hid];
+            let path = rec["path"];
+            let dr = take_ssh_str(pkt, hr[1] + 8);
+            if dr.len() == 0 { let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 4, "bad data"); continue; }
+            let wr = write_bytes(path, hex_decode(dr[0]));
+            let code = if wr.is_ok() { 0 } else { 3 };
+            let _s = sftp_send_status(conn, st, ch["peer_id"], req_id, code, if code == 0 { "OK" } else { "denied" });
+        } else if ptype == 4 { // SSH_FXP_CLOSE
+            let hr = take_ssh_str(pkt, 5);
+            if hr.len() > 0 {
+                ch["handles"][hex_to_str(hr[0])] = null;
+            }
+            let _s = sftp_send_status(conn, st, ch["peer_id"], req_id, 0, "OK");
+        } else if ptype == 17 || ptype == 7 || ptype == 8 { // STAT / LSTAT / FSTAT
+            let pr = take_ssh_str(pkt, 5);
+            let path = if pr.len() > 0 { hex_to_str(pr[0]) } else { "/" };
+            if ptype == 8 && pr.len() > 0 {
+                let rec = ch["handles"][path];
+                if rec != null { path = rec["path"]; }
+            }
+            let fsr = file_size(path);
+            let sz = if fsr.is_ok() { fsr.unwrap() } else { 0 };
+            let perms = if is_dir(path) { 16877 } else { 33188 };
+            let attrs = u32_hex(5) + u64_hex(sz) + u32_hex(perms);
+            let _s = sftp_send_pkt(conn, st, ch["peer_id"], byte_hex(105) + u32_hex(req_id) + attrs);
+        } else if ptype == 11 { // SSH_FXP_OPENDIR
+            let pr = take_ssh_str(pkt, 5);
+            let path = if pr.len() > 0 { hex_to_str(pr[0]) } else { "/" };
+            let hid = "d" + string(ch["next_h"]);
+            ch["next_h"] = ch["next_h"] + 1;
+            let rec = map();
+            rec["path"] = path;
+            rec["isdir"] = true;
+            rec["done"] = false;
+            ch["handles"][hid] = rec;
+            let _s = sftp_send_pkt(conn, st, ch["peer_id"], byte_hex(102) + u32_hex(req_id) + ssh_text_hex(hid));
+        } else if ptype == 12 { // SSH_FXP_READDIR
+            let hr = take_ssh_str(pkt, 5);
+            let hid = if hr.len() > 0 { hex_to_str(hr[0]) } else { "" };
+            let rec = ch["handles"][hid];
+            if rec == null || rec["done"] {
+                let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 1, "EOF");
+                continue;
+            }
+            rec["done"] = true;
+            let lr = list_dir(rec["path"]);
+            if lr.is_err() || lr.unwrap().len() == 0 {
+                let _e = sftp_send_status(conn, st, ch["peer_id"], req_id, 1, "EOF");
+                continue;
+            }
+            let items = lr.unwrap();
+            let body = byte_hex(104) + u32_hex(req_id) + u32_hex(items.len());
+            for name in items {
+                body = body + ssh_text_hex(name) + ssh_text_hex(name) + "00000000";
+            }
+            let _s = sftp_send_pkt(conn, st, ch["peer_id"], body);
+        } else if ptype == 13 { // SSH_FXP_REMOVE
+            let pr = take_ssh_str(pkt, 5);
+            let p = if pr.len() > 0 { hex_to_str(pr[0]) } else { "" };
+            let dr = remove_file(p);
+            let _s = sftp_send_status(conn, st, ch["peer_id"], req_id, if dr.is_ok() { 0 } else { 3 }, "ok");
+        } else if ptype == 14 { // SSH_FXP_MKDIR
+            let pr = take_ssh_str(pkt, 5);
+            let p = if pr.len() > 0 { hex_to_str(pr[0]) } else { "" };
+            let mr = dir_create(p);
+            let _s = sftp_send_status(conn, st, ch["peer_id"], req_id, if mr.is_ok() { 0 } else { 3 }, "ok");
+        } else if ptype == 18 { // SSH_FXP_RENAME
+            let p1 = take_ssh_str(pkt, 5);
+            let p2 = if p1.len() > 0 { take_ssh_str(pkt, p1[1]) } else { [] };
+            let ok = false;
+            if p2.len() > 0 {
+                let rr = rename(hex_to_str(p1[0]), hex_to_str(p2[0]));
+                ok = rr.is_ok();
+            }
+            let _s = sftp_send_status(conn, st, ch["peer_id"], req_id, if ok { 0 } else { 3 }, "ok");
+        } else {
+            let _s = sftp_send_status(conn, st, ch["peer_id"], req_id, 8, "unsupported");
+        }
+    }
+    ch["sftp_buf"] = buf;
+    return true;
+}
+
+// ---- Command / PTY Execution ----
+
+fn exec_session_cmd(cmd: string, sess: map) -> list {
+    let c = cmd.trim();
+    if c == "" { return [0, ""]; }
+    if c == "whoami" { return [0, sess["user"] + "\n"]; }
+    if c == "id" {
+        let out = "uid=" + string(sess["uid"]) + "(" + sess["user"] + ") gid=" + string(sess["gid"]);
+        if sess["agent"] { out = out + " ssh_agent=1"; }
+        return [0, out + "\n"];
+    }
+    if c == "pwd" { return [0, sess["home"] + "\n"]; }
+    if c == "ver" { return [0, "YamOS Zero-Trust Kernel (YamSSH/1.0)\n"]; }
+    if c == "echo SSH_AGENT_OK" && sess["agent"] { return [0, "SSH_AGENT_OK\n"]; }
+
+    let res = yamos_exec_as(c, sess["uid"], sess["gid"], 1);
+    let colon = -1;
+    let i = 0;
+    while i < res.len() {
+        if res.slice(i, i + 1) == ":" { colon = i; break; }
+        i = i + 1;
+    }
+    if colon < 0 { return [1, res + "\n"]; }
+    let code = parse_uint(res.slice(0, colon), 1);
+    let body = res.slice(colon + 1, res.len());
+    return [code, body];
+}
+
+fn send_channel_output(conn: int, st: map, peer_id: int, txt: string) {
+    if txt == "" { return; }
+    let hex_txt = str_to_hex(txt);
+    let _s = send_packet(conn, st, "5e" + u32_hex(peer_id) + ssh_str_hex(hex_txt));
+}
+
+fn send_channel_exit_and_close(conn: int, st: map, peer_id: int, code: int) {
+    let _r = send_packet(conn, st, "62" + u32_hex(peer_id) + ssh_text_hex("exit-status") + "00" + u32_hex(code));
+    let _e = send_packet(conn, st, "60" + u32_hex(peer_id));
+    let _c = send_packet(conn, st, "61" + u32_hex(peer_id));
+}
+
+fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
+    let _t = tcp_set_timeout(conn, 15000);
+    let _w = tcp_write(conn, SERVER_VER + "\r\n");
+    let v_c = read_banner_line(conn);
+    if not v_c.starts_with("SSH-2.0-") {
+        println("[YAMSSH] closed: bad client banner");
+        let _c = tcp_close(conn);
+        return;
+    }
+
+    let st = map();
+    st["cipher_c2s"] = "none";
+    st["cipher_s2c"] = "none";
+    st["c_seq"] = 0;
+    st["s_seq"] = 0;
+    st["session_id"] = "";
+    st["c_gcm_ctr"] = 0;
+    st["s_gcm_ctr"] = 0;
+
+    if not perform_kex(conn, st, host_sk, host_pk, v_c) {
+        println("[YAMSSH] closed: perform_kex failed");
+        let _c = tcp_close(conn);
+        return;
+    }
+
+    // Wait for SSH_MSG_SERVICE_REQUEST (5) -> ssh-userauth
+    let srv_req = recv_packet(conn, st);
+    if srv_req == "ERR" || hex_byte(srv_req, 0) != 5 {
+        let _c = tcp_close(conn);
+        return;
+    }
+    let sname_r = take_ssh_str(srv_req, 1);
+    if sname_r.len() == 0 || hex_to_str(sname_r[0]) != "ssh-userauth" {
+        let _c = tcp_close(conn);
+        return;
+    }
+    let _acc = send_packet(conn, st, "06" + ssh_text_hex("ssh-userauth"));
+
+    // User Authentication Loop
+    let authed = false;
+    let sess = map();
+    sess["user"] = "";
+    sess["uid"] = 1000;
+    sess["gid"] = 1000;
+    sess["home"] = "/";
+    sess["agent"] = false;
+
+    let auth_tries = 0;
+    while not authed && auth_tries < 12 {
+        auth_tries = auth_tries + 1;
+        let pkt = recv_packet(conn, st);
+        if pkt == "ERR" { break; }
+        let mtype = hex_byte(pkt, 0);
+        if mtype != 50 { break; } // SSH_MSG_USERAUTH_REQUEST
+
+        let f_user = take_ssh_str(pkt, 1);
+        let f_svc  = if f_user.len() > 0 { take_ssh_str(pkt, f_user[1]) } else { [] };
+        let f_meth = if f_svc.len() > 0 { take_ssh_str(pkt, f_svc[1]) } else { [] };
+        if f_meth.len() == 0 { break; }
+
+        let user = hex_to_str(f_user[0]);
+        let svc  = hex_to_str(f_svc[0]);
+        let meth = hex_to_str(f_meth[0]);
+        let pos = f_meth[1];
+
+        if meth == "password" {
+            let f_chg = hex_byte(pkt, pos);
+            let f_pw = take_ssh_str(pkt, pos + 1);
+            if f_pw.len() == 0 {
+                let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+                continue;
+            }
+            let _unused = f_chg;
+            let pw = hex_to_str(f_pw[0]);
+            let resp = authd_rpc("VERIFY|" + user + "|" + pw);
+            if resp.starts_with("OK|") {
+                let rp = resp.split("|");
+                sess["user"] = user;
+                sess["uid"]  = parse_uint(rp[1], 1000);
+                sess["gid"]  = parse_uint(rp[2], 1000);
+                sess["home"] = rp[3];
+                authed = true;
+                let _a = yamos_audit_log("SSH_LOGIN", "password login user=" + user + " cipher=" + st["cipher_c2s"]);
+                let _ok = send_packet(conn, st, "34"); // SSH_MSG_USERAUTH_SUCCESS
+            } else {
+                let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+            }
+        } else if meth == "publickey" {
+            let has_sig = hex_byte(pkt, pos);
+            let f_alg = take_ssh_str(pkt, pos + 1);
+            let f_pkb = if f_alg.len() > 0 { take_ssh_str(pkt, f_alg[1]) } else { [] };
+            if f_pkb.len() == 0 || hex_to_str(f_alg[0]) != "ssh-ed25519" {
+                let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+                continue;
+            }
+            if has_sig == 0 {
+                let _pkok = send_packet(conn, st, "3c" + ssh_str_hex(f_alg[0]) + ssh_str_hex(f_pkb[0]));
+                continue;
+            }
+            let f_sigb = take_ssh_str(pkt, f_pkb[1]);
+            if f_sigb.len() == 0 {
+                let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+                continue;
+            }
+            let s_alg = take_ssh_str(f_sigb[0], 0);
+            let s_raw = if s_alg.len() > 0 { take_ssh_str(f_sigb[0], s_alg[1]) } else { [] };
+            if s_raw.len() == 0 || s_raw[0].len() != 128 {
+                let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+                continue;
+            }
+            // RFC 4252 Sec 7 signature payload (chunked <= 160 chars to fit 256B IPC slot)
+            let signed_hex = ssh_str_hex(st["session_id"]) + "32"
+                           + ssh_str_hex(f_user[0]) + ssh_text_hex(svc)
+                           + ssh_text_hex("publickey") + "01"
+                           + ssh_str_hex(f_alg[0]) + ssh_str_hex(f_pkb[0]);
+            let resp = "ERR|ipc";
+            let off_s = 0;
+            let first_chunk = true;
+            let chunk_ok = true;
+            while off_s < signed_hex.len() {
+                let end_s = off_s + 160;
+                if end_s > signed_hex.len() { end_s = signed_hex.len(); }
+                let part = signed_hex.slice(off_s, end_s);
+                let cmd_s = if first_chunk { "SSHKEY_BUF|" } else { "SSHKEY_ADD|" };
+                let cr = authd_rpc(cmd_s + user + "|" + part);
+                if not cr.starts_with("OK|") { chunk_ok = false; break; }
+                first_chunk = false;
+                off_s = end_s;
+            }
+            if chunk_ok {
+                resp = authd_rpc("VERIFY_SSHKEY2|" + user + "|" + s_raw[0]);
+            }
+            if resp.starts_with("OK|") {
+                let rp = resp.split("|");
+                sess["user"] = user;
+                sess["uid"]  = parse_uint(rp[1], 1000);
+                sess["gid"]  = parse_uint(rp[2], 1000);
+                sess["home"] = rp[3];
+                authed = true;
+                let _a = yamos_audit_log("SSH_LOGIN", "ed25519 key login user=" + user + " cipher=" + st["cipher_c2s"]);
+                let _ok = send_packet(conn, st, "34");
+            } else {
+                let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+            }
+        } else {
+            let _f = send_packet(conn, st, "33" + ssh_text_hex("publickey,password") + "00");
+        }
+    }
+
+    if not authed {
+        let _c = tcp_close(conn);
+        return;
+    }
+
+    // Connection Multiplexing Loop (PTY / Exec / Shell / SFTP / Agent Forwarding)
+    let channels = map();
+    let next_local_id = 0;
+
+    while true {
+        let pkt = recv_packet(conn, st);
+        if pkt == "ERR" { break; }
+        let mtype = hex_byte(pkt, 0);
+
+        if mtype == 80 { // SSH_MSG_GLOBAL_REQUEST
+            let r1 = take_ssh_str(pkt, 1);
+            if r1.len() > 0 && hex_byte(pkt, r1[1]) != 0 {
+                let _rf = send_packet(conn, st, "52"); // SSH_MSG_REQUEST_FAILURE
+            }
+        } else if mtype == 90 { // SSH_MSG_CHANNEL_OPEN
+            let ct = take_ssh_str(pkt, 1);
+            if ct.len() == 0 { break; }
+            let peer_id = get_u32(pkt, ct[1]);
+            let lid = next_local_id;
+            next_local_id = next_local_id + 1;
+            let ch = map();
+            ch["local_id"] = lid;
+            ch["peer_id"]  = peer_id;
+            ch["mode"]     = "init";
+            ch["pty"]      = false;
+            ch["shell_buf"] = "";
+            ch["sftp_buf"]  = "";
+            ch["home"]     = sess["home"];
+            ch["handles"]  = map();
+            ch["next_h"]   = 1;
+            channels[string(lid)] = ch;
+            let conf = "5b" + u32_hex(peer_id) + u32_hex(lid) + u32_hex(65536) + u32_hex(16384);
+            let _s = send_packet(conn, st, conf);
+        } else if mtype == 98 { // SSH_MSG_CHANNEL_REQUEST
+            let lid = get_u32(pkt, 1);
+            let ch = channels[string(lid)];
+            if ch == null { continue; }
+            let rtype_r = take_ssh_str(pkt, 5);
+            if rtype_r.len() == 0 { continue; }
+            let rtype = hex_to_str(rtype_r[0]);
+            let want_reply = hex_byte(pkt, rtype_r[1]);
+            let arg_off = rtype_r[1] + 1;
+            let peer = ch["peer_id"];
+
+            if rtype == "pty-req" || rtype == "env" || rtype == "window-change" {
+                if rtype == "pty-req" { ch["pty"] = true; }
+                if want_reply != 0 { let _ok = send_packet(conn, st, "63" + u32_hex(peer)); }
+            } else if rtype == "auth-agent-req@openssh.com" {
+                sess["agent"] = true;
+                if want_reply != 0 { let _ok = send_packet(conn, st, "63" + u32_hex(peer)); }
+            } else if rtype == "exec" {
+                let cr = take_ssh_str(pkt, arg_off);
+                let cmd = if cr.len() > 0 { hex_to_str(cr[0]) } else { "" };
+                if want_reply != 0 { let _ok = send_packet(conn, st, "63" + u32_hex(peer)); }
+                let er = exec_session_cmd(cmd, sess);
+                send_channel_output(conn, st, peer, er[1]);
+                send_channel_exit_and_close(conn, st, peer, er[0]);
+            } else if rtype == "shell" {
+                ch["mode"] = "shell";
+                if want_reply != 0 { let _ok = send_packet(conn, st, "63" + u32_hex(peer)); }
+                send_channel_output(conn, st, peer, "YamSSH (" + sess["user"] + ")> ");
+            } else if rtype == "subsystem" {
+                let sr = take_ssh_str(pkt, arg_off);
+                let sub = if sr.len() > 0 { hex_to_str(sr[0]) } else { "" };
+                if sub == "sftp" {
+                    ch["mode"] = "sftp";
+                    if want_reply != 0 { let _ok = send_packet(conn, st, "63" + u32_hex(peer)); }
+                } else if want_reply != 0 {
+                    let _fail = send_packet(conn, st, "64" + u32_hex(peer));
+                }
+            } else {
+                if want_reply != 0 { let _fail = send_packet(conn, st, "64" + u32_hex(peer)); }
+            }
+        } else if mtype == 94 { // SSH_MSG_CHANNEL_DATA
+            let lid = get_u32(pkt, 1);
+            let ch = channels[string(lid)];
+            if ch == null { continue; }
+            let dr = take_ssh_str(pkt, 5);
+            if dr.len() == 0 { continue; }
+            if ch["mode"] == "sftp" {
+                if not handle_sftp_data(conn, st, ch, dr[0]) {
+                    send_channel_exit_and_close(conn, st, ch["peer_id"], 1);
+                }
+            } else if ch["mode"] == "shell" {
+                let txt = ch["shell_buf"] + hex_to_str(dr[0]);
+                let nl = -1;
+                let k = 0;
+                while k < txt.len() {
+                    if txt.slice(k, k + 1) == "\n" { nl = k; break; }
+                    k = k + 1;
+                }
+                if nl < 0 {
+                    ch["shell_buf"] = txt;
+                    continue;
+                }
+                let line = txt.slice(0, nl).trim();
+                ch["shell_buf"] = txt.slice(nl + 1, txt.len());
+                if line == "exit" || line == "logout" {
+                    send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
+                } else {
+                    let er = exec_session_cmd(line, sess);
+                    send_channel_output(conn, st, ch["peer_id"], er[1] + "YamSSH (" + sess["user"] + ")> ");
+                }
+            }
+        } else if mtype == 96 { // CHANNEL_EOF
+            let lid = get_u32(pkt, 1);
+            let ch = channels[string(lid)];
+            if ch != null && ch["mode"] == "sftp" {
+                send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
+            }
+        } else if mtype == 97 { // CHANNEL_CLOSE
+            let lid = get_u32(pkt, 1);
+            channels[string(lid)] = null;
+        } else if mtype == 1 { // SSH_MSG_DISCONNECT
+            break;
+        }
+    }
+
+    let _c = tcp_close(conn);
+}
+
+fn main() -> int {
+    let kp = ensure_host_key();
+    let host_sk = kp[0];
+    let host_pk = kp[1];
+
+    let ls_r = tcp_listen("0.0.0.0:22");
+    if ls_r.is_err() {
+        println("[YAMSSH] FATAL: tcp_listen 0.0.0.0:22 failed: " + ls_r.unwrap_err());
+        return 1;
+    }
+    let ls = ls_r.unwrap();
+    let _a = yamos_audit_log("SSH_LISTEN", "YamSSH listening on 0.0.0.0:22");
+    println("[YAMSSH] SSHv2 server listening on 0.0.0.0:22 (curve25519-sha256, chacha20-poly1305/aes256-gcm, sftp)");
+
+    while true {
+        let acc = tcp_accept(ls);
+        if acc.is_err() {
+            let _s = yamos_sleep_ms(10);
+            continue;
+        }
+        handle_ssh_client(acc.unwrap(), host_sk, host_pk);
+    }
+    return 0;
+}

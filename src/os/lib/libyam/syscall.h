@@ -130,6 +130,18 @@
 #define SYS_SENDFILE          135
 #define SYS_NET_CTL           136
 #define SYS_YFW_CTL           137
+#define SYS_CAP_CTL           138
+#define SYS_GETUID            139
+#define SYS_SETUID            140
+#define SYS_AUDIT_LOG         141
+
+#define YAM_CAP_OP_QUERY      0u
+#define YAM_CAP_OP_DROP       1u
+#define YAM_CAP_OP_DELEGATE   2u
+#define YAM_CAP_OP_REVOKE     3u
+#define YAM_CAP_OP_LIST       4u
+#define YAM_CAP_OP_GET_EDGE   5u
+#define YAM_NODE_SERVICE_ANY  0xFFFFFFFFu
 
 #ifndef YAM_POSIX_LOCK_DEFINED
 #define YAM_POSIX_LOCK_DEFINED

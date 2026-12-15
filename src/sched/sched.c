@@ -1446,6 +1446,8 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     }
     child->sec_flags = parent->sec_flags;
     child->jit_cap_edge = 0;
+    memset(child->cap_edges, 0, sizeof(child->cap_edges));
+    yamgraph_inherit_caps(child, parent);
 
     if (!sched_fork_arm_child(child, parent, syscall_resume_rsp)) {
         sched_destroy_task_resources(child, child->mm != NULL, false, true);
@@ -1535,6 +1537,13 @@ i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
 
 i64 sys_kill(u64 pid, u32 sig) {
     if (sig >= SIG_MAX) return -1;
+    task_t *cur = sched_current();
+    if (cur && pid != cur->id && !yamgraph_task_check_cap(cur, YAM_CAP_PROC, YAM_PERM_DESTROY)) {
+        kprintf_color(0xFFFF5555,
+                      "[SEC-AUDIT] cap_deny kill target=%lu pid=%lu uid=%u\n",
+                      pid, cur->id, cur->uid);
+        return -1;
+    }
     u64 tf = spin_lock_irqsave(&g_task_tree_lock);
     task_t *t = sched_find_by_pid_locked(pid);
     if (t) {
@@ -1745,6 +1754,7 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     }
     child->sec_flags = parent->sec_flags;
     child->jit_cap_edge = 0;
+    memset(child->cap_edges, 0, sizeof(child->cap_edges));
 
     /* Set up stack frame for enter_user_mode (IF=0 across switch; iretq restores 0x202) */
     u64 *sp = (u64 *)(child->stack + SCHED_STACK_SIZE);

@@ -19,7 +19,7 @@ ypkg remove yamtool
 
 ## The manifest
 
-Format `YAMOSYPKG2`. Version 1 manifests (no signature) are **rejected**, not
+Format `YAMOSYPKG3` (adding Ed25519 `payload_ed25519` verification against the compiled keyring alongside `YAMOSYPKG2` SHA-256 + ECDSA P-256). Version 1 manifests (no signature) are **rejected**, not
 upgraded. Example, `packages/yamtool.ypkg`:
 
 ```

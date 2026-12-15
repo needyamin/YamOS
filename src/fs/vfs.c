@@ -1236,7 +1236,12 @@ file_t *vfs_file_alloc(void) {
     vfs_ensure_caches();
     file_t *f = g_file_cache ? (file_t *)kmem_cache_alloc(g_file_cache)
                              : (file_t *)kmalloc(sizeof(file_t));
-    if (f) memset(f, 0, sizeof(*f));
+    if (f) {
+        memset(f, 0, sizeof(*f));
+        f->fd_cap_slot = YAM_CAP_VFS;
+        f->fd_cap_perms = YAM_PERM_ALL;
+        f->fd_cap_epoch = yamgraph_cap_epoch();
+    }
     return f;
 }
 
@@ -1683,10 +1688,86 @@ static file_t *fd_get_or_stdio(int fd, bool *created) {
 
 /* ---- Syscall Handlers ---- */
 
+static bool vfs_is_shadow_path(const char *abs) {
+    if (!abs) return false;
+    return strcmp(abs, "/etc/yamos/shadow") == 0 ||
+           strncmp(abs, "/etc/yamos/shadow.", 18) == 0 ||
+           strcmp(abs, "/mnt/etc/yamos/shadow") == 0;
+}
+
+static bool vfs_is_audit_log_path(const char *abs) {
+    if (!abs) return false;
+    return strcmp(abs, "/var/log/audit.yamlog") == 0 ||
+           strncmp(abs, "/var/log/audit.yamlog.", 22) == 0 ||
+           strcmp(abs, "/mnt/var/log/audit.yamlog") == 0;
+}
+
+static bool vfs_check_path_cap(const char *abs, yam_perm_t need, yam_cap_slot_t *slot_out) {
+    task_t *cur = sched_current();
+    yam_cap_slot_t slot = YAM_CAP_VFS;
+    if (vfs_is_shadow_path(abs)) {
+        slot = YAM_CAP_SHADOW;
+    } else if (vfs_is_audit_log_path(abs) && (need & (YAM_PERM_WRITE | YAM_PERM_CREATE | YAM_PERM_DESTROY))) {
+        slot = YAM_CAP_AUDIT;
+        if (percpu_is_ready() && this_cpu()->audit_bypass) {
+            if (slot_out) *slot_out = slot;
+            return true;
+        }
+    } else if ((strcmp(abs, "/var") == 0 || strcmp(abs, "/var/log") == 0) &&
+               percpu_is_ready() && this_cpu()->audit_bypass) {
+        if (slot_out) *slot_out = YAM_CAP_AUDIT;
+        return true;
+    }
+    if (slot_out) *slot_out = slot;
+    if (!yamgraph_task_check_cap(cur, slot, need)) {
+        kprintf_color(0xFFFF5555,
+                      "[SEC-AUDIT] cap_deny path='%s' slot=%u need=0x%x pid=%lu uid=%u\n",
+                      abs ? abs : "(null)", (unsigned)slot, (unsigned)need,
+                      cur ? cur->id : 0ULL, cur ? cur->uid : 0u);
+        return false;
+    }
+    return true;
+}
+
+static bool vfs_check_fd_cap(file_t *f, int fd, yam_perm_t need) {
+    if (!f || fd < 3) return true;
+    if (f->fd_cap_slot == YAM_CAP_AUDIT && percpu_is_ready() && this_cpu()->audit_bypass) return true;
+    task_t *cur = sched_current();
+    if (!cur || !cur->cap_enforced) return true;
+    u64 ep = yamgraph_cap_epoch();
+    if (f->fd_cap_epoch == ep) {
+        if ((f->fd_cap_perms & need) == need) return true;
+    } else {
+        yam_cap_slot_t slot = (yam_cap_slot_t)f->fd_cap_slot;
+        if (slot < YAM_CAP_SLOT_COUNT && yamgraph_task_check_cap(cur, slot, need)) {
+            f->fd_cap_perms = yamgraph_task_get_caps(cur, slot);
+            f->fd_cap_epoch = ep;
+            return true;
+        }
+    }
+    kprintf_color(0xFFFF5555,
+                  "[SEC-AUDIT] cap_deny fd=%d path='%s' need=0x%x pid=%lu (revoked)\n",
+                  fd, f->path, (unsigned)need, cur->id);
+    return false;
+}
+
 int sys_open(const char *pathname, u32 flags) {
     if (!pathname) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
+
+    u32 acc = flags & 0x3u;
+    yam_perm_t need = 0;
+    if (acc == 0u) need |= YAM_PERM_READ;
+    else if (acc == 1u) need |= YAM_PERM_WRITE;
+    else if (acc == 2u) need |= (YAM_PERM_READ | YAM_PERM_WRITE);
+    if (flags & (VFS_O_CREAT | VFS_O_TRUNC | VFS_O_APPEND)) need |= YAM_PERM_WRITE;
+    if (need == 0) need = YAM_PERM_READ;
+
+    yam_cap_slot_t cap_slot = YAM_CAP_VFS;
+    if (!vfs_check_path_cap(abs, need, &cap_slot)) {
+        return -1; /* -EPERM */
+    }
 
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
@@ -1761,6 +1842,9 @@ int sys_open(const char *pathname, u32 flags) {
     f->ref_count = 1;
     strncpy(f->path, abs, 255);
     f->mount_idx = midx;
+    f->fd_cap_slot = (u16)cap_slot;
+    f->fd_cap_perms = yamgraph_task_get_caps(sched_current(), cap_slot);
+    f->fd_cap_epoch = yamgraph_cap_epoch();
 
     int fd = fd_alloc(f);
     if (fd < 0) { vfs_file_release(f); return -1; }
@@ -1771,6 +1855,7 @@ int sys_unlink(const char *pathname) {
     if (!pathname) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
+    if (!vfs_check_path_cap(abs, YAM_PERM_WRITE | YAM_PERM_DESTROY, NULL)) return -1;
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
@@ -1805,6 +1890,8 @@ int sys_rename(const char *oldpath, const char *newpath) {
     char new_abs[256];
     vfs_resolve_path(oldpath, old_abs, sizeof(old_abs));
     vfs_resolve_path(newpath, new_abs, sizeof(new_abs));
+    if (!vfs_check_path_cap(old_abs, YAM_PERM_WRITE | YAM_PERM_DESTROY, NULL)) return -1;
+    if (!vfs_check_path_cap(new_abs, YAM_PERM_WRITE, NULL)) return -1;
     if (strcmp(old_abs, "/") == 0 || strcmp(new_abs, "/") == 0) return -1;
 
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
@@ -2185,6 +2272,7 @@ int sys_mkdir(const char *pathname, u32 mode) {
     if (!pathname) return -1;
     char abs[256];
     vfs_resolve_path(pathname, abs, sizeof(abs));
+    if (!vfs_check_path_cap(abs, YAM_PERM_WRITE, NULL)) return -1;
 
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     if (strcmp(abs, "/") == 0) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return 0; }
@@ -2445,6 +2533,7 @@ file_t *vfs_file_get_for_mmap(int fd, address_space_t **as_out) {
 isize sys_read(int fd, void *buf, usize count) {
     file_t *f = fd_get(fd);
     if (!f) return -1;
+    if (!vfs_check_fd_cap(f, fd, YAM_PERM_READ)) return -1;
     /* If custom fops, use them (for device files) */
     if (f->fops && f->fops->read) return f->fops->read(f, buf, count);
     /* Otherwise route through VFS mount */
@@ -2532,6 +2621,7 @@ isize sys_write(int fd, const void *buf, usize count) {
         }
         return -1;
     }
+    if (!vfs_check_fd_cap(f, fd, YAM_PERM_WRITE)) return -1;
     if (f->fops && f->fops->write) return f->fops->write(f, buf, count);
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;

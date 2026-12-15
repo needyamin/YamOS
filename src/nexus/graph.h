@@ -10,7 +10,30 @@
 
 /* Maximum nodes and edges in the graph */
 #define YAMGRAPH_MAX_NODES 4096
-#define YAMGRAPH_MAX_EDGES 8192
+#define YAMGRAPH_MAX_EDGES 16384
+
+/* Core capability resource slots enforced by YamGraph reference monitor */
+typedef enum {
+    YAM_CAP_VFS    = 0,
+    YAM_CAP_SHADOW = 1,
+    YAM_CAP_NET    = 2,
+    YAM_CAP_IPC    = 3,
+    YAM_CAP_PROC   = 4,
+    YAM_CAP_MMIO   = 5,
+    YAM_CAP_EXEC   = 6,
+    YAM_CAP_AUDIT  = 7,
+    YAM_CAP_SLOT_COUNT = 8
+} yam_cap_slot_t;
+
+typedef enum {
+    YAM_PROFILE_KERNEL     = 0,
+    YAM_PROFILE_USER       = 1,
+    YAM_PROFILE_AUTHD      = 2,
+    YAM_PROFILE_NET_WORKER = 3,
+    YAM_PROFILE_SANDBOX    = 4
+} yam_cap_profile_t;
+
+struct task;
 
 /* Adjacency list entry */
 typedef struct yam_adj {
@@ -37,8 +60,11 @@ typedef struct {
     yam_edge_type_t type;
     yam_node_id_t   source;
     yam_node_id_t   target;
-    yam_perm_t      perms;      /* Permission bitmask */
-    u32             generation; /* For revocation tracking */
+    yam_perm_t      perms;        /* Permission bitmask */
+    u32             generation;   /* For revocation tracking */
+    yam_edge_id_t   parent_edge;  /* Parent edge in derivation tree (0 = root) */
+    yam_edge_id_t   first_child;  /* Head of delegated child edge list */
+    yam_edge_id_t   next_sibling; /* Next sibling sharing parent_edge */
     bool            alive;
 } yam_edge_t;
 
@@ -55,6 +81,9 @@ yam_node_id_t yamgraph_find_node_by_name(const char *name);
 /* Edge operations */
 yam_edge_id_t yamgraph_edge_link(yam_node_id_t src, yam_node_id_t dst, 
                                   yam_edge_type_t type, yam_perm_t perms);
+yam_edge_id_t yamgraph_edge_link_derived(yam_node_id_t src, yam_node_id_t dst,
+                                          yam_edge_type_t type, yam_perm_t perms,
+                                          yam_edge_id_t parent_edge);
 bool          yamgraph_edge_revoke(yam_edge_id_t id);
 yam_edge_t   *yamgraph_edge_get(yam_edge_id_t id);
 
@@ -62,6 +91,19 @@ yam_edge_t   *yamgraph_edge_get(yam_edge_id_t id);
 bool          yamgraph_has_permission(yam_node_id_t src, yam_node_id_t dst, yam_perm_t perm);
 u32           yamgraph_node_count(void);
 u32           yamgraph_edge_count(void);
+
+/* Reference Monitor & O(1) Epoch Capability Cache (Phase 8) */
+u64           yamgraph_cap_epoch(void);
+void          yamgraph_cap_bump_epoch(void);
+yam_node_id_t yamgraph_cap_node(yam_cap_slot_t slot);
+void          yamgraph_grant_profile(struct task *t, yam_cap_profile_t profile);
+void          yamgraph_inherit_caps(struct task *child, struct task *parent);
+bool          yamgraph_task_check_cap(struct task *t, yam_cap_slot_t slot, yam_perm_t need);
+u32           yamgraph_task_get_caps(struct task *t, yam_cap_slot_t slot);
+bool          yamgraph_task_drop_cap(struct task *t, yam_cap_slot_t slot, yam_perm_t drop_mask);
+yam_edge_id_t yamgraph_task_delegate_cap(struct task *src, struct task *dst,
+                                         yam_cap_slot_t slot, yam_perm_t mask);
+u64           yamgraph_task_get_edge(struct task *t, yam_cap_slot_t slot);
 
 /* Walk edges from a node */
 typedef void (*yamgraph_walk_fn)(yam_node_t *node, yam_edge_t *edge, void *ctx);

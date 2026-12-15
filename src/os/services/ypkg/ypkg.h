@@ -54,4 +54,7 @@ int ypkg_index_each(int (*cb)(const ypkg_index_row_t *row, void *ctx), void *ctx
 /* Deletes the installed file and records the removal. */
 int ypkg_remove(const char *name, char *msg, usize msg_cap);
 
+/* Phase 8: Ed25519 + ECDSA package signature enforcement self-test. */
+void ypkg_self_test(void);
+
 #endif

@@ -25,11 +25,14 @@
 #include "../../../lib/kprintf.h"
 #include "../../../lib/string.h"
 #include "../../../net/net.h"
+#include "../../../security/keyring.h"
+#include "../../../security/audit.h"
 
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 
-#define YPKG_MAGIC "YAMOSYPKG2"
+#define YPKG_MAGIC   "YAMOSYPKG2"
+#define YPKG_MAGIC_3 "YAMOSYPKG3"
 
 #define YPKG_TX_LOG "/var/cache/yamos/ypkg/transactions.log"
 
@@ -68,7 +71,9 @@ typedef struct {
   char payload_path[256];
   char payload_sha256_hex[68];
   char payload_sig_hex[YPKG_SIG_HEX_MAX];
+  char payload_ed25519_hex[132];
   char signer[32];
+  bool is_v3;
 } ypkg_manifest_t;
 
 static void copy_msg(char *dst, usize cap, const char *src) {
@@ -288,9 +293,26 @@ static int parse_kv(ypkg_manifest_t *m, const char *key, const char *val) {
     copy_field(m->payload_sig_hex, sizeof(m->payload_sig_hex), val);
     return 0;
   }
+  if (strcmp(key, "payload_ed25519") == 0) {
+    copy_field(m->payload_ed25519_hex, sizeof(m->payload_ed25519_hex), val);
+    return 0;
+  }
   if (strcmp(key, "signer") == 0) {
     copy_field(m->signer, sizeof(m->signer), val);
     return 0;
+  }
+  return 0;
+}
+
+static int verify_payload_ed25519(const u8 digest[32], const char *sig_hex) {
+  u8 sig[ED25519_SIG_BYTES];
+  if (hex_to_bin(sig_hex, sig, sizeof(sig)) != ED25519_SIG_BYTES) {
+    kprintf("[YPKG] Ed25519 signature malformed\n");
+    return -6;
+  }
+  if (!keyring_verify_ed25519(digest, 32, sig, NULL, YAM_KEYRING_FLAG_PINNED)) {
+    kprintf("[YPKG] Ed25519 signature INVALID against pinned keyring\n");
+    return -7;
   }
   return 0;
 }
@@ -314,8 +336,11 @@ static int parse_manifest_text(char *text, ypkg_manifest_t *out) {
       continue;
     }
     if (!saw_magic) {
-      if (strcmp(cursor, YPKG_MAGIC) != 0)
+      if (strcmp(cursor, YPKG_MAGIC_3) == 0) {
+        out->is_v3 = true;
+      } else if (strcmp(cursor, YPKG_MAGIC) != 0) {
         return -1;
+      }
       saw_magic = true;
     } else {
       char *eq = strchr(cursor, '=');
@@ -341,7 +366,9 @@ static int parse_manifest_text(char *text, ypkg_manifest_t *out) {
   if (!hex_is_canonical(out->payload_sha256_hex, 64))
     return -1;
   /* Unsigned manifests are not "less trusted", they are invalid. */
-  if (out->payload_sig_hex[0] == 0)
+  if (out->payload_sig_hex[0] == 0 && out->payload_ed25519_hex[0] == 0)
+    return -1;
+  if (out->is_v3 && !hex_is_canonical(out->payload_ed25519_hex, 128))
     return -1;
   return 0;
 }
@@ -493,11 +520,23 @@ int ypkg_install(const char *manifest_https_host,
     return -1;
   }
 
-  /* 2. Authenticity: the manifest was signed by the key we trust. Blocking. */
-  if (verify_payload_signature(digest, mf.payload_sig_hex) != 0) {
+  /* 2. Authenticity: verify Ed25519 (pinned keyring) and/or ECDSA P-256. Blocking. */
+  if (mf.payload_ed25519_hex[0] != 0) {
+    if (verify_payload_ed25519(digest, mf.payload_ed25519_hex) != 0) {
+      copy_msg(msg_buf, msg_cap, "Ed25519 signature rejected - refusing to install");
+      if (out_last_error)
+        *out_last_error = YAM_INSTALL_ERR_SIGNATURE;
+      audit_log("YPKG_DENY", 0, 0, "Ed25519 signature rejected");
+      klog_event("[ FAIL ]", "ypkg: ed25519 signature rejected for %s (sha256=%s)",
+                 mf.name[0] ? mf.name : "?", got_hex);
+      return -1;
+    }
+  }
+  if (mf.payload_sig_hex[0] != 0 && verify_payload_signature(digest, mf.payload_sig_hex) != 0) {
     copy_msg(msg_buf, msg_cap, "signature rejected - refusing to install");
     if (out_last_error)
       *out_last_error = YAM_INSTALL_ERR_SIGNATURE;
+    audit_log("YPKG_DENY", 0, 0, "ECDSA signature rejected");
     klog_event("[ FAIL ]", "ypkg: signature rejected for %s (sha256=%s)",
                mf.name[0] ? mf.name : "?", got_hex);
     return -1;
@@ -734,4 +773,27 @@ int ypkg_remove(const char *name, char *msg, usize msg_cap) {
   ksnprintf(msg, msg_cap, "removed %s", row.install_path);
   klog_event("[ INFO ]", "ypkg: removed %s (%s)", row.name, row.install_path);
   return 0;
+}
+
+void ypkg_self_test(void) {
+  extern void kpanic(const char *msg);
+  static const char unsigned_v3[] =
+      "YAMOSYPKG3\nname=bad\nversion=1\npayload_url=https://example.com/a\n"
+      "payload_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+  char buf1[256];
+  ypkg_manifest_t mf;
+  memcpy(buf1, unsigned_v3, sizeof(unsigned_v3));
+  if (parse_manifest_text(buf1, &mf) == 0) {
+    kpanic("[YPKG] unsigned YAMOSYPKG3 accepted!");
+  }
+
+  u8 dummy_dig[32];
+  memset(dummy_dig, 0x42, sizeof(dummy_dig));
+  char bad_sig[129];
+  for (int i = 0; i < 128; i++) bad_sig[i] = 'a';
+  bad_sig[128] = 0;
+  if (verify_payload_ed25519(dummy_dig, bad_sig) == 0) {
+    kpanic("[YPKG] invalid Ed25519 package signature accepted!");
+  }
+  kprintf_color(0xFF00FF88, "[YPKG] Ed25519/ECDSA signature enforcement self-test: PASS (unsigned/bad rejected)\n");
 }

@@ -1189,6 +1189,11 @@ static void sh_set_identity(const yam_account_t *a) {
     g_sh_uid     = a->uid;
     g_sh_gid     = a->gid;
     g_sh_logged_in = true;
+    task_t *cur = sched_current();
+    if (cur) {
+        cur->uid = a->uid;
+        cur->gid = a->gid;
+    }
 
     /* A session starts in its home directory, like a real login(1). If the
      * home is missing (or the account has none) fall back to the root so the
@@ -1487,6 +1492,39 @@ static void cmd_userdel(char *args) {
     }
     kprintf_color(C_OK, "  userdel: removed %s from %s\n", args, YAM_CFG_PASSWD);
     kprintf_color(C_DIM, "  note: /home/%s was left on disk\n", args);
+}
+
+/* sshkey <user> <64hex_ed25519_pubkey> */
+static void cmd_sshkey(char *args) {
+    if (!sh_require_admin("sshkey")) return;
+    if (!args || !*args) {
+        kprintf_color(C_ERROR, "  usage: sshkey <user> <ed25519_pk_64hex>\n");
+        return;
+    }
+    char user[32], pk[80];
+    while (*args == ' ') args++;
+    char *sp = strchr(args, ' ');
+    if (!sp) {
+        kprintf_color(C_ERROR, "  usage: sshkey <user> <ed25519_pk_64hex>\n");
+        return;
+    }
+    usize ul = (usize)(sp - args);
+    if (ul == 0 || ul >= sizeof(user)) return;
+    memcpy(user, args, ul);
+    user[ul] = 0;
+    sp++;
+    while (*sp == ' ') sp++;
+    usize pl = strlen(sp);
+    if (pl != 64) {
+        kprintf_color(C_ERROR, "  sshkey: expected 64-hex Ed25519 pubkey\n");
+        return;
+    }
+    memcpy(pk, sp, 65);
+    if (!yam_account_set_sshkey(user, pk)) {
+        kprintf_color(C_ERROR, "  sshkey: failed for '%s'\n", user);
+        return;
+    }
+    kprintf_color(C_OK, "  sshkey: enrolled ed25519 key for %s\n", user);
 }
 
 /* hostname [name] */
@@ -2356,6 +2394,8 @@ static void parse_command_inner(char *cmd) {
         cmd_passwd(cmd + 7);
     } else if (strncmp(cmd, "userdel ", 8) == 0) {
         cmd_userdel(cmd + 8);
+    } else if (strncmp(cmd, "sshkey ", 7) == 0) {
+        cmd_sshkey(cmd + 7);
     } else if (strcmp(cmd, "hostname") == 0) {
         cmd_hostname(NULL);
     } else if (strncmp(cmd, "hostname ", 9) == 0) {

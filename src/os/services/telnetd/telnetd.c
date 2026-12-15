@@ -101,7 +101,7 @@ void telnetd_run(void *arg) {
             if (pit_uptime_ms() - last_rx > TELNETD_IDLE_LIMIT_MS)
                 break;
 
-            sched_yield();
+            task_sleep_ms(1);
         }
 
         rc_detach();

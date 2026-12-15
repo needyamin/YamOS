@@ -77,4 +77,65 @@ fork_child_trampoline:
     mov   rsp, rbx
     jmp   syscall_exit_from_dispatch
 
+; i64 uaccess_copy_safe(void *dst, const void *src, u64 len, u64 *fixup_slot, int use_smap)
+; Returns 0 on success or -14 (-EFAULT) if #PF triggers on bad user address.
+global uaccess_copy_safe
+uaccess_copy_safe:
+    lea   rax, [rel .Lfault]
+    mov   [rcx], rax
+    test  r8d, r8d
+    jz    .Lno_stac
+    stac
+.Lno_stac:
+    mov   r9, rcx
+    mov   rcx, rdx
+    cld
+    rep movsb
+    test  r8d, r8d
+    jz    .Lno_clac
+    clac
+.Lno_clac:
+    mov   qword [r9], 0
+    xor   eax, eax
+    ret
+.Lfault:
+    ; page_fault handler already cleared RFLAGS.AC and uaccess_fixup_rip
+    mov   rax, -14
+    ret
+
+; i64 uaccess_probe_smap_read(u64 user_addr, u64 *fixup_slot)
+; Attempts a supervisor read of a present Ring-3 page without STAC.
+; Returns -14 (-EFAULT) when SMAP catches it via #PF; 0 if read succeeded.
+global uaccess_probe_smap_read
+uaccess_probe_smap_read:
+    lea   rax, [rel .Lsmap_fault]
+    mov   [rsi], rax
+    mov   rax, [rdi]
+    mov   qword [rsi], 0
+    xor   eax, eax
+    ret
+.Lsmap_fault:
+    mov   rax, -14
+    ret
+
+; i64 uaccess_probe_smep_exec(u64 user_code_addr, u64 *fixup_slot)
+; Attempts a supervisor instruction fetch from a present Ring-3 page.
+; Returns -14 (-EFAULT) when SMEP catches it via #PF; 0 if executed ret.
+global uaccess_probe_smep_exec
+uaccess_probe_smep_exec:
+    push  rbx
+    mov   rbx, rsp
+    lea   rax, [rel .Lsmep_fault]
+    mov   [rsi], rax
+    call  rdi
+    mov   qword [rsi], 0
+    pop   rbx
+    xor   eax, eax
+    ret
+.Lsmep_fault:
+    mov   rsp, rbx
+    pop   rbx
+    mov   rax, -14
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits

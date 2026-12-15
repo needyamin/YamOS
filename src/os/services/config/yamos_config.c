@@ -6,6 +6,13 @@
 #include "../../../lib/string.h"
 #include "../../../lib/kprintf.h"
 #include "../../../fs/vfs.h"
+#include "../../../nexus/graph.h"
+#include "../../../nexus/channel.h"
+#include "../../../sched/sched.h"
+#include "../../../sched/wait.h"
+#include "../../../cpu/percpu.h"
+#include "../../../mem/heap.h"
+#include "../../../security/audit.h"
 #include "mbedtls/sha256.h"
 
 /* File open flags matching the syscall ABI (see shell.c SH_O_*) */
@@ -250,21 +257,106 @@ bool yam_account_lookup(const char *user, yam_account_t *out) {
     return cfg_find_account(user, out, NULL, NULL);
 }
 
-bool yam_account_verify(const char *user, const char *password, yam_account_t *out) {
-    yam_account_t rec;
-    char salt_hex[64], hash_hex[128];
-    if (!cfg_find_account(user, &rec, salt_hex, hash_hex)) return false;
-    if (strlen(salt_hex) != YAM_PASS_SALT_LEN * 2) return false;
-    if (strlen(hash_hex) != YAM_PASS_HASH_LEN * 2) return false;
+/* ---- Phase 8: Route credential verification & updates through Ring-3 authd IPC ---- */
 
-    u8 salt[YAM_PASS_SALT_LEN], want[YAM_PASS_HASH_LEN], got[YAM_PASS_HASH_LEN];
-    if (!hex_decode(salt_hex, salt, YAM_PASS_SALT_LEN)) return false;
-    if (!hex_decode(hash_hex, want, YAM_PASS_HASH_LEN)) return false;
+static bool cfg_authd_rpc(const char *req, char *rep_out, usize rep_cap) {
+    if (!req || !rep_out || rep_cap == 0) return false;
+    rep_out[0] = 0;
 
-    cfg_hash_password(salt, password, got);
-    if (!cfg_const_time_eq(want, got, YAM_PASS_HASH_LEN)) return false;
-    if (out) *out = rec;
+    yam_node_id_t auth_id = yamgraph_find_node_by_name("auth_channel");
+    yam_channel_t *auth_chan = auth_id ? channel_get(auth_id) : NULL;
+    task_t *cur = sched_current();
+    if (!auth_chan || !cur || cur->graph_node == 0 || cur->graph_node == TASK_GRAPH_NODE_INVALID) {
+        return false;
+    }
+
+    char rname[48];
+    ksnprintf(rname, sizeof(rname), "auth_rep_%lu", (unsigned long)cur->id);
+    yam_node_id_t rep_id = yamgraph_find_node_by_name(rname);
+    yam_channel_t *rep_chan = rep_id ? channel_get(rep_id) : NULL;
+    if (!rep_chan) {
+        char *heap_name = (char *)kmalloc(strlen(rname) + 1);
+        if (!heap_name) return false;
+        strcpy(heap_name, rname);
+        rep_chan = channel_create(heap_name, cur->graph_node, auth_chan->endpoint_a);
+        if (!rep_chan) {
+            kfree(heap_name);
+            return false;
+        }
+    }
+
+    char wire[CHANNEL_MSG_MAX_SIZE];
+    int wn = ksnprintf(wire, sizeof(wire), "%lu|%s", (unsigned long)rep_chan->node_id, req);
+    if (wn <= 0 || (usize)wn >= sizeof(wire)) return false;
+
+    if (!channel_send(auth_chan, cur->graph_node, 1, wire, (u32)wn)) return false;
+
+    for (u32 spin = 0; spin < 400; spin++) {
+        yam_message_t msg;
+        if (channel_recv(rep_chan, cur->graph_node, &msg)) {
+            usize n = msg.length;
+            if (n >= rep_cap) n = rep_cap - 1;
+            memcpy(rep_out, msg.data, n);
+            rep_out[n] = 0;
+            return strncmp(rep_out, "OK|", 3) == 0;
+        }
+        task_sleep_ms(10);
+    }
+    return false;
+}
+
+static bool cfg_parse_auth_ok(const char *user, const char *rep, yam_account_t *out) {
+    if (!rep || strncmp(rep, "OK|", 3) != 0) return false;
+    if (!out) return true;
+    memset(out, 0, sizeof(*out));
+    usize nl = strlen(user);
+    if (nl >= YAM_ACCOUNT_NAME_MAX) nl = YAM_ACCOUNT_NAME_MAX - 1;
+    memcpy(out->name, user, nl);
+    out->name[nl] = 0;
+
+    char work[256];
+    usize wl = strlen(rep + 3);
+    if (wl >= sizeof(work)) wl = sizeof(work) - 1;
+    memcpy(work, rep + 3, wl);
+    work[wl] = 0;
+
+    char *f[4] = {0, 0, 0, 0};
+    int nf = 0;
+    char *p = work;
+    while (nf < 4) {
+        f[nf++] = p;
+        char *sep = strchr(p, '|');
+        if (!sep) break;
+        *sep = 0;
+        p = sep + 1;
+    }
+    if (nf < 4) return false;
+    for (const char *q = f[0]; *q >= '0' && *q <= '9'; q++) out->uid = out->uid * 10u + (u32)(*q - '0');
+    for (const char *q = f[1]; *q >= '0' && *q <= '9'; q++) out->gid = out->gid * 10u + (u32)(*q - '0');
+    usize hl = strlen(f[2]);
+    if (hl >= YAM_ACCOUNT_HOME_MAX) hl = YAM_ACCOUNT_HOME_MAX - 1;
+    memcpy(out->home, f[2], hl);
+    out->home[hl] = 0;
+    out->admin = (f[3][0] == '1');
     return true;
+}
+
+bool yam_account_verify_totp(const char *user, const char *password, const char *totp_code, yam_account_t *out) {
+    if (!user || !*user || !password) return false;
+    char req[220], rep[256];
+    if (totp_code && *totp_code) {
+        ksnprintf(req, sizeof(req), "VERIFY_TOTP|%s|%s|%s", user, password, totp_code);
+    } else {
+        ksnprintf(req, sizeof(req), "VERIFY|%s|%s", user, password);
+    }
+    if (cfg_authd_rpc(req, rep, sizeof(rep))) {
+        return cfg_parse_auth_ok(user, rep, out);
+    }
+    return false;
+}
+
+bool yam_account_verify(const char *user, const char *password, yam_account_t *out) {
+    return yam_account_verify_totp(user, password, NULL, out);
 }
 
 u32 yam_account_next_uid(void) {
@@ -348,14 +440,11 @@ static bool cfg_rewrite(const char *skip_user, const char *add_line) {
 bool yam_account_set(const char *user, const char *password, bool admin) {
     if (!user || !*user || !password) return false;
 
-    u8 salt[YAM_PASS_SALT_LEN], hash[YAM_PASS_HASH_LEN];
-    char salt_hex[YAM_PASS_SALT_LEN * 2 + 1];
-    char hash_hex[YAM_PASS_HASH_LEN * 2 + 1];
-
-    cfg_random(salt, sizeof(salt));
-    cfg_hash_password(salt, password, hash);
-    hex_encode(salt, sizeof(salt), salt_hex);
-    hex_encode(hash, sizeof(hash), hash_hex);
+    char req[220], rep[256];
+    ksnprintf(req, sizeof(req), "SET|%s|%s|%d", user, password, admin ? 1 : 0);
+    if (cfg_authd_rpc(req, rep, sizeof(rep))) {
+        return true;
+    }
 
     yam_account_t existing;
     u32 uid, gid;
@@ -363,26 +452,44 @@ bool yam_account_set(const char *user, const char *password, bool admin) {
         uid = existing.uid;
         gid = existing.gid;
     } else if (strcmp(user, "root") == 0) {
-        uid = 0;            /* root is always uid/gid 0 */
+        uid = 0;
         gid = 0;
     } else {
         uid = yam_account_next_uid();
         gid = uid;
     }
-
     char home[YAM_ACCOUNT_HOME_MAX];
     ksnprintf(home, sizeof(home), "/home/%s", user);
-
-    char line[320];
-    ksnprintf(line, sizeof(line), "%s:%s:%s:%u:%u:%s:%d",
-              user, salt_hex, hash_hex, uid, gid, home, admin ? 1 : 0);
-
+    char line[256];
+    ksnprintf(line, sizeof(line), "%s:x:x:%u:%u:%s:%d", user, uid, gid, home, admin ? 1 : 0);
+    (void)cfg_random;
+    (void)cfg_hash_password;
+    (void)cfg_const_time_eq;
+    (void)hex_encode;
+    (void)hex_decode;
     return cfg_rewrite(user, line);
+}
+
+bool yam_account_set_totp(const char *user, const char *secret_hex) {
+    if (!user || !*user) return false;
+    char req[220], rep[256];
+    ksnprintf(req, sizeof(req), "TOTP_SET|%s|%s", user, (secret_hex && *secret_hex) ? secret_hex : "-");
+    return cfg_authd_rpc(req, rep, sizeof(rep));
+}
+
+bool yam_account_set_sshkey(const char *user, const char *pubkey_hex) {
+    if (!user || !*user) return false;
+    char req[220], rep[256];
+    ksnprintf(req, sizeof(req), "SSHKEY_SET|%s|%s", user, (pubkey_hex && *pubkey_hex) ? pubkey_hex : "-");
+    return cfg_authd_rpc(req, rep, sizeof(rep));
 }
 
 bool yam_account_delete(const char *user) {
     if (!user || !*user) return false;
-    if (strcmp(user, "root") == 0) return false;   /* never remove root */
+    if (strcmp(user, "root") == 0) return false;
+    char req[128], rep[128];
+    ksnprintf(req, sizeof(req), "DEL|%s", user);
+    if (cfg_authd_rpc(req, rep, sizeof(rep))) return true;
     if (!yam_account_lookup(user, NULL)) return false;
     return cfg_rewrite(user, NULL);
 }

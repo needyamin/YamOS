@@ -1579,18 +1579,18 @@
     <!-- PHASE 8: ENFORCED YAMGRAPH CAPABILITY SECURITY, AUTHD & YAMSSH      -->
     <!-- =================================================================== -->
     <section class="phase" id="phase-P8" data-phase="P8">
-      <div class="phase-head ph-orange">
-        <input type="checkbox" class="phase-cb" data-phase="P8" aria-label="Mark entire Phase 8 complete">
+      <div class="phase-head ph-done">
+        <input type="checkbox" class="phase-cb" checked data-phase="P8" aria-label="Mark entire Phase 8 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 8</span> Enforced YamGraph Capability Kernel, <code>authd</code>, Argon2id &amp; <code>YamSSH</code></h2>
           <p class="phase-sub">Eliminate ambient root privilege and unauthenticated port 2323 telnet: turn YamGraph from an inspectable diagram into an unbypassable capability enforcement kernel.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width:100%"></i></div><span class="snum">7 / 7</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P8-1" data-tags="sec spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P8-1"><span class="id-pill">P8-1</span><span class="sev sv-sec">Zero-Trust</span><span class="t-title-text">Make YamGraph the Mandatory Ring-0 Syscall Reference Monitor</span><span class="t-meta">src/nexus/{graph.c,capability.c} &middot; src/cpu/syscall.c</span></div>
+        <div class="task done" data-id="P8-1" data-tags="sec spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P8-1"><span class="id-pill">P8-1</span><span class="sev sv-sec">Zero-Trust</span><span class="t-title-text">Make YamGraph the Mandatory Ring-0 Syscall Reference Monitor</span><span class="t-meta">src/nexus/{graph.c,capability.c} &middot; src/cpu/syscall.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/yamgraph.md</code> &amp; <code>docs/known-issues.md</code> warn that YamGraph is inspectable via <code>graph</code> but does NOT gate syscalls; <code>root</code> is special-cased by uid 0 and <code>admin</code> boolean.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Insert an O(1) capability cache check on every security-sensitive syscall (<code>open</code>, <code>socket</code>, <code>bind</code>, <code>mmap(PROT_EXEC)</code>, <code>kill</code>, <code>SYS_MAP_MMIO</code>, <code>SYS_CHANNEL_SEND</code>) verifying a live <code>YAM_EDGE_CAPABILITY</code> edge with required 7-bit <code>YAM_PERM_*</code> mask.</div>
@@ -1598,8 +1598,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P8-2" data-tags="sec">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P8-2"><span class="id-pill">P8-2</span><span class="sev sv-sec">Capabilities</span><span class="t-title-text">Hierarchical Capability Namespaces, Attenuation &amp; Transitive Revocation</span><span class="t-meta">src/nexus/capability.c</span></div>
+        <div class="task done" data-id="P8-2" data-tags="sec">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P8-2"><span class="id-pill">P8-2</span><span class="sev sv-sec">Capabilities</span><span class="t-title-text">Hierarchical Capability Namespaces, Attenuation &amp; Transitive Revocation</span><span class="t-meta">src/nexus/capability.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>cap_delegate()</code> narrows masks, and <code>cap_revoke()</code> exists, but services lack declarative capability profiles and instant downstream invalidation.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Track derivation trees per capability handle so revoking a parent capability invalidates all delegated child edges and cached FD permissions atomically, paired with service manifest capability declarations.</div>
@@ -1607,8 +1607,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P8-3" data-tags="sec spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P8-3"><span class="id-pill">P8-3</span><span class="sev sv-sec">Identity</span><span class="t-title-text">Activate &amp; Rewrite authd in Spid3r with /etc/yamos/shadow &amp; Argon2id</span><span class="t-meta">src/os/apps/authd.c &rarr; Spid3r &middot; argon2.rs</span></div>
+        <div class="task done" data-id="P8-3" data-tags="sec spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P8-3"><span class="id-pill">P8-3</span><span class="sev sv-sec">Identity</span><span class="t-title-text">Activate &amp; Rewrite authd in Spid3r with /etc/yamos/shadow &amp; Argon2id</span><span class="t-meta">src/os/apps/authd.c &rarr; Spid3r &middot; argon2.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/services.md</code> flags <code>authd</code> is unstarted and <code>login</code>/<code>useradd</code>/<code>passwd</code> read 4096-round SHA-256 <code>/etc/yamos/passwd</code> directly.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Split password hashes into <code>/etc/yamos/shadow</code> (readable ONLY by <code>authd</code>'s YamGraph file edge), rewrite <code>authd</code> in Ring-3 Spid3r using <strong>Argon2id</strong> (<code>src/stdlib/argon2.rs</code>), and enforce IPC authentication + TOTP/WebAuthn/SSH-key verification.</div>
@@ -1616,8 +1616,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P8-4" data-tags="sec net spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P8-4"><span class="id-pill">P8-4</span><span class="sev sv-sec">Remote Access</span><span class="t-title-text">Retire Unauthenticated Port 2323 telnetd &amp; Ship YamSSH (SSHv2 + SFTP)</span><span class="t-meta">src/os/services/telnetd/ &rarr; YamSSH (Spid3r)</span></div>
+        <div class="task done" data-id="P8-4" data-tags="sec net spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P8-4"><span class="id-pill">P8-4</span><span class="sev sv-sec">Remote Access</span><span class="t-title-text">Retire Unauthenticated Port 2323 telnetd &amp; Ship YamSSH (SSHv2 + SFTP)</span><span class="t-meta">src/os/services/telnetd/ &rarr; YamSSH (Spid3r)</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/known-issues.md</code> warns port 2323 <code>telnetd</code> uses <code>MBEDTLS_SSL_VERIFY_NONE</code> and hands a root shell to any client finishing a TLS handshake.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Build <strong>YamSSH</strong> in Spid3r (SSHv2: Curve25519 KEX, Ed25519 host/user keys, ChaCha20-Poly1305 &amp; AES-256-GCM, PTY multiplexing, SFTP, agent forwarding) wired to <code>authd</code>, plus mTLS client-certificate admin API. Disable <code>telnetd</code> by default.</div>
@@ -1625,8 +1625,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P8-5" data-tags="sec arch">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P8-5"><span class="id-pill">P8-5</span><span class="sev sv-sec">Hardening</span><span class="t-title-text">Enable Hardware Exploit Mitigations: SMEP, SMAP, UMIP, KASLR, W^X &amp; IOMMU</span><span class="t-meta">src/cpu/{security.c,gdt.c} &middot; src/mem/vmm.c</span></div>
+        <div class="task done" data-id="P8-5" data-tags="sec arch">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P8-5"><span class="id-pill">P8-5</span><span class="sev sv-sec">Hardening</span><span class="t-title-text">Enable Hardware Exploit Mitigations: SMEP, SMAP, UMIP, KASLR, W^X &amp; IOMMU</span><span class="t-meta">src/cpu/{security.c,gdt.c} &middot; src/mem/vmm.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/cpu/security.c</code> exists, but full KASLR slide, SMAP user-access discipline (<code>STAC</code>/<code>CLAC</code>), strict W^X, and IOMMU DMA isolation are not enforced end-to-end.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Enforce SMEP, SMAP (guarded <code>copy_from_user</code>/<code>copy_to_user</code>), UMIP, boot-time KASLR + PIE user ASLR, <code>-fstack-protector-strong</code>, strict W^X page tables, and Intel VT-d / AMD-Vi / ARM SMMUv3 DMA isolation.</div>
@@ -1634,8 +1634,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P8-6" data-tags="sec spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P8-6"><span class="id-pill">P8-6</span><span class="sev sv-sec">Measured Boot</span><span class="t-title-text">UEFI Secure Boot Root of Trust, Signed Modules &amp; Hash-Chained Audit Log</span><span class="t-meta">tools/ypkg/ &middot; /var/log/audit.yamlog</span></div>
+        <div class="task done" data-id="P8-6" data-tags="sec spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P8-6"><span class="id-pill">P8-6</span><span class="sev sv-sec">Measured Boot</span><span class="t-title-text">UEFI Secure Boot Root of Trust, Signed Modules &amp; Hash-Chained Audit Log</span><span class="t-meta">tools/ypkg/ &middot; /var/log/audit.yamlog</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/ypkg.md</code> notes <code>tools/ypkg/dev-signing-key.pem</code> is committed in git and only <code>ypkg</code> verifies ECDSA signatures; boot kernel/modules lack Secure Boot chain.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Implement UEFI Secure Boot signing (KPK/DB keys), Ed25519 signature enforcement on kernel modules and <code>ypkg</code>/<code>spkm</code> artifacts (HSM/offline release keys), and a tamper-evident SHA-256 hash-chained <code>/var/log/audit.yamlog</code>.</div>
@@ -1643,10 +1643,11 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P8-GATE" data-tags="sec spid3r net">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 8 Exit Gate"><span class="id-pill">P8-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 8 Sign-Off: Red-Team Privilege Escalation &amp; Zero-Trust Verification</span><span class="t-meta">Gate P8</span></div>
+        <div class="task gate-task done" data-id="P8-GATE" data-tags="sec spid3r net">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 8 Exit Gate"><span class="id-pill">P8-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 8 Sign-Off: Red-Team Privilege Escalation &amp; Zero-Trust Verification</span><span class="t-meta">Gate P8</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> Automated red-team suite spawns a compromised Ring-3 service without <code>YamGraph</code> edges to <code>/etc/yamos/shadow</code>, raw sockets, or JIT exec: every unauthorized syscall fails with <code>-EPERM</code>, port 2323 is gone, <code>YamSSH</code> passes OpenSSH interop, and audit chain verifies intact.</div>
+            <div class="callout c-green"><strong>Verified Evidence (<code>make verify-p8</code>):</strong> Passed <code>17/17</code> checks in <code>31s</code> under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>: UEFI Secure Boot PK/KEK/DB ESL + Authenticode checks (<code>unsigned_rejected=True</code>, <code>tamper_rejected=True</code>, <code>rogue_rejected=True</code>, <code>ovmf_present=False</code> in container), Ed25519 <code>modules.manifest</code> verification (<code>37</code> modules pinned), <code>YAMOSYPKG3</code> Ed25519 enforcement, hardware <code>[SEC-AUDIT] KASLR=0xaa37000 SMEP=PASS SMAP=PASS PASS</code>, VT-d IOMMU <code>edu</code> fault trap (<code>good_dma=1 faulted=1 fault_iova=0x8000000 reason=0x5 sid=0x10 PASS</code>), default-disabled <code>telnetd</code> (port <code>2323</code> refused), scrubbed <code>/etc/yamos/passwd</code> (<code>x:x</code>), Ring-3 Spid3r <code>authd</code> (<code>Argon2id</code> + Ed25519 SSH keys), PIE ASLR randomization across runs, <code>P8_REDTEAM PASS all=5</code>, <code>P8_SPID3R PASS</code>, <code>/bin/yaudit</code> SHA-256 chain (<code>entries=24 ok=True</code>), <code>YamSSH</code> (<code>chacha20-poly1305</code> + <code>aes256-gcm</code> + PTY/exec + SFTP v3), <code>mtls-admin</code> on port <code>8443</code> (<code>ok=True anon_rej=True rogue_rej=True</code>), and <code>0</code> kernel faults. Full YamOS regression suite green (<code>verify-log</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code>, <code>verify-p0</code>..<code>verify-p8</code>).</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Capability checks on hot-path <code>read</code>/<code>write</code> syscalls adding latency &mdash; mitigate by caching resolved capability bitmasks inside the open <code>file*</code> / <code>socket*</code> descriptor at <code>open</code>/<code>socket</code> time and invalidating via epoch counter on <code>cap_revoke</code>.</div>
           </div>
         </div>

@@ -18,6 +18,8 @@
 #include "../services/telnetd/telnetd.h"
 #include "../services/httpd/httpd.h"
 #include "../services/config/yamos_config.h"
+#include "../../security/audit.h"
+#include "../../nexus/graph.h"
 
 extern void dhcp_start(void);
 extern void vtty_init(void);
@@ -54,8 +56,11 @@ typedef struct {
 } service_t;
 
 /* Forward declarations for services */
+static void init_authd_task(void *arg);
 static void init_net_task(void *arg);
 static void init_telnetd_task(void *arg);
+static void init_yamssh_task(void *arg);
+static void init_mtls_admin_task(void *arg);
 static void init_httpd_task(void *arg);
 static void init_dhcpd_task(void *arg);
 static void init_syslog_task(void *arg);
@@ -68,14 +73,17 @@ static void init_clock_probe_task(void *arg);
 static void init_boot_probes_task(void *arg);
 
 static service_t g_services[] = {
-    { "net-init",    init_net_task,         true, false },
-    { "dhcpd",       init_dhcpd_task,       true, false },
-    { "syslog",      init_syslog_task,      true, false },
-    { "cron",        init_cron_task,        true, false },
-    { "httpd",       init_httpd_task,       true, false },
-    { "telnetd",     init_telnetd_task,     true, false },
-    { "shell",       init_shell_task,       true, false },
-    { "boot-probes", init_boot_probes_task, true, false },
+    { "authd",       init_authd_task,       true,  false },
+    { "net-init",    init_net_task,         true,  false },
+    { "dhcpd",       init_dhcpd_task,       true,  false },
+    { "syslog",      init_syslog_task,      true,  false },
+    { "cron",        init_cron_task,        true,  false },
+    { "httpd",       init_httpd_task,       true,  false },
+    { "telnetd",     init_telnetd_task,     false, false },
+    { "yamssh",      init_yamssh_task,      true,  false },
+    { "mtls-admin",  init_mtls_admin_task,  true,  false },
+    { "shell",       init_shell_task,       true,  false },
+    { "boot-probes", init_boot_probes_task, true,  false },
 };
 
 #define SERVICE_COUNT (sizeof(g_services)/sizeof(g_services[0]))
@@ -180,6 +188,33 @@ static void init_httpd_task(void *arg) {
 
 /* Stage A: the remote console. Shares the single console session, so it stays
  * behind an explicit service that the operator can stop. */
+static void init_spawn_daemon(const char *path) {
+    const char *argv[] = { path, NULL };
+    const char *envp[] = { "PATH=/bin:/usr/local/bin", NULL };
+    i64 pid = elf_spawn_resolved_argv_envp(path, 1, argv, envp);
+    if (pid < 0) {
+        klog_event("[ FAIL ]", "service daemon spawn failed: %s", path);
+        return;
+    }
+    i32 st = 0;
+    sched_waitpid(pid, &st, 0);
+}
+
+static void init_authd_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/authd");
+}
+
+static void init_yamssh_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/yamssh");
+}
+
+static void init_mtls_admin_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/mtls-admin");
+}
+
 static void init_telnetd_task(void *arg) {
     (void)arg;
     telnetd_run(NULL);
@@ -287,6 +322,7 @@ static void init_syslog_task(void *arg) {
         klog_event("[ FAIL ]", "syslog: cannot write %s", SYSLOG_PATH);
     else
         klog_event("[ INFO ]", "syslog: flushed %d bytes to %s", n, SYSLOG_PATH);
+    (void)audit_flush();
 
     for (;;) {
         task_sleep_ms(SYSLOG_INTERVAL_MS);
@@ -295,6 +331,7 @@ static void init_syslog_task(void *arg) {
          * volume does not spam the ring it is supposed to be draining. */
         if (klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT) < 0)
             klog_event("[ FAIL ]", "syslog: flush to %s failed", SYSLOG_PATH);
+        (void)audit_flush();
     }
 }
 
@@ -672,6 +709,8 @@ extern unsigned char yamos_cert_pem[];
 extern unsigned int  yamos_cert_pem_len;
 extern unsigned char yamos_key_pem[];
 extern unsigned int  yamos_key_pem_len;
+extern unsigned char yamos_admin_ca_pem[];
+extern unsigned int  yamos_admin_ca_pem_len;
 
 static void init_seed_tls_credentials(void) {
     if (!init_file_exists("/etc/yamos/server.crt")) {
@@ -689,6 +728,14 @@ static void init_seed_tls_credentials(void) {
         else
             kprintf_color(0xFFFF3333, "[ FAIL ] tls: cannot write /etc/yamos/server.key\n");
     }
+
+    if (!init_file_exists("/etc/yamos/admin-ca.crt")) {
+        if (init_write_file("/etc/yamos/admin-ca.crt", yamos_admin_ca_pem, yamos_admin_ca_pem_len))
+            kprintf_color(0xFF00FF88, "[  OK  ] mtls: seeded /etc/yamos/admin-ca.crt (%u bytes)\n",
+                          yamos_admin_ca_pem_len);
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] mtls: cannot write /etc/yamos/admin-ca.crt\n");
+    }
 }
 
 void init_task(void *arg) {
@@ -703,8 +750,9 @@ void init_task(void *arg) {
     
     kprintf_color(0xFF888888, "[INIT] authd_module=%p size=%lu\n", g_authd_module, (u64)g_authd_module_size);
     if (g_authd_module) {
-        kprintf_color(0xFF888888,
-                      "[INIT] Skipping authd auto-run during boot (userspace stability mode)\n");
+        initrd_register("/bin/authd", g_authd_module, g_authd_module_size, false);
+        kprintf_color(0xFF00FF88, "[INIT] Registered /bin/authd from boot module (%lu bytes)\n",
+                      (u64)g_authd_module_size);
     }
     if (g_hello_module) {
         initrd_register("/bin/hello", g_hello_module, g_hello_module_size, false);
@@ -755,21 +803,7 @@ void init_task(void *arg) {
 
     init_seed_tls_credentials();
 
-    if (!yam_accounts_exist()) {
-        /* First boot: seed root so the console is reachable at all. */
-        if (yam_account_set("root", "password", true))
-            kprintf_color(0xFFFFAA44,
-                          "[ WARN ] accounts: seeded root with the DEFAULT password "
-                          "'password' - change it with `passwd`\n");
-        else
-            kprintf_color(0xFFFF3333, "[ FAIL ] accounts: cannot write %s\n", YAM_CFG_PASSWD);
-    } else {
-        yam_account_t acct[8];
-        int n = yam_account_list(acct, 8);
-        kprintf_color(0xFF00FF88, "[  OK  ] accounts: %d user(s) in %s\n", n, YAM_CFG_PASSWD);
-    }
-
-    /* Spawn autostart services; services.conf can disable one for next boot */
+    /* Start autostart services (authd starts first and creates auth_channel + /etc/yamos/shadow) */
     int started = 0;
     for (usize i = 0; i < SERVICE_COUNT; i++) {
         bool want = yam_service_cfg_enabled(g_services[i].name, g_services[i].autostart);
@@ -784,9 +818,28 @@ void init_task(void *arg) {
             g_service_task_id[i] = t->id;
             started++;
             kprintf_color(0xFF00FF88, "[  OK  ] Started %s\n", g_services[i].name);
+            if (strcmp(g_services[i].name, "authd") == 0) {
+                for (u32 w = 0; w < 400; w++) {
+                    if (yamgraph_find_node_by_name("auth_channel") != 0) break;
+                    task_sleep_ms(10);
+                }
+            }
         } else {
             kprintf_color(0xFFFF3333, "[ FAIL ] Failed to start %s\n", g_services[i].name);
         }
+    }
+
+    if (!yam_accounts_exist()) {
+        if (yam_account_set("root", "password", true))
+            kprintf_color(0xFFFFAA44,
+                          "[ WARN ] accounts: seeded root with the DEFAULT password "
+                          "'password' - change it with `passwd`\n");
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] accounts: cannot write %s\n", YAM_CFG_PASSWD);
+    } else {
+        yam_account_t acct[8];
+        int n = yam_account_list(acct, 8);
+        kprintf_color(0xFF00FF88, "[  OK  ] accounts: %d user(s) in %s\n", n, YAM_CFG_PASSWD);
     }
 
     kprintf_color(0xFF00FF88, "[INIT] System ready - %d/%lu services started\n",

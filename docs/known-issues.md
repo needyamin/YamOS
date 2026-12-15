@@ -112,39 +112,29 @@ from the tree; git history keeps them.
 `SYS_AI_*` (50-55) are reserved and unhandled; the numbers were deliberately not
 reused. See [drivers.md](drivers.md) for the current inventory.
 
-## Security-relevant
+## Security-relevant (Resolved in Phase 8)
 
-### Port 2323 is TLS, but still unauthenticated
+### Fixed in Phase 8 (`P8-4`): `telnetd` disabled by default; `YamSSH` + `/bin/mtls-admin` ship authenticated remote access
 
-`telnetd` bridges the connection straight to the console session. Since Phase 7
-Stage C the transport is TLS (see [tls.md](tls.md)) and a plaintext client is
-refused, so the console is no longer readable on the wire and the server is
-authenticated by certificate. **What TLS does not do is authenticate the
-client**: there is no client certificate and no login requirement before the
-bridge, so anyone who can reach the port and complete a handshake still gets a
-shell. Lab-only; do not expose it. Port 80 (`httpd`) remains plaintext by
-design — it serves a read-only status page.
+`telnetd` is disabled by default in `/etc/yamos/services.conf` (`port 2323` refused on boot; `make verify-tls` / `verify-tls-virtio` / `verify-p7` enable it explicitly on demand for TLS bridge regression). Primary remote access is Ring-3 Spid3r `/bin/yamssh` on port `22` (Curve25519 KEX, `chacha20-poly1305@openssh.com` + `aes256-gcm@openssh.com`, password + Ed25519 pubkey auth via `authd`, PTY/exec UID drop, SFTP v3) alongside `/bin/mtls-admin` on port `8443` enforcing `MBEDTLS_SSL_VERIFY_REQUIRED` against `/etc/yamos/admin-ca.crt`. Port 80 (`httpd`) remains plaintext by design — it serves a read-only status page.
 
-### Password stretching is weak
+### Fixed in Phase 8 (`P8-3`): `Argon2id` + `/etc/yamos/shadow` via Ring-3 `authd`
 
-`SHA-256(salt || password)` plus 4096 SHA-256 rounds. Not Argon2, scrypt or
-PBKDF2-HMAC. This is a documented accepted trade-off, not an oversight, but it is
-well below current guidance.
+`authd` (`src/os/apps/authd.matrix`) is auto-started at boot, stores password hashes (`Argon2id`), TOTP secrets, and Ed25519 SSH keys in `/etc/yamos/shadow` (protected by `YAM_CAP_SHADOW`), and `/etc/yamos/passwd` is scrubbed to `x:x`.
 
-### YamGraph does not gate syscalls
+### Fixed in Phase 8 (`P8-1`, `P8-2`): YamGraph gates security-sensitive syscalls
 
-The graph, its edges and permission checks are real and inspectable via `graph`,
-but authorisation decisions in `login`/`useradd`/`service` use the boolean
-`admin` flag from `/etc/yamos/passwd`. `root` is uid/gid 0 by special case. The
-capability model is not the enforcement boundary yet.
+`src/nexus/{graph.c,capability.c}` and `src/cpu/syscall.c` enforce `YAM_CAP_*` grants (`-EPERM` when revoked) with hierarchical delegation/attenuation and transitive generation invalidation, verified by `/bin/p8-redteam-test` (`P8_REDTEAM PASS all=5`) and `/bin/spid3r-p8-test`.
 
-## Architectural gaps
+## Remaining Architectural & Environment Limitations
 
-### `authd` exists but is not started
+### UEFI Secure Boot live OVMF boot in build container
 
-`src/os/apps/authd.c` is present and not auto-started, so `login`, `useradd` and
-`passwd` read `/etc/yamos/passwd` **directly** instead of going through it. The
-intended IPC boundary is not real. This is the most significant layering gap.
+`scripts/uefi_secureboot.py` generates PK/KEK/DB X.509 + `.esl` blobs and exercises PE32+ Authenticode signing + unsigned/tampered/rogue rejection on `BOOTX64.EFI`, while inside `yamos-build:latest` `OVMF_CODE.fd` is absent (`ovmf_present=False`), so live OVMF firmware enforcement is not exercised in CI.
+
+### `ypkg` ECDSA development key alongside Ed25519 `YAMOSYPKG3`
+
+`YAMOSYPKG3` manifests enforce Ed25519 signatures against the pinned boot/ypkg keyring (`P8-6`), while `tools/ypkg/dev-signing-key.pem` (ECDSA P-256) remains in the tree for reproducible `YAMOSYPKG2` dev packaging; production builds must rotate both keys out-of-tree.
 
 ### Fixed in Phase 0 (`P0-2`): `sys_rename()` uses atomic `f_rename()` & zero-copy FAT32 I/O
 
@@ -202,9 +192,7 @@ the routing is verifiable; other lines have no such check. Treat an
 
 ## Not implemented at all
 
-- **Client certificates.** The TLS console authenticates the *server* only;
-  `MBEDTLS_SSL_VERIFY_NONE` means any client that completes a handshake gets the
-  console. Console login is still the only thing between a client and a shell.
+- **Client certificates on port 2323 `telnetd` (historical).** `telnetd` is disabled by default (`services.conf`); authenticated remote management uses `/bin/yamssh` (port `22`) and `/bin/mtls-admin` (port `8443` with `MBEDTLS_SSL_VERIFY_REQUIRED`).
 - **Swap and journaling.** Anonymous `mmap` pages demand-fault on `#PF`, but there is no swap-out or page replacement.
 - **Full ACPI AML (`_S5`) interpreter.** Poweroff uses FADT `PM1a_CNT_BLK` / DSDT scan rather than a full ACPICA AML evaluator.
 - **USB, I2C, SPI, SATA/AHCI.** No drivers at all as of plan2 Phase 0. Storage is

@@ -23,7 +23,10 @@
 #include "../sched/cgroup.h"
 
 static u64 g_hhdm_offset = 0;
+static u64 g_kaslr_slide = 0;
 static u64 g_next_kernel_stack = 0xFFFFE10000000000ULL;
+static u64 g_kstack_init_base  = 0xFFFFE10000000000ULL;
+static u64 g_iomap_init_base   = 0xFFFFF00000000000ULL;
 static spinlock_t g_kernel_vmm_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_MM, "kernel_vmm");
 static yam_node_id_t g_jit_cap_node = 0;
 
@@ -627,6 +630,30 @@ void vmm_free_kernel_stack(void *stack, usize usable_size) {
 }
 
 /* ---- Public API ---- */
+static u64 vmm_boot_entropy64(u64 seed) {
+    u32 eax = 1, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if (ecx & (1u << 30)) {
+        u64 r = 0;
+        unsigned char ok = 0;
+        __asm__ volatile ("rdrand %0; setc %1" : "=r"(r), "=qm"(ok) : : "cc");
+        if (ok) return r ^ seed;
+    }
+    u32 lo = 0, hi = 0;
+    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+    u64 x = (((u64)hi << 32) | lo) ^ seed ^ 0x9E3779B97F4A7C15ULL;
+    x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x >> 27; x *= 0x94D049BB133111EBULL;
+    x ^= x >> 31;
+    return x;
+}
+
+static u64 g_iomap_next = 0xFFFFF00000000000ULL;
+
+u64 vmm_kaslr_slide(void) { return g_kaslr_slide; }
+u64 vmm_get_kstack_base(void) { return g_kstack_init_base; }
+u64 vmm_get_iomap_base(void) { return g_iomap_init_base; }
+
 void vmm_init(u64 hhdm_offset) {
     g_hhdm_offset = hhdm_offset;
     u64 pml4_phys;
@@ -634,8 +661,19 @@ void vmm_init(u64 hhdm_offset) {
     g_kernel_pml4 =
         (u64 *)vmm_phys_to_virt(pml4_phys & 0x000FFFFFFFFFF000ULL);
 
-    kprintf_color(0xFF00FF88, "[VMM] Initialized: HHDM offset = 0x%lx pcid=%s\n",
-                  hhdm_offset, security_pcid_enabled() ? "enabled" : "off");
+    g_kaslr_slide = (vmm_boot_entropy64(hhdm_offset) & 0xFFFFFFFULL) & ~0xFFFULL;
+    if (g_kaslr_slide == 0) g_kaslr_slide = 0x1000ULL;
+    u64 ks_off = (g_kaslr_slide & 0x3FFFULL) << 12;
+    u64 io_off = ((g_kaslr_slide >> 14) & 0x3FFFULL) << 12;
+    g_kstack_init_base  = 0xFFFFE10000000000ULL + ks_off;
+    g_next_kernel_stack = g_kstack_init_base;
+    g_iomap_init_base   = 0xFFFFF00000000000ULL + io_off;
+    g_iomap_next        = g_iomap_init_base;
+
+    kprintf_color(0xFF00FF88,
+                  "[VMM] Initialized: HHDM=0x%lx pcid=%s KASLR slide=0x%lx kstack=0x%lx iomap=0x%lx\n",
+                  hhdm_offset, security_pcid_enabled() ? "enabled" : "off",
+                  g_kaslr_slide, g_kstack_init_base, g_iomap_init_base);
 }
 
 static u64 vmm_ensure_zero_page(void);
@@ -711,6 +749,10 @@ static u64 vmm_ensure_sigtramp(void) {
 }
 
 static bool vmm_map_page_noshot_mm(mm_struct_t *mm, u64 *pml4, u64 virt, u64 phys, u64 flags) {
+    /* Strict W^X invariant for Ring-3 page tables: never map writable + executable simultaneously */
+    if ((flags & VMM_FLAG_USER) && (flags & VMM_FLAG_WRITE) && !(flags & VMM_FLAG_NX)) {
+        flags |= VMM_FLAG_NX;
+    }
     u64 *pdpt = get_or_create_table_mm(mm, pml4, pml4_index(virt), flags & VMM_FLAG_USER);
     if (!pdpt) return false;
     u64 *pd = get_or_create_table_mm(mm, pdpt, pdpt_index(virt), flags & VMM_FLAG_USER);
@@ -762,8 +804,6 @@ bool vmm_map_huge_page(u64 *pml4, u64 virt, u64 phys, u64 flags) {
     return true;
 }
 
-static u64 g_iomap_next = 0xFFFFF00000000000ULL;
-
 volatile void *vmm_iomap(u64 phys, usize bytes) {
     if (phys == 0 || bytes == 0) return NULL;
     u64 off = phys & (PAGE_SIZE - 1);
@@ -774,7 +814,7 @@ volatile void *vmm_iomap(u64 phys, usize bytes) {
     u64 *pml4 = vmm_get_kernel_pml4();
     for (usize i = 0; i < mapped; i += PAGE_SIZE) {
         if (!vmm_map_page_noshot(pml4, vbase + i, pbase + i,
-                                 VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_NOCACHE)) {
+                                 VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_NX | VMM_FLAG_NOCACHE)) {
             return NULL;
         }
     }
@@ -1728,6 +1768,12 @@ void *vmm_mm_mmap(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 flags
 void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offset) {
     task_t *t = sched_current();
     if (!t || !t->mm) return MAP_FAILED;
+    if ((prot & PROT_EXEC) && ((prot & PROT_WRITE) == 0) &&
+        !yamgraph_task_check_cap(t, YAM_CAP_EXEC, YAM_PERM_EXEC)) {
+        kprintf_color(0xFFFF5555, "[SEC-AUDIT] cap_deny mmap PROT_EXEC pid=%lu uid=%u\n",
+                      t->id, t->uid);
+        return MAP_FAILED;
+    }
     return vmm_mm_mmap_fd(t->mm, addr, length, prot, flags, fd, offset);
 }
 
@@ -1809,6 +1855,10 @@ int sys_mprotect(void *addr, usize length, u32 prot) {
 
     vmm_mm_lock(mm);
     if (prot & PROT_EXEC) {
+        if (!yamgraph_task_check_cap(t, YAM_CAP_EXEC, YAM_PERM_EXEC)) {
+            kprintf_color(0xFFFF5555, "[SEC-AUDIT] cap_deny mprotect PROT_EXEC pid=%lu\n", t->id);
+            return -1;
+        }
         bool already_all_exec = false;
         for (vma_t *v = mm->vma_head; v; v = v->next) {
             if (v->start <= vaddr && v->end >= vaddr + size && (v->prot & PROT_EXEC)) {

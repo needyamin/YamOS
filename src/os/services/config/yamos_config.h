@@ -20,6 +20,7 @@
 #define YAM_CFG_DIR       "/etc/yamos"
 #define YAM_CFG_HOSTNAME  "/etc/yamos/hostname"
 #define YAM_CFG_PASSWD    "/etc/yamos/passwd"
+#define YAM_CFG_SHADOW    "/etc/yamos/shadow"
 #define YAM_CFG_SERVICES  "/etc/yamos/services.conf"
 #define YAM_CFG_NET       "/etc/yamos/net.conf"
 
@@ -47,7 +48,10 @@ bool yam_hostname_set(const char *name);
 bool yam_accounts_exist(void);
 bool yam_account_lookup(const char *user, yam_account_t *out);
 bool yam_account_verify(const char *user, const char *password, yam_account_t *out);
+bool yam_account_verify_totp(const char *user, const char *password, const char *totp_code, yam_account_t *out);
 bool yam_account_set(const char *user, const char *password, bool admin);
+bool yam_account_set_totp(const char *user, const char *secret_hex);
+bool yam_account_set_sshkey(const char *user, const char *pubkey_hex);
 bool yam_account_delete(const char *user);
 int  yam_account_list(yam_account_t *out, int max);
 u32  yam_account_next_uid(void);

@@ -48,8 +48,9 @@
 #define EPOLLHUP_U         0x010u
 #define EPOLL_CTL_ADD_U    1
 
-typedef struct __attribute__((packed)) {
+typedef struct {
     u32 events;
+    u32 _pad;
     u64 data;
 } epoll_ev_u_t;
 

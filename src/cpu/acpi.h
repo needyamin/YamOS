@@ -8,6 +8,13 @@
 #define ACPI_MAX_IOAPICS     8
 #define ACPI_MAX_ISOS        16
 #define ACPI_MAX_MCFG_ALLOCS 8
+#define ACPI_MAX_DMAR_UNITS  8
+
+typedef struct {
+    u64 base_addr;
+    u16 segment_group;
+    u8  flags;
+} acpi_dmar_unit_t;
 
 typedef struct {
     u64 base_addr;
@@ -60,6 +67,12 @@ typedef struct {
     acpi_ioapic_t ioapics[ACPI_MAX_IOAPICS];
     acpi_iso_t    isos[ACPI_MAX_ISOS];
     acpi_mcfg_alloc_t mcfg[ACPI_MAX_MCFG_ALLOCS];
+    u32           dmar_count;
+    u8            dmar_haw;
+    u8            dmar_flags;
+    acpi_dmar_unit_t dmar[ACPI_MAX_DMAR_UNITS];
+    bool          has_ivrs;
+    u64           ivrs_base_addr;
 } acpi_info_t;
 
 /* rsdp_addr = pointer from limine RSDP request */

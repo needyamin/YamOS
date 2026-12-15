@@ -23,6 +23,9 @@ yam_capability_t cap_create(yam_node_id_t holder, yam_node_id_t target, yam_perm
 /* Duplicate a capability (delegate to another node, with optional perm reduction) */
 yam_capability_t cap_delegate(yam_capability_t *cap, yam_node_id_t new_holder, yam_perm_t mask);
 
+/* Attenuate an existing capability in place (narrow permissions without exceeding existing bits) */
+bool cap_attenuate(yam_capability_t *cap, yam_perm_t keep_mask);
+
 /* Revoke a capability (and all delegated copies downstream) */
 bool cap_revoke(yam_capability_t *cap);
 

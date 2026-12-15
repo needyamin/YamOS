@@ -16,6 +16,7 @@
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
 #include "../lib/spinlock.h"
+#include "../nexus/graph.h"
 
 #define YAMRING_MAX_RINGS     32
 #define YAMRING_MAX_FIXED_BUF 64
@@ -95,6 +96,16 @@ static i64 yr_sendfile_kernel(int out_fd, int in_fd, i64 *io_off, usize count) {
     u8 kbuf[4096];
     usize total = 0;
     int tcp_out = socket_file_tcp_fd(fout);
+    task_t *cur = sched_current();
+    if (cur && cur->cap_enforced) {
+        yam_cap_slot_t out_slot = (tcp_out >= 0) ? YAM_CAP_NET : YAM_CAP_VFS;
+        if (!yamgraph_task_check_cap(cur, out_slot, YAM_PERM_WRITE) ||
+            !yamgraph_task_check_cap(cur, YAM_CAP_VFS, YAM_PERM_READ)) {
+            vfs_file_release(fout);
+            vfs_file_release(fin);
+            return -EPERM;
+        }
+    }
     usize saved_pos = fin->offset;
     if (io_off) fin->offset = (usize)(*io_off);
 
@@ -298,6 +309,11 @@ void yamring_init(void) {
 
 i64 sys_yamring_setup(u32 entries, u64 uparams) {
     if (!uparams) return -EINVAL;
+    task_t *cur_cap = sched_current();
+    if (cur_cap && cur_cap->cap_enforced &&
+        !yamgraph_task_check_cap(cur_cap, YAM_CAP_VFS, YAM_PERM_READ)) {
+        return -EPERM;
+    }
     if (entries < 16) entries = 16;
     if (entries > 4096) entries = 4096;
     u32 pow2 = 16;

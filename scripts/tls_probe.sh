@@ -50,6 +50,11 @@ rm -f "$LOG" "$OUT" "$HS"
 if command -v mdel >/dev/null 2>&1; then
     mdel -i "$DISK" ::/etc/yamos/server.crt >/dev/null 2>&1 || true
     mdel -i "$DISK" ::/etc/yamos/server.key >/dev/null 2>&1 || true
+    # Port 2323 telnetd is retired/disabled by default in Phase 8; opt in only for legacy P7 verify-tls*.
+    mmd -i "$DISK" ::/etc >/dev/null 2>&1 || true
+    mmd -i "$DISK" ::/etc/yamos >/dev/null 2>&1 || true
+    printf 'telnetd=1\n' > build/tls-probe-services.conf
+    mcopy -o -i "$DISK" build/tls-probe-services.conf ::/etc/yamos/services.conf >/dev/null 2>&1 || true
 fi
 
 qemu-system-x86_64 \
@@ -66,6 +71,11 @@ QEMU_PID=$!
 cleanup() {
     kill "$QEMU_PID" 2>/dev/null || true
     wait "$QEMU_PID" 2>/dev/null || true
+    if command -v mcopy >/dev/null 2>&1; then
+        printf 'telnetd=0\n' > build/tls-probe-services.conf
+        mcopy -o -i "$DISK" build/tls-probe-services.conf ::/etc/yamos/services.conf >/dev/null 2>&1 || true
+        rm -f build/tls-probe-services.conf
+    fi
 }
 trap cleanup EXIT
 

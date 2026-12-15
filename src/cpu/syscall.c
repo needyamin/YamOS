@@ -33,8 +33,22 @@
 #include "net/net_socket.h"
 #include "mem/heap.h"
 #include "security/keyring.h"
+#include "security/audit.h"
 
 extern void syscall_entry(void);   /* in syscall.asm */
+extern i64  uaccess_copy_safe(void *dst, const void *src, u64 len, u64 *fixup_slot, int use_smap);
+
+static bool syscall_require_cap(yam_cap_slot_t slot, yam_perm_t need, const char *op) {
+    task_t *cur = this_cpu()->current;
+    if (yamgraph_task_check_cap(cur, slot, need)) return true;
+    u64 pid = cur ? cur->id : 0ULL;
+    u32 uid = cur ? cur->uid : 0u;
+    kprintf_color(0xFFFF5555,
+                  "[SEC-AUDIT] cap_deny op=%s slot=%u need=0x%x pid=%lu uid=%u\n",
+                  op ? op : "?", (unsigned)slot, (unsigned)need, pid, uid);
+    audit_log("CAP_DENY", pid, uid, op ? op : "syscall");
+    return false;
+}
 
 #define YAM_AT_FDCWD (-100)
 #define YAM_AT_REMOVEDIR 0x200
@@ -453,6 +467,7 @@ static int copy_user_string_vector(u64 uargv, const char *fallback,
 }
 
 static i64 sys_execve_user(u64 upath, u64 uargv, u64 uenvp) {
+    if (!syscall_require_cap(YAM_CAP_PROC, YAM_PERM_EXEC, "execve")) return -1;
     char path[256];
     char *argv[16];
     char *envp[16];
@@ -469,6 +484,7 @@ static i64 sys_execve_user(u64 upath, u64 uargv, u64 uenvp) {
 }
 
 static i64 sys_spawn_user(u64 upath, u64 uargv, u64 uenvp) {
+    if (!syscall_require_cap(YAM_CAP_PROC, YAM_PERM_EXEC, "spawn")) return -1;
     char path[256];
     char *argv[16];
     char *envp[16];
@@ -495,20 +511,26 @@ static i64 sys_waitpid_user(i64 pid, u64 ustatus, u32 options) {
 static i64 copy_to_user(u64 uout, const void *src, usize len) {
     if (!uout || !src || len == 0) return -1;
     if (uout < 0x1000ULL || uout + len <= uout || uout + len > 0x0000800000000000ULL) return -14;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    if (percpu_is_ready()) {
+        return uaccess_copy_safe((void *)uout, src, (u64)len, &this_cpu()->uaccess_fixup_rip, use_smap);
+    }
+    if (use_smap) __asm__ volatile ("stac");
     memcpy((void *)uout, src, len);
-    if (smap) __asm__ volatile ("clac");
+    if (use_smap) __asm__ volatile ("clac");
     return 0;
 }
 
 static i64 copy_from_user(void *dst, u64 usrc, usize len) {
     if (!dst || !usrc || len == 0) return -1;
     if (usrc < 0x1000ULL || usrc + len <= usrc || usrc + len > 0x0000800000000000ULL) return -14;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    if (percpu_is_ready()) {
+        return uaccess_copy_safe(dst, (const void *)usrc, (u64)len, &this_cpu()->uaccess_fixup_rip, use_smap);
+    }
+    if (use_smap) __asm__ volatile ("stac");
     memcpy(dst, (const void *)usrc, len);
-    if (smap) __asm__ volatile ("clac");
+    if (use_smap) __asm__ volatile ("clac");
     return 0;
 }
 
@@ -772,6 +794,9 @@ static int socket_wrap_fd(int tcp_fd, int udp_fd, int domain, int type, int prot
     f->private_data = sock;
     f->ref_count = 1;
     f->mount_idx = -1;
+    f->fd_cap_slot = YAM_CAP_NET;
+    f->fd_cap_perms = yamgraph_task_get_caps(sched_current(), YAM_CAP_NET);
+    f->fd_cap_epoch = yamgraph_cap_epoch();
     strncpy(f->path, (type == SOCK_DGRAM) ? "socket:[udp]" : "socket:[tcp]", sizeof(f->path) - 1);
 
     int fd = fd_alloc(f);
@@ -789,6 +814,7 @@ int socket_wrap_tcp_fd_public(int tcp_fd, bool nonblock) {
 }
 
 static i64 sys_socket_user(int domain, int type, int proto) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_CREATE | YAM_PERM_READ, "socket")) return -1;
     if (domain != AF_INET) return -1;
     bool nonblock = (type & SOCK_NONBLOCK) != 0;
     bool cloexec  = (type & SOCK_CLOEXEC) != 0;
@@ -834,6 +860,7 @@ static i64 copy_sockaddr_in_to_user(u64 uaddr, u64 ulen, u32 ip_host, u16 port_h
 }
 
 static i64 sys_bind_user(int fd, u64 uaddr, u32 len) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "bind")) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
@@ -852,6 +879,7 @@ static i64 sys_bind_user(int fd, u64 uaddr, u32 len) {
 }
 
 static i64 sys_connect_user(int fd, u64 uaddr, u32 len) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "connect")) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
@@ -866,6 +894,7 @@ static i64 sys_connect_user(int fd, u64 uaddr, u32 len) {
 }
 
 static i64 sys_listen_user(int fd, int backlog) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "listen")) return -1;
     (void)backlog;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
@@ -877,6 +906,7 @@ static i64 sys_listen_user(int fd, int backlog) {
 }
 
 static i64 sys_accept4_user(int fd, u64 uaddr, u64 ulen, int flags) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "accept")) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
@@ -901,6 +931,7 @@ static i64 sys_accept_user(int fd, u64 uaddr, u64 ulen) {
 }
 
 static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u32 alen) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "sendto")) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
@@ -933,6 +964,7 @@ static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u3
 }
 
 static i64 sys_recvfrom_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u64 ulen) {
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "recvfrom")) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
@@ -1402,6 +1434,7 @@ static i64 sys_select_user(int nfds, u64 readfds_u, u64 writefds_u, i64 timeout_
 
 /* ---- Privileged Driver Syscalls ---- */
 static i64 sys_ioport_read(u16 port, u8 width) {
+    if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "ioport_read")) return -1;
     if (width == 1) return (i64)inb(port);
     if (width == 2) return (i64)inw(port);
     if (width == 4) return (i64)inl(port);
@@ -1409,6 +1442,7 @@ static i64 sys_ioport_read(u16 port, u8 width) {
 }
 
 static i64 sys_ioport_write(u16 port, u8 width, u64 value) {
+    if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "ioport_write")) return -1;
     if (width == 1) outb(port, (u8)value);
     else if (width == 2) outw(port, (u16)value);
     else if (width == 4) outl(port, (u32)value);
@@ -1416,6 +1450,7 @@ static i64 sys_ioport_write(u16 port, u8 width, u64 value) {
 }
 
 static i64 sys_pci_config_read(u8 bus, u8 slot, u8 func, u8 offset, u8 width) {
+    if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "pci_config_read")) return -1;
     if (width == 4) return (i64)pci_read_32(bus, slot, func, offset);
     if (width == 2) return (i64)pci_read_16(bus, slot, func, offset);
     if (width == 1) return (i64)pci_read_8(bus, slot, func, offset);
@@ -1423,6 +1458,7 @@ static i64 sys_pci_config_read(u8 bus, u8 slot, u8 func, u8 offset, u8 width) {
 }
 
 static i64 sys_map_mmio(u64 phys_addr, u64 virt_addr, u64 size) {
+    if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_WRITE | YAM_PERM_EXEC, "map_mmio")) return -1;
     task_t *t = this_cpu()->current;
     if (!t || !t->mm || !t->mm->pml4) return -1;
     u64 pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
@@ -1435,32 +1471,29 @@ static i64 sys_map_mmio(u64 phys_addr, u64 virt_addr, u64 size) {
 
 /* ---- YamGraph IPC Syscalls ---- */
 static i64 sys_channel_send(u32 node_id, u32 msg_type, u64 udata, u32 length) {
+    if (!syscall_require_cap(YAM_CAP_IPC, YAM_PERM_WRITE, "channel_send")) return -1;
+    if (length > CHANNEL_MSG_MAX_SIZE) return -22;
     task_t *t = this_cpu()->current;
     yam_channel_t *chan = channel_get(node_id);
     if (!chan) return -1;
-    
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    bool ret = channel_send(chan, t->graph_node, msg_type, (const void *)udata, length);
-    if (smap) __asm__ volatile ("clac");
-    
+
+    u8 kbuf[CHANNEL_MSG_MAX_SIZE];
+    if (length > 0 && udata) {
+        if (copy_from_user(kbuf, udata, length) != 0) return -14;
+    }
+    bool ret = channel_send(chan, t->graph_node, msg_type, (length > 0 && udata) ? kbuf : NULL, length);
     return ret ? 0 : -2;
 }
 
 static i64 sys_channel_recv(u32 node_id, u64 uout) {
+    if (!syscall_require_cap(YAM_CAP_IPC, YAM_PERM_READ, "channel_recv")) return -1;
     task_t *t = this_cpu()->current;
     yam_channel_t *chan = channel_get(node_id);
     if (!chan) return -1;
     
     yam_message_t msg;
     if (!channel_recv(chan, t->graph_node, &msg)) return -2;
-    
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy((void *)uout, &msg, sizeof(yam_message_t));
-    if (smap) __asm__ volatile ("clac");
-    
-    return 0;
+    return copy_to_user(uout, &msg, sizeof(yam_message_t));
 }
 
 static i64 sys_channel_lookup(u64 uname) {
@@ -1472,6 +1505,7 @@ static i64 sys_channel_lookup(u64 uname) {
 }
 
 static i64 sys_channel_create(u64 uname, u32 peer_node) {
+    if (!syscall_require_cap(YAM_CAP_IPC, YAM_PERM_CREATE, "channel_create")) return -1;
     task_t *t = this_cpu()->current;
     if (!t || t->graph_node == TASK_GRAPH_NODE_INVALID || t->graph_node == 0) return -1;
     char name[64];
@@ -1480,13 +1514,114 @@ static i64 sys_channel_create(u64 uname, u32 peer_node) {
     char *heap_name = (char *)kmalloc(strlen(name) + 1);
     if (!heap_name) return -1;
     strcpy(heap_name, name);
-    yam_node_id_t b = peer_node ? peer_node : t->graph_node;
+    yam_node_id_t b = t->graph_node;
+    if (peer_node == YAM_NODE_SERVICE_ANY) {
+        b = (yam_node_id_t)YAM_NODE_SERVICE_ANY;
+    } else if (peer_node != 0) {
+        yam_channel_t *target_chan = channel_get(peer_node);
+        b = target_chan ? target_chan->endpoint_a : (yam_node_id_t)peer_node;
+    }
     yam_channel_t *chan = channel_create(heap_name, t->graph_node, b);
     if (!chan) {
         kfree(heap_name);
         return -1;
     }
     return (i64)chan->node_id;
+}
+
+static i64 sys_cap_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
+    task_t *cur = this_cpu()->current;
+    if (!cur) return -1;
+    switch (op) {
+    case YAM_CAP_OP_QUERY:
+        if (a1 >= YAM_CAP_SLOT_COUNT) return -1;
+        return (i64)yamgraph_task_get_caps(cur, (yam_cap_slot_t)a1);
+    case YAM_CAP_OP_DROP: {
+        if (a1 >= YAM_CAP_SLOT_COUNT) return -1;
+        bool ok = yamgraph_task_drop_cap(cur, (yam_cap_slot_t)a1, (yam_perm_t)a2);
+        if (ok) audit_log("CAP_DROP", cur->id, cur->uid, "attenuated task capability");
+        return ok ? 0 : -1;
+    }
+    case YAM_CAP_OP_DELEGATE: {
+        task_t *dst = (a1 == 0) ? cur : sched_find_task_by_pid(a1);
+        if (!dst || a2 >= YAM_CAP_SLOT_COUNT) return -1;
+        yam_edge_id_t eid = yamgraph_task_delegate_cap(cur, dst, (yam_cap_slot_t)a2, (yam_perm_t)a3);
+        if (eid == (yam_edge_id_t)-1) return -1;
+        audit_log("CAP_DELEGATE", cur->id, cur->uid, "delegated derived capability");
+        return (i64)eid;
+    }
+    case YAM_CAP_OP_REVOKE: {
+        if (a1 == 0 || a1 >= YAMGRAPH_MAX_EDGES) return -1;
+        yam_edge_t *e = yamgraph_edge_get((yam_edge_id_t)a1);
+        if (!e) return -1;
+        /* Only edge holder, parent edge holder, or kernel may revoke */
+        bool ok = yamgraph_edge_revoke((yam_edge_id_t)a1);
+        if (ok) audit_log("CAP_REVOKE", cur->id, cur->uid, "transitive capability revocation");
+        return ok ? 0 : -1;
+    }
+    case YAM_CAP_OP_LIST: {
+        u32 buf[YAM_CAP_SLOT_COUNT];
+        for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+            buf[s] = yamgraph_task_get_caps(cur, (yam_cap_slot_t)s);
+        }
+        return a1 ? copy_to_user(a1, buf, sizeof(buf)) : 0;
+    }
+    case YAM_CAP_OP_GET_EDGE: {
+        if (a1 >= YAM_CAP_SLOT_COUNT) return 0;
+        return (i64)yamgraph_task_get_edge(cur, (yam_cap_slot_t)a1);
+    }
+    default:
+        return -1;
+    }
+}
+
+static i64 sys_getuid_user(void) {
+    task_t *cur = this_cpu()->current;
+    return cur ? (i64)cur->uid : 0;
+}
+
+static i64 sys_setuid_user(u32 uid, u32 gid) {
+    task_t *cur = this_cpu()->current;
+    if (!cur) return -1;
+    if (cur->uid != 0 && cur->cap_profile != YAM_PROFILE_NET_WORKER) {
+        audit_log("AUTH_DENY", cur->id, cur->uid, "unprivileged setuid rejected");
+        return -1;
+    }
+    if (cur->uid != 0 && uid == 0) {
+        audit_log("AUTH_DENY", cur->id, cur->uid, "setuid(0) escalation blocked");
+        return -1;
+    }
+    cur->uid = uid;
+    cur->gid = gid;
+    return 0;
+}
+
+static i64 sys_audit_log_user(u32 op, u64 a1, u64 a2) {
+    task_t *cur = this_cpu()->current;
+    if (op == 0) {
+        char cat[32], msg[160];
+        memset(cat, 0, sizeof(cat));
+        memset(msg, 0, sizeof(msg));
+        if (a1) copy_user_string(cat, sizeof(cat), a1);
+        if (a2) copy_user_string(msg, sizeof(msg), a2);
+        audit_log(cat[0] ? cat : "USER", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, msg);
+        return 0;
+    }
+    if (op == 1) {
+        return audit_flush();
+    }
+    if (op == 2) {
+        return (i64)audit_entry_count();
+    }
+    if (op == 3) {
+        char pbuf[128];
+        memset(pbuf, 0, sizeof(pbuf));
+        if (a1) copy_user_string(pbuf, sizeof(pbuf), a1);
+        u64 ok_entries = 0, bad_seq = 0;
+        bool ok = audit_verify_file(pbuf[0] ? pbuf : NULL, &ok_entries, &bad_seq);
+        return ok ? (i64)ok_entries : -1;
+    }
+    return -1;
 }
 
 static i64 sys_keyring_verify(u64 umsg, usize msg_len, u64 usig, u64 upub, u32 flags) {
@@ -2118,6 +2253,10 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_SENDFILE:        return sys_sendfile((int)a1, (int)a2, a3, (usize)a4);
     case SYS_NET_CTL:         return sys_net_ctl_user((u32)a1, a2);
     case SYS_YFW_CTL:         return sys_yfw_ctl_user((u32)a1, a2, a3, (usize)a4);
+    case SYS_CAP_CTL:         return sys_cap_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_GETUID:          return sys_getuid_user();
+    case SYS_SETUID:          return sys_setuid_user((u32)a1, (u32)a2);
+    case SYS_AUDIT_LOG:       return sys_audit_log_user((u32)a1, a2, a3);
 
     default: return -1;
     }

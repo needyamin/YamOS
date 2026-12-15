@@ -24,6 +24,8 @@
 #define LOCK_RANK_EPOLL       58
 #define LOCK_RANK_YAMRING     59
 #define LOCK_RANK_WQ          60
+#define LOCK_RANK_CHANNEL     62
+#define LOCK_RANK_AUDIT       64
 #define LOCK_RANK_RQ          70
 #define LOCK_RANK_FATFS       72
 #define LOCK_RANK_SLAB        75
@@ -32,6 +34,7 @@
 #define LOCK_RANK_VMALLOC     82
 #define LOCK_RANK_PMM         85
 #define LOCK_RANK_GRAPH       88
+#define LOCK_RANK_IOMMU       89
 #define LOCK_RANK_BCACHE      90
 #define LOCK_RANK_VBLK        91
 #define LOCK_RANK_VSCSI       91

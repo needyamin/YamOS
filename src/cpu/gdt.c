@@ -55,6 +55,12 @@ static void gdt_set_entry(u32 cpu, int idx, u16 limit, u16 base_low, u8 base_mid
 /* External assembly function to load GDT and reload segments */
 extern void gdt_flush(u64 gdt_ptr_addr);
 
+void gdt_prepare_ap(u32 cpu_id) {
+    if (cpu_id == 0 || cpu_id >= MAX_CPUS) return;
+    if (!cpu_kernel_stack_top[cpu_id]) cpu_kernel_stack_top[cpu_id] = gdt_alloc_cpu_stack(cpu_id, false);
+    if (!cpu_ist_stack_top[cpu_id])    cpu_ist_stack_top[cpu_id]    = gdt_alloc_cpu_stack(cpu_id, true);
+}
+
 void gdt_init(u32 cpu_id) {
     if (cpu_id >= MAX_CPUS) return;
 

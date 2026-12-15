@@ -17,4 +17,7 @@ bool ed25519_verify(const u8 *msg, usize msg_len,
                     const u8 sig[ED25519_SIG_BYTES],
                     const u8 pubkey[ED25519_PUBKEY_BYTES]);
 
+/* Pure-integer FIPS 180-4 SHA-256 (-mno-sse, zero heap) for Ring-0 boot/audit use. */
+void yam_sha256(const void *data, usize len, u8 out[32]);
+
 #endif /* _CRYPTO_ED25519_H */

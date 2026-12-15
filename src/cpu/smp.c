@@ -25,13 +25,13 @@ static void ap_trampoline(struct limine_smp_info *info) {
     u32 cpu_id = info->processor_id;
     u32 apic_id = info->lapic_id;
 
-    /* 1. Load per-CPU GDT */
+    /* 1. Load per-CPU GDT & TSS (stacks pre-allocated by BSP via gdt_prepare_ap) */
     gdt_init(cpu_id);
 
     /* 2. Load shared IDT */
     idt_load();
 
-    /* 3. Setup per-CPU data (GS_BASE) */
+    /* 3. Setup per-CPU data (GS_BASE) after gdt_flush()'s mov gs,ax */
     percpu_init(cpu_id, apic_id);
 
     /* 4. Enable security features (NX, SMEP, SMAP).
@@ -101,6 +101,8 @@ void smp_init(struct limine_smp_response *smp_resp) {
             continue;
         }
         cpu->processor_id = next_ap_id++;
+        gdt_prepare_ap(cpu->processor_id);
+        (void)percpu_alloc_ap(cpu->processor_id, cpu->lapic_id);
     }
 
     for (u32 i = 0; i < smp_resp->cpu_count; i++) {

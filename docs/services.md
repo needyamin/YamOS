@@ -22,14 +22,17 @@ Declared in a static table in `init.c`:
 
 | Service | Does |
 | --- | --- |
+| `authd` | Ring-3 Spid3r identity daemon (`src/os/apps/authd.matrix`): owns `/etc/yamos/shadow` (`Argon2id`, TOTP, Ed25519 keys) over `auth_channel` |
 | `net-init` | Brings up eth0 and applies `/etc/yamos/net.conf` |
 | `dhcpd` | Requests a lease, applies it, then **exits** |
-| `syslog` | Drains the kernel log ring into `/var/log/messages` |
+| `syslog` | Drains the kernel log ring into `/var/log/messages` and flushes `/var/log/audit.yamlog` |
 | `cron` | Runs `/etc/yamos/crontab` entries |
 | `httpd` | Serves `GET /status` on port 80 |
-| `telnetd` | TLS console on port 2323 (plaintext clients refused) |
+| `telnetd` | Loopback remote console behind Ring-3 `/bin/tls-worker` on port `2323` (**disabled by default** in `services.conf`) |
+| `yamssh` | Ring-3 Spid3r SSHv2 + SFTP v3 server on port `22` (`authd`-backed) |
+| `mtls-admin` | Ring-3 mutual-TLS admin daemon (`uid=1000`) on port `8443` verifying `/etc/yamos/admin-ca.crt` |
 | `shell` | The console REPL (runs forever) |
-| `boot-probes` | Runs the process-ABI and orphan-cleanup probes |
+| `boot-probes` | Runs the boot ABI, orphan, rename, and clock probes |
 
 Each row carries `name`, entry function, autostart and a policy flag. A
 trampoline wraps every service entry so `running` is cleared when the task
@@ -54,35 +57,13 @@ The shell's `service` command is a thin wrapper over these.
 
 ## Accounts
 
-`/etc/yamos/passwd`, one record per line:
+`/etc/yamos/passwd` (scrubbed `x:x` metadata) and `/etc/yamos/shadow` (Argon2id hashes, TOTP secrets, Ed25519 SSH keys — readable only by `authd`):
 
 ```
 name:salt:hash:uid:gid:home:admin
 ```
 
-Example from a live volume:
-
-```
-root:0ac1d7040f788fd4:2c318fc2e0f8e988...:0:0:/home/root:1
-```
-
-| Field | Meaning |
-| --- | --- |
-| `salt` | 8 hex bytes, per account |
-| `hash` | 32 hex bytes |
-| `uid`, `gid` | Numeric ids |
-| `home` | Home directory, created by `useradd` |
-| `admin` | `1` = may run `useradd`/`userdel`/`service` |
-
-**Hashing:** `SHA-256(salt || password)`, then **4096** further SHA-256 rounds
-(`YAM_PASS_ITER`). Comparison is constant-time.
-
-This is SHA-256 based rather than a modern KDF (Argon2, scrypt, PBKDF2-HMAC).
-4096 rounds is weak by current standards. It is documented as an accepted
-trade-off, not hidden — see [known-issues.md](known-issues.md).
-
-`root` is special-cased to uid/gid 0 rather than looked up, so a corrupted
-`passwd` file cannot lock out the root identity entirely.
+Since Phase 8, `authd` (`src/os/apps/authd.matrix`) owns `/etc/yamos/shadow` via its `YamGraph` capability grant (`YAM_CAP_SHADOW`), and `login`, `sshkey`, and `YamSSH` verify credentials over `auth_channel` using **Argon2id** rather than reading hashes in-process from `passwd`.
 
 ## Configuration files
 
@@ -113,13 +94,13 @@ the table.
   keeping the previous file as `.1`. Rotation is by size, which keeps the FAT32
   write cost proportional to what actually happened.
 
-## Known layering gap
+## Identity IPC boundary (`authd`)
 
-`login`, `useradd` and `passwd` read `/etc/yamos/passwd` **directly** rather than
-through the `authd` service. `authd` exists (`src/os/apps/authd.c`) but is not
-auto-started, so the intended IPC boundary is not real yet. This is the most
-honest known architectural gap in the tree; see
-[known-issues.md](known-issues.md).
+Since Phase 8 (`P8-3`), `authd` (`src/os/apps/authd.matrix`) is auto-started at
+boot and binds `auth_channel`; `/etc/yamos/passwd` is scrubbed (`x:x`), password
+hashes and keys live in `/etc/yamos/shadow`, and `login`/`sshkey`/`YamSSH`
+authenticate through `authd` IPC rather than reading hashes directly. See
+[phase8-zero-trust.md](phase8-zero-trust.md).
 
 ## Files
 

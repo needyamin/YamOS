@@ -42,6 +42,9 @@ typedef struct PACKED {
     u64 base;
 } gdt_ptr_t;
 
+/* Pre-allocate per-CPU kernel/IST stacks from BSP before releasing APs */
+void gdt_prepare_ap(u32 cpu_id);
+
 /* Initialize GDT with kernel/user segments and TSS for a specific CPU */
 void gdt_init(u32 cpu_id);
 

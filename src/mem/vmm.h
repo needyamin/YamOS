@@ -113,6 +113,9 @@ typedef struct mm_struct {
 /* Initialize VMM with the HHDM offset from Limine */
 void vmm_init(u64 hhdm_offset);
 void vmm_prealloc_kernel_pdpts(void);
+u64  vmm_kaslr_slide(void);
+u64  vmm_get_iomap_base(void);
+u64  vmm_get_kstack_base(void);
 
 /* Map a virtual page to physical page */
 bool vmm_map_page(u64 *pml4, u64 virt, u64 phys, u64 flags);

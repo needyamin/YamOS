@@ -1,0 +1,81 @@
+// ============================================================================
+// YamOS Phase 8 — Spid3r Zero-Trust & Crypto Integration Self-Test
+// ============================================================================
+import "yamos";
+
+fn main() -> int {
+    // 1. Verify Ring-3 USER profile cannot read /etc/yamos/shadow
+    let sh_r = read_file("/etc/yamos/shadow");
+    if sh_r.is_ok() {
+        println("P8_SPID3R FAIL non-authd read /etc/yamos/shadow");
+        return 1;
+    }
+
+    // 2. Verify non-kernel process cannot modify /var/log/audit.yamlog
+    let au_w = write_file("/var/log/audit.yamlog", "tampered_from_spid3r");
+    if au_w.is_ok() {
+        println("P8_SPID3R FAIL audit.yamlog writable from userspace");
+        return 2;
+    }
+
+    // 3. Verify PAL X25519 + ChaCha20-Poly1305 + AES-256-GCM + HMAC-SHA1 work cleanly
+    let kp1 = yamos_x25519_keypair("");
+    let kp2 = yamos_x25519_keypair("");
+    let p1 = kp1.split(":");
+    let p2 = kp2.split(":");
+    if p1.len() != 2 || p2.len() != 2 {
+        println("P8_SPID3R FAIL x25519 keygen");
+        return 3;
+    }
+    let s1 = yamos_x25519_shared(p1[0], p2[1]);
+    let s2 = yamos_x25519_shared(p2[0], p1[1]);
+    if s1 == "ERR" || s1 != s2 {
+        println("P8_SPID3R FAIL x25519 agreement mismatch");
+        return 4;
+    }
+
+    let nonce = "000102030405060708090a0b";
+    let aad   = "aabbccdd";
+    let pt    = "48656c6c6f59616d4f53"; // "HelloYamOS"
+    let cc_enc = yamos_chachapoly_enc(s1, nonce, aad, pt);
+    if cc_enc == "ERR" || cc_enc.len() < 32 {
+        println("P8_SPID3R FAIL chachapoly enc");
+        return 5;
+    }
+    let cc_ct  = cc_enc.slice(0, cc_enc.len() - 32);
+    let cc_tag = cc_enc.slice(cc_enc.len() - 32, cc_enc.len());
+    let cc_dec = yamos_chachapoly_dec(s1, nonce, aad, cc_ct, cc_tag);
+    if cc_dec != pt {
+        println("P8_SPID3R FAIL chachapoly dec");
+        return 6;
+    }
+    // Tamper 1 nibble of tag -> must return ERR
+    if yamos_chachapoly_dec(s1, nonce, aad, cc_ct, "ffffffffffffffffffffffffffffffff") != "ERR" {
+        println("P8_SPID3R FAIL chachapoly accepted bad tag");
+        return 7;
+    }
+
+    let gcm_enc = yamos_aes256_gcm_enc(s1, nonce, aad, pt);
+    let g_ct  = gcm_enc.slice(0, gcm_enc.len() - 32);
+    let g_tag = gcm_enc.slice(gcm_enc.len() - 32, gcm_enc.len());
+    if yamos_aes256_gcm_dec(s1, nonce, aad, g_ct, g_tag) != pt {
+        println("P8_SPID3R FAIL aes256_gcm roundtrip");
+        return 8;
+    }
+
+    // 4. Capability attenuation test: drop YAM_CAP_NET (slot 2) and verify tcp_listen denied (-EPERM)
+    if yamos_cap_drop(2, 255) != 0 {
+        println("P8_SPID3R FAIL yamos_cap_drop");
+        return 9;
+    }
+    let ls_r = tcp_listen("127.0.0.1:19944");
+    if ls_r.is_ok() {
+        println("P8_SPID3R FAIL tcp_listen succeeded after dropping NET cap");
+        return 10;
+    }
+
+    let _al = yamos_audit_log("P8_SPID3R", "verified shadow/audit/crypto/caps");
+    let _fl = yamos_audit_flush();
+    println("P8_SPID3R PASS caps=dropped crypto=x25519+chachapoly+aesgcm shadow_denied=1 audit_denied=1");
+    return 0;
+}

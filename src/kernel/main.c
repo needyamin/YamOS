@@ -64,6 +64,12 @@
 #include "cpu/power.h"
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
+#include "drivers/iommu/iommu.h"
+#include "security/audit.h"
+#include "security/keyring.h"
+#include "os/services/ypkg/ypkg.h"
+
+extern void ssp_init(void);
 
 #define YAM_DEMO_TASKS 0
 #define YAM_PREEMPTIVE 1
@@ -202,8 +208,93 @@ static void print_banner(void) {
  * Kernel Main
  * ============================================================================ */
 
+static int sb_hex_nib(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool sb_verify_boot_modules(struct limine_module_response *resp) {
+    if (!resp || resp->module_count == 0) return false;
+    struct limine_file *mf = NULL;
+    for (u64 i = 0; i < resp->module_count; i++) {
+        struct limine_file *m = resp->modules[i];
+        if (m->path && strstr(m->path, "/modules.manifest")) {
+            mf = m;
+            break;
+        }
+    }
+    if (!mf || !mf->address || mf->size < 32 || mf->size > 32768) {
+        KERR("SEC-BOOT", "/boot/modules.manifest missing or invalid size");
+        return false;
+    }
+
+    static char mtxt[32769];
+    memcpy(mtxt, mf->address, mf->size);
+    mtxt[mf->size] = '\0';
+    if (strncmp(mtxt, "YAMMOD1\n", 8) != 0) return false;
+    char *end_pos = strstr(mtxt, "\nEND\n");
+    if (!end_pos) return false;
+    usize body_len = (usize)(end_pos + 5 - mtxt);
+    char *sig_line = end_pos + 5;
+    if (strncmp(sig_line, "sig|", 4) != 0) return false;
+    sig_line += 4;
+    u8 sig[ED25519_SIG_BYTES];
+    for (usize i = 0; i < ED25519_SIG_BYTES; i++) {
+        int hi = sb_hex_nib(sig_line[i * 2]);
+        int lo = sb_hex_nib(sig_line[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        sig[i] = (u8)((hi << 4) | lo);
+    }
+    if (!keyring_verify_ed25519((const u8 *)mtxt, body_len, sig, NULL, YAM_KEYRING_FLAG_PINNED)) {
+        KERR("SEC-BOOT", "modules.manifest Ed25519 signature verification FAILED!");
+        return false;
+    }
+
+    u32 checked = 0;
+    for (u64 i = 0; i < resp->module_count; i++) {
+        struct limine_file *m = resp->modules[i];
+        if (!m->path || m == mf) continue;
+        const char *base = m->path;
+        for (const char *p = m->path; *p; p++) {
+            if (*p == '/') base = p + 1;
+        }
+        usize blen = strlen(base);
+        if (!((blen > 4 && strcmp(base + blen - 4, ".elf") == 0) ||
+              (blen > 3 && strcmp(base + blen - 3, ".so") == 0))) {
+            continue;
+        }
+
+        u8 dig[32];
+        yam_sha256(m->address, m->size, dig);
+        static const char xd[] = "0123456789abcdef";
+        char hex[65];
+        for (int b = 0; b < 32; b++) {
+            hex[b * 2] = xd[(dig[b] >> 4) & 0xF];
+            hex[b * 2 + 1] = xd[dig[b] & 0xF];
+        }
+        hex[64] = '\0';
+
+        char pat[192];
+        ksnprintf(pat, sizeof(pat), "\nmod|%s|%s|%lu\n", base, hex, (unsigned long)m->size);
+        if (!strstr(mtxt, pat)) {
+            KERR("SEC-BOOT", "Untrusted or tampered boot module '%s' (sha256=%s)", base, hex);
+            return false;
+        }
+        checked++;
+    }
+    kprintf_color(0xFF00FF88,
+                  "[SEC-BOOT] Ed25519-signed modules.manifest verified (%u modules pinned)\n",
+                  checked);
+    KINFO("SEC-BOOT", "Ed25519-signed modules.manifest verified (%u modules pinned)", checked);
+    return true;
+}
+
 /* Entry point — called by Limine bootloader */
+__attribute__((no_stack_protector))
 void kernel_main(void) {
+    ssp_init();
     /* ---- Phase 1: Early console (serial only) ---- */
     serial_init();
     KINFO("BOOT", "=== YamOS Boot Start ===");
@@ -239,6 +330,9 @@ void kernel_main(void) {
     /* ---- Boot modules: userspace app images only (no splash assets) ---- */
     KINFO("SPLASH", "--- Boot Module Init (headless: no splash) ---");
     if (module_request.response) {
+        if (!sb_verify_boot_modules(module_request.response)) {
+            kpanic("[SEC-BOOT] Boot module Ed25519 signature check failed");
+        }
         KINFO("MODULE", "Bootloader provided %lu module(s)",
               module_request.response->module_count);
         for (u64 i = 0; i < module_request.response->module_count; i++) {
@@ -385,6 +479,10 @@ void kernel_main(void) {
         extern void keyring_self_test(void);
         keyring_self_test();
     }
+    security_exploit_self_test();
+    ypkg_self_test();
+    audit_init();
+    audit_self_test();
     {
         extern i64 spid3r_kernel_selftest(i64 scratch_addr);
         volatile u64 sp_scratch = 0;
@@ -414,6 +512,8 @@ void kernel_main(void) {
         pci_init();
         driver_manager_init();
         driver_bind_pci_inventory();
+        iommu_init();
+        iommu_self_test();
         block_init();
         virtio_blk_init_all();
         virtio_scsi_init_all();

@@ -59,6 +59,9 @@ typedef struct file {
     int               mount_idx;   /* which VFS mount this file belongs to */
     char              path[256];    /* full absolute path */
     void              *private_data; /* pipe/socket specific data */
+    u16               fd_cap_slot;   /* YamGraph cap slot governing this FD (P8-2) */
+    u32               fd_cap_perms;  /* Cached required perms at open() time */
+    u64               fd_cap_epoch;  /* Global cap_epoch when FD perms were validated */
 } file_t;
 
 typedef struct fd_chunk {

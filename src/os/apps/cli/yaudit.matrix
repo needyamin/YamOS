@@ -1,0 +1,171 @@
+// ============================================================================
+// YamOS Phase 8 — Tamper-Evident Audit Log Verifier & CLI (/bin/yaudit)
+// Usage:
+//   yaudit verify [path] [--json]
+//   yaudit count
+//   yaudit flush
+//   yaudit tail [n]
+// ============================================================================
+import "yamos";
+
+const DEFAULT_AUDIT_PATH = "/var/log/audit.yamlog";
+
+fn parse_uint(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn verify_chain_userspace(path: string) -> map {
+    let res = map();
+    res["ok"] = false;
+    res["entries"] = 0;
+    res["bad_seq"] = 0;
+    res["tip"] = "";
+    res["reason"] = "";
+
+    let rd = read_file(path);
+    if rd.is_err() {
+        res["reason"] = "cannot read " + path;
+        return res;
+    }
+    let text = rd.unwrap();
+    let expected_prev = "0000000000000000000000000000000000000000000000000000000000000000";
+    let expected_seq = 1;
+
+    for raw_ln in text.split("\n") {
+        let ln = raw_ln.trim();
+        if ln == "" {
+            continue;
+        }
+        let parts = ln.split("|");
+        if parts.len() != 8 {
+            res["bad_seq"] = expected_seq;
+            res["reason"] = "malformed audit record field count";
+            return res;
+        }
+        if not parts[0].starts_with("seq=") || not parts[1].starts_with("ts=")
+           || not parts[2].starts_with("prev=") || not parts[3].starts_with("cat=")
+           || not parts[4].starts_with("pid=") || not parts[5].starts_with("uid=")
+           || not parts[6].starts_with("msg=") || not parts[7].starts_with("hash=") {
+            res["bad_seq"] = expected_seq;
+            res["reason"] = "invalid audit record prefix";
+            return res;
+        }
+        let seq_s = parts[0].slice(4, parts[0].len());
+        let ts_s  = parts[1].slice(3, parts[1].len());
+        let prev  = parts[2].slice(5, parts[2].len());
+        let cat   = parts[3].slice(4, parts[3].len());
+        let pid_s = parts[4].slice(4, parts[4].len());
+        let uid_s = parts[5].slice(4, parts[5].len());
+        let msg   = parts[6].slice(4, parts[6].len());
+        let hash  = parts[7].slice(5, parts[7].len());
+
+        let seq_n = parse_uint(seq_s, -1);
+        if seq_n != expected_seq {
+            res["bad_seq"] = expected_seq;
+            res["reason"] = "sequence gap or reorder";
+            return res;
+        }
+        if prev != expected_prev {
+            res["bad_seq"] = expected_seq;
+            res["reason"] = "broken prev hash link";
+            return res;
+        }
+        let payload = prev + "|" + seq_s + "|" + ts_s + "|" + cat + "|" + pid_s + "|" + uid_s + "|" + msg;
+        let calc = sha256(payload);
+        if calc != hash {
+            res["bad_seq"] = expected_seq;
+            res["reason"] = "sha256 digest mismatch (tampered entry)";
+            return res;
+        }
+        expected_prev = calc;
+        res["entries"] = expected_seq;
+        res["tip"] = calc;
+        expected_seq = expected_seq + 1;
+    }
+
+    res["ok"] = true;
+    return res;
+}
+
+fn has_flag(flag: string) -> bool {
+    for a in args() {
+        if a == flag { return true; }
+    }
+    return false;
+}
+
+fn main() -> int {
+    let argv = args();
+    let json_mode = has_flag("--json");
+    let sub = "verify";
+    let path = DEFAULT_AUDIT_PATH;
+    if argv.len() >= 1 && not argv[0].starts_with("--") {
+        sub = argv[0];
+    }
+    if argv.len() >= 2 && not argv[1].starts_with("--") {
+        path = argv[1];
+    }
+
+    let _fl = yamos_audit_flush();
+
+    if sub == "flush" {
+        println("yaudit: flushed kernel audit entries=" + string(yamos_audit_count()));
+        return 0;
+    }
+
+    if sub == "count" {
+        println("yaudit: total entries=" + string(yamos_audit_count()));
+        return 0;
+    }
+
+    if sub == "tail" {
+        let rd = read_file(path);
+        if rd.is_err() {
+            eprint("yaudit: cannot open " + path + "\n");
+            return 1;
+        }
+        let lines = rd.unwrap().split("\n");
+        let n = 10;
+        let start = if lines.len() > n { lines.len() - n } else { 0 };
+        let i = start;
+        while i < lines.len() {
+            let l = lines[i].trim();
+            if l != "" { println(l); }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // Default: verify
+    let r = verify_chain_userspace(path);
+    let k_ok = yamos_audit_verify(path);
+    let passed = r["ok"] && k_ok >= 0;
+
+    if json_mode {
+        let out = map();
+        out["tool"] = "yaudit";
+        out["path"] = path;
+        out["ok"] = passed;
+        out["entries"] = r["entries"];
+        out["bad_seq"] = r["bad_seq"];
+        out["kernel_entries"] = k_ok;
+        out["tip"] = r["tip"];
+        out["reason"] = r["reason"];
+        println(json_write(out));
+    } else if passed {
+        println("YAUDIT VERIFY PASS path=" + path + " entries=" + string(r["entries"]) + " tip=" + r["tip"].slice(0, 16));
+    } else {
+        println("YAUDIT VERIFY FAIL path=" + path + " bad_seq=" + string(r["bad_seq"]) + " reason=" + r["reason"]);
+    }
+    return if passed { 0 } else { 1 };
+}

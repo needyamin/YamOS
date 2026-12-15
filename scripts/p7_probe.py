@@ -23,6 +23,7 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -107,7 +108,7 @@ class SerialVM:
             clean = strip_ansi(self.text)
             if ("for commands." in clean and
                 "Clock probe PASS" in clean and
-                "[TLS-WORKER]" in clean and
+                "System ready -" in clean and
                 (time.monotonic() - last_rx) >= 0.8):
                 return True
         return False
@@ -130,35 +131,52 @@ class SerialVM:
         return strip_ansi(self.text[start_idx:])
 
 
-def check_openssl_tls(cert_path: str, port: int = 12323):
+def check_openssl_tls(cert_path: str, port: int = 12323, pump_fn=None):
     shell_cmd = (
-        f"( sleep 1; printf 'ver\\n'; sleep 4 ) | "
-        f"timeout 20 openssl s_client -connect 127.0.0.1:{port} "
+        f"( sleep 2; printf 'ver\\n'; sleep 7 ) | "
+        f"timeout 25 openssl s_client -connect 127.0.0.1:{port} "
         f"-servername yamos.local -CAfile {cert_path} -verify_return_error"
     )
-    res = subprocess.run(
-        ["bash", "-c", shell_cmd],
-        capture_output=True,
-        timeout=28,
-    )
-    out = res.stdout.decode("utf-8", errors="replace")
-    err = res.stderr.decode("utf-8", errors="replace")
+    stop_pump = False
+    pump_thread = None
+    if pump_fn is not None:
+        def _pump():
+            while not stop_pump:
+                try:
+                    pump_fn()
+                except Exception:
+                    pass
+        pump_thread = threading.Thread(target=_pump, daemon=True)
+        pump_thread.start()
 
-    # Plaintext fallback check
-    plain_leaked = False
     try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=5)
-        s.sendall(b"ver\n")
-        s.settimeout(2)
+        res = subprocess.run(
+            ["bash", "-c", shell_cmd],
+            capture_output=True,
+            timeout=28,
+        )
+        out = res.stdout.decode("utf-8", errors="replace")
+        err = res.stderr.decode("utf-8", errors="replace")
+
+        # Plaintext fallback check
+        plain_leaked = False
         try:
-            pdata = s.recv(256).decode("latin-1", errors="replace")
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            s.sendall(b"ver\n")
+            s.settimeout(2)
+            try:
+                pdata = s.recv(256).decode("latin-1", errors="replace")
+            except Exception:
+                pdata = ""
+            s.close()
+            if "YamOS v" in pdata:
+                plain_leaked = True
         except Exception:
-            pdata = ""
-        s.close()
-        if "YamOS v" in pdata:
-            plain_leaked = True
-    except Exception:
-        pass
+            pass
+    finally:
+        stop_pump = True
+        if pump_thread is not None:
+            pump_thread.join(timeout=1.0)
 
     return (res.returncode == 0 or "YamOS v" in out) and ("YamOS v" in out), plain_leaked, out + err
 
@@ -203,7 +221,9 @@ def main() -> int:
     with SerialVM(qemu_args, sock_path) as vm:
         booted = vm.wait_boot(timeout_s=110.0)
         clean_boot = strip_ansi(vm.text)
-        record("boot_mq_virtio_ring3_tls", booted and "Ring-3 TLS worker" in clean_boot,
+        # Telnetd is opt-in since Phase 8 (port 22 YamSSH replaces 2323 by default); start it for P7 TLS check.
+        tls_start = vm.run_cmd("service start telnetd", wait_marker="Ring-3 TLS worker", timeout_s=30.0)
+        record("boot_mq_virtio_ring3_tls", booted and ("Ring-3 TLS worker" in tls_start or "Ring-3 TLS worker" in clean_boot),
                "virtio-net mq=on + Ring-3 tls-worker" if booted else "boot timeout")
         if not booted:
             print("=== BOOT LOG ===")
@@ -245,9 +265,12 @@ def main() -> int:
                next((ln for ln in yfw_cli_out.splitlines() if "\"tool\"" in ln), "missing"))
 
         # 4. External Ring-3 TLS 1.2/1.3 client probe against port 2323
-        tls_ok, plain_leak, tls_detail = check_openssl_tls(cert, tls_port)
+        tls_ok, plain_leak, tls_detail = check_openssl_tls(
+            cert, tls_port, pump_fn=lambda: vm.pump_once(0.02)
+        )
         record("ring3_tls_2323_client", tls_ok and not plain_leak,
-               "TLS OK & plaintext refused" if (tls_ok and not plain_leak) else tls_detail[:120])
+               "TLS OK & plaintext refused" if (tls_ok and not plain_leak) else repr(tls_detail[-300:]))
+        vm.run_cmd("service stop telnetd", wait_marker="stopped", timeout_s=15.0)
 
         # 5. Fault check across entire VM session
         full_log = strip_ansi(vm.text)

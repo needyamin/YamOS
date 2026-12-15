@@ -158,6 +158,15 @@ static void default_exception_handler(interrupt_frame_t *frame) {
         if (vmm_handle_page_fault(cr2, frame->error_code)) {
             return;  /* Page fault resolved — resume execution */
         }
+
+        /* Recover cleanly from #PF inside guarded copy_from_user / exploit probe */
+        if ((frame->cs & 0x3u) == 0 && percpu_is_ready() &&
+            this_cpu()->uaccess_fixup_rip != 0) {
+            frame->rip = this_cpu()->uaccess_fixup_rip;
+            this_cpu()->uaccess_fixup_rip = 0;
+            frame->rflags &= ~(1ULL << 18); /* Clear RFLAGS.AC (SMAP) */
+            return;
+        }
     }
 
     /* User-mode faults should kill the offending task, not panic the kernel. */

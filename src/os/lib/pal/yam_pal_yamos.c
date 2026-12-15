@@ -483,3 +483,167 @@ int64_t yam_pal_net_tcp_stat(int64_t which) {
         default: return 0;
     }
 }
+
+/* ---- Phase 8: YamGraph Capabilities, UID/GID Drop, Audit Log & Privileged Exec ---- */
+int64_t yam_pal_cap_query(int64_t slot) {
+    return (int64_t)syscall4(SYS_CAP_CTL, YAM_CAP_OP_QUERY, (uint64_t)slot, 0, 0);
+}
+
+int64_t yam_pal_cap_drop(int64_t slot, int64_t drop_mask) {
+    return (int64_t)syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, (uint64_t)slot, (uint64_t)drop_mask, 0);
+}
+
+int64_t yam_pal_cap_delegate(int64_t dst_pid, int64_t slot, int64_t perm_mask) {
+    return (int64_t)syscall4(SYS_CAP_CTL, YAM_CAP_OP_DELEGATE, (uint64_t)dst_pid,
+                             (uint64_t)slot, (uint64_t)perm_mask);
+}
+
+int64_t yam_pal_cap_revoke(int64_t edge_id) {
+    return (int64_t)syscall4(SYS_CAP_CTL, YAM_CAP_OP_REVOKE, (uint64_t)edge_id, 0, 0);
+}
+
+int64_t yam_pal_cap_get_edge(int64_t slot) {
+    return (int64_t)syscall4(SYS_CAP_CTL, YAM_CAP_OP_GET_EDGE, (uint64_t)slot, 0, 0);
+}
+
+int64_t yam_pal_getuid(void) {
+    return (int64_t)syscall0(SYS_GETUID);
+}
+
+int64_t yam_pal_setuid(int64_t uid, int64_t gid) {
+    return (int64_t)syscall2(SYS_SETUID, (uint64_t)(uint32_t)uid, (uint64_t)(uint32_t)gid);
+}
+
+int64_t yam_pal_audit_log(const char *cat, const char *msg) {
+    return (int64_t)syscall3(SYS_AUDIT_LOG, 0, (uint64_t)(uintptr_t)(cat ? cat : "USER"),
+                             (uint64_t)(uintptr_t)(msg ? msg : ""));
+}
+
+int64_t yam_pal_audit_flush(void) {
+    return (int64_t)syscall3(SYS_AUDIT_LOG, 1, 0, 0);
+}
+
+int64_t yam_pal_audit_count(void) {
+    return (int64_t)syscall3(SYS_AUDIT_LOG, 2, 0, 0);
+}
+
+int64_t yam_pal_audit_verify(const char *path) {
+    return (int64_t)syscall3(SYS_AUDIT_LOG, 3, (uint64_t)(uintptr_t)(path ? path : ""), 0);
+}
+
+int64_t yam_pal_unix_time(void) {
+    yam_timespec_t ts;
+    ts.tv_sec = 0;
+    if (syscall2(SYS_CLOCK_GETTIME, 0, (uint64_t)(uintptr_t)&ts) != 0) return 0;
+    return (int64_t)ts.tv_sec;
+}
+
+const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t sandbox_caps) {
+    static char outbuf[16384];
+    outbuf[0] = '\0';
+    if (!cmd || !cmd[0]) return "-1:empty command";
+
+    /* Split whitespace-separated arguments cleanly in-place */
+    static char argstore[1024];
+    char *argv[16];
+    int argc = 0;
+    size_t i = 0;
+    while (cmd[i] && i + 1 < sizeof(argstore)) {
+        argstore[i] = cmd[i];
+        i++;
+    }
+    argstore[i] = '\0';
+    size_t pos = 0;
+    while (pos < i && argc < 15) {
+        while (pos < i && (argstore[pos] == ' ' || argstore[pos] == '\t' ||
+                           argstore[pos] == '\n' || argstore[pos] == '\r')) {
+            argstore[pos++] = '\0';
+        }
+        if (pos >= i) break;
+        argv[argc++] = &argstore[pos];
+        while (pos < i && argstore[pos] != ' ' && argstore[pos] != '\t' &&
+               argstore[pos] != '\n' && argstore[pos] != '\r') {
+            pos++;
+        }
+    }
+    if (argc == 0) return "-1:empty argv";
+    argv[argc] = NULL;
+
+    /* Resolve bare program name into /bin/<prog> when no '/' given */
+    static char prog[256];
+    int has_slash = 0;
+    for (int k = 0; argv[0][k]; k++) {
+        if (argv[0][k] == '/') { has_slash = 1; break; }
+    }
+    if (!has_slash) {
+        size_t plen = 0;
+        const char *pfx = "/bin/";
+        for (; pfx[plen]; plen++) prog[plen] = pfx[plen];
+        for (size_t k = 0; argv[0][k] && plen + 1 < sizeof(prog); k++) prog[plen++] = argv[0][k];
+        prog[plen] = '\0';
+        argv[0] = prog;
+    }
+
+    int pfd[2] = {-1, -1};
+    if ((int64_t)syscall1(SYS_PIPE, (uint64_t)(uintptr_t)pfd) != 0) return "-1:pipe failed";
+
+    int64_t pid = (int64_t)syscall0(SYS_FORK);
+    if (pid < 0) {
+        syscall1(SYS_CLOSE, (uint64_t)pfd[0]);
+        syscall1(SYS_CLOSE, (uint64_t)pfd[1]);
+        return "-1:fork failed";
+    }
+    if (pid == 0) {
+        syscall1(SYS_CLOSE, (uint64_t)pfd[0]);
+        syscall2(SYS_DUP2, (uint64_t)pfd[1], 1);
+        syscall2(SYS_DUP2, (uint64_t)pfd[1], 2);
+        if (pfd[1] > 2) syscall1(SYS_CLOSE, (uint64_t)pfd[1]);
+        if (uid >= 0) {
+            syscall2(SYS_SETUID, (uint64_t)(uint32_t)uid, (uint64_t)(uint32_t)(gid >= 0 ? gid : uid));
+        }
+        if (sandbox_caps) {
+            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 1 /* NET */, 0xFF, 0);
+            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 4 /* MMIO */, 0xFF, 0);
+            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 6 /* SHADOW */, 0xFF, 0);
+        }
+        const char *envp[2] = { "PATH=/bin:/usr/local/bin", NULL };
+        syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)argv[0], (uint64_t)(uintptr_t)argv,
+                 (uint64_t)(uintptr_t)envp);
+        syscall1(SYS_EXIT, 127);
+    }
+
+    syscall1(SYS_CLOSE, (uint64_t)pfd[1]);
+    size_t hdr_len = 0;
+    char body[16000];
+    size_t blen = 0;
+    while (blen + 1 < sizeof(body)) {
+        int64_t n = (int64_t)syscall3(SYS_READ, (uint64_t)pfd[0],
+                                      (uint64_t)(uintptr_t)(body + blen),
+                                      (uint64_t)(sizeof(body) - 1u - blen));
+        if (n <= 0) break;
+        blen += (size_t)n;
+    }
+    body[blen] = '\0';
+    syscall1(SYS_CLOSE, (uint64_t)pfd[0]);
+
+    int status = 0;
+    syscall3(SYS_WAITPID, (uint64_t)pid, (uint64_t)(uintptr_t)&status, 0);
+    int code = (status >> 8) & 0xFF;
+
+    char num[16];
+    int nlen = 0;
+    if (code == 0) {
+        num[nlen++] = '0';
+    } else {
+        char rev[16];
+        int r = 0;
+        int v = code;
+        while (v > 0 && r < 15) { rev[r++] = (char)('0' + (v % 10)); v /= 10; }
+        while (r > 0) num[nlen++] = rev[--r];
+    }
+    for (int k = 0; k < nlen; k++) outbuf[hdr_len++] = num[k];
+    outbuf[hdr_len++] = ':';
+    for (size_t k = 0; k < blen && hdr_len + 1 < sizeof(outbuf); k++) outbuf[hdr_len++] = body[k];
+    outbuf[hdr_len] = '\0';
+    return outbuf;
+}

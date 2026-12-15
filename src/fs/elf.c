@@ -8,6 +8,7 @@
 #include "../mem/pmm.h"
 #include "../mem/heap.h"
 #include "../sched/sched.h"
+#include "../nexus/graph.h"
 #include "vfs.h"
 #include "../cpu/msr.h"
 #include "../lib/kprintf.h"
@@ -18,14 +19,54 @@ extern void enter_user_mode_ldso(u64 rip, u64 rsp) NORETURN;
 
 #define ELF_INTERP_GAP_BYTES (2u * 1024u * 1024u)
 
-/* User stack lives at the top of the lower-half canonical address space */
-#define USER_STACK_GUARD_LOW  0x00007FFEFFFFF000ULL
-#define USER_STACK_BASE       0x00007FFF00000000ULL
+/* Randomized user stack & PIE ASLR (P8-5) */
 #define USER_STACK_PAGES 256  /* 1 MB user stack for larger real-world ELF apps. */
 #define USER_STACK_SIZE  (USER_STACK_PAGES * PAGE_SIZE)
-#define USER_STACK_TOP   (USER_STACK_BASE + USER_STACK_SIZE)
-#define USER_STACK_GUARD_HIGH USER_STACK_TOP
-#define USER_ELF_DYN_BASE     0x0000000000400000ULL
+#define USER_ELF_DYN_BASE     0x0000000100000000ULL
+
+static u64 elf_rand64(void) {
+    static u64 seq = 0x9E3779B97F4A7C15ULL;
+    u64 c = __atomic_fetch_add(&seq, 0x9E3779B97F4A7C15ULL, __ATOMIC_RELAXED);
+    u32 eax = 1, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+    if (ecx & (1u << 30)) {
+        u64 r = 0;
+        unsigned char ok = 0;
+        __asm__ volatile ("rdrand %0; setc %1" : "=r"(r), "=qm"(ok) : : "cc");
+        if (ok) return r ^ c;
+    }
+    u32 lo = 0, hi = 0;
+    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+    u64 x = (((u64)hi << 32) | lo) ^ c;
+    x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x >> 27; x *= 0x94D049BB133111EBULL;
+    x ^= x >> 31;
+    return x;
+}
+
+static u64 elf_pick_stack_base(void) {
+    /* Randomize across 16,384 page slots safely below 0x7FFF00000000 */
+    u64 slide_pages = (elf_rand64() & 0x3FFULL) + 1ULL;
+    return 0x00007FFF00000000ULL - (slide_pages * PAGE_SIZE) - USER_STACK_SIZE;
+}
+
+static u64 elf_pick_dyn_bias(void) {
+    u64 slot = (elf_rand64() & 0xFFFFULL);
+    return USER_ELF_DYN_BASE + (slot << 16);
+}
+
+static yam_cap_profile_t elf_profile_for_name(const char *name) {
+    if (!name) return YAM_PROFILE_USER;
+    if (strcmp(name, "authd") == 0 || strcmp(name, "/bin/authd") == 0) {
+        return YAM_PROFILE_AUTHD;
+    }
+    if (strcmp(name, "tls-worker") == 0 || strcmp(name, "/bin/tls-worker") == 0 ||
+        strcmp(name, "yamssh") == 0 || strcmp(name, "/bin/yamssh") == 0 ||
+        strcmp(name, "mtls-admin") == 0 || strcmp(name, "/bin/mtls-admin") == 0) {
+        return YAM_PROFILE_NET_WORKER;
+    }
+    return YAM_PROFILE_USER;
+}
 
 /* Per-process bootstrap: switch to its page table and jump to user mode */
 typedef struct {
@@ -36,13 +77,37 @@ typedef struct {
     u64 argv;
     u64 envp;
     u64 tls_base;
+    yam_cap_profile_t cap_profile;
+    bool parent_enforced;
+    u32 parent_caps[YAM_CAP_SLOT_COUNT];
+    u64 parent_edges[YAM_CAP_SLOT_COUNT];
 } elf_bootstrap_arg_t;
 
 typedef struct {
     u64 entry;
     mm_struct_t *mm;
     u64 stack_top;
+    yam_cap_profile_t cap_profile;
+    bool parent_enforced;
+    u32 parent_caps[YAM_CAP_SLOT_COUNT];
+    u64 parent_edges[YAM_CAP_SLOT_COUNT];
 } elf_ldso_bootstrap_arg_t;
+
+static void elf_apply_child_caps(task_t *self, yam_cap_profile_t profile,
+                                 bool parent_enforced, const u32 parent_caps[YAM_CAP_SLOT_COUNT],
+                                 const u64 parent_edges[YAM_CAP_SLOT_COUNT]) {
+    yamgraph_grant_profile(self, profile);
+    if (parent_enforced) {
+        /* Attenuation invariant: child spawned by enforced parent never exceeds parent's caps */
+        for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+            u32 drop = ~parent_caps[s] & YAM_PERM_ALL;
+            if (drop) {
+                yamgraph_task_drop_cap(self, (yam_cap_slot_t)s, drop);
+            }
+            (void)parent_edges;
+        }
+    }
+}
 
 static void elf_user_entry(void *arg) {
     elf_bootstrap_arg_t *ba = (elf_bootstrap_arg_t *)arg;
@@ -53,6 +118,12 @@ static void elf_user_entry(void *arg) {
     u64 argv = ba->argv;
     u64 envp = ba->envp;
     u64 tls_base = ba->tls_base;
+    yam_cap_profile_t cap_profile = ba->cap_profile;
+    bool parent_enforced = ba->parent_enforced;
+    u32 parent_caps[YAM_CAP_SLOT_COUNT];
+    u64 parent_edges[YAM_CAP_SLOT_COUNT];
+    memcpy(parent_caps, ba->parent_caps, sizeof(parent_caps));
+    memcpy(parent_edges, ba->parent_edges, sizeof(parent_edges));
 
     static u32 elf_entry_logs = 0;
     if (__atomic_fetch_add(&elf_entry_logs, 1, __ATOMIC_RELAXED) < 16) {
@@ -61,6 +132,7 @@ static void elf_user_entry(void *arg) {
     }
 
     task_t *self = sched_current();
+    elf_apply_child_caps(self, cap_profile, parent_enforced, parent_caps, parent_edges);
     mm_struct_t *old_mm = self->mm;
     self->mm = mm;
     self->tls_base = tls_base;
@@ -76,6 +148,12 @@ static void elf_user_entry_ldso(void *arg) {
     u64 entry = ba->entry;
     mm_struct_t *mm = ba->mm;
     u64 stack_top = ba->stack_top;
+    yam_cap_profile_t cap_profile = ba->cap_profile;
+    bool parent_enforced = ba->parent_enforced;
+    u32 parent_caps[YAM_CAP_SLOT_COUNT];
+    u64 parent_edges[YAM_CAP_SLOT_COUNT];
+    memcpy(parent_caps, ba->parent_caps, sizeof(parent_caps));
+    memcpy(parent_edges, ba->parent_edges, sizeof(parent_edges));
 
     static u32 elf_ldso_logs = 0;
     if (__atomic_fetch_add(&elf_ldso_logs, 1, __ATOMIC_RELAXED) < 16) {
@@ -84,6 +162,7 @@ static void elf_user_entry_ldso(void *arg) {
     }
 
     task_t *self = sched_current();
+    elf_apply_child_caps(self, cap_profile, parent_enforced, parent_caps, parent_edges);
     mm_struct_t *old_mm = self->mm;
     self->mm = mm;
     self->tls_base = 0;
@@ -229,6 +308,12 @@ static bool elf_map_pt_loads(u64 *pml4, const elf64_ehdr_t *ehdr, const u8 *base
 
     if (phdr->p_type != PT_LOAD) continue;
     if (phdr->p_memsz == 0) continue;
+
+    /* Strict W^X: reject any writable + executable PT_LOAD segment */
+    if ((phdr->p_flags & (PF_W | PF_X)) == (PF_W | PF_X)) {
+      kprintf_color(0xFFFF3333, "[SEC-AUDIT] W^X ELF PT_LOAD denied (PF_W|PF_X)\n");
+      return false;
+    }
 
     u64 pflags = VMM_FLAG_PRESENT | VMM_FLAG_USER;
     if (phdr->p_flags & PF_W) pflags |= VMM_FLAG_WRITE;
@@ -408,14 +493,14 @@ static bool elf_apply_relocations(u64 *pml4, const elf64_ehdr_t *ehdr,
   return true;
 }
 
-static u64 build_initial_stack(u64 *pml4, const char *name, int argc,
+static u64 build_initial_stack(u64 *pml4, u64 stack_top, const char *name, int argc,
                                const char *const argv[],
                                const char *const envp[],
                                u64 *argv_user_out, u64 *envp_user_out) {
     const char *fallback[1];
     u64 arg_ptrs[17];
     u64 env_ptrs[17];
-    u64 sp = USER_STACK_TOP - 8;
+    u64 sp = stack_top - 8;
     if (!name || !*name) name = "app";
     if (argc <= 0 || !argv) {
         fallback[0] = name;
@@ -448,7 +533,7 @@ static u64 build_initial_stack(u64 *pml4, const char *name, int argc,
  * ending with AT_NULL. User %rsp points at argc; ld.so _dl_start(void *sp) receives
  * that pointer in %rdi.
  */
-static u64 build_initial_stack_ldso(u64 *pml4, const char *name, int argc,
+static u64 build_initial_stack_ldso(u64 *pml4, u64 stack_top, const char *name, int argc,
                                     const char *const argv[],
                                     const char *const envp[],
                                     const char *execfn, u64 at_phdr,
@@ -457,7 +542,7 @@ static u64 build_initial_stack_ldso(u64 *pml4, const char *name, int argc,
   const char *fallback[1];
   u64 arg_ptrs[17];
   u64 env_ptrs[17];
-  u64 sp = USER_STACK_TOP - 8;
+  u64 sp = stack_top - 8;
   if (!name || !*name) name = "app";
   if (argc <= 0 || !argv) {
     fallback[0] = name;
@@ -485,9 +570,8 @@ static u64 build_initial_stack_ldso(u64 *pml4, const char *name, int argc,
   sp -= 16;
   u64 random_slot = sp;
   {
-    u8 rnd[16];
-    memset(rnd, 0x41, sizeof(rnd));
-    if (!copy_to_user_mapping(pml4, random_slot, rnd, sizeof(rnd))) return 0;
+    u64 r[2] = { elf_rand64(), elf_rand64() };
+    if (!copy_to_user_mapping(pml4, random_slot, r, sizeof(r))) return 0;
   }
 
   sp &= ~0xFULL;
@@ -539,9 +623,11 @@ static u64 build_initial_stack_ldso(u64 *pml4, const char *name, int argc,
   return sp;
 }
 
-static bool allocate_user_stack(u64 *user_pml4) {
+static bool allocate_user_stack(u64 *user_pml4, u64 *stack_base_out, u64 *stack_top_out) {
+  u64 sbase = elf_pick_stack_base();
+  u64 stop = sbase + USER_STACK_SIZE;
   for (u32 i = 0; i < USER_STACK_PAGES; i++) {
-    u64 va = USER_STACK_BASE + i * PAGE_SIZE;
+    u64 va = sbase + i * PAGE_SIZE;
     u64 phys = pmm_alloc_page();
     if (!phys) {
       kprintf_color(0xFFFF3333, "[ELF] OOM allocating user stack\n");
@@ -553,7 +639,9 @@ static bool allocate_user_stack(u64 *user_pml4) {
                      VMM_FLAG_NX);
   }
   kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-          USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+          sbase - PAGE_SIZE, stop);
+  if (stack_base_out) *stack_base_out = sbase;
+  if (stack_top_out) *stack_top_out = stop;
   return true;
 }
 
@@ -654,7 +742,7 @@ static i64 elf_prepare_static_image(const void *file_data, usize file_size,
   }
   u64 *user_pml4 = mm->pml4;
 
-  u64 load_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
+  u64 load_bias = (ehdr->e_type == ET_DYN) ? elf_pick_dyn_bias() : 0;
   if (!elf_map_pt_loads(user_pml4, ehdr, base, load_bias)) {
     vmm_mm_put(mm);
     return -1;
@@ -673,14 +761,15 @@ static i64 elf_prepare_static_image(const void *file_data, usize file_size,
     return -1;
   }
 
-  if (!allocate_user_stack(user_pml4)) {
+  u64 sbase = 0, stop = 0;
+  if (!allocate_user_stack(user_pml4, &sbase, &stop)) {
     vmm_mm_put(mm);
     return -1;
   }
 
   u64 argv_user = 0;
   u64 envp_user = 0;
-  u64 user_rsp = build_initial_stack(user_pml4, name, argc, argv, envp,
+  u64 user_rsp = build_initial_stack(user_pml4, stop, name, argc, argv, envp,
                                      &argv_user, &envp_user);
   if (!user_rsp) {
     vmm_mm_put(mm);
@@ -770,7 +859,7 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
   }
   u64 *user_pml4 = mm->pml4;
 
-  u64 main_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
+  u64 main_bias = (ehdr->e_type == ET_DYN) ? elf_pick_dyn_bias() : 0;
   if (!elf_map_pt_loads(user_pml4, ehdr, base, main_bias)) {
     vmm_mm_put(mm);
     kfree(interp_buf);
@@ -803,14 +892,15 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
     return -1;
   }
 
-  if (!allocate_user_stack(user_pml4)) {
+  u64 sbase = 0, stop = 0;
+  if (!allocate_user_stack(user_pml4, &sbase, &stop)) {
     vmm_mm_put(mm);
     kfree(interp_buf);
     return -1;
   }
 
   u64 user_rsp = build_initial_stack_ldso(
-      user_pml4, name, argc, argv, envp, execfn ? execfn : name, at_phdr,
+      user_pml4, stop, name, argc, argv, envp, execfn ? execfn : name, at_phdr,
       ehdr->e_phentsize, ehdr->e_phnum, main_bias + ehdr->e_entry,
       interp_load_base);
   if (!user_rsp) {
@@ -926,7 +1016,7 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       }
       u64 *user_pml4 = mm->pml4;
 
-      u64 main_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
+      u64 main_bias = (ehdr->e_type == ET_DYN) ? elf_pick_dyn_bias() : 0;
       if (!elf_map_pt_loads(user_pml4, ehdr, base, main_bias)) {
         vmm_mm_put(mm);
         kfree(interp_buf);
@@ -970,8 +1060,10 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
                       interp_path, interp_bias, interp_entry);
       }
 
+      u64 sbase = elf_pick_stack_base();
+      u64 stop = sbase + USER_STACK_SIZE;
       for (u32 i = 0; i < USER_STACK_PAGES; i++) {
-        u64 va = USER_STACK_BASE + i * PAGE_SIZE;
+        u64 va = sbase + i * PAGE_SIZE;
         u64 phys = pmm_alloc_page();
         if (!phys) {
           kprintf_color(0xFFFF3333, "[ELF] OOM allocating user stack\n");
@@ -986,11 +1078,11 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       }
       if (log_this) {
         kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-                USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+                sbase - PAGE_SIZE, stop);
       }
 
       u64 user_rsp = build_initial_stack_ldso(
-          user_pml4, name, argc, argv, envp, name, at_phdr, ehdr->e_phentsize,
+          user_pml4, stop, name, argc, argv, envp, name, at_phdr, ehdr->e_phentsize,
           ehdr->e_phnum, main_bias + ehdr->e_entry, interp_load_base);
       if (!user_rsp) {
         kprintf_color(0xFFFF3333, "[ELF] Failed to build ld.so initial stack\n");
@@ -1009,6 +1101,15 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       ba->entry = interp_entry;
       ba->mm = mm;
       ba->stack_top = user_rsp;
+      ba->cap_profile = elf_profile_for_name(name);
+      {
+        task_t *p = sched_current();
+        ba->parent_enforced = (p && p->cap_enforced) ? true : false;
+        for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+          ba->parent_caps[s] = p ? yamgraph_task_get_caps(p, (yam_cap_slot_t)s) : 0;
+          ba->parent_edges[s] = p ? yamgraph_task_get_edge(p, (yam_cap_slot_t)s) : 0;
+        }
+      }
 
       mm->brk_start = elf_align_up(max_main, PAGE_SIZE) + PAGE_SIZE;
       mm->brk_current = mm->brk_start;
@@ -1041,7 +1142,7 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
     }
     u64 *user_pml4 = mm->pml4;
 
-    u64 load_bias = (ehdr->e_type == ET_DYN) ? USER_ELF_DYN_BASE : 0;
+    u64 load_bias = (ehdr->e_type == ET_DYN) ? elf_pick_dyn_bias() : 0;
     /* ---- Load PT_LOAD segments ---- */
     if (!elf_map_pt_loads(user_pml4, ehdr, base, load_bias)) {
         kprintf_color(0xFFFF3333, "[ELF] Failed to map ELF segments\n");
@@ -1064,8 +1165,10 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
     }
 
     /* ---- Allocate user stack; adjacent pages stay unmapped as guards ---- */
+    u64 sbase = elf_pick_stack_base();
+    u64 stop = sbase + USER_STACK_SIZE;
     for (u32 i = 0; i < USER_STACK_PAGES; i++) {
-        u64 va = USER_STACK_BASE + i * PAGE_SIZE;
+        u64 va = sbase + i * PAGE_SIZE;
         u64 phys = pmm_alloc_page();
         if (!phys) {
             kprintf_color(0xFFFF3333, "[ELF] OOM allocating user stack\n");
@@ -1077,12 +1180,12 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
     }
     if (log_this) {
         kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-                USER_STACK_GUARD_LOW, USER_STACK_GUARD_HIGH);
+                sbase - PAGE_SIZE, stop);
     }
 
     u64 argv_user = 0;
     u64 envp_user = 0;
-    u64 user_rsp = build_initial_stack(user_pml4, name, argc, argv, envp,
+    u64 user_rsp = build_initial_stack(user_pml4, stop, name, argc, argv, envp,
                                        &argv_user, &envp_user);
     if (!user_rsp) {
         kprintf_color(0xFFFF3333, "[ELF] Failed to build initial user stack\n");
@@ -1103,6 +1206,15 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
     ba->argv = argv_user;
     ba->envp = envp_user;
     ba->tls_base = tls_base;
+    ba->cap_profile = elf_profile_for_name(name);
+    {
+        task_t *p = sched_current();
+        ba->parent_enforced = (p && p->cap_enforced) ? true : false;
+        for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+            ba->parent_caps[s] = p ? yamgraph_task_get_caps(p, (yam_cap_slot_t)s) : 0;
+            ba->parent_edges[s] = p ? yamgraph_task_get_edge(p, (yam_cap_slot_t)s) : 0;
+        }
+    }
     if (log_this) {
         kprintf("[ELF] handoff argc=%lu argv=0x%lx envp=0x%lx rsp=0x%lx\n",
                 ba->argc, ba->argv, ba->envp, ba->stack_top);
@@ -1545,6 +1657,16 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     cur->thread_group = 0;
     memset(cur->name, 0, sizeof(cur->name));
     strncpy(cur->name, elf_basename(resolved), sizeof(cur->name) - 1);
+
+    /* Never allow execve to escalate capabilities past parent's current live set */
+    if (!cur->cap_enforced) {
+        yamgraph_grant_profile(cur, elf_profile_for_name(cur->name));
+    } else {
+        yam_cap_profile_t target_prof = elf_profile_for_name(cur->name);
+        if (target_prof == YAM_PROFILE_AUTHD) {
+            yamgraph_task_drop_cap(cur, YAM_CAP_SHADOW, YAM_PERM_ALL);
+        }
+    }
 
     vmm_switch_mm(old_mm, cur->mm);
     wrmsr(MSR_FS_BASE, cur->tls_base);

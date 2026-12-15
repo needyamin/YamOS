@@ -52,6 +52,8 @@ case "$PAYLOAD" in
         ;;
 esac
 
+ED_SEED="$HERE/spid3r-runtime-ed25519.seed"
+
 SHA=$(sha256sum "$PAYLOAD" | awk '{print $1}')
 SIG_FILE="$OUTDIR/.$NAME.sig"
 
@@ -60,14 +62,25 @@ SIG_FILE="$OUTDIR/.$NAME.sig"
 openssl dgst -sha256 -sign "$KEY" -out "$SIG_FILE" "$PAYLOAD"
 SIG_HEX=$(od -An -v -tx1 "$SIG_FILE" | tr -d ' \n')
 
+ED_SIG_HEX=$(python3 - "$ED_SEED" "$SHA" <<'PY'
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "..", "..", "scripts"))
+from sign_runtime_manifest import ed25519_sign
+seed = bytes.fromhex(open(sys.argv[1]).read().strip())
+digest = bytes.fromhex(sys.argv[2])
+print(ed25519_sign(seed, digest).hex())
+PY
+)
+
 MANIFEST="$OUTDIR/$NAME.ypkg"
 {
-    echo "YAMOSYPKG2"
+    echo "YAMOSYPKG3"
     echo "name=$NAME"
     echo "version=$VERSION"
     echo "payload_url=$URL"
     echo "payload_sha256=$SHA"
     echo "payload_sig=$SIG_HEX"
+    echo "payload_ed25519=$ED_SIG_HEX"
     echo "signer=yamos-dev"
 } > "$MANIFEST"
 

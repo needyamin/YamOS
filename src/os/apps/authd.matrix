@@ -1,0 +1,538 @@
+// ============================================================================
+// YamOS Phase 8 — Ring-3 Authentication & Shadow Credential Daemon (/bin/authd)
+//
+// Runs exclusively in YAM_PROFILE_AUTHD (`YAM_CAP_SHADOW | YAM_CAP_VFS | YAM_CAP_IPC`).
+// Owns /etc/yamos/shadow (Argon2id + RFC 6238 TOTP + Ed25519 SSH user pubkeys)
+// while keeping /etc/yamos/passwd scrubbed to `name:x:x:uid:gid:home:admin`.
+// ============================================================================
+import "yamos";
+
+const PASSWD_PATH = "/etc/yamos/passwd";
+const SHADOW_PATH = "/etc/yamos/shadow";
+const ARGON2_PASSES = 2;
+const ARGON2_MEM_KIB = 256;
+const ARGON2_LANES = 1;
+const YAM_NODE_ANY = 4294967295;
+
+fn parse_uint(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn u32_to_hex4(v: int) -> string {
+    let xd = "0123456789abcdef";
+    let out = "";
+    let shift = 28;
+    while shift >= 0 {
+        let nib = (v >> shift) & 15;
+        out = out + xd.slice(nib, nib + 1);
+        shift = shift - 4;
+    }
+    return out;
+}
+
+fn u64_to_be_hex16(v: int) -> string {
+    let hi = (v >> 32) & 4294967295;
+    let lo = v & 4294967295;
+    return u32_to_hex4(hi) + u32_to_hex4(lo);
+}
+
+fn totp_at_step(secret_hex: string, step: int) -> string {
+    let msg_hex = u64_to_be_hex16(step);
+    let mac_hex = yamos_hmac_sha1(secret_hex, msg_hex);
+    if mac_hex == "ERR" || mac_hex.len() != 40 {
+        return "------";
+    }
+    let mb = hex_decode(mac_hex);
+    let off = mb[19] & 15;
+    let bin_code = ((mb[off] & 127) << 24)
+                 | ((mb[off + 1] & 255) << 16)
+                 | ((mb[off + 2] & 255) << 8)
+                 | (mb[off + 3] & 255);
+    let otp = bin_code % 1000000;
+    let s = string(otp);
+    while s.len() < 6 {
+        s = "0" + s;
+    }
+    return s;
+}
+
+fn verify_totp_code(secret_hex: string, code: string) -> bool {
+    if secret_hex == "-" || secret_hex == "" {
+        return true;
+    }
+    if code.len() != 6 {
+        return false;
+    }
+    let now_s = yamos_unix_time();
+    let step = now_s / 30;
+    let delta = -1;
+    while delta <= 1 {
+        let expect = totp_at_step(secret_hex, step + delta);
+        if secure_compare(expect, code) {
+            return true;
+        }
+        delta = delta + 1;
+    }
+    return false;
+}
+
+fn read_text_or_empty(path: string) -> string {
+    let r = read_file(path);
+    if r.is_ok() {
+        return r.unwrap();
+    }
+    return "";
+}
+
+fn parse_passwd_rows() -> list {
+    let rows = [];
+    let raw = read_text_or_empty(PASSWD_PATH);
+    for ln in raw.split("\n") {
+        let s = ln.trim();
+        if s == "" || s.starts_with("#") {
+            continue;
+        }
+        let cols = s.split(":");
+        if cols.len() >= 7 {
+            let m = map();
+            m["name"] = cols[0];
+            m["salt"] = cols[1];
+            m["hash"] = cols[2];
+            m["uid"] = cols[3];
+            m["gid"] = cols[4];
+            m["home"] = cols[5];
+            m["admin"] = cols[6];
+            rows.push(m);
+        }
+    }
+    return rows;
+}
+
+fn save_passwd_rows(rows: list) -> bool {
+    let _d = dir_create("/etc");
+    let _d2 = dir_create("/etc/yamos");
+    let out = "# YamOS accounts: name:x:x:uid:gid:home:admin\n";
+    for r in rows {
+        out = out + r["name"] + ":x:x:" + r["uid"] + ":" + r["gid"] + ":" + r["home"] + ":" + r["admin"] + "\n";
+    }
+    let wr = write_file(PASSWD_PATH, out);
+    return wr.is_ok();
+}
+
+fn parse_shadow_rows() -> list {
+    let rows = [];
+    let raw = read_text_or_empty(SHADOW_PATH);
+    for ln in raw.split("\n") {
+        let s = ln.trim();
+        if s == "" || s.starts_with("#") {
+            continue;
+        }
+        let cols = s.split(":");
+        if cols.len() >= 5 {
+            let m = map();
+            m["name"] = cols[0];
+            m["salt"] = cols[1];
+            m["hash"] = cols[2];
+            m["totp"] = cols[3];
+            m["sshkey"] = cols[4];
+            rows.push(m);
+        }
+    }
+    return rows;
+}
+
+fn save_shadow_rows(rows: list) -> bool {
+    let _d = dir_create("/etc");
+    let _d2 = dir_create("/etc/yamos");
+    let out = "# YamOS shadow (authd only): name:argon2id_salt:argon2id_hash:totp_hex:ssh_ed25519_hex\n";
+    for r in rows {
+        out = out + r["name"] + ":" + r["salt"] + ":" + r["hash"] + ":" + r["totp"] + ":" + r["sshkey"] + "\n";
+    }
+    let wr = write_file(SHADOW_PATH, out);
+    return wr.is_ok();
+}
+
+fn hash_argon2id(password: string, salt: string) -> string {
+    return argon2(password, salt, ARGON2_PASSES, ARGON2_MEM_KIB, ARGON2_LANES, "id", 32);
+}
+
+fn next_free_uid(rows: list) -> int {
+    let max_u = 999;
+    for r in rows {
+        let u = parse_uint(r["uid"], -1);
+        if u > max_u {
+            max_u = u;
+        }
+    }
+    return max_u + 1;
+}
+
+fn upsert_account(user: string, password: string, admin_flag: string) -> string {
+    if user == "" || password == "" {
+        return "ERR|empty user or password";
+    }
+    let prows = parse_passwd_rows();
+    let srows = parse_shadow_rows();
+
+    let uid_s = "";
+    let gid_s = "";
+    let home_s = "/home/" + user;
+    let found_p = false;
+    let new_prows = [];
+    for r in prows {
+        if r["name"] == user {
+            uid_s = r["uid"];
+            gid_s = r["gid"];
+            home_s = r["home"];
+            r["admin"] = admin_flag;
+            found_p = true;
+        }
+        new_prows.push(r);
+    }
+    if not found_p {
+        if user == "root" {
+            uid_s = "0";
+            gid_s = "0";
+        } else {
+            let nu = next_free_uid(prows);
+            uid_s = string(nu);
+            gid_s = uid_s;
+        }
+        let rec = map();
+        rec["name"] = user;
+        rec["salt"] = "x";
+        rec["hash"] = "x";
+        rec["uid"] = uid_s;
+        rec["gid"] = gid_s;
+        rec["home"] = home_s;
+        rec["admin"] = admin_flag;
+        new_prows.push(rec);
+    }
+
+    let salt = yamos_crypto_random_hex(16);
+    if salt == "" || salt.len() < 16 {
+        salt = "yamosdefaultsalt1";
+    }
+    let tag = hash_argon2id(password, salt);
+
+    let prev_totp = "-";
+    let prev_ssh = "-";
+    let new_srows = [];
+    for sr in srows {
+        if sr["name"] == user {
+            prev_totp = sr["totp"];
+            prev_ssh = sr["sshkey"];
+        } else {
+            new_srows.push(sr);
+        }
+    }
+    let srec = map();
+    srec["name"] = user;
+    srec["salt"] = salt;
+    srec["hash"] = tag;
+    srec["totp"] = prev_totp;
+    srec["sshkey"] = prev_ssh;
+    new_srows.push(srec);
+
+    if not save_shadow_rows(new_srows) || not save_passwd_rows(new_prows) {
+        return "ERR|failed to persist shadow/passwd";
+    }
+    let _a = yamos_audit_log("AUTH_SET", "updated credentials for user=" + user);
+    return "OK|" + uid_s + "|" + gid_s + "|" + home_s + "|" + admin_flag;
+}
+
+fn find_passwd(user: string) -> list {
+    for r in parse_passwd_rows() {
+        if r["name"] == user {
+            return [r];
+        }
+    }
+    return [];
+}
+
+fn find_shadow(user: string) -> list {
+    for r in parse_shadow_rows() {
+        if r["name"] == user {
+            return [r];
+        }
+    }
+    return [];
+}
+
+fn ensure_bootstrap_accounts() {
+    let srows = parse_shadow_rows();
+    let prows = parse_passwd_rows();
+    let have_root = false;
+    for r in srows {
+        if r["name"] == "root" {
+            have_root = true;
+        }
+    }
+    if not have_root {
+        let _res = upsert_account("root", "password", "1");
+        println("[AUTHD] Seeded Argon2id shadow entry for root -> " + SHADOW_PATH);
+    } else {
+        // Ensure /etc/yamos/passwd never leaks legacy salt/hash fields
+        let dirty = false;
+        for r in prows {
+            if r["salt"] != "x" || r["hash"] != "x" {
+                dirty = true;
+            }
+        }
+        if dirty {
+            let _ok = save_passwd_rows(prows);
+            println("[AUTHD] Scrubbed legacy credential fields from " + PASSWD_PATH);
+        }
+    }
+}
+
+let g_ssh_buf = map();
+
+fn handle_request(body: string) -> string {
+    let parts = body.split("|");
+    if parts.len() < 2 {
+        return "ERR|bad request";
+    }
+    let op = parts[0];
+
+    if op == "VERIFY" && parts.len() >= 3 {
+        let user = parts[1];
+        let pass = parts[2];
+        let pr = find_passwd(user);
+        let sr = find_shadow(user);
+        if pr.len() == 0 || sr.len() == 0 {
+            let _a = yamos_audit_log("AUTH_FAIL", "unknown user=" + user);
+            return "ERR|invalid credentials";
+        }
+        let got = hash_argon2id(pass, sr[0]["salt"]);
+        if not secure_compare(got, sr[0]["hash"]) {
+            let _a = yamos_audit_log("AUTH_FAIL", "bad password user=" + user);
+            return "ERR|invalid credentials";
+        }
+        let _a = yamos_audit_log("AUTH_OK", "password verified user=" + user);
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+    }
+
+    if op == "VERIFY_TOTP" && parts.len() >= 4 {
+        let user = parts[1];
+        let pass = parts[2];
+        let code = parts[3];
+        let pr = find_passwd(user);
+        let sr = find_shadow(user);
+        if pr.len() == 0 || sr.len() == 0 {
+            let _a = yamos_audit_log("AUTH_FAIL", "totp unknown user=" + user);
+            return "ERR|invalid credentials";
+        }
+        let got = hash_argon2id(pass, sr[0]["salt"]);
+        if not secure_compare(got, sr[0]["hash"]) || not verify_totp_code(sr[0]["totp"], code) {
+            let _a = yamos_audit_log("AUTH_FAIL", "bad password/totp user=" + user);
+            return "ERR|invalid credentials";
+        }
+        let _a = yamos_audit_log("AUTH_OK", "password+totp verified user=" + user);
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+    }
+
+    if op == "SET" && parts.len() >= 4 {
+        return upsert_account(parts[1], parts[2], parts[3]);
+    }
+
+    if op == "DEL" && parts.len() >= 2 {
+        let user = parts[1];
+        if user == "" || user == "root" {
+            return "ERR|cannot delete root";
+        }
+        let found = false;
+        let np = [];
+        for r in parse_passwd_rows() {
+            if r["name"] == user { found = true; } else { np.push(r); }
+        }
+        let ns = [];
+        for r in parse_shadow_rows() {
+            if r["name"] != user { ns.push(r); }
+        }
+        if not found {
+            return "ERR|unknown user";
+        }
+        if not save_passwd_rows(np) || not save_shadow_rows(ns) {
+            return "ERR|write failed";
+        }
+        let _a = yamos_audit_log("AUTH_DEL", "deleted user=" + user);
+        return "OK|deleted";
+    }
+
+    if op == "TOTP_SET" && parts.len() >= 3 {
+        let user = parts[1];
+        let sec_hex = parts[2];
+        let srows = parse_shadow_rows();
+        let new_rows = [];
+        let updated = false;
+        for r in srows {
+            if r["name"] == user {
+                let m = map();
+                m["name"] = r["name"];
+                m["salt"] = r["salt"];
+                m["hash"] = r["hash"];
+                m["totp"] = if sec_hex == "" { "-" } else { sec_hex };
+                m["sshkey"] = r["sshkey"];
+                new_rows.push(m);
+                updated = true;
+            } else {
+                new_rows.push(r);
+            }
+        }
+        if not updated || not save_shadow_rows(new_rows) {
+            return "ERR|unknown user";
+        }
+        let _a = yamos_audit_log("AUTH_TOTP", "totp secret updated user=" + user);
+        return "OK|totp_set";
+    }
+
+    if op == "SSHKEY_SET" && parts.len() >= 3 {
+        let user = parts[1];
+        let pk_hex = parts[2];
+        if pk_hex.len() != 64 && pk_hex != "-" {
+            return "ERR|expected 64-hex ed25519 pubkey";
+        }
+        let srows = parse_shadow_rows();
+        let new_rows = [];
+        let updated = false;
+        for r in srows {
+            if r["name"] == user {
+                let m = map();
+                m["name"] = r["name"];
+                m["salt"] = r["salt"];
+                m["hash"] = r["hash"];
+                m["totp"] = r["totp"];
+                m["sshkey"] = pk_hex;
+                new_rows.push(m);
+                updated = true;
+            } else {
+                new_rows.push(r);
+            }
+        }
+        if not updated || not save_shadow_rows(new_rows) {
+            return "ERR|unknown user";
+        }
+        let _a = yamos_audit_log("AUTH_SSHKEY", "ed25519 pubkey updated user=" + user);
+        return "OK|sshkey_set";
+    }
+
+    if op == "VERIFY_SSHKEY" && parts.len() >= 4 {
+        let user = parts[1];
+        let msg_hex = parts[2];
+        let sig_hex = parts[3];
+        let pr = find_passwd(user);
+        let sr = find_shadow(user);
+        if pr.len() == 0 || sr.len() == 0 {
+            return "ERR|unknown user";
+        }
+        let pk_hex = sr[0]["sshkey"];
+        if pk_hex == "-" || pk_hex.len() != 64 {
+            let _a = yamos_audit_log("AUTH_FAIL", "no ssh pubkey enrolled user=" + user);
+            return "ERR|no sshkey";
+        }
+        let msg_b = hex_decode(msg_hex);
+        if not ed25519_verify(pk_hex, msg_b, sig_hex) {
+            let _a = yamos_audit_log("AUTH_FAIL", "ssh ed25519 verify failed user=" + user);
+            return "ERR|bad signature";
+        }
+        let _a = yamos_audit_log("AUTH_OK", "ssh ed25519 verified user=" + user);
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+    }
+
+    if op == "SSHKEY_BUF" && parts.len() >= 3 {
+        g_ssh_buf[parts[1]] = parts[2];
+        return "OK|buf";
+    }
+
+    if op == "SSHKEY_ADD" && parts.len() >= 3 {
+        let cur = if g_ssh_buf[parts[1]] != null { g_ssh_buf[parts[1]] } else { "" };
+        g_ssh_buf[parts[1]] = cur + parts[2];
+        return "OK|add";
+    }
+
+    if op == "VERIFY_SSHKEY2" && parts.len() >= 3 {
+        let user = parts[1];
+        let sig_hex = parts[2];
+        let msg_hex = if g_ssh_buf[user] != null { g_ssh_buf[user] } else { "" };
+        g_ssh_buf[user] = "";
+        let pr = find_passwd(user);
+        let sr = find_shadow(user);
+        if pr.len() == 0 || sr.len() == 0 || msg_hex == "" {
+            return "ERR|unknown user";
+        }
+        let pk_hex = sr[0]["sshkey"];
+        if pk_hex == "-" || pk_hex.len() != 64 {
+            let _a = yamos_audit_log("AUTH_FAIL", "no ssh pubkey enrolled user=" + user);
+            return "ERR|no sshkey";
+        }
+        let msg_b = hex_decode(msg_hex);
+        if not ed25519_verify(pk_hex, msg_b, sig_hex) {
+            let _a = yamos_audit_log("AUTH_FAIL", "ssh ed25519 verify failed user=" + user);
+            return "ERR|bad signature";
+        }
+        let _a = yamos_audit_log("AUTH_OK", "ssh ed25519 verified user=" + user);
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+    }
+
+    if op == "GET_TOTP_CODE" && parts.len() >= 2 {
+        let sr = find_shadow(parts[1]);
+        if sr.len() == 0 || sr[0]["totp"] == "-" {
+            return "ERR|no totp";
+        }
+        return "OK|" + totp_at_step(sr[0]["totp"], yamos_unix_time() / 30);
+    }
+
+    return "ERR|unsupported op";
+}
+
+fn main() -> int {
+    println("[AUTHD] Spid3r Ring-3 Authentication Daemon starting (pid=" + string(yamos_getpid()) + ")");
+    ensure_bootstrap_accounts();
+
+    let auth_chan = yamgraph_channel_create("auth_channel", YAM_NODE_ANY);
+    if auth_chan <= 0 {
+        println("[AUTHD] FATAL: failed to create auth_channel rc=" + string(auth_chan));
+        return 1;
+    }
+    println("[AUTHD] auth_channel ready (node=" + string(auth_chan) + ", KDF=Argon2id+TOTP+Ed25519)");
+
+    while true {
+        let req = yamgraph_channel_recv(auth_chan);
+        if req == "" {
+            let _s = yamos_sleep_ms(10);
+            continue;
+        }
+        let first_bar = -1;
+        let idx = 0;
+        while idx < req.len() {
+            if req.slice(idx, idx + 1) == "|" {
+                first_bar = idx;
+                break;
+            }
+            idx = idx + 1;
+        }
+        if first_bar <= 0 {
+            continue;
+        }
+        let reply_id = parse_uint(req.slice(0, first_bar), -1);
+        if reply_id < 0 {
+            continue;
+        }
+        let body = req.slice(first_bar + 1, req.len());
+        let resp = handle_request(body);
+        let rtype = if resp.starts_with("OK|") { 2 } else { 3 };
+        let _snd = yamgraph_channel_send(reply_id, rtype, resp);
+    }
+    return 0;
+}

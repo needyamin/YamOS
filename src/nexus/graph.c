@@ -16,6 +16,7 @@
 #include "../lib/kdebug.h"
 #include "../lib/spinlock.h"
 #include "../mem/heap.h"
+#include "../sched/sched.h"
 
 /* Static pools (heap not always available at init) */
 static yam_node_t nodes[YAMGRAPH_MAX_NODES];
@@ -25,10 +26,12 @@ static u32 next_edge_id = 1;
 static u32 active_nodes = 0;
 static u32 active_edges = 0;
 static u32 generation = 1;
+static volatile u64 g_cap_epoch = 1;
+static yam_node_id_t g_cap_nodes[YAM_CAP_SLOT_COUNT];
 static spinlock_t graph_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_GRAPH, "yamgraph");
 
 /* Adjacency list pool (preallocated for early boot) */
-#define ADJ_POOL_SIZE 16384
+#define ADJ_POOL_SIZE 32768
 static yam_adj_t adj_pool[ADJ_POOL_SIZE];
 static u32 adj_pool_next = 0;
 static yam_adj_t *adj_free_list = NULL;
@@ -52,6 +55,117 @@ static void adj_free(yam_adj_t *a) {
     adj_free_list = a;
 }
 
+static void adj_unlink_edge(yam_adj_t **head, yam_edge_id_t id) {
+    yam_adj_t **pp = head;
+    while (*pp) {
+        yam_adj_t *cur = *pp;
+        if (cur->edge_id == id) {
+            *pp = cur->next;
+            adj_free(cur);
+            return;
+        }
+        pp = &cur->next;
+    }
+}
+
+static void edge_detach_parent_locked(yam_edge_t *e) {
+    if (!e || e->parent_edge == 0 || e->parent_edge >= YAMGRAPH_MAX_EDGES) {
+        if (e) { e->parent_edge = 0; e->next_sibling = 0; }
+        return;
+    }
+    yam_edge_t *parent = &edges[e->parent_edge];
+    yam_edge_id_t *pp = &parent->first_child;
+    while (*pp != 0 && *pp < YAMGRAPH_MAX_EDGES) {
+        if (*pp == e->id) {
+            *pp = e->next_sibling;
+            break;
+        }
+        pp = &edges[*pp].next_sibling;
+    }
+    e->parent_edge = 0;
+    e->next_sibling = 0;
+}
+
+static bool yamgraph_edge_revoke_single_locked(yam_edge_id_t id, bool promote_children) {
+    if (id == 0 || id >= YAMGRAPH_MAX_EDGES) return false;
+    yam_edge_t *e = &edges[id];
+    if (!e->alive) return false;
+
+    edge_detach_parent_locked(e);
+
+    if (promote_children) {
+        yam_edge_id_t ch = e->first_child;
+        while (ch != 0 && ch < YAMGRAPH_MAX_EDGES) {
+            yam_edge_id_t nxt = edges[ch].next_sibling;
+            edges[ch].parent_edge = 0;
+            edges[ch].next_sibling = 0;
+            ch = nxt;
+        }
+        e->first_child = 0;
+    }
+
+    if (e->source < YAMGRAPH_MAX_NODES && nodes[e->source].alive) {
+        adj_unlink_edge(&nodes[e->source].edges_out, id);
+    }
+    if (e->target < YAMGRAPH_MAX_NODES && nodes[e->target].alive) {
+        adj_unlink_edge(&nodes[e->target].edges_in, id);
+        if (nodes[e->target].ref_count > 0) {
+            nodes[e->target].ref_count--;
+        }
+    }
+
+    e->alive = false;
+    e->perms = 0;
+    if (active_edges > 0) active_edges--;
+    return true;
+}
+
+static bool yamgraph_edge_revoke_locked(yam_edge_id_t id, bool transitive) {
+    if (id == 0 || id >= YAMGRAPH_MAX_EDGES || !edges[id].alive) return false;
+
+    if (!transitive) {
+        bool ok = yamgraph_edge_revoke_single_locked(id, true);
+        if (ok) __atomic_fetch_add(&g_cap_epoch, 1ULL, __ATOMIC_RELEASE);
+        return ok;
+    }
+
+    /* Iterative DFS/BFS queue for atomic transitive revocation of derivation subtree */
+    yam_edge_id_t work[256];
+    u32 sp = 0;
+    work[sp++] = id;
+    u32 revoked = 0;
+
+    while (sp > 0) {
+        yam_edge_id_t cur = work[--sp];
+        if (cur == 0 || cur >= YAMGRAPH_MAX_EDGES || !edges[cur].alive) continue;
+
+        yam_edge_id_t ch = edges[cur].first_child;
+        edges[cur].first_child = 0;
+        while (ch != 0 && ch < YAMGRAPH_MAX_EDGES) {
+            yam_edge_id_t nxt = edges[ch].next_sibling;
+            edges[ch].parent_edge = 0;
+            edges[ch].next_sibling = 0;
+            if (sp < 256) {
+                work[sp++] = ch;
+            } else {
+                /* Fallback on deep tree: scan and clear alive directly */
+                yamgraph_edge_revoke_single_locked(ch, true);
+                revoked++;
+            }
+            ch = nxt;
+        }
+
+        if (yamgraph_edge_revoke_single_locked(cur, false)) {
+            revoked++;
+        }
+    }
+
+    if (revoked > 0) {
+        __atomic_fetch_add(&g_cap_epoch, 1ULL, __ATOMIC_RELEASE);
+    }
+    return revoked > 0;
+}
+
 /* ---- Initialization ---- */
 
 void yamgraph_init(void) {
@@ -59,12 +173,14 @@ void yamgraph_init(void) {
     memset(nodes, 0, sizeof(nodes));
     memset(edges, 0, sizeof(edges));
     memset(adj_pool, 0, sizeof(adj_pool));
+    memset(g_cap_nodes, 0, sizeof(g_cap_nodes));
     next_node_id = 1;
     next_edge_id = 1;
     active_nodes = 0;
     active_edges = 0;
     adj_pool_next = 0;
     adj_free_list = NULL;
+    __atomic_store_n(&g_cap_epoch, 1ULL, __ATOMIC_RELEASE);
 
     /* Create the root kernel node — node 0 is special */
     nodes[0].id    = 0;
@@ -78,7 +194,23 @@ void yamgraph_init(void) {
     active_nodes = 1;
     spin_unlock_irqrestore(&graph_lock, f);
 
-    kprintf_color(0xFF00FF88, "[YAMGRAPH] Initialized — root kernel node created\n");
+    static const char *const cap_names[YAM_CAP_SLOT_COUNT] = {
+        "cap:vfs", "cap:shadow", "cap:net", "cap:ipc",
+        "cap:proc", "cap:mmio", "cap:exec", "cap:audit"
+    };
+    static const yam_node_type_t cap_types[YAM_CAP_SLOT_COUNT] = {
+        YAM_NODE_NAMESPACE, YAM_NODE_FILE, YAM_NODE_NAMESPACE, YAM_NODE_CHANNEL,
+        YAM_NODE_NAMESPACE, YAM_NODE_DEVICE, YAM_NODE_MEMORY, YAM_NODE_FILE
+    };
+    for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) {
+        g_cap_nodes[i] = yamgraph_node_create(cap_types[i], cap_names[i], NULL);
+        if (g_cap_nodes[i] != (yam_node_id_t)-1) {
+            yamgraph_edge_link(0, g_cap_nodes[i], YAM_EDGE_OWNS, YAM_PERM_ALL);
+        }
+    }
+
+    kprintf_color(0xFF00FF88, "[YAMGRAPH] Initialized — root kernel + %u capability domains active\n",
+                  YAM_CAP_SLOT_COUNT);
 }
 
 /* ---- Node operations ---- */
@@ -123,21 +255,6 @@ yam_node_t *yamgraph_node_get(yam_node_id_t id) {
     return __atomic_load_n(&n->alive, __ATOMIC_ACQUIRE) ? n : NULL;
 }
 
-static bool yamgraph_edge_revoke_locked(yam_edge_id_t id) {
-    if (id >= YAMGRAPH_MAX_EDGES) return false;
-    yam_edge_t *e = &edges[id];
-    if (!e->alive) return false;
-
-    e->alive = false;
-    active_edges--;
-
-    if (e->target < YAMGRAPH_MAX_NODES && nodes[e->target].alive &&
-        nodes[e->target].ref_count > 0) {
-        nodes[e->target].ref_count--;
-    }
-    return true;
-}
-
 bool yamgraph_node_destroy(yam_node_id_t id) {
     if (id == 0 || id >= YAMGRAPH_MAX_NODES) return false;
     u64 f = spin_lock_irqsave(&graph_lock);
@@ -147,24 +264,23 @@ bool yamgraph_node_destroy(yam_node_id_t id) {
         return false;
     }
 
-    /* Revoke all outgoing edges & recycle adj entries */
-    yam_adj_t *adj = n->edges_out;
-    while (adj) {
-        yam_adj_t *nxt = adj->next;
-        yamgraph_edge_revoke_locked(adj->edge_id);
-        adj_free(adj);
-        adj = nxt;
+    while (n->edges_out) {
+        yam_edge_id_t eid = n->edges_out->edge_id;
+        if (!yamgraph_edge_revoke_locked(eid, false)) {
+            yam_adj_t *a = n->edges_out;
+            n->edges_out = a->next;
+            adj_free(a);
+        }
     }
-    n->edges_out = NULL;
 
-    yam_adj_t *in_adj = n->edges_in;
-    while (in_adj) {
-        yam_adj_t *nxt = in_adj->next;
-        yamgraph_edge_revoke_locked(in_adj->edge_id);
-        adj_free(in_adj);
-        in_adj = nxt;
+    while (n->edges_in) {
+        yam_edge_id_t eid = n->edges_in->edge_id;
+        if (!yamgraph_edge_revoke_locked(eid, false)) {
+            yam_adj_t *a = n->edges_in;
+            n->edges_in = a->next;
+            adj_free(a);
+        }
     }
-    n->edges_in = NULL;
 
     n->alive = false;
     n->data = NULL;
@@ -193,11 +309,17 @@ yam_node_id_t yamgraph_find_node_by_name(const char *name) {
 
 /* ---- Edge operations ---- */
 
-yam_edge_id_t yamgraph_edge_link(yam_node_id_t src, yam_node_id_t dst,
-                                  yam_edge_type_t type, yam_perm_t perms) {
+yam_edge_id_t yamgraph_edge_link_derived(yam_node_id_t src, yam_node_id_t dst,
+                                          yam_edge_type_t type, yam_perm_t perms,
+                                          yam_edge_id_t parent_edge) {
     u64 f = spin_lock_irqsave(&graph_lock);
     if (src >= YAMGRAPH_MAX_NODES || dst >= YAMGRAPH_MAX_NODES ||
         !nodes[src].alive || !nodes[dst].alive) {
+        spin_unlock_irqrestore(&graph_lock, f);
+        return (yam_edge_id_t)-1;
+    }
+    if (parent_edge != 0 &&
+        (parent_edge >= YAMGRAPH_MAX_EDGES || !edges[parent_edge].alive)) {
         spin_unlock_irqrestore(&graph_lock, f);
         return (yam_edge_id_t)-1;
     }
@@ -222,14 +344,24 @@ yam_edge_id_t yamgraph_edge_link(yam_node_id_t src, yam_node_id_t dst,
     }
 
     yam_edge_t *e = &edges[id];
-    e->id         = id;
-    e->type       = type;
-    e->source     = src;
-    e->target     = dst;
-    e->perms      = perms;
-    e->generation = generation++;
-    e->alive      = true;
+    e->id           = id;
+    e->type         = type;
+    e->source       = src;
+    e->target       = dst;
+    e->perms        = perms;
+    e->generation   = generation++;
+    e->parent_edge  = parent_edge;
+    e->first_child  = 0;
+    e->next_sibling = 0;
+    e->alive        = true;
     active_edges++;
+
+    if (parent_edge != 0) {
+        yam_edge_t *pe = &edges[parent_edge];
+        e->perms &= pe->perms;
+        e->next_sibling = pe->first_child;
+        pe->first_child = id;
+    }
 
     /* Add to source's outgoing adjacency list */
     yam_adj_t *out = adj_alloc();
@@ -250,13 +382,21 @@ yam_edge_id_t yamgraph_edge_link(yam_node_id_t src, yam_node_id_t dst,
     }
 
     dst_node->ref_count++;
+    if (type == YAM_EDGE_CAPABILITY) {
+        __atomic_fetch_add(&g_cap_epoch, 1ULL, __ATOMIC_RELEASE);
+    }
     spin_unlock_irqrestore(&graph_lock, f);
     return id;
 }
 
+yam_edge_id_t yamgraph_edge_link(yam_node_id_t src, yam_node_id_t dst,
+                                  yam_edge_type_t type, yam_perm_t perms) {
+    return yamgraph_edge_link_derived(src, dst, type, perms, 0);
+}
+
 bool yamgraph_edge_revoke(yam_edge_id_t id) {
     u64 f = spin_lock_irqsave(&graph_lock);
-    bool ok = yamgraph_edge_revoke_locked(id);
+    bool ok = yamgraph_edge_revoke_locked(id, true);
     spin_unlock_irqrestore(&graph_lock, f);
     return ok;
 }
@@ -324,6 +464,258 @@ void yamgraph_walk_incoming(yam_node_id_t id, yamgraph_walk_fn fn, void *ctx) {
 u32 yamgraph_node_count(void) { return active_nodes; }
 u32 yamgraph_edge_count(void) { return active_edges; }
 
+u64 yamgraph_cap_epoch(void) {
+    return __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
+}
+
+void yamgraph_cap_bump_epoch(void) {
+    __atomic_fetch_add(&g_cap_epoch, 1ULL, __ATOMIC_RELEASE);
+}
+
+yam_node_id_t yamgraph_cap_node(yam_cap_slot_t slot) {
+    if ((u32)slot >= YAM_CAP_SLOT_COUNT) return (yam_node_id_t)-1;
+    return g_cap_nodes[slot];
+}
+
+static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT_COUNT]) {
+    for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) out[i] = 0;
+    switch (profile) {
+    case YAM_PROFILE_KERNEL:
+        for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) out[i] = YAM_PERM_ALL;
+        break;
+    case YAM_PROFILE_AUTHD:
+        out[YAM_CAP_VFS]    = YAM_PERM_ALL;
+        out[YAM_CAP_SHADOW] = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_CREATE;
+        out[YAM_CAP_IPC]    = YAM_PERM_ALL;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
+    case YAM_PROFILE_NET_WORKER:
+        out[YAM_CAP_VFS]    = YAM_PERM_ALL;
+        out[YAM_CAP_NET]    = YAM_PERM_ALL;
+        out[YAM_CAP_IPC]    = YAM_PERM_ALL;
+        out[YAM_CAP_PROC]   = YAM_PERM_EXEC | YAM_PERM_CREATE | YAM_PERM_DESTROY;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
+    case YAM_PROFILE_SANDBOX:
+        out[YAM_CAP_VFS]    = YAM_PERM_READ;
+        out[YAM_CAP_IPC]    = YAM_PERM_READ | YAM_PERM_WRITE;
+        break;
+    case YAM_PROFILE_USER:
+    default:
+        out[YAM_CAP_VFS]    = YAM_PERM_ALL;
+        out[YAM_CAP_NET]    = YAM_PERM_ALL;
+        out[YAM_CAP_IPC]    = YAM_PERM_ALL;
+        out[YAM_CAP_PROC]   = YAM_PERM_ALL;
+        out[YAM_CAP_EXEC]   = YAM_PERM_ALL;
+        break;
+    }
+}
+
+static void task_refresh_cap_cache_locked(task_t *cred) {
+    if (!cred) return;
+    u64 ep = __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) cred->cap_cache[i] = 0;
+
+    if (cred->graph_node != TASK_GRAPH_NODE_INVALID &&
+        cred->graph_node < YAMGRAPH_MAX_NODES &&
+        nodes[cred->graph_node].alive) {
+        yam_adj_t *adj = nodes[cred->graph_node].edges_out;
+        while (adj) {
+            if (adj->edge_id > 0 && adj->edge_id < YAMGRAPH_MAX_EDGES &&
+                edges[adj->edge_id].alive) {
+                yam_edge_t *e = &edges[adj->edge_id];
+                if (e->type == YAM_EDGE_CAPABILITY) {
+                    for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+                        if (e->target == g_cap_nodes[s]) {
+                            cred->cap_cache[s] |= e->perms;
+                        }
+                    }
+                }
+            }
+            adj = adj->next;
+        }
+    }
+    cred->cap_epoch = ep;
+}
+
+void yamgraph_grant_profile(struct task *t_in, yam_cap_profile_t profile) {
+    task_t *t = (task_t *)t_in;
+    if (!t || t->graph_node == TASK_GRAPH_NODE_INVALID || t->graph_node == 0) return;
+
+    u32 desired[YAM_CAP_SLOT_COUNT];
+    cap_profile_defaults(profile, desired);
+
+    for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+        if (t->cap_edges[s] != 0) {
+            yamgraph_edge_revoke(t->cap_edges[s]);
+            t->cap_edges[s] = 0;
+        }
+        if (desired[s] != 0 && g_cap_nodes[s] != (yam_node_id_t)-1) {
+            yam_edge_id_t eid = yamgraph_edge_link(
+                t->graph_node, g_cap_nodes[s], YAM_EDGE_CAPABILITY, desired[s]);
+            t->cap_edges[s] = (eid == (yam_edge_id_t)-1) ? 0 : eid;
+        }
+    }
+    t->cap_profile = (u8)profile;
+    t->cap_enforced = 1;
+    u64 f = spin_lock_irqsave(&graph_lock);
+    task_refresh_cap_cache_locked(t);
+    spin_unlock_irqrestore(&graph_lock, f);
+}
+
+void yamgraph_inherit_caps(struct task *child_in, struct task *parent_in) {
+    task_t *child = (task_t *)child_in;
+    task_t *parent = (task_t *)parent_in;
+    if (!child || child->graph_node == TASK_GRAPH_NODE_INVALID || child->graph_node == 0) return;
+
+    for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+        if (child->cap_edges[s] != 0) {
+            yamgraph_edge_revoke(child->cap_edges[s]);
+            child->cap_edges[s] = 0;
+        }
+    }
+
+    if (!parent || !parent->cap_enforced) {
+        child->cap_enforced = 0;
+        child->cap_epoch = 0;
+        return;
+    }
+
+    task_t *pcred = (parent->tg_leader && parent->tg_leader != parent) ? parent->tg_leader : parent;
+    for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+        u32 pmask = yamgraph_task_get_caps(pcred, (yam_cap_slot_t)s);
+        if (pmask != 0 && g_cap_nodes[s] != (yam_node_id_t)-1) {
+            yam_edge_id_t eid = yamgraph_edge_link_derived(
+                child->graph_node, g_cap_nodes[s], YAM_EDGE_CAPABILITY,
+                pmask, pcred->cap_edges[s]);
+            child->cap_edges[s] = (eid == (yam_edge_id_t)-1) ? 0 : eid;
+        }
+    }
+    child->cap_profile = pcred->cap_profile;
+    child->cap_enforced = 1;
+    u64 f = spin_lock_irqsave(&graph_lock);
+    task_refresh_cap_cache_locked(child);
+    spin_unlock_irqrestore(&graph_lock, f);
+}
+
+bool yamgraph_task_check_cap(struct task *t_in, yam_cap_slot_t slot, yam_perm_t need) {
+    if ((u32)slot >= YAM_CAP_SLOT_COUNT) return false;
+    task_t *t = (task_t *)t_in;
+    if (!t || t->graph_node == 0) return true;
+    task_t *cred = (t->tg_leader && t->tg_leader != t) ? t->tg_leader : t;
+    if (!cred->cap_enforced) return true;
+
+    u64 cur_ep = __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
+    if (cred->cap_epoch != cur_ep) {
+        u64 f = spin_lock_irqsave(&graph_lock);
+        task_refresh_cap_cache_locked(cred);
+        spin_unlock_irqrestore(&graph_lock, f);
+    }
+    return (cred->cap_cache[slot] & need) == need;
+}
+
+u32 yamgraph_task_get_caps(struct task *t_in, yam_cap_slot_t slot) {
+    if ((u32)slot >= YAM_CAP_SLOT_COUNT) return 0;
+    task_t *t = (task_t *)t_in;
+    if (!t || t->graph_node == 0) return YAM_PERM_ALL;
+    task_t *cred = (t->tg_leader && t->tg_leader != t) ? t->tg_leader : t;
+    if (!cred->cap_enforced) return YAM_PERM_ALL;
+
+    u64 cur_ep = __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
+    if (cred->cap_epoch != cur_ep) {
+        u64 f = spin_lock_irqsave(&graph_lock);
+        task_refresh_cap_cache_locked(cred);
+        spin_unlock_irqrestore(&graph_lock, f);
+    }
+    return cred->cap_cache[slot];
+}
+
+bool yamgraph_task_drop_cap(struct task *t_in, yam_cap_slot_t slot, yam_perm_t drop_mask) {
+    if ((u32)slot >= YAM_CAP_SLOT_COUNT) return false;
+    task_t *t = (task_t *)t_in;
+    if (!t || t->graph_node == 0) return false;
+    task_t *cred = (t->tg_leader && t->tg_leader != t) ? t->tg_leader : t;
+    if (!cred->cap_enforced) {
+        yamgraph_grant_profile(cred, YAM_PROFILE_KERNEL);
+    }
+
+    yam_edge_id_t eid = cred->cap_edges[slot];
+    if (eid == 0) return true;
+
+    u64 f = spin_lock_irqsave(&graph_lock);
+    if (eid < YAMGRAPH_MAX_EDGES && edges[eid].alive) {
+        edges[eid].perms &= ~drop_mask;
+        if (edges[eid].perms == 0) {
+            yamgraph_edge_revoke_locked(eid, true);
+            cred->cap_edges[slot] = 0;
+        } else {
+            /* Also attenuate derived child edges downstream */
+            yam_edge_id_t work[128];
+            u32 sp = 0;
+            yam_edge_id_t ch = edges[eid].first_child;
+            while (ch != 0 && ch < YAMGRAPH_MAX_EDGES && sp < 128) {
+                work[sp++] = ch;
+                ch = edges[ch].next_sibling;
+            }
+            while (sp > 0) {
+                yam_edge_id_t ce = work[--sp];
+                if (ce > 0 && ce < YAMGRAPH_MAX_EDGES && edges[ce].alive) {
+                    edges[ce].perms &= edges[eid].perms;
+                    yam_edge_id_t gch = edges[ce].first_child;
+                    while (gch != 0 && gch < YAMGRAPH_MAX_EDGES && sp < 128) {
+                        work[sp++] = gch;
+                        gch = edges[gch].next_sibling;
+                    }
+                }
+            }
+            __atomic_fetch_add(&g_cap_epoch, 1ULL, __ATOMIC_RELEASE);
+        }
+    }
+    task_refresh_cap_cache_locked(cred);
+    spin_unlock_irqrestore(&graph_lock, f);
+    return true;
+}
+
+yam_edge_id_t yamgraph_task_delegate_cap(struct task *src_in, struct task *dst_in,
+                                         yam_cap_slot_t slot, yam_perm_t mask) {
+    if ((u32)slot >= YAM_CAP_SLOT_COUNT) return (yam_edge_id_t)-1;
+    task_t *src = (task_t *)src_in;
+    task_t *dst = (task_t *)dst_in;
+    if (!src || !dst || dst->graph_node == TASK_GRAPH_NODE_INVALID || dst->graph_node == 0) {
+        return (yam_edge_id_t)-1;
+    }
+    task_t *scred = (src->tg_leader && src->tg_leader != src) ? src->tg_leader : src;
+    task_t *dcred = (dst->tg_leader && dst->tg_leader != dst) ? dst->tg_leader : dst;
+    if (scred->cap_enforced && !yamgraph_task_check_cap(scred, slot, YAM_PERM_DELEGATE)) {
+        return (yam_edge_id_t)-1;
+    }
+    u32 live = yamgraph_task_get_caps(scred, slot);
+    u32 new_perms = live & mask;
+    if (dcred->cap_edges[slot] != 0) {
+        yamgraph_edge_revoke(dcred->cap_edges[slot]);
+        dcred->cap_edges[slot] = 0;
+    }
+    yam_edge_id_t eid = yamgraph_edge_link_derived(
+        dcred->graph_node, g_cap_nodes[slot], YAM_EDGE_CAPABILITY,
+        new_perms, scred->cap_edges[slot]);
+    if (eid != (yam_edge_id_t)-1) {
+        dcred->cap_edges[slot] = eid;
+        dcred->cap_enforced = 1;
+        u64 f = spin_lock_irqsave(&graph_lock);
+        task_refresh_cap_cache_locked(dcred);
+        spin_unlock_irqrestore(&graph_lock, f);
+    }
+    return eid;
+}
+
+u64 yamgraph_task_get_edge(struct task *t_in, yam_cap_slot_t slot) {
+    if ((u32)slot >= YAM_CAP_SLOT_COUNT) return 0;
+    task_t *t = (task_t *)t_in;
+    if (!t) return 0;
+    task_t *cred = (t->tg_leader && t->tg_leader != t) ? t->tg_leader : t;
+    return cred->cap_edges[slot];
+}
+
 /* ---- Self-test ---- */
 
 void yamgraph_self_test(void) {
@@ -384,6 +776,27 @@ void yamgraph_self_test(void) {
     kprintf("[YAMGRAPH] Test 6 - Destroy node: %s (nodes=%u)\n",
             (yamgraph_node_get(chan1) == NULL) ? "PASS" : "FAIL",
             yamgraph_node_count());
+
+    /* Test 7: Hierarchical capability attenuation & transitive revocation */
+    yam_node_id_t holder_b = yamgraph_node_create(YAM_NODE_TASK, "sub_b", NULL);
+    yam_node_id_t holder_c = yamgraph_node_create(YAM_NODE_TASK, "sub_c", NULL);
+    yam_edge_id_t p_edge = yamgraph_edge_link_derived(
+        task1, dev1, YAM_EDGE_CAPABILITY, YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_DELEGATE, 0);
+    yam_edge_id_t b_edge = yamgraph_edge_link_derived(
+        holder_b, dev1, YAM_EDGE_CAPABILITY, YAM_PERM_READ | YAM_PERM_DELEGATE, p_edge);
+    yam_edge_id_t c_edge = yamgraph_edge_link_derived(
+        holder_c, dev1, YAM_EDGE_CAPABILITY, YAM_PERM_READ, b_edge);
+    bool att_ok = (p_edge != (yam_edge_id_t)-1 && b_edge != (yam_edge_id_t)-1 && c_edge != (yam_edge_id_t)-1) &&
+                  yamgraph_has_permission(holder_b, dev1, YAM_PERM_READ) &&
+                  !yamgraph_has_permission(holder_b, dev1, YAM_PERM_WRITE) &&
+                  yamgraph_has_permission(holder_c, dev1, YAM_PERM_READ);
+    yamgraph_edge_revoke(p_edge);
+    bool trans_ok = !yamgraph_has_permission(holder_b, dev1, YAM_PERM_READ) &&
+                    !yamgraph_has_permission(holder_c, dev1, YAM_PERM_READ);
+    yamgraph_node_destroy(holder_b);
+    yamgraph_node_destroy(holder_c);
+    kprintf("[YAMGRAPH] Test 7 - Attenuation & Transitive Revocation: %s\n",
+            (att_ok && trans_ok) ? "PASS" : "FAIL");
 
     kprintf_color(0xFF00FF88, "[YAMGRAPH] Resource Graph self-test: PASS\n\n");
 }
