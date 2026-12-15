@@ -794,7 +794,6 @@ void init_task(void *arg) {
 
     /* Idle loop — PID 1 must never exit */
     for (;;) {
-        sched_yield();
-        __asm__ volatile("hlt");
+        task_sleep_ms(50);
     }
 }

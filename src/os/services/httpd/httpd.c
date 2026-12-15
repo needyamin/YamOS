@@ -15,6 +15,7 @@
 #include "../../../lib/string.h"
 #include "../../../mem/pmm.h"
 #include "../../../sched/sched.h"
+#include "../../../sched/wait.h"
 #include "../../bin/service_manager.h"
 
 #define HTTPD_PORT        80
@@ -155,7 +156,7 @@ void httpd_run(void *arg) {
         int client = tcp_accept(ls);
         if (client < 0) {
             net_poll();
-            sched_yield();
+            task_sleep_ms(5);
             continue;
         }
 

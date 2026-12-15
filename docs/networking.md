@@ -151,4 +151,11 @@ Two facts from that port worth keeping even if the branch is discarded:
 | `src/net/http.c` | Minimal HTTP/1.0 client |
 | `src/net/https.c` | HTTPS client over mbed TLS |
 | `src/net/tls.c` | Early TLS/certificate scaffolding (superseded by `https.c`) |
-| `src/drivers/net/e1000.c` | NIC driver, rings, stats |
+| `src/net/yamfilter/yamfilter.c` & `src/kernel/yamfilter.matrix` | YamFilter stateful conntrack (`4096` entries), NAT masquerade, anti-spoof & token-bucket DDoS limiter |
+| `src/drivers/net/e1000.c` | Intel e1000 NIC driver, rings, stats |
+| `src/drivers/net/virtio_net.c` | Modern VirtIO 1.2 multi-queue NIC driver (`mq=on`, MSI-X, NAPI, Toeplitz RSS, CSUM, jumbo MTU) |
+| `src/drivers/net/ena.c` & `src/drivers/net/gvnic.c` | AWS ENA (`1d0f:ec20`) and Google gVNIC (`1ae0:0042`) PCIe MMIO/AdminQ/MSI-X/NAPI drivers + virtual BAR0 selftests |
+| `src/fs/poll.c` & `src/ipc/yamring.c` | O(1) `epoll` (`131,072` watch slab) and `YamRing` lockless shared SQE/CQE ring + zero-copy `SYS_SENDFILE` |
+| `src/os/apps/tls_worker.c` & `src/os/apps/cli/yfw.matrix` | Unprivileged Ring-3 TLS 1.2/1.3 worker (port `2323` -> `lo:2324`) and Spid3r AOT `yfw` firewall CLI |
+
+See [phase7-cloud-networking.md](phase7-cloud-networking.md) for the Phase 7 architecture and verification details.

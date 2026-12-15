@@ -1731,6 +1731,50 @@ void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offs
     return vmm_mm_mmap_fd(t->mm, addr, length, prot, flags, fd, offset);
 }
 
+u64 vmm_map_shared_phys(mm_struct_t *mm, u64 phys_base, usize pages) {
+    if (!mm || !phys_base || pages == 0) return 0;
+    usize size = pages * PAGE_SIZE;
+    vma_t *vma = (vma_t *)kmalloc(sizeof(vma_t));
+    if (!vma) return 0;
+    memset(vma, 0, sizeof(*vma));
+
+    vmm_mm_lock(mm);
+    if (mm->mmap_next == 0) mm->mmap_next = MMAP_BASE;
+    u64 vaddr = align_up_u64(mm->mmap_next, PAGE_SIZE);
+    for (;;) {
+        if (vaddr + size <= vaddr || vaddr + size >= VMM_SIGTRAMP_VADDR) {
+            vmm_mm_unlock(mm);
+            kfree(vma);
+            return 0;
+        }
+        const vma_t *ov = vma_find_overlap_locked(mm, vaddr, vaddr + size);
+        if (!ov) break;
+        vaddr = align_up_u64(ov->end, PAGE_SIZE);
+    }
+    mm->mmap_next = vaddr + size;
+
+    vma->start = vaddr;
+    vma->end   = vaddr + size;
+    vma->flags = MAP_SHARED | VMA_FLAG_SHARED | VMA_FLAG_READ | VMA_FLAG_WRITE;
+    vma->prot  = PROT_READ | PROT_WRITE;
+    vma->next  = mm->vma_head;
+    mm->vma_head = vma;
+    mm->vma_count++;
+
+    u64 pflags = VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE | VMM_FLAG_NX | VMM_FLAG_DONT_FREE;
+    for (usize i = 0; i < pages; i++) {
+        if (!vmm_map_page_noshot_mm(mm, mm->pml4, vaddr + i * PAGE_SIZE, phys_base + i * PAGE_SIZE, pflags)) {
+            unmap_range_batched_locked(mm, vaddr, i);
+            vma_remove_range_locked(mm, vaddr, vaddr + size);
+            vmm_mm_unlock(mm);
+            return 0;
+        }
+    }
+    vmm_shootdown_mm_range(mm, vaddr, vaddr + size, false);
+    vmm_mm_unlock(mm);
+    return vaddr;
+}
+
 int sys_munmap(void *addr, usize length) {
     if (!addr || length == 0) return -1;
     u64 vaddr = (u64)addr & ~0xFFFULL;

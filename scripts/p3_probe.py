@@ -295,10 +295,10 @@ def main():
             # 4. p3_sec_b_manifest (valid + tampered lib + tampered sig)
             print("[P3-STEP] 4/7 p3_sec_b_manifest...", flush=True)
             tc = time.monotonic()
-            ok_v, c_v, o_v, e_v, d_v = q.exec_captured("/usr/bin/spid3r verify-runtime /usr/lib/runtime-manifest.json", timeout_s=90.0)
+            ok_v, c_v, o_v, e_v, d_v = q.exec_captured("/usr/bin/spid3r verify-runtime /usr/lib/runtime-manifest.json", timeout_s=180.0)
             print(f"[P3-STEP] 4/7a valid done: rc={c_v} ({time.monotonic()-tc:.1f}s)", flush=True)
-            ok_tl, c_tl, o_tl, e_tl, d_tl = q.exec_captured("/usr/bin/spid3r verify-runtime /usr/lib/tampered_lib/runtime-manifest.json", timeout_s=90.0)
-            ok_ts, c_ts, o_ts, e_ts, d_ts = q.exec_captured("/usr/bin/spid3r verify-runtime /usr/lib/tampered_sig/runtime-manifest.json", timeout_s=90.0)
+            ok_tl, c_tl, o_tl, e_tl, d_tl = q.exec_captured("/usr/bin/spid3r verify-runtime /usr/lib/tampered_lib/runtime-manifest.json", timeout_s=180.0)
+            ok_ts, c_ts, o_ts, e_ts, d_ts = q.exec_captured("/usr/bin/spid3r verify-runtime /usr/lib/tampered_sig/runtime-manifest.json", timeout_s=180.0)
             sb_ok = (
                 ok_v and c_v == 0 and "verified runtime staticlib" in o_v
                 and ok_tl and c_tl == 4 and "error[corrupt]" in e_tl

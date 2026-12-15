@@ -300,9 +300,9 @@ int __xpg_strerror_r(int errnum, char *buf, size_t buflen) {
 
 /* ---- Sockets (YamOS TCP/UDP Syscalls) ---- */
 int socket(int domain, int type, int protocol) {
-    int rc = (int)syscall3(SYS_SOCKET, (uint64_t)domain, (uint64_t)(type & 0xF), (uint64_t)protocol);
+    int rc = (int)syscall3(SYS_SOCKET, (uint64_t)domain, (uint64_t)type, (uint64_t)protocol);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOSYS;
+        *__errno_location() = (rc == -1) ? PAL_EINVAL : -rc;
         return -1;
     }
     return rc;
@@ -314,7 +314,10 @@ int bind(int sockfd, const void *addr, uint32_t addrlen) {
 }
 int connect(int sockfd, const void *addr, uint32_t addrlen) {
     int rc = (int)syscall3(SYS_CONNECT, (uint64_t)sockfd, (uint64_t)(uintptr_t)addr, addrlen);
-    if (rc < 0) { *__errno_location() = PAL_ECONNREFUSED; return -1; }
+    if (rc < 0) {
+        *__errno_location() = (rc == -115) ? 115 /* EINPROGRESS */ : PAL_ECONNREFUSED;
+        return -1;
+    }
     return 0;
 }
 int listen(int sockfd, int backlog) {
@@ -322,21 +325,37 @@ int listen(int sockfd, int backlog) {
     if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
     return 0;
 }
-int accept4(int sockfd, void *addr, uint32_t *addrlen, int flags) {
-    (void)flags;
-    int rc = (int)syscall3(SYS_ACCEPT, (uint64_t)sockfd, (uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)addrlen);
-    if (rc < 0) { *__errno_location() = PAL_EAGAIN; return -1; }
+int accept(int sockfd, void *addr, uint32_t *addrlen) {
+    int rc = (int)syscall4(SYS_ACCEPT4, (uint64_t)sockfd, (uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)addrlen, 0);
+    if (rc < 0) { *__errno_location() = (rc == -PAL_EAGAIN) ? PAL_EAGAIN : PAL_EINVAL; return -1; }
     return rc;
 }
-int64_t send(int sockfd, const void *buf, size_t len, int flags) { (void)flags; return write(sockfd, buf, len); }
-int64_t recv(int sockfd, void *buf, size_t len, int flags) { (void)flags; return read(sockfd, buf, len); }
+int accept4(int sockfd, void *addr, uint32_t *addrlen, int flags) {
+    int rc = (int)syscall4(SYS_ACCEPT4, (uint64_t)sockfd, (uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)addrlen, (uint64_t)flags);
+    if (rc < 0) { *__errno_location() = (rc == -PAL_EAGAIN) ? PAL_EAGAIN : PAL_EINVAL; return -1; }
+    return rc;
+}
+int64_t send(int sockfd, const void *buf, size_t len, int flags) {
+    (void)flags;
+    int64_t rc = write(sockfd, buf, len);
+    return rc;
+}
+int64_t recv(int sockfd, void *buf, size_t len, int flags) {
+    (void)flags;
+    int64_t rc = read(sockfd, buf, len);
+    return rc;
+}
 int64_t sendto(int sockfd, const void *buf, size_t len, int flags, const void *dest, uint32_t alen) {
-    (void)dest; (void)alen;
-    return send(sockfd, buf, len, flags);
+    int64_t rc = (int64_t)syscall6(SYS_SENDTO, (uint64_t)sockfd, (uint64_t)(uintptr_t)buf, (uint64_t)len,
+                                   (uint64_t)flags, (uint64_t)(uintptr_t)dest, (uint64_t)alen);
+    if (rc < 0) { *__errno_location() = (int)-rc; return -1; }
+    return rc;
 }
 int64_t recvfrom(int sockfd, void *buf, size_t len, int flags, void *src, uint32_t *alen) {
-    (void)src; (void)alen;
-    return recv(sockfd, buf, len, flags);
+    int64_t rc = (int64_t)syscall6(SYS_RECVFROM, (uint64_t)sockfd, (uint64_t)(uintptr_t)buf, (uint64_t)len,
+                                   (uint64_t)flags, (uint64_t)(uintptr_t)src, (uint64_t)(uintptr_t)alen);
+    if (rc < 0) { *__errno_location() = (int)-rc; return -1; }
+    return rc;
 }
 struct pal_msghdr {
     void *msg_name;
@@ -358,11 +377,33 @@ int64_t recvmsg(int sockfd, struct pal_msghdr *msg, int flags) {
     if (!msg) return -1;
     return readv(sockfd, msg->msg_iov, (int)msg->msg_iovlen);
 }
-int shutdown(int sockfd, int how) { (void)sockfd; (void)how; return 0; }
-int getsockname(int sockfd, void *addr, uint32_t *alen) { (void)sockfd; (void)addr; if (alen) *alen = 0; return 0; }
-int getpeername(int sockfd, void *addr, uint32_t *alen) { (void)sockfd; (void)addr; if (alen) *alen = 0; return 0; }
-int getsockopt(int sockfd, int lvl, int opt, void *val, uint32_t *len) { (void)sockfd; (void)lvl; (void)opt; if (val && len && *len >= 4) *(int*)val = 0; return 0; }
-int setsockopt(int sockfd, int lvl, int opt, const void *val, uint32_t len) { (void)sockfd; (void)lvl; (void)opt; (void)val; (void)len; return 0; }
+int shutdown(int sockfd, int how) {
+    int rc = (int)syscall2(SYS_SHUTDOWN, (uint64_t)sockfd, (uint64_t)how);
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    return 0;
+}
+int getsockname(int sockfd, void *addr, uint32_t *alen) {
+    int rc = (int)syscall3(SYS_GETSOCKNAME, (uint64_t)sockfd, (uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)alen);
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    return 0;
+}
+int getpeername(int sockfd, void *addr, uint32_t *alen) {
+    int rc = (int)syscall3(SYS_GETPEERNAME, (uint64_t)sockfd, (uint64_t)(uintptr_t)addr, (uint64_t)(uintptr_t)alen);
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    return 0;
+}
+int getsockopt(int sockfd, int lvl, int opt, void *val, uint32_t *len) {
+    int rc = (int)syscall5(SYS_GETSOCKOPT, (uint64_t)sockfd, (uint64_t)lvl, (uint64_t)opt,
+                           (uint64_t)(uintptr_t)val, (uint64_t)(uintptr_t)len);
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    return 0;
+}
+int setsockopt(int sockfd, int lvl, int opt, const void *val, uint32_t len) {
+    int rc = (int)syscall5(SYS_SETSOCKOPT, (uint64_t)sockfd, (uint64_t)lvl, (uint64_t)opt,
+                           (uint64_t)(uintptr_t)val, (uint64_t)len);
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    return 0;
+}
 int socketpair(int domain, int type, int protocol, int sv[2]) { (void)domain; (void)type; (void)protocol; (void)sv; *__errno_location() = PAL_ENOSYS; return -1; }
 int getaddrinfo(const char *node, const char *service, const void *hints, void **res) {
     (void)node; (void)service; (void)hints; if (res) *res = NULL; return -2;
@@ -371,10 +412,29 @@ void freeaddrinfo(void *res) { (void)res; }
 const char *gai_strerror(int errcode) { (void)errcode; return "DNS lookup unavailable"; }
 int __res_init(void) { return 0; }
 
-/* ---- Clean ENOSYS stubs for Linux-specific APIs pulled in by Rust std ---- */
-int epoll_create1(int flags) { (void)flags; *__errno_location() = PAL_ENOSYS; return -1; }
-int epoll_ctl(int epfd, int op, int fd, void *event) { (void)epfd; (void)op; (void)fd; (void)event; *__errno_location() = PAL_ENOSYS; return -1; }
-int epoll_wait(int epfd, void *events, int maxevents, int timeout) { (void)epfd; (void)events; (void)maxevents; (void)timeout; *__errno_location() = PAL_ENOSYS; return -1; }
+/* ---- Real Kernel epoll + sendfile (Phase 7) ---- */
+int epoll_create1(int flags) {
+    int rc = (int)syscall1(SYS_EPOLL_CREATE1, (uint64_t)flags);
+    if (rc < 0) { *__errno_location() = -rc; return -1; }
+    return rc;
+}
+int epoll_ctl(int epfd, int op, int fd, void *event) {
+    int rc = (int)syscall4(SYS_EPOLL_CTL, (uint64_t)epfd, (uint64_t)op, (uint64_t)fd, (uint64_t)(uintptr_t)event);
+    if (rc < 0) { *__errno_location() = -rc; return -1; }
+    return 0;
+}
+int epoll_wait(int epfd, void *events, int maxevents, int timeout) {
+    int rc = (int)syscall4(SYS_EPOLL_WAIT, (uint64_t)epfd, (uint64_t)(uintptr_t)events,
+                           (uint64_t)maxevents, (uint64_t)(int64_t)timeout);
+    if (rc < 0) { *__errno_location() = -rc; return -1; }
+    return rc;
+}
+int64_t sendfile(int out_fd, int in_fd, int64_t *offset, size_t count) {
+    int64_t rc = (int64_t)syscall4(SYS_SENDFILE, (uint64_t)out_fd, (uint64_t)in_fd,
+                                   (uint64_t)(uintptr_t)offset, (uint64_t)count);
+    if (rc < 0) { *__errno_location() = (int)-rc; return -1; }
+    return rc;
+}
 int inotify_init1(int flags) { (void)flags; *__errno_location() = PAL_ENOSYS; return -1; }
 int inotify_add_watch(int fd, const char *pathname, uint32_t mask) { (void)fd; (void)pathname; (void)mask; *__errno_location() = PAL_ENOSYS; return -1; }
 int dl_iterate_phdr(int (*cb)(void *, size_t, void *), void *data) { (void)cb; (void)data; return 0; }

@@ -32,12 +32,18 @@ try {
     & $Spid3rBin build "src\kernel\yamfs_engine.matrix" --target x86_64-unknown-yamos --profile=kernel --release --emit-obj -o "build\kernel\yamfs_engine.o"
     if ($LASTEXITCODE -ne 0) { throw "Ring-0 yamfs_engine build failed ($LASTEXITCODE)" }
 
+    Write-Host "[SPID3R-R0] Building src/kernel/yamfilter.matrix..."
+    & $Spid3rBin build "src\kernel\yamfilter.matrix" --target x86_64-unknown-yamos --profile=kernel --release --emit-obj -o "build\kernel\yamfilter.o"
+    if ($LASTEXITCODE -ne 0) { throw "Ring-0 yamfilter build failed ($LASTEXITCODE)" }
+
     $r3Apps = @(
         @{ Src = "src\os\apps\spid3r_hello.matrix"; Out = "build\spid3r-hello.elf" },
         @{ Src = "src\os\apps\spid3r_svc.matrix"; Out = "build\spid3r-svc.elf" },
         @{ Src = "src\os\apps\spid3r_ipc_test.matrix"; Out = "build\spid3r-ipc-test.elf" },
         @{ Src = "src\os\apps\spid3r_simd_test.matrix"; Out = "build\spid3r-simd-test.elf" },
-        @{ Src = "src\os\apps\spid3r_p5_test.matrix"; Out = "build\spid3r-p5-test.elf" }
+        @{ Src = "src\os\apps\spid3r_p5_test.matrix"; Out = "build\spid3r-p5-test.elf" },
+        @{ Src = "src\os\apps\spid3r_p7_test.matrix"; Out = "build\spid3r-p7-test.elf" },
+        @{ Src = "src\os\apps\cli\yfw.matrix"; Out = "build\yfw.elf" }
     )
     foreach ($app in $r3Apps) {
         Write-Host "[SPID3R-R3] Building $($app.Src) -> $($app.Out)"

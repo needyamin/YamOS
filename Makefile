@@ -120,11 +120,14 @@ PAL_LIB       := $(SYSROOT_DIR)/lib/libyam_pal.a
 PAL_LDSCRIPT  := $(SYSROOT_DIR)/lib/yamos.ld
 SPID3R_KHELPER_OBJ := $(BUILD_DIR)/kernel/spid3r_khelper.o
 YAMFS_ENGINE_OBJ   := $(BUILD_DIR)/kernel/yamfs_engine.o
+YAMFILTER_ENGINE_OBJ := $(BUILD_DIR)/kernel/yamfilter.o
 SPID3R_HELLO_ELF    := $(BUILD_DIR)/spid3r-hello.elf
 SPID3R_SVC_ELF      := $(BUILD_DIR)/spid3r-svc.elf
 SPID3R_IPC_TEST_ELF := $(BUILD_DIR)/spid3r-ipc-test.elf
 SPID3R_SIMD_TEST_ELF := $(BUILD_DIR)/spid3r-simd-test.elf
 SPID3R_P5_TEST_ELF   := $(BUILD_DIR)/spid3r-p5-test.elf
+SPID3R_P7_TEST_ELF   := $(BUILD_DIR)/spid3r-p7-test.elf
+YFW_ELF              := $(BUILD_DIR)/yfw.elf
 P2_XSAVE_TEST_ELF   := $(BUILD_DIR)/p2-xsave-test.elf
 P2_CONF_RUNNER_ELF  := $(BUILD_DIR)/p2-conformance-runner.elf
 P2_CONF_DISK        := $(BUILD_DIR)/p2-conformance.disk
@@ -134,6 +137,8 @@ P3_TOOLCHAIN_DISK   := $(BUILD_DIR)/p3-toolchain.disk
 P4_MM_TEST_ELF      := $(BUILD_DIR)/p4-mm-test.elf
 P5_OVERLOAD_ELF     := $(BUILD_DIR)/p5-overload-test.elf
 P6_STORAGE_ELF      := $(BUILD_DIR)/p6-storage-test.elf
+P7_NET_TEST_ELF     := $(BUILD_DIR)/p7-net-test.elf
+TLS_WORKER_ELF      := $(BUILD_DIR)/tls-worker.elf
 
 PAL_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
               -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse \
@@ -141,7 +146,7 @@ PAL_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
               -ffunction-sections -fdata-sections \
               -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc
 
-OBJS += $(SPID3R_KHELPER_OBJ) $(YAMFS_ENGINE_OBJ)
+OBJS += $(SPID3R_KHELPER_OBJ) $(YAMFS_ENGINE_OBJ) $(YAMFILTER_ENGINE_OBJ)
 
 # ---- NIC selection for the QEMU targets -----------------------------------
 # The network stack binds whichever driver matches the device present, so the
@@ -203,7 +208,7 @@ USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 sysroot-pal debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 sysroot-pal debug iso setup
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -387,6 +392,16 @@ $(P6_STORAGE_ELF): src/os/apps/p6_storage_test.c src/os/apps/user.ld $(LIBC_OBJS
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p6_storage_test.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
+$(P7_NET_TEST_ELF): src/os/apps/p7_net_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p7_net_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(TLS_WORKER_ELF): src/os/apps/tls_worker.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/tls_worker.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
 $(BUILD_DIR)/pal/spid3r_cli_entry.o: src/os/apps/spid3r_cli_entry.c
 	@mkdir -p $(dir $@)
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
@@ -467,6 +482,16 @@ $(SPID3R_IPC_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_ipc_test.matrix $(PAL_CRT0_OBJ
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
 
 $(SPID3R_SIMD_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_simd_test.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(SPID3R_P7_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_p7_test.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YFW_ELF): $(SRC_DIR)/os/apps/cli/yfw.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
@@ -555,7 +580,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -587,11 +612,15 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(P4_MM_TEST_ELF) $(ISO_DIR)/boot/p4-mm-test.elf
 	cp $(P5_OVERLOAD_ELF) $(ISO_DIR)/boot/p5-overload-test.elf
 	cp $(P6_STORAGE_ELF) $(ISO_DIR)/boot/p6-storage-test.elf
+	cp $(P7_NET_TEST_ELF) $(ISO_DIR)/boot/p7-net-test.elf
+	cp $(TLS_WORKER_ELF) $(ISO_DIR)/boot/tls-worker.elf
 	cp $(SPID3R_HELLO_ELF) $(ISO_DIR)/boot/spid3r-hello.elf
 	cp $(SPID3R_SVC_ELF) $(ISO_DIR)/boot/spid3r-svc.elf
 	cp $(SPID3R_IPC_TEST_ELF) $(ISO_DIR)/boot/spid3r-ipc-test.elf
 	cp $(SPID3R_SIMD_TEST_ELF) $(ISO_DIR)/boot/spid3r-simd-test.elf
 	cp $(SPID3R_P5_TEST_ELF) $(ISO_DIR)/boot/spid3r-p5-test.elf
+	cp $(SPID3R_P7_TEST_ELF) $(ISO_DIR)/boot/spid3r-p7-test.elf
+	cp $(YFW_ELF) $(ISO_DIR)/boot/yfw.elf
 	
 	# Copy limine config
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
@@ -755,6 +784,10 @@ verify-p5: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
 verify-p6: $(KERNEL_ISO)
 	@echo "[VERIFY] Running Phase 6 Cloud Storage (ECAM/MSI-X, VirtIO 1.2 + SCSI, NVMe + GPT, POSIX VFS + FatFs /boot/efi, YamFS CoW + SIGKILL Crash Gate)"
 	@python3 scripts/p6_probe.py --iso $(KERNEL_ISO)
+
+verify-p7: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 7 Cloud Networking (MQ VirtIO-net/ENA/gVNIC, NetNS/Bridge/Veth, 100k epoll/YamRing, SYN cookies, YamFilter & Ring-3 TLS)"
+	@python3 scripts/p7_probe.py $(KERNEL_ISO) $(DISK_IMG) $(SERVER_CERT)
 
 # Bounded serial-log verification for development/CI. Strict exit propagation
 # (zero || true masking) with JSON + JUnit XML output in build/.

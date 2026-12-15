@@ -278,3 +278,208 @@ int64_t yam_pal_psi_io_some_us(void) {
         return 0;
     return (int64_t)psi.io_some_us;
 }
+
+/* ---- Phase 7: YamRing, sendfile, NetCtl & YamFilter C-ABI Bridges ---- */
+typedef struct {
+    int                  fd;
+    yamring_params_t     params;
+    yamring_shared_hdr_t *hdr;
+    yamring_sqe_t        *sqes;
+    yamring_cqe_t        *cqes;
+    uint32_t             pending_sq_push;
+} pal_yamring_slot_t;
+
+static pal_yamring_slot_t g_pal_rings[16];
+static uint64_t g_pal_last_cqe_data = 0;
+
+static pal_yamring_slot_t *pal_ring_find(int fd) {
+    for (int i = 0; i < 16; i++) {
+        if (g_pal_rings[i].hdr && g_pal_rings[i].fd == fd) return &g_pal_rings[i];
+    }
+    return NULL;
+}
+
+int64_t yam_pal_yamring_setup(int64_t entries) {
+    yamring_params_t params;
+    int fd = (int)syscall2(SYS_YAMRING_SETUP, (uint64_t)(uint32_t)entries, (uint64_t)(uintptr_t)&params);
+    if (fd < 0) return fd;
+    for (int i = 0; i < 16; i++) {
+        if (!g_pal_rings[i].hdr) {
+            g_pal_rings[i].fd = fd;
+            g_pal_rings[i].params = params;
+            g_pal_rings[i].hdr  = (yamring_shared_hdr_t *)(uintptr_t)params.ring_user_addr;
+            g_pal_rings[i].sqes = (yamring_sqe_t *)(uintptr_t)(params.ring_user_addr + params.sqes_offset);
+            g_pal_rings[i].cqes = (yamring_cqe_t *)(uintptr_t)(params.ring_user_addr + params.cqes_offset);
+            g_pal_rings[i].pending_sq_push = 0;
+            return (int64_t)fd;
+        }
+    }
+    syscall1(SYS_CLOSE, (uint64_t)fd);
+    return -1;
+}
+
+static int64_t pal_ring_queue_sqe(int64_t ring_fd, const yamring_sqe_t *sqe) {
+    pal_yamring_slot_t *r = pal_ring_find((int)ring_fd);
+    if (!r || !r->hdr) return -1;
+    uint32_t tail = __atomic_load_n(&r->hdr->sq_tail, __ATOMIC_RELAXED);
+    uint32_t head = __atomic_load_n(&r->hdr->sq_head, __ATOMIC_ACQUIRE);
+    if (tail - head >= r->hdr->sq_entries) return -11; /* EAGAIN */
+    r->sqes[tail & r->hdr->sq_mask] = *sqe;
+    __atomic_store_n(&r->hdr->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+    r->pending_sq_push++;
+    return 0;
+}
+
+int64_t yam_pal_yamring_submit_nop(int64_t ring_fd, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_NOP;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_submit_poll(int64_t ring_fd, int64_t fd, int64_t events, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_POLL_ADD;
+    s.fd = (i32)fd;
+    s.rw_flags = (u32)events;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_submit_recv(int64_t ring_fd, int64_t fd, uint64_t buf_addr, int64_t len, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_RECV;
+    s.fd = (i32)fd;
+    s.addr = buf_addr;
+    s.len = (u32)len;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_submit_send(int64_t ring_fd, int64_t fd, uint64_t buf_addr, int64_t len, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_SEND;
+    s.fd = (i32)fd;
+    s.addr = buf_addr;
+    s.len = (u32)len;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_submit_sendfile(int64_t ring_fd, int64_t out_fd, int64_t in_fd, int64_t len, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_SENDFILE;
+    s.fd = (i32)out_fd;
+    s.addr = (u64)in_fd;
+    s.addr2 = 0;
+    s.len = (u32)len;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_enter(int64_t ring_fd, int64_t to_submit, int64_t min_complete) {
+    pal_yamring_slot_t *r = pal_ring_find((int)ring_fd);
+    if (!r) return -1;
+    uint32_t sub = (to_submit < 0) ? r->pending_sq_push : (uint32_t)to_submit;
+    int64_t rc = (int64_t)syscall4(SYS_YAMRING_ENTER, (uint64_t)ring_fd, sub,
+                                   (uint64_t)(uint32_t)min_complete, YAMRING_ENTER_GETEVENTS);
+    if (rc > 0 && r->pending_sq_push >= (uint32_t)rc) r->pending_sq_push -= (uint32_t)rc;
+    else if (rc > 0) r->pending_sq_push = 0;
+    return rc;
+}
+
+int64_t yam_pal_yamring_cq_ready(int64_t ring_fd) {
+    pal_yamring_slot_t *r = pal_ring_find((int)ring_fd);
+    if (!r || !r->hdr) return 0;
+    uint32_t tail = __atomic_load_n(&r->hdr->cq_tail, __ATOMIC_ACQUIRE);
+    uint32_t head = __atomic_load_n(&r->hdr->cq_head, __ATOMIC_RELAXED);
+    return (int64_t)(tail - head);
+}
+
+int64_t yam_pal_yamring_pop_cqe_res(int64_t ring_fd) {
+    pal_yamring_slot_t *r = pal_ring_find((int)ring_fd);
+    if (!r || !r->hdr) return -11;
+    uint32_t tail = __atomic_load_n(&r->hdr->cq_tail, __ATOMIC_ACQUIRE);
+    uint32_t head = __atomic_load_n(&r->hdr->cq_head, __ATOMIC_RELAXED);
+    if (tail == head) return -11;
+    yamring_cqe_t c = r->cqes[head & r->hdr->cq_mask];
+    g_pal_last_cqe_data = c.user_data;
+    __atomic_store_n(&r->hdr->cq_head, head + 1u, __ATOMIC_RELEASE);
+    return (int64_t)c.res;
+}
+
+int64_t yam_pal_yamring_last_cqe_data(void) {
+    return (int64_t)g_pal_last_cqe_data;
+}
+
+int64_t yam_pal_yamring_close(int64_t ring_fd) {
+    pal_yamring_slot_t *r = pal_ring_find((int)ring_fd);
+    if (r) {
+        r->hdr = NULL;
+        r->fd = -1;
+    }
+    return (int64_t)syscall1(SYS_CLOSE, (uint64_t)ring_fd);
+}
+
+int64_t yam_pal_sendfile(int64_t out_fd, int64_t in_fd, int64_t count) {
+    return (int64_t)syscall4(SYS_SENDFILE, (uint64_t)out_fd, (uint64_t)in_fd, 0, (uint64_t)count);
+}
+
+int64_t yam_pal_yfw_add_rule(int64_t action, int64_t dir, int64_t proto, uint32_t src_ip,
+                             uint32_t src_mask, int64_t dst_port, int64_t rate_pps, int64_t burst) {
+    yam_yfw_ctl_arg_t arg;
+    for (size_t i = 0; i < sizeof(arg); i++) ((uint8_t *)&arg)[i] = 0;
+    arg.rule.action = (u8)action;
+    arg.rule.dir = (u8)dir;
+    arg.rule.proto = (u8)proto;
+    arg.rule.src_ip = src_ip;
+    arg.rule.src_mask = src_mask;
+    arg.rule.dst_port = (u16)dst_port;
+    arg.rule.rate_pps = (u16)rate_pps;
+    arg.rule.burst = (u32)burst;
+    return (int64_t)syscall4(SYS_YFW_CTL, YFW_CTL_ADD_RULE, (uint64_t)(uintptr_t)&arg, 0, 0);
+}
+
+int64_t yam_pal_yfw_flush(void) {
+    yam_yfw_ctl_arg_t arg;
+    for (size_t i = 0; i < sizeof(arg); i++) ((uint8_t *)&arg)[i] = 0;
+    return (int64_t)syscall4(SYS_YFW_CTL, YFW_CTL_FLUSH, (uint64_t)(uintptr_t)&arg, 0, 0);
+}
+
+int64_t yam_pal_yfw_stat(int64_t which) {
+    yam_yfw_ctl_arg_t arg;
+    for (size_t i = 0; i < sizeof(arg); i++) ((uint8_t *)&arg)[i] = 0;
+    if (syscall4(SYS_YFW_CTL, YFW_CTL_GET_STATS, (uint64_t)(uintptr_t)&arg, 0, 0) != 0) return -1;
+    switch (which) {
+        case 0: return (int64_t)arg.packets_inspected;
+        case 1: return (int64_t)arg.packets_dropped;
+        case 2: return (int64_t)arg.packets_ratelimited;
+        case 3: return (int64_t)arg.packets_spoof_dropped;
+        case 4: return (int64_t)arg.packets_masqueraded;
+        case 5: return (int64_t)arg.conntrack_entries;
+        case 6: return (int64_t)arg.rule_count;
+        default: return 0;
+    }
+}
+
+int64_t yam_pal_net_tcp_stat(int64_t which) {
+    yam_net_ctl_arg_t arg;
+    for (size_t i = 0; i < sizeof(arg); i++) ((uint8_t *)&arg)[i] = 0;
+    if (syscall2(SYS_NET_CTL, YAM_NET_CTL_TCP_STATS, (uint64_t)(uintptr_t)&arg) != 0) return -1;
+    switch (which) {
+        case 0: return (int64_t)arg.out1; /* active */
+        case 1: return (int64_t)arg.out2; /* established */
+        case 2: return (int64_t)arg.out3; /* listen */
+        case 3: return (int64_t)arg.out4; /* syncookies_sent */
+        case 4: return (int64_t)arg.out5; /* syncookies_verified */
+        case 5: return (int64_t)arg.out6; /* reuseport_dispatches */
+        case 6: return (int64_t)arg.out7; /* sack_retransmits */
+        case 7: return (int64_t)arg.out8; /* cubic_adjusts */
+        default: return 0;
+    }
+}

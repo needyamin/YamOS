@@ -1,0 +1,147 @@
+// YamFilter Ring-0 Packet Inspection, Conntrack Hash & DDoS Token Bucket Engine
+// Compiled via `spid3r --profile=kernel` (`-mno-sse -mcmodel=kernel`, pure integer)
+//
+// Struct layout compatibility (`yam_yfw_rule_t` in src/kernel/api/syscall.h):
+//   +0  u32 id
+//   +4  u8  action    (0=ALLOW, 1=DROP, 2=RATELIMIT, 3=MASQUERADE)
+//   +5  u8  dir       (0=ANY, 1=IN, 2=OUT, 3=FWD)
+//   +6  u8  proto     (0=any, 6=tcp, 17=udp, 1=icmp)
+//   +7  u8  flags
+//   +8  u32 src_ip
+//   +12 u32 src_mask
+//   +16 u32 dst_ip
+//   +20 u32 dst_mask
+//   +24 u16 dst_port
+//   +26 u16 rate_pps
+//   +28 u32 burst
+//   +32 u64 hits
+//   +40 u64 drops
+//
+// Bucket layout (`yfw_bucket_t`, 24 bytes):
+//   +0  u32 src_ip
+//   +4  u32 tokens_milli  (tokens * 1000)
+//   +8  u64 last_ms
+//   +16 u64 drops
+
+public fn yamfilter_k_hash5(src_ip: int, dst_ip: int, ports_proto: int) -> int {
+    let h = 2166136261;
+    h = bit_xor(h, bit_and(src_ip, 0xFFFFFFFF));
+    h = bit_and((h * 16777619), 0xFFFFFFFF);
+    h = bit_xor(h, bit_and(dst_ip, 0xFFFFFFFF));
+    h = bit_and((h * 16777619), 0xFFFFFFFF);
+    h = bit_xor(h, bit_and(ports_proto, 0xFFFFFFFF));
+    h = bit_and((h * 16777619), 0xFFFFFFFF);
+    h = bit_xor(h, shr(h, 16));
+    h = bit_and((h * 0x45d9f3b), 0xFFFFFFFF);
+    return bit_and(bit_xor(h, shr(h, 16)), 0xFFFFFFFF);
+}
+
+// Anti-spoof verification on ingress/forward:
+// Rejects external ingress claiming 127.0.0.0/8 loopback, 0.0.0.0/8 from external,
+// multicast source (>= 224.0.0.0), or limited broadcast source.
+public fn yamfilter_k_spoof_check(yfw_dir: int, if_is_lo: int, src_ip: int) -> int {
+    let first_octet = bit_and(shr(src_ip, 24), 0xFF);
+    if if_is_lo == 0 && yfw_dir == 1 {
+        if first_octet == 127 {
+            return 1;
+        }
+        if src_ip == 0xFFFFFFFF {
+            return 1;
+        }
+    }
+    if first_octet >= 224 {
+        return 1;
+    }
+    return 0;
+}
+
+// Per-IP token bucket limiter using fixed-point milli-tokens (1 packet = 1000 tokens).
+// Returns 1 if packet is allowed, 0 if rate-limited (drops incremented).
+public fn yamfilter_k_token_bucket(bucket_addr: int, now_ms: int, rate_pps: int, burst: int) -> int {
+    if bucket_addr == 0 {
+        return 1;
+    }
+    let eff_rate = rate_pps;
+    if eff_rate <= 0 {
+        eff_rate = 100;
+    }
+    let eff_burst = burst;
+    if eff_burst <= 0 {
+        eff_burst = eff_rate;
+    }
+    let max_tokens = eff_burst * 1000;
+    let tokens = mmio_read32(bucket_addr + 4);
+    let last_ms = mmio_read64(bucket_addr + 8);
+
+    if last_ms == 0 {
+        tokens = max_tokens;
+        mmio_write64(bucket_addr + 8, now_ms);
+    } else if now_ms > last_ms {
+        let dt = now_ms - last_ms;
+        if dt > 60000 {
+            dt = 60000;
+        }
+        let add = dt * eff_rate;
+        tokens = tokens + add;
+        if tokens > max_tokens {
+            tokens = max_tokens;
+        }
+        mmio_write64(bucket_addr + 8, now_ms);
+    }
+
+    if tokens >= 1000 {
+        tokens = tokens - 1000;
+        mmio_write32(bucket_addr + 4, tokens);
+        return 1;
+    }
+
+    let drops = mmio_read64(bucket_addr + 16) + 1;
+    mmio_write64(bucket_addr + 16, drops);
+    mmio_write32(bucket_addr + 4, tokens);
+    return 0;
+}
+
+// Evaluates one `yam_yfw_rule_t` against a packet tuple.
+// Returns rule.action (0..3) on match, or -1 if rule does not match.
+public fn yamfilter_k_eval_rule(
+    rule_addr: int,
+    yfw_dir: int,
+    proto: int,
+    src_ip: int,
+    dst_ip: int,
+    dst_port: int
+) -> int {
+    if rule_addr == 0 {
+        return -1;
+    }
+    let r_dir = mmio_read8(rule_addr + 5);
+    if r_dir != 0 && r_dir != yfw_dir {
+        return -1;
+    }
+    let r_proto = mmio_read8(rule_addr + 6);
+    if r_proto != 0 && r_proto != proto {
+        return -1;
+    }
+    let r_src_mask = bit_and(mmio_read32(rule_addr + 12), 0xFFFFFFFF);
+    if r_src_mask != 0 {
+        let r_src_ip = bit_and(mmio_read32(rule_addr + 8), 0xFFFFFFFF);
+        if bit_and(src_ip, r_src_mask) != bit_and(r_src_ip, r_src_mask) {
+            return -1;
+        }
+    }
+    let r_dst_mask = bit_and(mmio_read32(rule_addr + 20), 0xFFFFFFFF);
+    if r_dst_mask != 0 {
+        let r_dst_ip = bit_and(mmio_read32(rule_addr + 16), 0xFFFFFFFF);
+        if bit_and(dst_ip, r_dst_mask) != bit_and(r_dst_ip, r_dst_mask) {
+            return -1;
+        }
+    }
+    let r_port = bit_and(mmio_read32(rule_addr + 24), 0xFFFF);
+    if r_port != 0 && r_port != bit_and(dst_port, 0xFFFF) {
+        return -1;
+    }
+
+    let hits = mmio_read64(rule_addr + 32) + 1;
+    mmio_write64(rule_addr + 32, hits);
+    return mmio_read8(rule_addr + 4);
+}

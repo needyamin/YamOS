@@ -38,7 +38,7 @@ try {
     Write-Host "[P3-LINK] build\spid3r.elf ready ($elfSize bytes)"
 
     New-Item -ItemType Directory -Force -Path "build\cli" | Out-Null
-    $cliTools = @("yps", "ytop", "ynet", "ymem", "ylog", "yconf", "yamtool")
+    $cliTools = @("yps", "ytop", "ynet", "ymem", "ylog", "yconf", "yfw", "yamtool")
     foreach ($tool in $cliTools) {
         Write-Host "[P3-CLI] Building src\os\apps\cli\$tool.matrix -> build\cli\$tool.elf"
         & $Spid3rBin build "src\os\apps\cli\$tool.matrix" --target x86_64-unknown-yamos --sysroot $Sysroot --release -o "build\cli\$tool.elf"
@@ -261,11 +261,11 @@ fn main() -> int {
 
     Write-Utf8NoBom (Join-Path $Stage "etc\yamos\system.conf") "hostname=yamos-cloud`nrelease=0.6.0-server`njit_policy=wx_capability`nsec_b=ed25519`n"
 
-    Write-Host "[P3-DISK] Packing 256 MiB FAT32 build\p3-toolchain.disk inside yamos-build..."
+        Write-Host "[P3-DISK] Packing 320 MiB FAT32 build\p3-toolchain.disk inside yamos-build..."
     docker run --rm -v "${RepoRoot}:/work" -w /work yamos-build bash -c '
         set -euo pipefail
         rm -f build/p3-toolchain.disk
-        truncate -s 256M build/p3-toolchain.disk
+        truncate -s 320M build/p3-toolchain.disk
         if command -v mkfs.fat >/dev/null 2>&1; then
             mkfs.fat -F 32 -s 4 -n YAMP3 build/p3-toolchain.disk >/dev/null
         else

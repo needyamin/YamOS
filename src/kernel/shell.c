@@ -19,6 +19,7 @@
 #include "drivers/timer/pit.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
+#include "net/yamfilter/yamfilter.h"
 #include "net/remote_console.h"
 #include "ipc/ipc.h"
 #include "fs/vfs.h"
@@ -2175,6 +2176,21 @@ static bool sh_run_program(char *line) {
     return true;
 }
 
+static void cmd_yfw(const char *args) {
+    if (args && strcmp(args, "flush") == 0) {
+        yamfilter_flush();
+        kprintf_color(C_OK, "  YamFilter rules & buckets flushed.\n");
+        return;
+    }
+    yam_yfw_ctl_arg_t st;
+    yamfilter_get_stats(&st);
+    kprintf_color(C_HEADER, "  YamFilter (Spid3r Kernel Firewall & Conntrack)\n");
+    kprintf_color(C_VALUE, "  rules=%u  conntrack=%lu  inspected=%lu  dropped=%lu  ratelimited=%lu  spoof_dropped=%lu  masqueraded=%lu\n",
+                  st.rule_count, st.conntrack_entries, st.packets_inspected,
+                  st.packets_dropped, st.packets_ratelimited,
+                  st.packets_spoof_dropped, st.packets_masqueraded);
+}
+
 /* ============================================================================
  * Command Parser
  * ============================================================================ */
@@ -2247,6 +2263,10 @@ static void parse_command_inner(char *cmd) {
         cmd_ip(cmd + 3);
     } else if (strcmp(cmd, "netstat") == 0) {
         cmd_netstat();
+    } else if (strcmp(cmd, "yfw") == 0) {
+        cmd_yfw(NULL);
+    } else if (strncmp(cmd, "yfw ", 4) == 0) {
+        cmd_yfw(cmd + 4);
     } else if (strcmp(cmd, "ping") == 0) {
         cmd_ping(NULL);
     } else if (strncmp(cmd, "ping ", 5) == 0) {

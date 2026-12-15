@@ -569,6 +569,9 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
         return NULL;
     }
     if (t->cgroup) t->cgroup_attached = 1;
+    t->net_ns_id = t->parent ? t->parent->net_ns_id : 0u;
+    t->uid = t->parent ? t->parent->uid : 0u;
+    t->gid = t->parent ? t->parent->gid : 0u;
     t->sigaltstack_flags = 2; /* SS_DISABLE */
     sched_tg_init_singleton(t);
     memset(t->name, 0, sizeof(t->name));

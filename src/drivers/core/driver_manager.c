@@ -117,6 +117,27 @@ void driver_manager_init(void) {
         .match_vendor_device = true,
     });
     driver_register_pci((kernel_driver_t){
+        .name = "aws-ena",
+        .subsystem = "net",
+        .vendor_id = 0x1D0F,
+        .device_id = 0xEC20,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "aws-ena-llq",
+        .subsystem = "net",
+        .vendor_id = 0x1D0F,
+        .device_id = 0xEC21,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "gcp-gvnic",
+        .subsystem = "net",
+        .vendor_id = 0x1AE0,
+        .device_id = 0x0042,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
         .name = "nvme",
         .subsystem = "block",
         .class_id = 0x01,

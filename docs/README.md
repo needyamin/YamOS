@@ -36,6 +36,7 @@ below is the prose version of some part of it.
 | [phase4-cloud-ram.md](phase4-cloud-ram.md) | 64 TiB sparse `vmemmap`, binary buddy + PCP, `#PF` demand paging, unified radix Page Cache |
 | [phase5-yamgc-overload.md](phase5-yamgc-overload.md) | `SYS_MADVISE` (`MADV_FREE`), YamGC 3.0 (2 MiB super-slabs, card tables, concurrent mark), `IoBuf`/`ArenaSlice`, `YAM_NODE_MEMORY`, cgroup v2 & PSI |
 | [phase6-cloud-storage-yamfs.md](phase6-cloud-storage-yamfs.md) | PCIe ECAM + MSI-X, Modern VirtIO 1.2 (`blk`/`scsi`/`net`), PCIe NVMe + CRC32 GPT, POSIX VFS + `/boot/efi` ESP, `YamFS` CoW B+tree (Spid3r `--profile=kernel`) |
+| [phase7-cloud-networking.md](phase7-cloud-networking.md) | Cloud NIC Trio (`virtio-net` MQ, `ENA`, `gVNIC`), `lo`/LPM/NetNS/Bridge/`veth`, NAPI/RSS, 131k TCP/CUBIC/SACK/SYN cookies, O(1) `epoll`/`YamRing`, Ring-3 TLS worker & `YamFilter`/`yfw` |
 | [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input |
 | [probes.md](probes.md) | The four probe scripts and how to add another |
 

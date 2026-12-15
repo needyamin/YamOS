@@ -104,8 +104,11 @@ typedef struct task {
     /* Cgroup */
     struct cgroup *cgroup;
 
-    /* YamGraph */
+    /* YamGraph & Credentials / NetNS */
     u32           graph_node;
+    u32           net_ns_id;
+    u32           uid;
+    u32           gid;
     u64           jit_cap_edge;
     u64           syscall_rip;
     u32           sec_flags;

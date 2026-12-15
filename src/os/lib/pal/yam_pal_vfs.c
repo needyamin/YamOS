@@ -530,7 +530,23 @@ int fcntl(int fd, int cmd, ...) {
 }
 
 int ioctl(int fd, unsigned long request, ...) {
-    (void)fd; (void)request;
+    if (request == 0x5421UL /* FIONBIO */) {
+        va_list ap;
+        va_start(ap, request);
+        int *nb = va_arg(ap, int *);
+        va_end(ap);
+        int fl = fcntl(fd, 3 /* F_GETFL */, 0);
+        if (fl < 0) fl = 0;
+        if (nb && *nb) fl |= 0x800;
+        else fl &= ~0x800;
+        return (fcntl(fd, 4 /* F_SETFL */, (long)fl) < 0) ? -1 : 0;
+    }
+    if (request == 0x5451UL /* FIOCLEX */) {
+        return (fcntl(fd, 2 /* F_SETFD */, 1) < 0) ? -1 : 0;
+    }
+    if (request == 0x5450UL /* FIONCLEX */) {
+        return (fcntl(fd, 2 /* F_SETFD */, 0) < 0) ? -1 : 0;
+    }
     *__errno_location() = PAL_ENOTTY;
     return -1;
 }
@@ -711,10 +727,9 @@ int64_t copy_file_range(int fd_in, int64_t *off_in, int fd_out, int64_t *off_out
     *__errno_location() = PAL_ENOSYS;
     return -1;
 }
+extern int64_t sendfile(int out_fd, int in_fd, int64_t *offset, size_t count);
 int64_t sendfile64(int out_fd, int in_fd, int64_t *offset, size_t count) {
-    (void)out_fd; (void)in_fd; (void)offset; (void)count;
-    *__errno_location() = PAL_ENOSYS;
-    return -1;
+    return sendfile(out_fd, in_fd, offset, count);
 }
 int64_t splice(int fd_in, int64_t *off_in, int fd_out, int64_t *off_out, size_t len, unsigned int flags) {
     (void)fd_in; (void)off_in; (void)fd_out; (void)off_out; (void)len; (void)flags;

@@ -114,6 +114,23 @@
 #define SYS_REMOVEXATTR       121
 #define SYS_YAMFS_CTL         122
 
+/* Phase 7: Cloud Networking, epoll, YamRing & YamFilter */
+#define SYS_SETSOCKOPT        123
+#define SYS_GETSOCKOPT        124
+#define SYS_SHUTDOWN          125
+#define SYS_GETSOCKNAME       126
+#define SYS_GETPEERNAME       127
+#define SYS_ACCEPT4           128
+#define SYS_EPOLL_CREATE1     129
+#define SYS_EPOLL_CTL         130
+#define SYS_EPOLL_WAIT        131
+#define SYS_YAMRING_SETUP     132
+#define SYS_YAMRING_ENTER     133
+#define SYS_YAMRING_CTL       134
+#define SYS_SENDFILE          135
+#define SYS_NET_CTL           136
+#define SYS_YFW_CTL           137
+
 #ifndef YAM_POSIX_LOCK_DEFINED
 #define YAM_POSIX_LOCK_DEFINED
 #define YAM_O_DIRECT    0x4000u
@@ -480,6 +497,164 @@ typedef struct {
 
 #define YAM_CLOCK_REALTIME  0
 #define YAM_CLOCK_MONOTONIC 1
+
+#ifndef YAM_PHASE7_ABI_DEFINED
+#define YAM_PHASE7_ABI_DEFINED
+
+#define YAMRING_OP_NOP       0u
+#define YAMRING_OP_ACCEPT    1u
+#define YAMRING_OP_RECV      2u
+#define YAMRING_OP_SEND      3u
+#define YAMRING_OP_READ      4u
+#define YAMRING_OP_WRITE     5u
+#define YAMRING_OP_SENDFILE  6u
+#define YAMRING_OP_POLL_ADD  7u
+#define YAMRING_OP_CLOSE     8u
+#define YAMRING_OP_TIMEOUT   9u
+
+#define YAMRING_SQE_FIXED_BUF  (1u << 0)
+#define YAMRING_SQE_NONBLOCK   (1u << 1)
+
+#define YAMRING_ENTER_GETEVENTS (1u << 0)
+#define YAMRING_CTL_REG_BUFFERS 1u
+#define YAMRING_CTL_STATS       2u
+
+typedef struct {
+    u8  opcode;
+    u8  flags;
+    u16 buf_index;
+    i32 fd;
+    u64 addr;
+    u64 addr2;
+    u32 len;
+    u32 rw_flags;
+    u64 user_data;
+    u8  pad[16];
+} yamring_sqe_t;
+
+typedef struct {
+    u64 user_data;
+    i32 res;
+    u32 flags;
+} yamring_cqe_t;
+
+typedef struct {
+    volatile u32 sq_head;
+    volatile u32 sq_tail;
+    u32          sq_mask;
+    u32          sq_entries;
+    volatile u32 cq_head;
+    volatile u32 cq_tail;
+    u32          cq_mask;
+    u32          cq_entries;
+    u32          dropped;
+    u32          flags;
+    u64          total_submitted;
+    u64          total_completed;
+} yamring_shared_hdr_t;
+
+typedef struct {
+    u32 sq_entries;
+    u32 cq_entries;
+    u32 flags;
+    u32 ring_pages;
+    u64 ring_user_addr;
+    u64 sqes_offset;
+    u64 cqes_offset;
+    u64 sq_size;
+    u64 cq_size;
+} yamring_params_t;
+
+typedef struct {
+    u64 base;
+    u64 len;
+} yamring_iovec_t;
+
+#define YAM_NET_CTL_IF_COUNT         1u
+#define YAM_NET_CTL_IF_GET           2u
+#define YAM_NET_CTL_ROUTE_ADD        3u
+#define YAM_NET_CTL_ROUTE_DEL        4u
+#define YAM_NET_CTL_BRIDGE_CREATE    5u
+#define YAM_NET_CTL_BRIDGE_ADD_PORT  6u
+#define YAM_NET_CTL_VETH_PAIR        7u
+#define YAM_NET_CTL_NETNS_CREATE     8u
+#define YAM_NET_CTL_NETNS_ENTER      9u
+#define YAM_NET_CTL_ENA_SELFTEST     10u
+#define YAM_NET_CTL_GVNIC_SELFTEST   11u
+#define YAM_NET_CTL_TCP_STATS        12u
+#define YAM_NET_CTL_SYNCOOKIE_FORCE  13u
+#define YAM_NET_CTL_RSS_HASH         14u
+#define YAM_NET_CTL_NAPI_STATS       15u
+#define YAM_NET_CTL_LO_PING          16u
+#define YAM_NET_CTL_IF_SET_ADDR      17u
+
+typedef struct {
+    char name[24];
+    char name2[24];
+    u32  u1;
+    u32  u2;
+    u32  u3;
+    u32  u4;
+    u32  u5;
+    u32  u6;
+    u64  out1;
+    u64  out2;
+    u64  out3;
+    u64  out4;
+    u64  out5;
+    u64  out6;
+    u64  out7;
+    u64  out8;
+} yam_net_ctl_arg_t;
+
+#define YFW_ACT_ALLOW      0u
+#define YFW_ACT_DROP       1u
+#define YFW_ACT_RATELIMIT  2u
+#define YFW_ACT_MASQUERADE 3u
+
+#define YFW_DIR_ANY        0u
+#define YFW_DIR_IN         1u
+#define YFW_DIR_OUT        2u
+#define YFW_DIR_FWD        3u
+
+#define YFW_CTL_ADD_RULE      1u
+#define YFW_CTL_DEL_RULE      2u
+#define YFW_CTL_FLUSH         3u
+#define YFW_CTL_GET_STATS     4u
+#define YFW_CTL_LIST_RULES    5u
+#define YFW_CTL_TEST_PKT      6u
+#define YFW_CTL_SET_NAT_IF    7u
+
+typedef struct {
+    u32 id;
+    u8  action;
+    u8  dir;
+    u8  proto;
+    u8  flags;
+    u32 src_ip;
+    u32 src_mask;
+    u32 dst_ip;
+    u32 dst_mask;
+    u16 dst_port;
+    u16 rate_pps;
+    u32 burst;
+    u64 hits;
+    u64 drops;
+} yam_yfw_rule_t;
+
+typedef struct {
+    yam_yfw_rule_t rule;
+    u64 packets_inspected;
+    u64 packets_dropped;
+    u64 packets_ratelimited;
+    u64 packets_spoof_dropped;
+    u64 packets_masqueraded;
+    u64 conntrack_entries;
+    u32 nat_ext_ip;
+    u32 rule_count;
+} yam_yfw_ctl_arg_t;
+
+#endif /* YAM_PHASE7_ABI_DEFINED */
 
 static inline u64 syscall0(u64 num) {
     u64 ret;

@@ -1,0 +1,97 @@
+// yfw - YamFilter Firewall, Conntrack & DDoS Rate-Limit CLI (Native Spid3r AOT)
+import "yamos";
+
+fn parse_int(s: string, fallback: int) -> int {
+    let r = s.to_int();
+    if r.is_ok() {
+        return r.unwrap();
+    }
+    return fallback;
+}
+
+fn has_flag(flag: string) -> bool {
+    for a in args() {
+        if a == flag {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn main() -> int {
+    let argv = args();
+    let json_mode = has_flag("--json");
+    let sub = "status";
+    if argv.len() >= 1 && argv[0] != "--json" {
+        sub = argv[0];
+    }
+
+    if sub == "flush" {
+        let rc = yamos_yfw_flush();
+        if rc != 0 {
+            eprint("yfw: flush failed\n");
+            return 1;
+        }
+        println("yfw: flushed all rules and buckets");
+        return 0;
+    }
+
+    if sub == "ratelimit" {
+        let pps = if argv.len() >= 2 { parse_int(argv[1], 100) } else { 100 };
+        let burst = if argv.len() >= 3 { parse_int(argv[2], 200) } else { pps * 2 };
+        // action=2 (RATELIMIT), dir=1 (IN), proto=6 (TCP)
+        let id = yamos_yfw_add_rule(2, 1, 6, 0, 0, 0, pps, burst);
+        if id <= 0 {
+            eprint("yfw: add ratelimit rule failed\n");
+            return 1;
+        }
+        println("yfw: added ratelimit id=" + string(id) + " pps=" + string(pps) + " burst=" + string(burst));
+        return 0;
+    }
+
+    if sub == "drop-port" {
+        let port = if argv.len() >= 2 { parse_int(argv[1], 0) } else { 0 };
+        if port <= 0 {
+            eprint("usage: yfw drop-port <port>\n");
+            return 2;
+        }
+        let id = yamos_yfw_add_rule(1, 1, 6, 0, 0, port, 0, 0);
+        if id <= 0 {
+            eprint("yfw: add drop rule failed\n");
+            return 1;
+        }
+        println("yfw: added drop rule id=" + string(id) + " dport=" + string(port));
+        return 0;
+    }
+
+    let inspected = yamos_yfw_stat(0);
+    let dropped = yamos_yfw_stat(1);
+    let ratelimited = yamos_yfw_stat(2);
+    let spoof_dropped = yamos_yfw_stat(3);
+    let masqueraded = yamos_yfw_stat(4);
+    let conntrack = yamos_yfw_stat(5);
+    let rules = yamos_yfw_stat(6);
+
+    if json_mode {
+        let m = map();
+        m["tool"] = "yfw";
+        m["inspected"] = inspected;
+        m["dropped"] = dropped;
+        m["ratelimited"] = ratelimited;
+        m["spoof_dropped"] = spoof_dropped;
+        m["masqueraded"] = masqueraded;
+        m["conntrack"] = conntrack;
+        m["rules"] = rules;
+        println(json_stringify(m));
+        return 0;
+    }
+
+    println("YamFilter rules=" + string(rules) +
+            " conntrack=" + string(conntrack) +
+            " inspected=" + string(inspected) +
+            " dropped=" + string(dropped) +
+            " ratelimited=" + string(ratelimited) +
+            " spoof_dropped=" + string(spoof_dropped) +
+            " masqueraded=" + string(masqueraded));
+    return 0;
+}

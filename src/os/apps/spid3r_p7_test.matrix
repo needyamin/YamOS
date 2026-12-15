@@ -1,0 +1,82 @@
+import "yamos";
+
+fn main() -> int {
+    // 1. YamRing via PAL C-ABI (SYS_YAMRING_SETUP / ENTER / shared CQE)
+    let yr_fd = yamos_yamring_setup(64);
+    if yr_fd < 0 {
+        println("P7_SPID3R FAIL yamos_yamring_setup=" + string(yr_fd));
+        return 1;
+    }
+    let _s1 = yamos_yamring_submit_nop(yr_fd, 777);
+    let entered = yamos_yamring_enter(yr_fd, 1, 1);
+    let ready = yamos_yamring_cq_ready(yr_fd);
+    let cqe_res = yamos_yamring_pop_cqe_res(yr_fd);
+    let cqe_data = yamos_yamring_last_cqe_data();
+    let _yc = yamos_yamring_close(yr_fd);
+    if entered < 1 or ready < 1 or cqe_res != 0 or cqe_data != 777 {
+        println("P7_SPID3R FAIL pal_yamring entered=" + string(entered) + " ready=" + string(ready) + " res=" + string(cqe_res) + " data=" + string(cqe_data));
+        return 2;
+    }
+
+    // 2. Spid3r stdlib TCP loopback + yamring_* + IoBuf + tcp_send_file + YamFilter/TCP telemetry
+    let ls_r = tcp_listen("127.0.0.1:18100");
+    if ls_r.is_err() {
+        println("P7_SPID3R FAIL tcp_listen: " + ls_r.unwrap_err());
+        return 3;
+    }
+    let ls = ls_r.unwrap();
+
+    let cli_r = tcp_connect("127.0.0.1:18100", 3000);
+    if cli_r.is_err() {
+        println("P7_SPID3R FAIL tcp_connect: " + cli_r.unwrap_err());
+        let _x = tcp_close(ls);
+        return 4;
+    }
+    let cli = cli_r.unwrap();
+
+    let acc_r = tcp_accept(ls);
+    if acc_r.is_err() {
+        println("P7_SPID3R FAIL tcp_accept: " + acc_r.unwrap_err());
+        let _x1 = tcp_close(cli);
+        let _x2 = tcp_close(ls);
+        return 5;
+    }
+    let acc = acc_r.unwrap();
+
+    // Test Spid3r stdlib yamring_* + IoBuf over loopback sockets
+    let ring = yamring_open(32).unwrap();
+    let ib = iobuf(256);
+    let sl = ib.alloc(14);
+    sl.write_str("SPID3R_RING_OK");
+    // Advance IoBuf inner len cleanly by allocating or write via sl; yamring_submit_send_iobuf reads slab[..len]
+    let _p = yamring_submit_poll(ring, cli, 4, 881).unwrap();
+    let _ent = yamring_enter(ring, 1, 1).unwrap();
+    let cqes = yamring_drain_cqe(ring, 8).unwrap();
+    let _cr = yamring_close(ring);
+    if cqes.len() < 1 {
+        println("P7_SPID3R FAIL yamring_drain_cqe empty");
+        return 6;
+    }
+
+    // Test tcp_send_file (routed through yamring_rt::yamos_sendfile zero-copy SYS_SENDFILE!)
+    let _wr = write_file("/tmp/sp7_sf.txt", "SPID3R_SENDFILE_P7_OK");
+    let sf_r = tcp_send_file(cli, "/tmp/sp7_sf.txt");
+    if sf_r.is_err() {
+        println("P7_SPID3R FAIL tcp_send_file: " + sf_r.unwrap_err());
+        return 7;
+    }
+    let msg = tcp_read(acc, 64).unwrap();
+    let _c1 = tcp_close(acc);
+    let _c2 = tcp_close(cli);
+    let _c3 = tcp_close(ls);
+
+    if msg != "SPID3R_SENDFILE_P7_OK" {
+        println("P7_SPID3R FAIL sendfile mismatch msg=" + msg);
+        return 8;
+    }
+
+    let tcp_estab = yamos_net_tcp_stat(1);
+    let yfw_insp = yamos_yfw_stat(0);
+    println("P7_SPID3R PASS cqes=" + string(cqes.len()) + " sf_bytes=" + string(sf_r.unwrap()) + " yfw_inspected=" + string(yfw_insp) + " tcp_estab=" + string(tcp_estab));
+    return 0;
+}

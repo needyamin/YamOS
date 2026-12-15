@@ -1,120 +1,99 @@
 /* ============================================================================
- * YamOS — telnetd: the remote console (Phase 7, stage A + C)
+ * YamOS — telnetd: remote console backend (Phase 7)
  *
- * Stage C puts TLS in front of the console. The listener is TLS-only once a
- * certificate exists: a client that speaks plaintext gets its handshake
- * rejected and its socket closed, because a silent plaintext fallback would
- * leave exactly the hole this stage was meant to close. When no certificate can
- * be loaded at all the listener still runs, but says so loudly on every boot.
+ * Ring-0 TLS termination has been moved out to the unprivileged Ring-3 worker
+ * (/bin/tls-worker, uid=1000, gid=1000), which terminates TLS 1.2/1.3 on port
+ * 2323 using O(1) epoll and proxies decrypted console streams over loopback
+ * (127.0.0.1:2324) to this loopback-only plaintext backend.
  * ============================================================================ */
 #include "telnetd.h"
 
+#include "../../../fs/elf.h"
 #include "../../../net/net.h"
 #include "../../../net/remote_console.h"
-#include "../../../net/tls_server.h"
 #include "../../../drivers/timer/pit.h"
 #include "../../../lib/kprintf.h"
 #include "../../../lib/klog.h"
 #include "../../../sched/sched.h"
+#include "../../../sched/wait.h"
 
-#define TELNETD_PORT 2323
+#define TELNETD_TLS_PORT     2323
+#define TELNETD_BACKEND_PORT 2324
 
-/* How long one client may hold the console before we take it back. The console
- * session is shared with the local keyboard, so a client that connects and
- * walks away would otherwise keep the prompt pointed at a dead socket. */
+/* How long one client may hold the console before we take it back. */
 #define TELNETD_IDLE_LIMIT_MS 600000ULL
 
-/* ---- TLS transport for the console rings -------------------------------- */
-
-static int tr_avail(void *ctx) {
-    return tls_conn_available((tls_conn_t *)ctx);
+static i64 spawn_ring3_tls_worker(void) {
+    const char *argv[] = { "/bin/tls-worker", NULL };
+    const char *envp[] = { "PATH=/bin:/usr/bin", "HOME=/", NULL };
+    i64 pid = elf_spawn_resolved_argv_envp("/bin/tls-worker", 1, argv, envp);
+    if (pid > 0) {
+        task_t *t = sched_find_task_by_pid((u64)pid);
+        if (t) {
+            t->uid = 1000;
+            t->gid = 1000;
+        }
+    }
+    return pid;
 }
-
-static int tr_recv(void *ctx, char *buf, usize cap) {
-    return tls_conn_read((tls_conn_t *)ctx, buf, cap);
-}
-
-static int tr_send(void *ctx, const char *buf, usize len) {
-    return tls_conn_write((tls_conn_t *)ctx, buf, len);
-}
-
-static bool tr_closed(void *ctx) {
-    return tls_conn_peer_closed((tls_conn_t *)ctx);
-}
-
-static const rc_transport_t g_tls_transport = {
-    tr_avail, tr_recv, tr_send, tr_closed
-};
 
 void telnetd_run(void *arg) {
     (void)arg;
 
     rc_init();
 
-    bool tls = tls_server_init();
-    if (tls)
-        klog_event("[  OK  ]", "telnetd: TLS ready (credentials: %s)",
-                   tls_server_cred_source());
-    else
-        klog_event("[ WARN ]", "telnetd: no TLS certificate (%s) - port %d stays PLAINTEXT",
-                   tls_server_error(), TELNETD_PORT);
-
     int ls = tcp_socket_nonblock();
     if (ls < 0) {
         klog_event("[ FAIL ]", "telnetd: no socket available");
         return;
     }
-    if (tcp_listen(ls, TELNETD_PORT) != 0) {
-        klog_event("[ FAIL ]", "telnetd: cannot listen on port %d", TELNETD_PORT);
+    if (tcp_bind(ls, 0x7F000001u /* 127.0.0.1 */, TELNETD_BACKEND_PORT) != 0 ||
+        tcp_listen(ls, TELNETD_BACKEND_PORT) != 0) {
+        klog_event("[ FAIL ]", "telnetd: cannot bind loopback backend on 127.0.0.1:%d",
+                   TELNETD_BACKEND_PORT);
         tcp_close(ls);
         return;
     }
 
-    if (!g_net_iface.is_up || !g_net_iface.dhcp_done)
-        klog_event("[ INFO ]", "telnetd: listening on %d (no address yet)",
-                   TELNETD_PORT);
-    else if (tls)
-        klog_event("[  OK  ]", "telnetd: listening on %d (remote console, TLS)",
-                   TELNETD_PORT);
-    else
-        klog_event("[  OK  ]", "telnetd: listening on %d (remote console, plaintext)",
-                   TELNETD_PORT);
+    i64 worker_pid = spawn_ring3_tls_worker();
+    if (worker_pid > 0) {
+        klog_event("[  OK  ]",
+                   "telnetd: listening on %d (remote console, Ring-3 TLS worker pid=%ld uid=1000 -> 127.0.0.1:%d)",
+                   TELNETD_TLS_PORT, worker_pid, TELNETD_BACKEND_PORT);
+    } else {
+        klog_event("[ WARN ]",
+                   "telnetd: /bin/tls-worker unavailable (rc=%ld) - external TLS port %d offline, loopback backend %d ready",
+                   worker_pid, TELNETD_TLS_PORT, TELNETD_BACKEND_PORT);
+    }
 
     for (;;) {
         int client = tcp_accept(ls);
         if (client < 0) {
-            /* -EAGAIN: nobody waiting. Keep the interface serviced. */
             net_poll();
-            sched_yield();
+            task_sleep_ms(10);
             continue;
         }
 
-        tls_conn_t *conn = NULL;
-        if (tls) {
-            conn = tls_server_accept(client);
-            if (!conn) {
-                /* Ready to serve TLS but this client would not handshake. Do not
-                 * quietly hand it a console. */
-                klog_event("[ INFO ]", "telnetd: TLS handshake rejected (fd=%d)", client);
-                tcp_close(client);
-                continue;
-            }
-            rc_attach_ex(&g_tls_transport, conn);
-            klog_event("[  OK  ]", "telnetd: client attached (fd=%d) %s %s, console is remote",
-                       client, tls_conn_version(conn), tls_conn_ciphersuite(conn));
-        } else {
-            rc_attach(client);
-            klog_event("[ INFO ]", "telnetd: PLAINTEXT client attached (fd=%d), console is remote",
-                       client);
+        u32 peer_ip = 0;
+        u16 peer_port = 0;
+        if (tcp_get_peer(client, &peer_ip, &peer_port) != 0 ||
+            (peer_ip & 0xFF000000u) != 0x7F000000u) {
+            klog_event("[ WARN ]", "telnetd: rejected non-loopback backend connection (ip=0x%x)", peer_ip);
+            tcp_close(client);
+            continue;
         }
 
+        rc_attach(client);
+        klog_event("[  OK  ]", "telnetd: Ring-3 TLS worker attached via loopback (fd=%d, peer_port=%u)",
+                   client, peer_port);
+
         u64 last_rx = pit_uptime_ms();
-        int  last_avail = 0;
+        int last_avail = 0;
         while (!rc_peer_gone()) {
             net_poll();
             rc_pump();
 
-            int avail = conn ? tls_conn_available(conn) : tcp_available(client);
+            int avail = tcp_available(client);
             if (avail != last_avail) {
                 last_avail = avail;
                 last_rx = pit_uptime_ms();
@@ -126,7 +105,6 @@ void telnetd_run(void *arg) {
         }
 
         rc_detach();
-        if (conn) tls_server_close(conn);
         tcp_close(client);
         klog_event("[ INFO ]", "telnetd: client detached, console is local again");
     }

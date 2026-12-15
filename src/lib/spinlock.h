@@ -16,8 +16,13 @@
 #define LOCK_RANK_OOM         32
 #define LOCK_RANK_CGROUP      35
 #define LOCK_RANK_TASK_TREE   40
+#define LOCK_RANK_NET         42
+#define LOCK_RANK_TCP         44
+#define LOCK_RANK_YFW         46
 #define LOCK_RANK_FUTEX       50
 #define LOCK_RANK_PIPE        55
+#define LOCK_RANK_EPOLL       58
+#define LOCK_RANK_YAMRING     59
 #define LOCK_RANK_WQ          60
 #define LOCK_RANK_RQ          70
 #define LOCK_RANK_FATFS       72
@@ -31,6 +36,7 @@
 #define LOCK_RANK_VBLK        91
 #define LOCK_RANK_VSCSI       91
 #define LOCK_RANK_NVME        91
+#define LOCK_RANK_NIC         91
 #define LOCK_RANK_TLB         92
 #define LOCK_RANK_CONSOLE     95
 #define LOCK_RANK_CONSOLE_SUB 96

@@ -116,7 +116,7 @@ void virtio_modern_driver_ok(virtio_modern_dev_t *m) {
     virtio_modern_set_status(m, (u8)(s | VIRTIO_STATUS_DRIVER_OK));
 }
 
-#define VIRTIO_MAX_MSIX_SLOTS 32
+#define VIRTIO_MAX_MSIX_SLOTS 64
 typedef struct {
     u8 vector;
     virtio_modern_dev_t *dev;
@@ -140,10 +140,10 @@ bool virtio_modern_setup_msix(virtio_modern_dev_t *m, u16 vector_count, void (*h
     if (!m || !m->pci || !pci_has_msix(m->pci)) return false;
     u16 tbl = pci_msix_table_size(m->pci);
     if (vector_count == 0) vector_count = 1;
-    if (vector_count > 8) vector_count = 8;
+    if (vector_count > 16) vector_count = 16;
     if (vector_count > tbl) vector_count = tbl;
 
-    u32 dests[8];
+    u32 dests[16];
     for (u16 i = 0; i < vector_count; i++) {
         u8 vec = apic_alloc_msi_vector();
         m->msix_idt_vecs[i] = vec;

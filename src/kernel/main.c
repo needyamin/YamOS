@@ -34,8 +34,11 @@
 #include "drivers/timer/hpet.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
+#include "net/yamfilter/yamfilter.h"
 #include "ipc/ipc.h"
+#include "ipc/yamring.h"
 #include "fs/vfs.h"
+#include "fs/poll.h"
 #include "fs/bcache.h"
 #include "fs/elf.h"
 #include "lib/kprintf.h"
@@ -419,7 +422,10 @@ void kernel_main(void) {
         bcache_init();
         vfs_init();
         ipc_init();
+        epoll_init();
+        yamring_init();
         net_init();
+        yamfilter_init();
         installer_init();
         evdev_init();
     }

@@ -8,22 +8,54 @@
 #define AF_INET     2
 #define AF_INET6    10
 
-/* Socket types */
+/* Socket types & flags */
 #define SOCK_STREAM   1   /* TCP */
 #define SOCK_DGRAM    2   /* UDP */
 #define SOCK_RAW      3   /* Raw IP */
 #define SOCK_NONBLOCK 0x800 /* Non-blocking mode (ORed with type) */
+#define SOCK_CLOEXEC  0x80000
+
+/* Socket levels & options */
+#define SOL_SOCKET    1
+#define SO_REUSEADDR  2
+#define SO_ERROR      4
+#define SO_SNDBUF     7
+#define SO_RCVBUF     8
+#define SO_KEEPALIVE  9
+#define SO_REUSEPORT  15
+#define TCP_NODELAY   1
+
+/* Shutdown modes */
+#define SHUT_RD       0
+#define SHUT_WR       1
+#define SHUT_RDWR     2
 
 /* Send/recv flags */
 #define MSG_DONTWAIT  0x40
+#define MSG_NOSIGNAL  0x4000
 
 /* fcntl commands */
 #define F_GETFL  3
 #define F_SETFL  4
 #define O_NONBLOCK 0x800
 
-/* Error codes for non-blocking */
-#define EAGAIN  11
+/* Error codes */
+#define EPERM       1
+#define ENOENT      2
+#define EBADF       9
+#define EAGAIN      11
+#define ENOMEM      12
+#define EINVAL      22
+#define ENOSYS      38
+#define ENOTSOCK    88
+#define EOPNOTSUPP  95
+#define EADDRINUSE  98
+#define ECONNRESET  104
+#define ENOBUFS     105
+#define EISCONN     106
+#define ENOTCONN    107
+#define ETIMEDOUT   110
+#define ECONNREFUSED 111
 #define EWOULDBLOCK EAGAIN
 #define EINPROGRESS 115
 

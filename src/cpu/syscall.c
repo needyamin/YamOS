@@ -19,7 +19,10 @@
 #include "mem/slab.h"
 #include "mem/reclaim.h"
 #include "ipc/pipe.h"
+#include "ipc/yamring.h"
 #include "drivers/bus/pci.h"
+#include "drivers/net/ena.h"
+#include "drivers/net/gvnic.h"
 #include "nexus/channel.h"
 #include "nexus/graph.h"
 #include "cpu/smp.h"
@@ -672,42 +675,54 @@ typedef struct {
     int type;
     int proto;
     int tcp_fd;
+    int udp_fd;
     u16 bound_port;
     bool listening;
     bool nonblocking;
+    int so_error;
 } yam_socket_file_t;
 
 static isize socket_read(file_t *file, void *buf, usize count) {
     yam_socket_file_t *sock = (yam_socket_file_t *)file->private_data;
-    if (!sock || sock->type != SOCK_STREAM || sock->tcp_fd < 0) return -1;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    int rc = tcp_recv(sock->tcp_fd, buf, count);
-    if (smap) __asm__ volatile ("clac");
-    return rc;
+    if (!sock || !buf || count == 0) return -1;
+    if (sock->type == SOCK_STREAM && sock->tcp_fd >= 0) {
+        return tcp_recv(sock->tcp_fd, buf, count);
+    }
+    if (sock->type == SOCK_DGRAM && sock->udp_fd >= 0) {
+        return udp_recvfrom(sock->udp_fd, buf, count, NULL, NULL, sock->nonblocking);
+    }
+    return -1;
 }
 
 static isize socket_write(file_t *file, const void *buf, usize count) {
     yam_socket_file_t *sock = (yam_socket_file_t *)file->private_data;
-    if (!sock || sock->type != SOCK_STREAM || sock->tcp_fd < 0) return -1;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    int rc = tcp_send(sock->tcp_fd, buf, count);
-    if (smap) __asm__ volatile ("clac");
-    return rc;
+    if (!sock || !buf || count == 0) return -1;
+    if (sock->type != SOCK_STREAM || sock->tcp_fd < 0) return -1;
+    return tcp_send(sock->tcp_fd, buf, count);
 }
 
 static int socket_poll(file_t *file) {
     yam_socket_file_t *sock = (yam_socket_file_t *)file->private_data;
-    if (!sock || sock->type != SOCK_STREAM || sock->tcp_fd < 0) return 0;
-    if (tcp_available(sock->tcp_fd) > 0) return 1;
-    return sock->listening ? 1 : 0;
+    if (!sock) return 0;
+    if (sock->type == SOCK_STREAM && sock->tcp_fd >= 0) {
+        return tcp_poll_events(sock->tcp_fd);
+    }
+    if (sock->type == SOCK_DGRAM && sock->udp_fd >= 0) {
+        int ev = POLLOUT;
+        if (udp_available(sock->udp_fd) > 0) ev |= POLLIN;
+        return ev;
+    }
+    return 0;
 }
 
 static int socket_close(file_t *file) {
     yam_socket_file_t *sock = (yam_socket_file_t *)file->private_data;
     if (sock) {
-        if (sock->tcp_fd >= 0) tcp_close(sock->tcp_fd);
+        if (sock->tcp_fd >= 0) {
+            epoll_unregister_tcp_file(sock->tcp_fd);
+            tcp_close(sock->tcp_fd);
+        }
+        if (sock->udp_fd >= 0) udp_close(sock->udp_fd);
         kfree(sock);
         file->private_data = NULL;
     }
@@ -722,10 +737,18 @@ static file_operations_t socket_fops = {
     .close = socket_close,
 };
 
-static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 bound_port, bool listening) {
+int socket_file_tcp_fd(file_t *f) {
+    if (!f || f->fops != &socket_fops || !f->private_data) return -1;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    return (sock->type == SOCK_STREAM) ? sock->tcp_fd : -1;
+}
+
+static int socket_wrap_fd(int tcp_fd, int udp_fd, int domain, int type, int proto,
+                          u16 bound_port, bool listening, bool nonblock, bool cloexec) {
     yam_socket_file_t *sock = (yam_socket_file_t *)kmalloc(sizeof(*sock));
     if (!sock) {
         if (tcp_fd >= 0) tcp_close(tcp_fd);
+        if (udp_fd >= 0) udp_close(udp_fd);
         return -1;
     }
     memset(sock, 0, sizeof(*sock));
@@ -733,12 +756,15 @@ static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 b
     sock->type = type;
     sock->proto = proto;
     sock->tcp_fd = tcp_fd;
+    sock->udp_fd = udp_fd;
     sock->bound_port = bound_port;
     sock->listening = listening;
+    sock->nonblocking = nonblock;
 
     file_t *f = vfs_file_alloc();
     if (!f) {
-        tcp_close(tcp_fd);
+        if (tcp_fd >= 0) tcp_close(tcp_fd);
+        if (udp_fd >= 0) udp_close(udp_fd);
         kfree(sock);
         return -1;
     }
@@ -746,45 +772,64 @@ static int socket_wrap_tcp_fd(int tcp_fd, int domain, int type, int proto, u16 b
     f->private_data = sock;
     f->ref_count = 1;
     f->mount_idx = -1;
-    strncpy(f->path, "socket:[tcp]", sizeof(f->path) - 1);
+    strncpy(f->path, (type == SOCK_DGRAM) ? "socket:[udp]" : "socket:[tcp]", sizeof(f->path) - 1);
 
     int fd = fd_alloc(f);
     if (fd < 0) {
         vfs_file_release(f);
         return -1;
     }
+    if (tcp_fd >= 0) epoll_register_tcp_file(tcp_fd, f);
+    if (cloexec) fd_set_flags(fd, YAM_FD_CLOEXEC);
     return fd;
+}
+
+int socket_wrap_tcp_fd_public(int tcp_fd, bool nonblock) {
+    return socket_wrap_fd(tcp_fd, -1, AF_INET, SOCK_STREAM, IPPROTO_TCP, 0, false, nonblock, false);
 }
 
 static i64 sys_socket_user(int domain, int type, int proto) {
     if (domain != AF_INET) return -1;
     bool nonblock = (type & SOCK_NONBLOCK) != 0;
-    int base_type = type & ~SOCK_NONBLOCK;
-    if (base_type != SOCK_STREAM) return -1;
-    if (proto != 0 && proto != IPPROTO_TCP) return -1;
-    int tcpfd = tcp_socket();
-    if (tcpfd < 0) return -1;
-    if (nonblock) tcp_set_nonblock(tcpfd, true);
-    int fd = socket_wrap_tcp_fd(tcpfd, domain, base_type, proto ? proto : IPPROTO_TCP, 0, false);
-    if (fd >= 0) {
-        file_t *f = fd_get(fd);
-        if (f) {
-            yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
-            if (sock) sock->nonblocking = nonblock;
-        }
-        kprintf("[SOCKET] socket(AF_INET, SOCK_STREAM%s) -> fd%d tcp%d\n",
-                nonblock ? "|NONBLOCK" : "", fd, tcpfd);
+    bool cloexec  = (type & SOCK_CLOEXEC) != 0;
+    int base_type = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (base_type == SOCK_STREAM) {
+        if (proto != 0 && proto != IPPROTO_TCP) return -1;
+        int tcpfd = tcp_socket();
+        if (tcpfd < 0) return -1;
+        if (nonblock) tcp_set_nonblock(tcpfd, true);
+        return socket_wrap_fd(tcpfd, -1, domain, SOCK_STREAM, IPPROTO_TCP, 0, false, nonblock, cloexec);
     }
-    return fd;
+    if (base_type == SOCK_DGRAM) {
+        if (proto != 0 && proto != IPPROTO_UDP) return -1;
+        int udpfd = udp_socket();
+        if (udpfd < 0) return -1;
+        if (nonblock) udp_set_nonblock(udpfd, true);
+        return socket_wrap_fd(-1, udpfd, domain, SOCK_DGRAM, IPPROTO_UDP, 0, false, nonblock, cloexec);
+    }
+    return -1;
 }
 
 static i64 copy_sockaddr_in_from_user(u64 uaddr, u32 len, sockaddr_in_t *out) {
     if (!uaddr || !out || len < sizeof(sockaddr_in_t)) return -1;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy(out, (const void *)uaddr, sizeof(*out));
-    if (smap) __asm__ volatile ("clac");
+    if (copy_from_user(out, uaddr, sizeof(*out)) != 0) return -14;
     if (out->sin_family != AF_INET) return -1;
+    return 0;
+}
+
+static i64 copy_sockaddr_in_to_user(u64 uaddr, u64 ulen, u32 ip_host, u16 port_host) {
+    if (!uaddr || !ulen) return 0;
+    u32 cap = 0;
+    if (copy_from_user(&cap, ulen, sizeof(cap)) != 0) return -14;
+    sockaddr_in_t sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port_host);
+    sa.sin_addr.s_addr = htonl(ip_host);
+    u32 copy_n = cap < sizeof(sa) ? cap : (u32)sizeof(sa);
+    if (copy_n > 0 && copy_to_user(uaddr, &sa, copy_n) != 0) return -14;
+    u32 actual = (u32)sizeof(sa);
+    if (copy_to_user(ulen, &actual, sizeof(actual)) != 0) return -14;
     return 0;
 }
 
@@ -794,8 +839,15 @@ static i64 sys_bind_user(int fd, u64 uaddr, u32 len) {
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     sockaddr_in_t addr;
     if (!sock || copy_sockaddr_in_from_user(uaddr, len, &addr) < 0) return -1;
-    sock->bound_port = ntohs(addr.sin_port);
-    kprintf("[SOCKET] bind fd%d port=%u\n", fd, sock->bound_port);
+    u16 port = ntohs(addr.sin_port);
+    u32 ip   = ntohl(addr.sin_addr.s_addr);
+    sock->bound_port = port;
+    if (sock->type == SOCK_STREAM && sock->tcp_fd >= 0) {
+        return tcp_bind(sock->tcp_fd, ip, port);
+    }
+    if (sock->type == SOCK_DGRAM && sock->udp_fd >= 0) {
+        return udp_bind(sock->udp_fd, port);
+    }
     return 0;
 }
 
@@ -808,8 +860,8 @@ static i64 sys_connect_user(int fd, u64 uaddr, u32 len) {
     u32 ip = ntohl(addr.sin_addr.s_addr);
     u16 port = ntohs(addr.sin_port);
     int rc = tcp_connect(sock->tcp_fd, ip, port);
-    kprintf("[SOCKET] connect fd%d -> %u.%u.%u.%u:%u rc=%d\n",
-            fd, (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, port, rc);
+    if (rc < 0 && rc != -EINPROGRESS) sock->so_error = -rc;
+    else sock->so_error = 0;
     return rc;
 }
 
@@ -821,24 +873,304 @@ static i64 sys_listen_user(int fd, int backlog) {
     if (!sock || sock->type != SOCK_STREAM || sock->bound_port == 0) return -1;
     int rc = tcp_listen(sock->tcp_fd, sock->bound_port);
     if (rc == 0) sock->listening = true;
-    kprintf("[SOCKET] listen fd%d port=%u rc=%d\n", fd, sock->bound_port, rc);
     return rc;
 }
 
-static i64 sys_accept_user(int fd, u64 uaddr, u64 ulen) {
-    (void)uaddr;
-    (void)ulen;
+static i64 sys_accept4_user(int fd, u64 uaddr, u64 ulen, int flags) {
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !sock->listening) return -1;
     int client_tcp = tcp_accept(sock->tcp_fd);
-    if (client_tcp < 0) return client_tcp; /* propagate -EAGAIN */
-    if (sock->nonblocking) tcp_set_nonblock(client_tcp, true);
-    int client_fd = socket_wrap_tcp_fd(client_tcp, sock->domain, sock->type, sock->proto, 0, false);
-    kprintf("[SOCKET] accept fd%d -> fd%d tcp%d\n", fd, client_fd, client_tcp);
+    if (client_tcp < 0) return client_tcp;
+    bool nb = sock->nonblocking || ((flags & SOCK_NONBLOCK) != 0);
+    bool ce = (flags & SOCK_CLOEXEC) != 0;
+    if (nb) tcp_set_nonblock(client_tcp, true);
+    int client_fd = socket_wrap_fd(client_tcp, -1, sock->domain, sock->type, sock->proto, 0, false, nb, ce);
+    if (client_fd >= 0 && uaddr && ulen) {
+        u32 pip = 0; u16 pport = 0;
+        if (tcp_get_peer(client_tcp, &pip, &pport) == 0) {
+            (void)copy_sockaddr_in_to_user(uaddr, ulen, pip, pport);
+        }
+    }
     return client_fd;
 }
+
+static i64 sys_accept_user(int fd, u64 uaddr, u64 ulen) {
+    return sys_accept4_user(fd, uaddr, ulen, 0);
+}
+
+static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u32 alen) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock || !ubuf) return -EINVAL;
+    if (sock->type == SOCK_STREAM) {
+        u8 kbuf[4096];
+        usize sent = 0;
+        while (sent < len) {
+            usize chunk = len - sent;
+            if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+            if (copy_from_user(kbuf, ubuf + sent, chunk) != 0) {
+                return sent ? (i64)sent : -14;
+            }
+            isize w = socket_write(f, kbuf, chunk);
+            if (w <= 0) return sent ? (i64)sent : (i64)w;
+            sent += (usize)w;
+            if ((usize)w < chunk) break;
+        }
+        return (i64)sent;
+    }
+    if (sock->type != SOCK_DGRAM || sock->udp_fd < 0) return -EINVAL;
+
+    sockaddr_in_t addr;
+    if (copy_sockaddr_in_from_user(uaddr, alen, &addr) < 0) return -EINVAL;
+    u8 kbuf[4096];
+    usize n = len > sizeof(kbuf) ? sizeof(kbuf) : len;
+    if (n > 0 && copy_from_user(kbuf, ubuf, n) != 0) return -14;
+    (void)flags;
+    return udp_sendto(sock->udp_fd, kbuf, n, ntohl(addr.sin_addr.s_addr), ntohs(addr.sin_port));
+}
+
+static i64 sys_recvfrom_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u64 ulen) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock || !ubuf) return -EINVAL;
+    if (sock->type == SOCK_STREAM) {
+        u8 kbuf[4096];
+        usize want = len > sizeof(kbuf) ? sizeof(kbuf) : len;
+        isize rc = socket_read(f, kbuf, want);
+        if (rc > 0) {
+            if (copy_to_user(ubuf, kbuf, (usize)rc) != 0) return -14;
+        }
+        return rc;
+    }
+    if (sock->type != SOCK_DGRAM || sock->udp_fd < 0) return -EINVAL;
+
+    u8 kbuf[4096];
+    usize want = len > sizeof(kbuf) ? sizeof(kbuf) : len;
+    u32 sip = 0; u16 sport = 0;
+    bool nb = sock->nonblocking || ((flags & MSG_DONTWAIT) != 0);
+    int rc = udp_recvfrom(sock->udp_fd, kbuf, want, &sip, &sport, nb);
+    if (rc > 0) {
+        if (copy_to_user(ubuf, kbuf, (usize)rc) != 0) return -14;
+        if (uaddr && ulen) (void)copy_sockaddr_in_to_user(uaddr, ulen, sip, sport);
+    }
+    return rc;
+}
+
+static i64 sys_setsockopt_user(int fd, int level, int optname, u64 uval, u32 optlen) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock || sock->tcp_fd < 0) return 0;
+    int val = 0;
+    if (uval && optlen >= sizeof(int)) {
+        if (copy_from_user(&val, uval, sizeof(val)) != 0) return -14;
+    }
+    if (level == SOL_SOCKET) {
+        if (optname == SO_REUSEPORT) { tcp_set_reuseport(sock->tcp_fd, val != 0); return 0; }
+        if (optname == SO_REUSEADDR) { tcp_set_reuseaddr(sock->tcp_fd, val != 0); return 0; }
+        if (optname == SO_RCVBUF)    { return tcp_set_bufsize(sock->tcp_fd, false, (u32)val); }
+        if (optname == SO_SNDBUF)    { return tcp_set_bufsize(sock->tcp_fd, true, (u32)val); }
+        return 0;
+    }
+    if (level == IPPROTO_TCP && optname == TCP_NODELAY) {
+        tcp_set_nodelay(sock->tcp_fd, val != 0);
+        return 0;
+    }
+    return 0;
+}
+
+static i64 sys_getsockopt_user(int fd, int level, int optname, u64 uval, u64 ulen) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock) return -EBADF;
+    int val = 0;
+    if (level == SOL_SOCKET && optname == SO_ERROR) {
+        val = sock->so_error;
+        sock->so_error = 0;
+    }
+    if (uval && ulen) {
+        u32 cap = 0;
+        if (copy_from_user(&cap, ulen, sizeof(cap)) != 0) return -14;
+        if (cap >= sizeof(int)) {
+            if (copy_to_user(uval, &val, sizeof(val)) != 0) return -14;
+            u32 four = sizeof(int);
+            (void)copy_to_user(ulen, &four, sizeof(four));
+        }
+    }
+    return 0;
+}
+
+static i64 sys_shutdown_user(int fd, int how) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock || sock->tcp_fd < 0) return 0;
+    return tcp_shutdown(sock->tcp_fd, how);
+}
+
+static i64 sys_getsockname_user(int fd, u64 uaddr, u64 ulen) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock) return -EBADF;
+    u32 lip = 0; u16 lport = sock->bound_port;
+    if (sock->tcp_fd >= 0) (void)tcp_get_local(sock->tcp_fd, &lip, &lport);
+    return copy_sockaddr_in_to_user(uaddr, ulen, lip, lport);
+}
+
+static i64 sys_getpeername_user(int fd, u64 uaddr, u64 ulen) {
+    file_t *f = fd_get(fd);
+    if (!f || f->fops != &socket_fops) return -EBADF;
+    yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock || sock->tcp_fd < 0) return -ENOTCONN;
+    u32 pip = 0; u16 pport = 0;
+    if (tcp_get_peer(sock->tcp_fd, &pip, &pport) != 0 || pip == 0) return -ENOTCONN;
+    return copy_sockaddr_in_to_user(uaddr, ulen, pip, pport);
+}
+
+static i64 sys_net_ctl_user(u32 op, u64 uarg) {
+    yam_net_ctl_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
+    arg.name[sizeof(arg.name) - 1] = '\0';
+    arg.name2[sizeof(arg.name2) - 1] = '\0';
+
+    i64 rc = -EINVAL;
+    switch (op) {
+        case YAM_NET_CTL_IF_COUNT: {
+            net_if_t ifs[NET_MAX_IFACES];
+            int cnt = net_if_snapshot(ifs, NET_MAX_IFACES);
+            arg.out1 = (u64)cnt;
+            rc = cnt;
+            break;
+        }
+        case YAM_NET_CTL_IF_GET: {
+            net_if_t ifs[NET_MAX_IFACES];
+            int cnt = net_if_snapshot(ifs, NET_MAX_IFACES);
+            if ((int)arg.u1 < cnt) {
+                const net_if_t *ni = &ifs[arg.u1];
+                strncpy(arg.name, ni->name, sizeof(arg.name) - 1);
+                arg.out1 = ni->id;
+                arg.out2 = ni->ip_addr;
+                arg.out3 = ni->netmask;
+                arg.out4 = ni->gateway;
+                arg.out5 = ni->mtu;
+                arg.out6 = ni->ns_id;
+                arg.out7 = ni->rx_packets;
+                arg.out8 = ni->tx_packets;
+                rc = 0;
+            } else {
+                rc = -ENOENT;
+            }
+            break;
+        }
+        case YAM_NET_CTL_ROUTE_ADD:
+            rc = net_route_add(arg.u5, arg.u1, (u8)arg.u2, arg.u3, arg.u4, 10);
+            break;
+        case YAM_NET_CTL_ROUTE_DEL:
+            rc = net_route_del(arg.u5, arg.u1, (u8)arg.u2);
+            break;
+        case YAM_NET_CTL_BRIDGE_CREATE:
+            rc = net_bridge_create(arg.name, arg.u3, arg.u1, (u8)arg.u2);
+            arg.out1 = (u64)(rc > 0 ? rc : 0);
+            break;
+        case YAM_NET_CTL_BRIDGE_ADD_PORT:
+            rc = net_bridge_add_port(arg.u1, arg.u2);
+            break;
+        case YAM_NET_CTL_VETH_PAIR:
+            rc = net_veth_create_pair(arg.name, arg.u5, arg.u1, (u8)arg.u2,
+                                      arg.name2, arg.u6, arg.u3, (u8)arg.u4);
+            if (rc > 0) {
+                net_if_t *pa = net_if_by_id((u32)rc);
+                arg.out1 = (u64)rc;
+                arg.out2 = pa ? pa->peer_if_id : 0;
+            }
+            break;
+        case YAM_NET_CTL_NETNS_CREATE:
+            rc = net_ns_create(arg.name);
+            arg.out1 = (u64)(rc >= 0 ? rc : 0);
+            break;
+        case YAM_NET_CTL_NETNS_ENTER: {
+            task_t *cur = sched_current();
+            if (cur) {
+                cur->net_ns_id = arg.u1;
+                rc = 0;
+            }
+            break;
+        }
+        case YAM_NET_CTL_ENA_SELFTEST: {
+            u32 mv = 0, rxp = 0, txp = 0;
+            rc = ena_selftest((u16)arg.u1, (u16)arg.u2, &mv, &rxp, &txp);
+            arg.out1 = mv; arg.out2 = rxp; arg.out3 = txp;
+            break;
+        }
+        case YAM_NET_CTL_GVNIC_SELFTEST: {
+            u32 mv = 0, rxp = 0, txp = 0;
+            rc = gvnic_selftest((u16)arg.u1, (u16)arg.u2, &mv, &rxp, &txp);
+            arg.out1 = mv; arg.out2 = rxp; arg.out3 = txp;
+            break;
+        }
+        case YAM_NET_CTL_TCP_STATS: {
+            tcp_stats_t ts;
+            tcp_get_stats(&ts);
+            arg.out1 = ts.active_sockets;
+            arg.out2 = ts.established_sockets;
+            arg.out3 = ts.listen_sockets;
+            arg.out4 = ts.syncookies_sent;
+            arg.out5 = ts.syncookies_verified;
+            arg.out6 = ts.reuseport_dispatches;
+            arg.out7 = ts.sack_retransmits;
+            arg.out8 = ts.cubic_adjusts;
+            rc = 0;
+            break;
+        }
+        case YAM_NET_CTL_SYNCOOKIE_FORCE:
+            tcp_set_syncookies_force(arg.u1 != 0);
+            arg.out1 = tcp_get_syncookies_force() ? 1 : 0;
+            rc = 0;
+            break;
+        case YAM_NET_CTL_RSS_HASH:
+            arg.out1 = net_rss_hash_ipv4(arg.u1, arg.u2, (u16)arg.u3, (u16)arg.u4, (u8)arg.u5);
+            rc = 0;
+            break;
+        case YAM_NET_CTL_NAPI_STATS: {
+            net_napi_t napis[16];
+            int nc = net_napi_stats(napis, 16);
+            u64 irqs = 0, polls = 0, pkts = 0, exh = 0;
+            for (int i = 0; i < nc; i++) {
+                irqs += napis[i].irq_count;
+                polls += napis[i].poll_count;
+                pkts += napis[i].rx_packets;
+                exh += napis[i].budget_exhausted;
+            }
+            arg.out1 = (u64)nc;
+            arg.out2 = irqs;
+            arg.out3 = polls;
+            arg.out4 = pkts;
+            arg.out5 = exh;
+            rc = nc;
+            break;
+        }
+        case YAM_NET_CTL_LO_PING:
+            rc = icmp_ping(arg.u1 ? arg.u1 : 0x7F000001u, (u16)(arg.u2 ? arg.u2 : 1), 200);
+            break;
+        case YAM_NET_CTL_IF_SET_ADDR:
+            rc = net_if_set_addr(arg.u1, arg.u2, (u8)arg.u3, arg.u4);
+            break;
+        default:
+            break;
+    }
+
+    if (uarg && copy_to_user(uarg, &arg, sizeof(arg)) != 0) return -14;
+    return rc;
+}
+
+extern i64 sys_yfw_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len);
 
 /* ---- fcntl: get/set file descriptor flags ---- */
 static i64 sys_fcntl_user(int fd, int cmd, u64 arg) {
@@ -1701,8 +2033,8 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_CONNECT:           return sys_connect_user((int)a1, a2, (u32)a3);
     case SYS_LISTEN:            return sys_listen_user((int)a1, (int)a2);
     case SYS_ACCEPT:            return sys_accept_user((int)a1, a2, a3);
-    case SYS_SENDTO:            return -1;
-    case SYS_RECVFROM:          return -1;
+    case SYS_SENDTO:            return sys_sendto_user((int)a1, a2, (usize)a3, (int)a4, a5, (u32)a6);
+    case SYS_RECVFROM:          return sys_recvfrom_user((int)a1, a2, (usize)a3, (int)a4, a5, a6);
     case SYS_SPAWN:             return sys_spawn_user(a1, a2, a3);
     case SYS_EXECVE:            return sys_execve_user(a1, a2, a3);
     case SYS_STAT:              return sys_stat_user(a1, a2);
@@ -1771,6 +2103,21 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_LISTXATTR:       return sys_listxattr_user(a1, a2, (usize)a3);
     case SYS_REMOVEXATTR:     return sys_removexattr_user(a1, a2);
     case SYS_YAMFS_CTL:       return sys_yamfs_ctl_user((u32)a1, a2, a3, (usize)a4);
+    case SYS_SETSOCKOPT:      return sys_setsockopt_user((int)a1, (int)a2, (int)a3, a4, (u32)a5);
+    case SYS_GETSOCKOPT:      return sys_getsockopt_user((int)a1, (int)a2, (int)a3, a4, a5);
+    case SYS_SHUTDOWN:        return sys_shutdown_user((int)a1, (int)a2);
+    case SYS_GETSOCKNAME:     return sys_getsockname_user((int)a1, a2, a3);
+    case SYS_GETPEERNAME:     return sys_getpeername_user((int)a1, a2, a3);
+    case SYS_ACCEPT4:         return sys_accept4_user((int)a1, a2, a3, (int)a4);
+    case SYS_EPOLL_CREATE1:   return sys_epoll_create1((int)a1);
+    case SYS_EPOLL_CTL:       return sys_epoll_ctl((int)a1, (int)a2, (int)a3, (const epoll_event_t *)a4);
+    case SYS_EPOLL_WAIT:      return sys_epoll_wait((int)a1, (epoll_event_t *)a2, (int)a3, (int)a4);
+    case SYS_YAMRING_SETUP:   return sys_yamring_setup((u32)a1, a2);
+    case SYS_YAMRING_ENTER:   return sys_yamring_enter((int)a1, (u32)a2, (u32)a3, (u32)a4);
+    case SYS_YAMRING_CTL:     return sys_yamring_ctl((int)a1, (u32)a2, a3, (u32)a4);
+    case SYS_SENDFILE:        return sys_sendfile((int)a1, (int)a2, a3, (usize)a4);
+    case SYS_NET_CTL:         return sys_net_ctl_user((u32)a1, a2);
+    case SYS_YFW_CTL:         return sys_yfw_ctl_user((u32)a1, a2, a3, (usize)a4);
 
     default: return -1;
     }

@@ -10,5 +10,7 @@
  * Returns true when it bound, so net_init() can fall back to e1000. */
 bool virtio_net_init(void);
 bool virtio_net_is_ready(void);
+u16  virtio_net_queue_pairs(void);
+u64  virtio_net_msix_irqs(void);
 
 #endif

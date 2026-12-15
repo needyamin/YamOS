@@ -34,7 +34,7 @@ typedef struct {
     u32           device_cfg_len;
     bool          msix_enabled;
     u16           msix_vectors;
-    u8            msix_idt_vecs[8];
+    u8            msix_idt_vecs[16];
     volatile u64  irq_count;
 } virtio_modern_dev_t;
 
