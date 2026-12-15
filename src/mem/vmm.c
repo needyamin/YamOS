@@ -7,6 +7,7 @@
 #include "vmm.h"
 #include "pmm.h"
 #include "heap.h"
+#include "oom.h"
 #include "reclaim.h"
 #include "../cpu/apic.h"
 #include "../cpu/msr.h"
@@ -56,12 +57,165 @@ static u64 g_sigtramp_phys = 0;
 /** Shared read-only zero page for anonymous read demand paging. */
 static u64 g_zero_page_phys = 0;
 
-/* Phase 4 VM fault telemetry */
+/* Phase 4/5 VM fault & MADV telemetry */
 static u64 g_stat_zero_faults   = 0;
 static u64 g_stat_cow_faults    = 0;
 static u64 g_stat_huge_faults   = 0;
 static u64 g_stat_stack_grows   = 0;
 static u64 g_stat_demand_faults = 0;
+static u64 g_stat_madv_free_pages = 0;
+static u64 g_stat_madv_free_reclaimed = 0;
+
+static mm_struct_t *g_mm_list = NULL;
+static spinlock_t   g_mm_list_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_MM_LIST, "mm_list");
+
+#define VMM_PTE_DIRTY_BIT (1ULL << 6)
+
+static void vmm_account_rss_delta(mm_struct_t *mm, i64 delta_pages) {
+    if (!mm || delta_pages == 0) return;
+    if (delta_pages > 0) {
+        __atomic_fetch_add(&mm->rss_pages, (u64)delta_pages, __ATOMIC_RELAXED);
+    } else {
+        u64 sub = (u64)(-delta_pages);
+        for (;;) {
+            u64 cur = __atomic_load_n(&mm->rss_pages, __ATOMIC_ACQUIRE);
+            u64 next = (cur >= sub) ? (cur - sub) : 0;
+            if (__atomic_compare_exchange_n(&mm->rss_pages, &cur, next, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                break;
+            }
+        }
+    }
+    task_t *cur_t = sched_current();
+    if (cur_t && cur_t->mm == mm) {
+        __atomic_store_n(&cur_t->rss_pages,
+                         __atomic_load_n(&mm->rss_pages, __ATOMIC_RELAXED),
+                         __ATOMIC_RELAXED);
+    }
+}
+
+static u64 vmm_mm_reap_madv_free_locked(mm_struct_t *mm, u64 budget_pages) {
+    if (!mm || !mm->pml4 || budget_pages == 0) return 0;
+    u64 *pml4 = mm->pml4;
+    u64 reclaimed = 0;
+    u64 freed[64];
+    u32 nf = 0;
+    u64 first_va = 0;
+
+    for (u64 i4 = 0; i4 < 256 && reclaimed < budget_pages; i4++) {
+        if (!(pml4[i4] & VMM_FLAG_PRESENT)) continue;
+        u64 *pdpt = (u64 *)vmm_phys_to_virt(pml4[i4] & 0x000FFFFFFFFFF000ULL);
+        for (u64 i3 = 0; i3 < 512 && reclaimed < budget_pages; i3++) {
+            if (!(pdpt[i3] & VMM_FLAG_PRESENT)) continue;
+            u64 *pd = (u64 *)vmm_phys_to_virt(pdpt[i3] & 0x000FFFFFFFFFF000ULL);
+            for (u64 i2 = 0; i2 < 512 && reclaimed < budget_pages; i2++) {
+                if (!(pd[i2] & VMM_FLAG_PRESENT) || (pd[i2] & VMM_FLAG_HUGE)) continue;
+                u64 *pt = (u64 *)vmm_phys_to_virt(pd[i2] & 0x000FFFFFFFFFF000ULL);
+                for (u64 i1 = 0; i1 < 512 && reclaimed < budget_pages; i1++) {
+                    u64 pte = pt[i1];
+                    if (!(pte & VMM_FLAG_PRESENT) || !(pte & VMM_FLAG_MADV_FREE)) continue;
+                    /* If user wrote to page after madvise(MADV_FREE), CPU set Dirty bit (6): keep it! */
+                    if (pte & VMM_PTE_DIRTY_BIT) {
+                        pt[i1] = pte & ~VMM_FLAG_MADV_FREE;
+                        for (;;) {
+                            u64 mf = __atomic_load_n(&g_stat_madv_free_pages, __ATOMIC_RELAXED);
+                            if (mf == 0 || __atomic_compare_exchange_n(&g_stat_madv_free_pages, &mf, mf - 1ULL,
+                                                                         false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                                break;
+                        }
+                        continue;
+                    }
+                    u64 phys = pte & 0x000FFFFFFFFFF000ULL;
+                    if ((pte & VMM_FLAG_DONT_FREE) || !phys || pmm_page_refcount(phys) > 1u) {
+                        pt[i1] = pte & ~VMM_FLAG_MADV_FREE;
+                        continue;
+                    }
+                    u64 va = (i4 << 39) | (i3 << 30) | (i2 << 21) | (i1 << 12);
+                    pt[i1] = 0;
+                    if (nf == 0) first_va = va;
+                    freed[nf++] = phys;
+                    reclaimed++;
+                    if (nf >= 64) {
+                        vmm_shootdown_mm_range(mm, first_va, va + PAGE_SIZE, false);
+                        for (u32 k = 0; k < nf; k++) pmm_page_unref(freed[k]);
+                        nf = 0;
+                    }
+                }
+            }
+        }
+    }
+    if (nf > 0) {
+        vmm_shootdown_mm_all(mm);
+        for (u32 k = 0; k < nf; k++) pmm_page_unref(freed[k]);
+    }
+    if (reclaimed > 0) {
+        vmm_account_rss_delta(mm, -(i64)reclaimed);
+        if (mm->owner_cg) {
+            cgroup_uncharge_memory(mm->owner_cg, reclaimed * PAGE_SIZE);
+            cgroup_charge_rss(mm->owner_cg, -(i64)reclaimed);
+        }
+        for (;;) {
+            u64 mf = __atomic_load_n(&g_stat_madv_free_pages, __ATOMIC_RELAXED);
+            u64 nxt = (mf >= reclaimed) ? (mf - reclaimed) : 0;
+            if (__atomic_compare_exchange_n(&g_stat_madv_free_pages, &mf, nxt, false,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                break;
+        }
+        __atomic_fetch_add(&g_stat_madv_free_reclaimed, reclaimed, __ATOMIC_RELAXED);
+    }
+    return reclaimed;
+}
+
+static bool vmm_cgroup_reserve_locked(mm_struct_t *mm, u64 pages, bool *relocked_out) {
+    if (relocked_out) *relocked_out = false;
+    if (!mm || !mm->owner_cg || pages == 0) return true;
+    cgroup_t *cg = mm->owner_cg;
+    u64 bytes = pages * PAGE_SIZE;
+
+    if (cgroup_charge_memory(cg, bytes)) {
+        cgroup_charge_rss(cg, (i64)pages);
+        if (cgroup_over_high(cg)) {
+            psi_record_stall(PSI_KIND_MEMORY, 1000ULL, false);
+            (void)vmm_mm_reap_madv_free_locked(mm, 16);
+            vmm_mm_unlock(mm);
+            oom_notify_pressure(YAM_PRESSURE_LOW, cg);
+            vmm_mm_lock(mm);
+            if (relocked_out) *relocked_out = true;
+        }
+        return true;
+    }
+
+    /* Try direct MADV_FREE reap inside current mm first */
+    (void)vmm_mm_reap_madv_free_locked(mm, pages > 64ULL ? pages : 64ULL);
+    if (cgroup_charge_memory(cg, bytes)) {
+        cgroup_charge_rss(cg, (i64)pages);
+        return true;
+    }
+
+    /* Unlock mm before global reclaim / OOM killer to respect strict lockdep rank */
+    vmm_mm_unlock(mm);
+    (void)vmm_reclaim_madv_free(64);
+    (void)reclaim_shrink(32);
+    if (cgroup_charge_memory(cg, bytes)) {
+        cgroup_charge_rss(cg, (i64)pages);
+        vmm_mm_lock(mm);
+        if (relocked_out) *relocked_out = true;
+        return true;
+    }
+
+    psi_record_stall(PSI_KIND_MEMORY, 5000ULL, true);
+    oom_notify_pressure(YAM_PRESSURE_CRITICAL, cg);
+    (void)oom_kill_cgroup(cg);
+    vmm_mm_lock(mm);
+    if (relocked_out) *relocked_out = true;
+    return false;
+}
+
+static void vmm_cgroup_unreserve(mm_struct_t *mm, u64 pages) {
+    if (!mm || !mm->owner_cg || pages == 0) return;
+    cgroup_uncharge_memory(mm->owner_cg, pages * PAGE_SIZE);
+    cgroup_charge_rss(mm->owner_cg, -(i64)pages);
+}
 
 #define USER_BRK_DEFAULT 0x400000ULL
 #define MMAP_LOW_BASE    0x0000100000000000ULL
@@ -844,6 +998,10 @@ mm_struct_t *vmm_mm_create(void) {
     mm->mm_count = 1;
     mm->pcid = alloc_pcid();
     spin_init_ranked(&mm->lock, LOCK_RANK_MM, "mm_struct");
+    u64 lf = spin_lock_irqsave(&g_mm_list_lock);
+    mm->list_next = g_mm_list;
+    g_mm_list = mm;
+    spin_unlock_irqrestore(&g_mm_list_lock, lf);
     return mm;
 }
 
@@ -858,12 +1016,34 @@ void vmm_mm_put(mm_struct_t *mm) {
     if (__atomic_sub_fetch(&mm->mm_users, 1, __ATOMIC_ACQ_REL) != 0) {
         return;
     }
+    /* Remove from global reclaim list before tearing down page tables */
+    u64 lf = spin_lock_irqsave(&g_mm_list_lock);
+    mm_struct_t **pp = &g_mm_list;
+    while (*pp) {
+        if (*pp == mm) {
+            *pp = mm->list_next;
+            mm->list_next = NULL;
+            break;
+        }
+        pp = &(*pp)->list_next;
+    }
+    spin_unlock_irqrestore(&g_mm_list_lock, lf);
+
+    vmm_mm_lock(mm);
+    (void)vmm_mm_reap_madv_free_locked(mm, ~0ULL);
+    vmm_mm_unlock(mm);
+
     if (mm->pcid != 0) {
         vmm_shootdown_mm_all(mm);
     }
     bool had_vmas = (mm->vma_head != NULL);
     vmm_destroy_vma_list(&mm->vma_head);
     mm->vma_count = 0;
+    if (mm->rss_pages > 0 && mm->owner_cg) {
+        cgroup_uncharge_memory(mm->owner_cg, mm->rss_pages * PAGE_SIZE);
+        cgroup_charge_rss(mm->owner_cg, -(i64)mm->rss_pages);
+        mm->rss_pages = 0;
+    }
     if (mm->pml4) {
         vmm_destroy_user_pml4(mm->pml4);
         mm->pml4 = NULL;
@@ -1117,14 +1297,30 @@ static bool handle_cow_fault_mm_locked(mm_struct_t *mm, u64 fault_addr) {
 
     u64 new_phys = pmm_alloc_page();
     if (!new_phys) return false;
-
-    memcpy(vmm_phys_to_virt(new_phys), vmm_phys_to_virt(old_phys), PAGE_SIZE);
-
-    u64 new_flags = (flags & ~VMM_FLAG_COW) | VMM_FLAG_WRITE;
-    if (!vmm_map_page_noshot_mm(mm, pml4, page_addr, new_phys, new_flags)) {
+    bool relocked = false;
+    if (!vmm_cgroup_reserve_locked(mm, 1, &relocked)) {
         pmm_free_page(new_phys);
         return false;
     }
+    if (relocked) {
+        /* Re-validate CoW mapping after temporary unlock */
+        u64 rf = vmm_get_pte_flags(pml4, page_addr);
+        if (!(rf & VMM_FLAG_PRESENT) || !(rf & VMM_FLAG_COW)) {
+            vmm_cgroup_unreserve(mm, 1);
+            pmm_free_page(new_phys);
+            return (rf & VMM_FLAG_WRITE) != 0;
+        }
+    }
+
+    memcpy(vmm_phys_to_virt(new_phys), vmm_phys_to_virt(old_phys), PAGE_SIZE);
+
+    u64 new_flags = (flags & ~(VMM_FLAG_COW | VMM_FLAG_MADV_FREE)) | VMM_FLAG_WRITE;
+    if (!vmm_map_page_noshot_mm(mm, pml4, page_addr, new_phys, new_flags)) {
+        vmm_cgroup_unreserve(mm, 1);
+        pmm_free_page(new_phys);
+        return false;
+    }
+    vmm_account_rss_delta(mm, 1);
     vmm_shootdown_mm_page(mm, page_addr);
 
     /* Release old physical frame ONLY AFTER shootdown across active CPUs */
@@ -1216,6 +1412,8 @@ static void unmap_range_batched_locked(mm_struct_t *mm, u64 vaddr, usize pages) 
     u64 freed[64];
     u32 nf = 0;
     u64 batch_start = start;
+    u64 rss_freed_pages = 0;
+    u64 madv_dropped = 0;
 
     for (u64 va = start; va < end; ) {
         u64 p4i = pml4_index(va);
@@ -1251,6 +1449,7 @@ static void unmap_range_batched_locked(mm_struct_t *mm, u64 vaddr, usize pages) 
                 if (!(fl & VMM_FLAG_DONT_FREE) && phys) {
                     if (nf == 0) batch_start = huge_base;
                     freed[nf++] = phys;
+                    rss_freed_pages += 512ULL;
                 } else {
                     vmm_shootdown_mm_range(mm, huge_base, huge_end, false);
                 }
@@ -1273,9 +1472,11 @@ static void unmap_range_batched_locked(mm_struct_t *mm, u64 vaddr, usize pages) 
             u64 fl = pt[p1i];
             u64 phys = fl & 0x000FFFFFFFFFF000ULL;
             pt[p1i] = 0;
+            if (fl & VMM_FLAG_MADV_FREE) madv_dropped++;
             if (!(fl & VMM_FLAG_DONT_FREE) && phys) {
                 if (nf == 0) batch_start = va;
                 freed[nf++] = phys;
+                rss_freed_pages += 1ULL;
                 if (nf >= 64) {
                     vmm_shootdown_mm_range(mm, batch_start, va + PAGE_SIZE, false);
                     for (u32 k = 0; k < nf; k++) pmm_page_unref(freed[k]);
@@ -1292,6 +1493,19 @@ static void unmap_range_batched_locked(mm_struct_t *mm, u64 vaddr, usize pages) 
         for (u32 k = 0; k < nf; k++) {
             pmm_page_unref(freed[k]);
         }
+    }
+    if (madv_dropped > 0) {
+        for (;;) {
+            u64 mf = __atomic_load_n(&g_stat_madv_free_pages, __ATOMIC_RELAXED);
+            u64 nxt = (mf >= madv_dropped) ? (mf - madv_dropped) : 0;
+            if (__atomic_compare_exchange_n(&g_stat_madv_free_pages, &mf, nxt, false,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                break;
+        }
+    }
+    if (rss_freed_pages > 0) {
+        vmm_account_rss_delta(mm, -(i64)rss_freed_pages);
+        vmm_cgroup_unreserve(mm, rss_freed_pages);
     }
 }
 
@@ -1459,20 +1673,25 @@ void *vmm_mm_mmap_fd(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 fl
         } else {
             for (usize i = 0; i < pages; i++) {
                 u64 phys = pmm_alloc_page();
-                if (!phys) {
-                    unmap_range_batched_locked(mm, vaddr, i);
-                    vma_remove_range_locked(mm, vaddr, vaddr + size);
-                    vmm_mm_unlock(mm);
-                    return MAP_FAILED;
-                }
-                memset(vmm_phys_to_virt(phys), 0, PAGE_SIZE);
-                if (!vmm_map_page_noshot_mm(mm, mm->pml4, vaddr + i * PAGE_SIZE, phys, pflags)) {
-                    pmm_free_page(phys);
-                    unmap_range_batched_locked(mm, vaddr, i);
-                    vma_remove_range_locked(mm, vaddr, vaddr + size);
-                    vmm_mm_unlock(mm);
-                    return MAP_FAILED;
-                }
+            if (!phys) {
+                unmap_range_batched_locked(mm, vaddr, i);
+                vma_remove_range_locked(mm, vaddr, vaddr + size);
+                vmm_mm_unlock(mm);
+                return MAP_FAILED;
+            }
+            memset(vmm_phys_to_virt(phys), 0, PAGE_SIZE);
+            if (!vmm_map_page_noshot_mm(mm, mm->pml4, vaddr + i * PAGE_SIZE, phys, pflags)) {
+                pmm_free_page(phys);
+                unmap_range_batched_locked(mm, vaddr, i);
+                vma_remove_range_locked(mm, vaddr, vaddr + size);
+                vmm_mm_unlock(mm);
+                return MAP_FAILED;
+            }
+            vmm_account_rss_delta(mm, 1);
+            if (mm->owner_cg) {
+                (void)cgroup_charge_memory(mm->owner_cg, PAGE_SIZE);
+                cgroup_charge_rss(mm->owner_cg, 1);
+            }
             }
         }
         vmm_shootdown_mm_range(mm, vaddr, vaddr + size, false);
@@ -1631,6 +1850,157 @@ int sys_mprotect(void *addr, usize length, u32 prot) {
     return 0;
 }
 
+int sys_madvise(void *addr, usize length, u32 advice) {
+    if (length == 0) return 0;
+    u64 raw = (u64)addr;
+    if ((raw & 0xFFFULL) != 0) return -1;
+    usize pages = (length + PAGE_SIZE - 1) / PAGE_SIZE;
+    usize size  = pages * PAGE_SIZE;
+
+    task_t *t = sched_current();
+    if (!t || !t->mm || !t->mm->pml4) return -1;
+    mm_struct_t *mm = t->mm;
+
+    if (advice == MADV_NORMAL || advice == MADV_RANDOM || advice == MADV_SEQUENTIAL) {
+        return 0;
+    }
+
+    vmm_mm_lock(mm);
+    u64 end = raw + size;
+
+    if (advice == MADV_DONTNEED) {
+        unmap_range_batched_locked(mm, raw, pages);
+        vmm_mm_unlock(mm);
+        return 0;
+    }
+
+    if (advice == MADV_FREE) {
+        u64 marked = 0;
+        for (u64 va = raw; va < end; ) {
+            u64 p4i = pml4_index(va);
+            if (!(mm->pml4[p4i] & VMM_FLAG_PRESENT)) {
+                u64 nxt = (va & ~((1ULL << 39) - 1ULL)) + (1ULL << 39);
+                if (nxt <= va) break;
+                va = nxt;
+                continue;
+            }
+            u64 *pdpt = (u64 *)vmm_phys_to_virt(mm->pml4[p4i] & 0x000FFFFFFFFFF000ULL);
+            u64 p3i = pdpt_index(va);
+            if (!(pdpt[p3i] & VMM_FLAG_PRESENT)) {
+                u64 nxt = (va & ~((1ULL << 30) - 1ULL)) + (1ULL << 30);
+                if (nxt <= va) break;
+                va = nxt;
+                continue;
+            }
+            u64 *pd = (u64 *)vmm_phys_to_virt(pdpt[p3i] & 0x000FFFFFFFFFF000ULL);
+            u64 p2i = pd_index(va);
+            if (!(pd[p2i] & VMM_FLAG_PRESENT) || (pd[p2i] & VMM_FLAG_HUGE)) {
+                u64 nxt = (va & ~(HUGE_PAGE_SIZE - 1ULL)) + HUGE_PAGE_SIZE;
+                if (nxt <= va) break;
+                va = nxt;
+                continue;
+            }
+            u64 *pt = (u64 *)vmm_phys_to_virt(pd[p2i] & 0x000FFFFFFFFFF000ULL);
+            u64 next_2m = (va & ~(HUGE_PAGE_SIZE - 1ULL)) + HUGE_PAGE_SIZE;
+            u64 chunk_end = (end < next_2m) ? end : next_2m;
+            for (; va < chunk_end; va += PAGE_SIZE) {
+                u64 p1i = pt_index(va);
+                u64 pte = pt[p1i];
+                if (!(pte & VMM_FLAG_PRESENT) || (pte & VMM_FLAG_DONT_FREE)) continue;
+                /* Clear hardware Dirty bit (bit 6) and set software MADV_FREE bit (bit 11):
+                 * any future write transparently flips Dirty back to 1 with ZERO #PF;
+                 * clean pages can be lazily reaped by vmm_reclaim_madv_free under pressure. */
+                if (!(pte & VMM_FLAG_MADV_FREE)) marked++;
+                pt[p1i] = (pte & ~VMM_PTE_DIRTY_BIT) | VMM_FLAG_MADV_FREE;
+            }
+        }
+        if (marked > 0) {
+            __atomic_fetch_add(&g_stat_madv_free_pages, marked, __ATOMIC_RELAXED);
+            vmm_shootdown_mm_range(mm, raw, end, false);
+        }
+        vmm_mm_unlock(mm);
+        return 0;
+    }
+
+    if (advice == MADV_HUGEPAGE || advice == MADV_NOHUGEPAGE) {
+        for (vma_t *v = mm->vma_head; v; v = v->next) {
+            if (v->end <= raw || v->start >= end) continue;
+            if (advice == MADV_HUGEPAGE) v->flags |= VMA_FLAG_HUGEPAGE;
+            else v->flags &= ~VMA_FLAG_HUGEPAGE;
+        }
+        vmm_mm_unlock(mm);
+        return 0;
+    }
+
+    if (advice == MADV_WILLNEED) {
+        usize limit = pages < 64 ? pages : 64;
+        for (usize i = 0; i < limit; i++) {
+            u64 va = raw + i * PAGE_SIZE;
+            if (vmm_virt_to_phys(mm->pml4, va)) continue;
+            const vma_t *v = find_vma_locked(mm, va);
+            if (!v || !v->mapping) continue;
+            address_space_t *as = pagecache_get_as(v->mapping);
+            u64 pgoff = v->pgoff + ((va - v->start) >> PAGE_SHIFT);
+            vmm_mm_unlock(mm);
+            bool hit = false;
+            page_t *pg = pagecache_get_or_read(as, pgoff, &hit);
+            if (pg) pmm_page_unref(page_to_phys(pg));
+            pagecache_put_as(as);
+            vmm_mm_lock(mm);
+        }
+        vmm_mm_unlock(mm);
+        return 0;
+    }
+
+    vmm_mm_unlock(mm);
+    return -1;
+}
+
+u64 vmm_reclaim_madv_free(u64 target_pages) {
+    if (target_pages == 0) target_pages = 64;
+    mm_struct_t *refs[64];
+    u32 nr = 0;
+
+    u64 lf = spin_lock_irqsave(&g_mm_list_lock);
+    for (mm_struct_t *m = g_mm_list; m && nr < 64; m = m->list_next) {
+        u32 users = __atomic_load_n(&m->mm_users, __ATOMIC_ACQUIRE);
+        while (users > 0) {
+            if (__atomic_compare_exchange_n(&m->mm_users, &users, users + 1u, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                refs[nr++] = m;
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&g_mm_list_lock, lf);
+
+    u64 reclaimed = 0;
+    for (u32 i = 0; i < nr; i++) {
+        mm_struct_t *m = refs[i];
+        if (reclaimed < target_pages) {
+            vmm_mm_lock(m);
+            reclaimed += vmm_mm_reap_madv_free_locked(m, target_pages - reclaimed);
+            vmm_mm_unlock(m);
+        }
+        vmm_mm_put(m);
+    }
+    return reclaimed;
+}
+
+void vmm_mm_reap_pages(mm_struct_t *mm) {
+    if (!mm) return;
+    vmm_mm_lock(mm);
+    (void)vmm_mm_reap_madv_free_locked(mm, ~0ULL);
+    vmm_mm_unlock(mm);
+}
+
+void vmm_get_madv_stats(u64 *madv_free_pages, u64 *madv_free_reclaimed) {
+    if (madv_free_pages)
+        *madv_free_pages = __atomic_load_n(&g_stat_madv_free_pages, __ATOMIC_RELAXED);
+    if (madv_free_reclaimed)
+        *madv_free_reclaimed = __atomic_load_n(&g_stat_madv_free_reclaimed, __ATOMIC_RELAXED);
+}
+
 u64 sys_brk(u64 new_brk) {
     task_t *t = sched_current();
     if (!t || !t->mm) return 0;
@@ -1667,6 +2037,11 @@ u64 sys_brk(u64 new_brk) {
                     u64 cur = mm->brk_current;
                     vmm_mm_unlock(mm);
                     return cur;
+                }
+                vmm_account_rss_delta(mm, 1);
+                if (mm->owner_cg) {
+                    (void)cgroup_charge_memory(mm->owner_cg, PAGE_SIZE);
+                    cgroup_charge_rss(mm->owner_cg, 1);
                 }
             }
         }
@@ -1758,16 +2133,30 @@ bool vmm_handle_page_fault(u64 fault_addr, u64 error_code) {
         return false;
     }
 
-    /* Case A: Explicit 2 MiB HugePage VMA */
-    if (found->flags & VMA_FLAG_HUGEPAGE) {
+    /* Case A: Explicit 2 MiB HugePage VMA (only when aligned 2 MiB slice lies inside VMA) */
+    if ((found->flags & VMA_FLAG_HUGEPAGE) &&
+        (fault_addr & ~(HUGE_PAGE_SIZE - 1ULL)) >= found->start &&
+        (fault_addr & ~(HUGE_PAGE_SIZE - 1ULL)) + HUGE_PAGE_SIZE <= found->end) {
         u64 huge_va = fault_addr & ~(HUGE_PAGE_SIZE - 1ULL);
         if (vmm_virt_to_phys(mm->pml4, huge_va)) {
             vmm_flush_tlb_page(huge_va);
             vmm_mm_unlock(mm);
             return true;
         }
+        bool relocked = false;
+        if (!vmm_cgroup_reserve_locked(mm, 512, &relocked)) {
+            vmm_mm_unlock(mm);
+            return false;
+        }
+        if (relocked && vmm_virt_to_phys(mm->pml4, huge_va)) {
+            vmm_cgroup_unreserve(mm, 512);
+            vmm_flush_tlb_page(huge_va);
+            vmm_mm_unlock(mm);
+            return true;
+        }
         u64 phys = pmm_alloc_pages(512);
         if (!phys) {
+            vmm_cgroup_unreserve(mm, 512);
             vmm_mm_unlock(mm);
             return false;
         }
@@ -1777,10 +2166,12 @@ bool vmm_handle_page_fault(u64 fault_addr, u64 error_code) {
         if (!(found->prot & PROT_EXEC)) pflags |= VMM_FLAG_NX;
 
         if (!vmm_map_huge_page_noshot_mm(mm, mm->pml4, huge_va, phys, pflags)) {
+            vmm_cgroup_unreserve(mm, 512);
             pmm_free_pages(phys, 512);
             vmm_mm_unlock(mm);
             return false;
         }
+        vmm_account_rss_delta(mm, 512);
         vmm_flush_tlb_page(huge_va);
         __atomic_fetch_add(&g_stat_huge_faults, 1, __ATOMIC_RELAXED);
         vmm_mm_unlock(mm);
@@ -1868,8 +2259,29 @@ bool vmm_handle_page_fault(u64 fault_addr, u64 error_code) {
         return true;
     }
 
+    bool relocked = false;
+    if (!vmm_cgroup_reserve_locked(mm, 1, &relocked)) {
+        vmm_mm_unlock(mm);
+        return false;
+    }
+    if (relocked) {
+        if (vmm_virt_to_phys(mm->pml4, page_addr)) {
+            vmm_cgroup_unreserve(mm, 1);
+            vmm_flush_tlb_page(page_addr);
+            vmm_mm_unlock(mm);
+            return true;
+        }
+        found = (vma_t *)find_vma_locked(mm, page_addr);
+        if (!found) {
+            vmm_cgroup_unreserve(mm, 1);
+            vmm_mm_unlock(mm);
+            return false;
+        }
+    }
+
     u64 phys = pmm_alloc_page();
     if (!phys) {
+        vmm_cgroup_unreserve(mm, 1);
         vmm_mm_unlock(mm);
         return false;
     }
@@ -1881,10 +2293,12 @@ bool vmm_handle_page_fault(u64 fault_addr, u64 error_code) {
 
     bool ok = vmm_map_page_noshot_mm(mm, mm->pml4, page_addr, phys, pflags);
     if (!ok) {
+        vmm_cgroup_unreserve(mm, 1);
         pmm_free_page(phys);
         vmm_mm_unlock(mm);
         return false;
     }
+    vmm_account_rss_delta(mm, 1);
     vmm_flush_tlb_page(page_addr);
     __atomic_fetch_add(&g_stat_demand_faults, 1, __ATOMIC_RELAXED);
     vmm_mm_unlock(mm);

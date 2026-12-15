@@ -21,6 +21,7 @@
 #define VMM_FLAG_GLOBAL     (1ULL << 8)
 #define VMM_FLAG_COW        (1ULL << 9)   /* Bit 9: OS-defined — Copy-on-Write */
 #define VMM_FLAG_DONT_FREE  (1ULL << 10)  /* Bit 10: OS-specific, don't free phys */
+#define VMM_FLAG_MADV_FREE  (1ULL << 11)  /* Bit 11: OS-specific — MADV_FREE lazy reclaimable */
 #define VMM_FLAG_NX         (1ULL << 63)
 
 /* Huge page size */
@@ -40,6 +41,18 @@
 #define MAP_STACK       0x20000
 #define MAP_HUGETLB     0x40000 /* Explicit 2 MiB huge pages */
 #define MAP_FAILED      ((void *)-1)
+
+#ifndef YAM_MADV_OPS_DEFINED
+#define YAM_MADV_OPS_DEFINED
+#define MADV_NORMAL         0
+#define MADV_RANDOM         1
+#define MADV_SEQUENTIAL     2
+#define MADV_WILLNEED       3
+#define MADV_DONTNEED       4
+#define MADV_FREE           8
+#define MADV_HUGEPAGE       14
+#define MADV_NOHUGEPAGE     15
+#endif
 
 #define VMM_MAX_VMAS_PER_MM 65536u
 
@@ -87,11 +100,13 @@ typedef struct mm_struct {
     u16             pcid;
     u32             vma_count;
     u64             pt_pages;
+    u64             rss_pages;
     struct cgroup  *owner_cg;
     u64             active_cpus[4];
     u64             loaded_cpus[4];
     u64             interp_text_start;
     u64             interp_text_end;
+    struct mm_struct *list_next;
     spinlock_t      lock;
 } mm_struct_t;
 
@@ -136,10 +151,14 @@ yam_node_id_t vmm_jit_cap_node(void);
 void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offset);
 int   sys_munmap(void *addr, usize length);
 int   sys_mprotect(void *addr, usize length, u32 prot);
+int   sys_madvise(void *addr, usize length, u32 advice);
 u64   sys_brk(u64 new_brk);
 void  vmm_destroy_task_vmas(struct task *t);
 void  vmm_get_stats(u64 *zero_faults, u64 *cow_faults, u64 *huge_faults,
                     u64 *stack_grows, u64 *demand_faults);
+void  vmm_get_madv_stats(u64 *madv_free_pages, u64 *madv_free_reclaimed);
+u64   vmm_reclaim_madv_free(u64 target_pages);
+void  vmm_mm_reap_pages(mm_struct_t *mm);
 
 /* Demand paging: called from #PF handler to lazily allocate pages */
 bool vmm_handle_page_fault(u64 fault_addr, u64 error_code);

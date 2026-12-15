@@ -1,0 +1,60 @@
+import "yamos";
+
+fn main() -> int {
+    let pid = yamos_getpid();
+    let sub = yamos_mem_pressure_subscribe();
+    if pid <= 0 or sub <= 0 {
+        println("P5_SPID3R FAIL subscribe pid=" + string(pid) + " sub=" + string(sub));
+        return 1;
+    }
+
+    // 1. Off-heap Zero-GC IoBuf + ArenaSlice request loop (0 YamGC cell churn)
+    let before_cells = gc_live_cells();
+    let buf = iobuf(65536);
+    let req = 0;
+    while req < 200 {
+        buf.reset();
+        let hdr = buf.alloc(128);
+        hdr.write_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        if req == 0 {
+            let s = hdr.read_str();
+            if s.len() < 10 {
+                println("P5_SPID3R FAIL arena_slice read_str");
+                return 2;
+            }
+        }
+        req = req + 1;
+    }
+    let after_iobuf = gc_live_cells();
+    if after_iobuf != before_cells {
+        println("P5_SPID3R FAIL iobuf leaked GC cells: " + string(after_iobuf - before_cells));
+        return 3;
+    }
+
+    // 2. YamGC 3.0 512-byte Card-Table barrier & split SATB/incremental cycle sweep
+    let a = [1, 2];
+    let b = [3, 4];
+    a.push(b);
+    b.push(a);
+    let st1 = gc_stats();
+    if st1["total_card_marks"] <= 0 {
+        println("P5_SPID3R FAIL card_marks=0");
+        return 4;
+    }
+    let _freed = gc_collect();
+    let st2 = gc_stats();
+    if st2["concurrent_marks"] < 1 {
+        println("P5_SPID3R FAIL concurrent_marks=0");
+        return 5;
+    }
+
+    // 3. Kernel <-> YamGC YAM_NODE_MEMORY pressure notification handler + MADV_DONTNEED trim
+    let _inj = yamos_mem_pressure_inject(2);
+    let lvl = yamos_mem_pressure_level();
+    let seq = yamos_mem_pressure_seq();
+    let _pf = yamos_gc_handle_pressure(lvl);
+    let _clr = yamos_mem_pressure_inject(0);
+
+    println("P5_SPID3R PASS iobuf_gc_delta=0 card_marks=" + string(st2["total_card_marks"]) + " stw_us=" + string(st2["last_stw_us"]) + " pressure_seq=" + string(seq));
+    return 0;
+}

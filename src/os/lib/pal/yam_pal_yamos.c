@@ -179,3 +179,102 @@ int64_t yam_pal_keyring_verify(const char *msg, const char *sig_hex) {
 int64_t yam_pal_jit_cap(int64_t op) {
     return (int64_t)syscall1(SYS_JIT_CAP, (uint64_t)op);
 }
+
+/* ---- Phase 5: MADV / Cgroup v2 / Memory Pressure / PSI C-ABI Bridge ---- */
+int64_t yam_pal_madvise(uint64_t addr, int64_t len, int64_t advice) {
+    if (len < 0) return -1;
+    return (int64_t)syscall3(SYS_MADVISE, addr, (uint64_t)len, (uint64_t)advice);
+}
+
+int64_t yam_pal_cgroup_create(const char *name, int64_t parent_id) {
+    if (!name) return -1;
+    return (int64_t)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE,
+                             (uint64_t)(uintptr_t)name, (uint64_t)parent_id);
+}
+
+int64_t yam_pal_cgroup_attach(int64_t cg_id, int64_t pid) {
+    if (cg_id < 0 || pid < 0) return -1;
+    return (int64_t)syscall3(SYS_CGROUP_CTL, YAM_CG_ATTACH,
+                             (uint64_t)cg_id, (uint64_t)pid);
+}
+
+int64_t yam_pal_cgroup_set_limits(int64_t cg_id, int64_t mem_high, int64_t mem_limit,
+                                  int64_t cpu_quota_us, int64_t cpu_period_us,
+                                  int64_t pid_max, int64_t io_max_bps) {
+    if (cg_id < 0) return -1;
+    yam_cgroup_cfg_t cfg;
+    cfg.mem_high      = mem_high > 0 ? (uint64_t)mem_high : 0;
+    cfg.mem_limit     = mem_limit > 0 ? (uint64_t)mem_limit : 0;
+    cfg.cpu_quota_us  = cpu_quota_us > 0 ? (uint64_t)cpu_quota_us : 0;
+    cfg.cpu_period_us = cpu_period_us > 0 ? (uint64_t)cpu_period_us : 100000ULL;
+    cfg.io_max_bps    = io_max_bps > 0 ? (uint64_t)io_max_bps : 0;
+    cfg.pid_max       = pid_max > 0 ? (uint32_t)pid_max : 0;
+    cfg.cpu_shares    = 1024;
+    return (int64_t)syscall3(SYS_CGROUP_CTL, YAM_CG_SET_LIMITS,
+                             (uint64_t)cg_id, (uint64_t)(uintptr_t)&cfg);
+}
+
+int64_t yam_pal_cgroup_self(void) {
+    return (int64_t)syscall3(SYS_CGROUP_CTL, YAM_CG_SELF, 0, 0);
+}
+
+int64_t yam_pal_cgroup_mem_usage(int64_t cg_id) {
+    yam_cgroup_stats_t st;
+    if (cg_id < 0) cg_id = yam_pal_cgroup_self();
+    if (syscall3(SYS_CGROUP_CTL, YAM_CG_GET_STATS, (uint64_t)cg_id, (uint64_t)(uintptr_t)&st) != 0)
+        return -1;
+    return (int64_t)st.mem_usage;
+}
+
+int64_t yam_pal_cgroup_oom_kills(int64_t cg_id) {
+    yam_cgroup_stats_t st;
+    if (cg_id < 0) cg_id = yam_pal_cgroup_self();
+    if (syscall3(SYS_CGROUP_CTL, YAM_CG_GET_STATS, (uint64_t)cg_id, (uint64_t)(uintptr_t)&st) != 0)
+        return -1;
+    return (int64_t)st.oom_kills;
+}
+
+int64_t yam_pal_mem_pressure_subscribe(void) {
+    uint64_t cid = 0;
+    return (int64_t)syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_SUBSCRIBE,
+                             (uint64_t)(uintptr_t)&cid, 0);
+}
+
+int64_t yam_pal_mem_pressure_level(void) {
+    yam_mem_pressure_t p;
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_POLL, (uint64_t)(uintptr_t)&p, 0) != 0)
+        return 0;
+    return (int64_t)p.level;
+}
+
+int64_t yam_pal_mem_pressure_seq(void) {
+    yam_mem_pressure_t p;
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_POLL, (uint64_t)(uintptr_t)&p, 0) != 0)
+        return 0;
+    return (int64_t)p.seq;
+}
+
+int64_t yam_pal_mem_pressure_inject(int64_t level) {
+    return (int64_t)syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_INJECT, (uint64_t)level, 0);
+}
+
+int64_t yam_pal_psi_cpu_some_us(void) {
+    yam_psi_info_t psi;
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_PSI, (uint64_t)(uintptr_t)&psi, 0) != 0)
+        return 0;
+    return (int64_t)psi.cpu_some_us;
+}
+
+int64_t yam_pal_psi_mem_some_us(void) {
+    yam_psi_info_t psi;
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_PSI, (uint64_t)(uintptr_t)&psi, 0) != 0)
+        return 0;
+    return (int64_t)psi.mem_some_us;
+}
+
+int64_t yam_pal_psi_io_some_us(void) {
+    yam_psi_info_t psi;
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_PSI, (uint64_t)(uintptr_t)&psi, 0) != 0)
+        return 0;
+    return (int64_t)psi.io_some_us;
+}

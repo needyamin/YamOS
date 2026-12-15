@@ -267,3 +267,13 @@ int mprotect(void *addr, size_t len, int prot) {
     }
     return 0;
 }
+
+int madvise(void *addr, size_t len, int advice) {
+    int rc = (int)syscall3(SYS_MADVISE, (uint64_t)(uintptr_t)addr, (uint64_t)len,
+                           (uint64_t)(uint32_t)advice);
+    if (rc < 0) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    return 0;
+}

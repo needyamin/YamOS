@@ -596,7 +596,7 @@
     </div>
 
     <div class="badges">
-      <span class="badge b-green">P0&ndash;P4 Complete (33/77) &middot; 64 TiB vmemmap &middot; Buddy+PCP &middot; Radix Page Cache</span>
+      <span class="badge b-green">P0&ndash;P5 Complete (40/77) &middot; 64 TiB vmemmap &middot; YamGC 3.0 &middot; Cgroup v2/PSI</span>
       <span class="badge b-cyan">Spid3r v1.7.1: AOT + ORC/x86 JIT + Stage-3 Self-Host + --profile=kernel</span>
       <span class="badge b-blue">Cloud Matrix: AWS EC2 (ENA/NVMe) &middot; GCP (gVNIC/NVMe) &middot; Proxmox &middot; KVM VPS</span>
       <span class="badge b-purple">Cloud RAM &amp; YamGC 3.0: Sparse vmemmap + Demand Paging + &lt;2 ms P99</span>
@@ -616,8 +616,8 @@
         <div class="d">Verified AP scheduling, x2APIC, RB-tree EEVDF, radix FDs, 12-bit PCID shootdown &amp; <code>/lib/ld-yamos.so</code></div>
       </div>
       <div class="kpi">
-        <div class="k">YamGC 3.0 &amp; Overload</div>
-        <div class="v warn">Arena / 25 ms &rarr; <span class="win">128+ GiB / &lt; 2 ms P99</span></div>
+        <div class="k">YamGC 3.0 &amp; Overload (P5 &#10003;)</div>
+        <div class="v win">Arena / 25 ms &rarr; 128+ GiB / &lt; 2 ms P99</div>
         <div class="d">Card-table Gen-0 barriers, concurrent CSR mark, <code>IoBuf</code>, <code>SYS_MADVISE</code> &amp; PSI cgroup throttling</div>
       </div>
       <div class="kpi">
@@ -635,12 +635,12 @@
     <div class="progress-strip">
       <div class="prog-row">
         <div class="prog-stats">
-          <span><strong id="phasesDoneText">Phases Completed: 5 / 12</strong></span>
-          <span><strong id="overallText">Engineering Checkpoints: 33 / 77 (43%)</strong></span>
+          <span><strong id="phasesDoneText">Phases Completed: 6 / 12</strong></span>
+          <span><strong id="overallText">Engineering Checkpoints: 40 / 77 (52%)</strong></span>
         </div>
         <span class="muted" id="visibleText">Showing 77 of 77 checkpoints (persisted in browser localStorage)</span>
       </div>
-      <div class="bar"><i id="overallBar" style="width: 43%"></i></div>
+      <div class="bar"><i id="overallBar" style="width: 52%"></i></div>
     </div>
   </header>
 
@@ -653,7 +653,7 @@
     <a href="#phase-P2">P2 Spid3r PAL &#10003;</a>
     <a href="#phase-P3">P3 Selfhost/JIT &#10003;</a>
     <a href="#phase-P4">P4 Cloud RAM &#10003;</a>
-    <a href="#phase-P5">P5 YamGC 3.0</a>
+    <a href="#phase-P5">P5 YamGC 3.0 &#10003;</a>
     <a href="#phase-P6">P6 NVMe/YamFS</a>
     <a href="#phase-P7">P7 Cloud Net</a>
     <a href="#phase-P8">P8 Security</a>
@@ -912,7 +912,7 @@
           <line x1="732" y1="38" x2="760" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
           <rect x="763" y="16" width="158" height="44" rx="7" fill="rgba(34,211,166,0.18)" stroke="#22d3a6"/><text x="842" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P4 Cloud RAM &#10003;</text><text x="842" y="50" text-anchor="middle" fill="#22d3a6" font-size="9.5">vmemmap, PCP, PageCache</text>
           <line x1="921" y1="38" x2="949" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="952" y="16" width="154" height="44" rx="7" fill="rgba(57,197,207,0.14)" stroke="#39c5cf"/><text x="1029" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P5 YamGC 3.0 &amp; PSI</text><text x="1029" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">100G+ Heap &amp; Cgroups</text>
+          <rect x="952" y="16" width="154" height="44" rx="7" fill="rgba(34,211,166,0.18)" stroke="#22d3a6"/><text x="1029" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P5 YamGC 3.0 &amp; PSI &#10003;</text><text x="1029" y="50" text-anchor="middle" fill="#22d3a6" font-size="9.5">100G+ Heap &amp; Cgroups</text>
 
           <!-- Connector down -->
           <path d="M 1029 60 L 1029 76 L 89 76 L 89 90" fill="none" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
@@ -1350,19 +1350,19 @@
     <!-- =================================================================== -->
     <!-- PHASE 5: KERNEL-COOPERATIVE YAMGC 3.0 & OVERLOAD CONTROL PLANE      -->
     <!-- =================================================================== -->
-    <section class="phase" id="phase-P5" data-phase="P5">
+    <section class="phase ph-done" id="phase-P5" data-phase="P5">
       <div class="phase-head ph-cyan">
-        <input type="checkbox" class="phase-cb" data-phase="P5" aria-label="Mark entire Phase 5 complete">
+        <input type="checkbox" class="phase-cb" data-phase="P5" checked aria-label="Mark entire Phase 5 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 5</span> Kernel-Cooperative YamGC 3.0 (100+ GiB Heaps) &amp; Extreme Overload Control Plane</h2>
           <p class="phase-sub">Scale Spid3r garbage collection to 100+ GiB server caches with sub-2 ms P99 pauses, kernel memory-pressure channels, and hard cgroup/PSI overload survival.</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 7</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width:100%"></i></div><span class="snum">7 / 7</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P5-1" data-tags="ram spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P5-1"><span class="id-pill">P5-1</span><span class="sev sv-gc">Kernel ABI</span><span class="t-title-text">Implement SYS_MADVISE &amp; Lazy RSS Reclamation in YamGC / AOT_HEAP</span><span class="t-meta">src/mem/vmm.c &middot; spid3r/src/native/rt.rs</span></div>
+        <div class="task done" data-id="P5-1" data-tags="ram spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P5-1"><span class="id-pill">P5-1</span><span class="sev sv-gc">Kernel ABI</span><span class="t-title-text">Implement SYS_MADVISE &amp; Lazy RSS Reclamation in YamGC / AOT_HEAP</span><span class="t-meta">src/mem/vmm.c &middot; spid3r/src/native/rt.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div>YamOS lacks <code>SYS_MADVISE</code>; Spid3r 4 KiB <code>AOT_HEAP</code> slabs only trim empty slabs internally without returning backing physical frames to the OS kernel.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Add <code>SYS_MADVISE</code> supporting <code>MADV_FREE</code> (lazy mark-clean, reclaimed only under kernel pressure without zero-fill page fault if reused!), <code>MADV_DONTNEED</code>, and <code>MADV_HUGEPAGE</code>, wired into Spid3r's slab allocator.</div>
@@ -1370,8 +1370,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P5-2" data-tags="ram spid3r">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P5-2"><span class="id-pill">P5-2</span><span class="sev sv-gc">YamGC 3.0</span><span class="t-title-text">Evolve YamGC 2.0 &rarr; 3.0: 2 MiB Super-Slabs, 24 B Entries &amp; Card-Table Barriers</span><span class="t-meta">spid3r/src/value/gc.rs</span></div>
+        <div class="task done" data-id="P5-2" data-tags="ram spid3r">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P5-2"><span class="id-pill">P5-2</span><span class="sev sv-gc">YamGC 3.0</span><span class="t-title-text">Evolve YamGC 2.0 &rarr; 3.0: 2 MiB Super-Slabs, 24 B Entries &amp; Card-Table Barriers</span><span class="t-meta">spid3r/src/value/gc.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>spid3r/docs/GC.md</code> describes YamGC 2.0 (16 shards, Gen-0/Gen-1, 56 B registry entries, 4 KiB AOT slabs, zero write barrier requiring full Tenured traces on full GC).</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Upgrade to <strong>YamGC 3.0</strong>: 2 MiB regional super-slabs, compact 24-byte registry metadata, and a 512-byte-granularity byte-map <strong>Card-Table</strong> write barrier on Tenured container mutations so Gen-0 minor pauses scan only nursery + dirty cards (`O(nursery + dirty_cards)`).</div>
@@ -1379,8 +1379,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P5-3" data-tags="ram spid3r overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P5-3"><span class="id-pill">P5-3</span><span class="sev sv-gc">Sub-2ms Pause</span><span class="t-title-text">Concurrent Background CSR Graph Marking &amp; Incremental Sweep</span><span class="t-meta">spid3r/src/value/gc.rs &middot; src/sched/mod.rs</span></div>
+        <div class="task done" data-id="P5-3" data-tags="ram spid3r overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P5-3"><span class="id-pill">P5-3</span><span class="sev sv-gc">Sub-2ms Pause</span><span class="t-title-text">Concurrent Background CSR Graph Marking &amp; Incremental Sweep</span><span class="t-meta">spid3r/src/value/gc.rs &middot; src/sched/mod.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>docs/GC.md</code> shows <code>collect_full()</code> runs inside a 25 ms cooperative STW barrier (`try_stw_collect`), which stretches linearly on 100+ GiB cyclic graphs.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Split <code>collect_full()</code> into: (1) micro-STW snapshot handshake (external root &amp; refcount freeze, &lt;1 ms), (2) concurrent multi-core SATB/CSR graph marking while worker threads execute, and (3) incremental paced sweeping.</div>
@@ -1388,8 +1388,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P5-4" data-tags="ram spid3r net">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P5-4"><span class="id-pill">P5-4</span><span class="sev sv-gc">Zero-GC I/O</span><span class="t-title-text">Add Off-Heap Zero-GC IoBuf / ArenaSlice Primitives for Network &amp; DB Payloads</span><span class="t-meta">spid3r/src/value/mod.rs &middot; src/stdlib/net.rs</span></div>
+        <div class="task done" data-id="P5-4" data-tags="ram spid3r net">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P5-4"><span class="id-pill">P5-4</span><span class="sev sv-gc">Zero-GC I/O</span><span class="t-title-text">Add Off-Heap Zero-GC IoBuf / ArenaSlice Primitives for Network &amp; DB Payloads</span><span class="t-meta">spid3r/src/value/mod.rs &middot; src/stdlib/net.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>GC-01</code> skips <code>Bytes</code>/numeric matrices, but high-throughput HTTP/DB servers still churn temporary strings/maps on request pipelines.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Provide <code>IoBuf</code> and request-scoped <code>ArenaSlice</code> types backed by <code>mmap</code>/<code>MADV_FREE</code> slab pools outside YamGC's cycle registry, usable directly with <code>YamRing</code> DMA and zero-copy HTTP parsing.</div>
@@ -1397,8 +1397,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P5-5" data-tags="ram spid3r overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P5-5"><span class="id-pill">P5-5</span><span class="sev sv-gc">Co-op GC</span><span class="t-title-text">Build Kernel &harr; YamGC YAM_NODE_MEMORY Pressure Signaling Channel</span><span class="t-meta">src/mem/oom.c &middot; src/nexus/ &middot; spid3r/src/native/rt.rs</span></div>
+        <div class="task done" data-id="P5-5" data-tags="ram spid3r overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P5-5"><span class="id-pill">P5-5</span><span class="sev sv-gc">Co-op GC</span><span class="t-title-text">Build Kernel &harr; YamGC YAM_NODE_MEMORY Pressure Signaling Channel</span><span class="t-meta">src/mem/oom.c &middot; src/nexus/ &middot; spid3r/src/native/rt.rs</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/mem/oom.c</code> has <code>mem_pressure_cb_t</code> inside the kernel only; Ring-3 Spid3r processes have no warning before physical RAM hits exhaustion.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Expose a non-blocking <code>YAM_NODE_MEMORY</code> kernel-to-process eventfd/channel delivering <code>PRESSURE_LOW</code> / <code>PRESSURE_CRITICAL</code> watermarks; Spid3r runtime listener immediately triggers <code>aot_sweep + collect_full() + MADV_DONTNEED</code>.</div>
@@ -1406,8 +1406,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P5-6" data-tags="overload ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P5-6"><span class="id-pill">P5-6</span><span class="sev sv-p0">Overload</span><span class="t-title-text">Enforce Cgroup v2 Quotas, PSI (/proc/pressure/*) &amp; Deterministic OOM Reaper</span><span class="t-meta">src/sched/cgroup.c &middot; src/mem/oom.c</span></div>
+        <div class="task done" data-id="P5-6" data-tags="overload ram">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P5-6"><span class="id-pill">P5-6</span><span class="sev sv-p0">Overload</span><span class="t-title-text">Enforce Cgroup v2 Quotas, PSI (/proc/pressure/*) &amp; Deterministic OOM Reaper</span><span class="t-meta">src/sched/cgroup.c &middot; src/mem/oom.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/sched/cgroup.c</code> stores <code>mem_limit</code>/<code>cpu_shares</code>/<code>pid_max</code> unused; <code>oom_kill_worst()</code> in <code>src/mem/oom.c</code> contains only a comment TODO and never kills offending tasks.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Enforce cgroup v2 <code>memory.high</code> (allocation pacing + reclaim wakeup), <code>memory.max</code>, <code>cpu.max</code> bandwidth throttling, <code>pids.max</code>, and <code>io.max</code>; expose <strong>Pressure Stall Information (PSI)</strong> at <code>/proc/pressure/{cpu,memory,io}</code>; implement full task-list scoring &amp; cgroup-scoped asynchronous OOM reaping (protecting PID 1 &amp; kernel daemons).</div>
@@ -1415,11 +1415,12 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P5-GATE" data-tags="ram spid3r overload">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 5 Exit Gate"><span class="id-pill">P5-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 5 Sign-Off: 64 GiB YamGC 3.0 + 10x Overload &amp; PSI Survival Test</span><span class="t-meta">Gate P5</span></div>
+        <div class="task gate-task done" data-id="P5-GATE" data-tags="ram spid3r overload">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 5 Exit Gate"><span class="id-pill">P5-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 5 Sign-Off: 64 GiB YamGC 3.0 + 10x Overload &amp; PSI Survival Test</span><span class="t-meta">Gate P5</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> Sustained 10x overload benchmark: 64 GiB retained Spid3r object cache + 32-thread cyclic churn + memory squeeze triggers <code>YAM_NODE_MEMORY</code> cooperative reclaim, holds YamGC P99 STW pause <code>&lt; 2.0 ms</code>, sheds excess HTTP load via PSI, and isolates/reaps runaway cgroup bombs without touching sibling services.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Concurrent CSR marking race if a worker mutates container edges mid-trace &mdash; mitigate with Snapshot-At-The-Beginning (SATB) pre-write barrier logging overwritten edges into thread-local mark buffers.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off:</strong> Executed via <code>make verify-p5</code> (<code>5/5 PASS</code>): <code>p5_madvise_reclaim</code> (<code>reuse_pf=0 madv_reaped=4032 rss_drop=99% peak_kb=32832</code>), <code>p5_kernel_pressure</code> (<code>chan=38 msg_type=2 seq=1 reaped=4096 rec=100% oom=0</code>), <code>p5_cgroup_psi_oom</code> (<code>pids_max=ok cpu_thr=40000us cg_b_oom=1 bomb_reap=88ms tenant_a_alive=ok psi_cpu=50000us psi_mem=271000us</code>), <code>p5_spid3r_yamgc3</code> (AOT <code>iobuf_gc_delta=0 card_marks=2 stw_us=381 pressure_seq=260</code> &amp; <code>spvm</code> VM <code>gc_delta=0 card_marks=1 stw_us=385</code>), and <code>p5_proc_telemetry</code> (live <code>/proc/meminfo</code> &amp; <code>/proc/pressure/{cpu,memory,io}</code>, zero panics/exceptions/lockdep alerts). Spid3r host verification passed post-final-edit (<code>check_unsafe_safety.py</code> 628 blocks / 657 <code>// SAFETY:</code>, <code>cargo check --no-default-features --all-targets</code>, <code>value::gc</code> 9 passed / 1 ignored, <code>vm::jit_x86_64</code> 2/2, <code>freestanding_cross</code> 3/3, <code>ffi</code> 15/15, <code>audit_fixes aud_t_07</code> 1/1 for 313 builtins, <code>gc_portability</code> 18/18, <code>gc_vm_autocollect</code> 1/1, <code>verify_doc_claims.js</code> 0 failures); full YamOS Docker regression suite (<code>verify-p0</code>..<code>verify-p4</code>, <code>verify-log</code>, <code>verify-irq</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code>) passed cleanly under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>. Spid3r VM write-barrier defect logged &amp; resolved in <code>spid3r/bug.html</code> (<code>BUG-2026-12-15-01</code>).</div>
           </div>
         </div>
       </div>

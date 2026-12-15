@@ -11,7 +11,10 @@
 #include "../../mem/pmm.h"
 #include "../../mem/heap.h"
 #include "../../mem/slab.h"
+#include "../../mem/vmm.h"
+#include "../../mem/oom.h"
 #include "../../mem/reclaim.h"
+#include "../../sched/cgroup.h"
 #include <nexus/types.h>
 
 extern usize pmm_total_memory(void);
@@ -35,15 +38,17 @@ static isize procfs_cpuinfo(void *buf, usize count) {
 }
 
 static isize procfs_meminfo(void *buf, usize count) {
-    char tmp[640];
+    char tmp[768];
     usize total_kb = pmm_total_memory() / 1024;
     usize free_kb  = pmm_free_memory()  / 1024;
     pagecache_stats_t pcs;
     pagecache_get_stats(&pcs);
     u64 slab_caches = 0, slab_pages = 0;
     slab_get_totals(&slab_caches, &slab_pages);
+    u64 madv_free_pg = 0, madv_reclaimed_pg = 0;
+    vmm_get_madv_stats(&madv_free_pg, &madv_reclaimed_pg);
     usize cached_kb = (usize)(pcs.cached_pages * 4);
-    usize avail_kb = free_kb + cached_kb;
+    usize avail_kb = free_kb + cached_kb + (usize)(madv_free_pg * 4);
     int len = ksnprintf(tmp, sizeof(tmp),
         "MemTotal:\t%lu kB\n"
         "MemFree:\t%lu kB\n"
@@ -53,6 +58,9 @@ static isize procfs_meminfo(void *buf, usize count) {
         "Active:\t\t%lu kB\n"
         "Inactive:\t%lu kB\n"
         "Dirty:\t\t%lu kB\n"
+        "MadvFree:\t%lu kB\n"
+        "MadvReclaimed:\t%lu kB\n"
+        "OomKills:\t%lu\n"
         "Slab:\t\t%lu kB\n"
         "VmallocUsed:\t%lu kB\n"
         "VmemmapUsed:\t%lu kB\n",
@@ -60,6 +68,9 @@ static isize procfs_meminfo(void *buf, usize count) {
         (unsigned long)(pcs.active_pages * 4),
         (unsigned long)(pcs.inactive_pages * 4),
         (unsigned long)(pcs.dirty_pages * 4),
+        (unsigned long)(madv_free_pg * 4),
+        (unsigned long)(madv_reclaimed_pg * 4),
+        (unsigned long)oom_get_kills(),
         (unsigned long)(slab_pages * 4),
         (unsigned long)(vmalloc_used_bytes() / 1024),
         (unsigned long)(pmm_vmemmap_mapped_bytes() / 1024));
@@ -131,6 +142,14 @@ static isize procfs_net(void *buf, usize count) {
     return len;
 }
 
+static isize procfs_pressure(int kind, void *buf, usize count) {
+    char tmp[256];
+    usize n = psi_format_proc(kind, tmp, sizeof(tmp));
+    if (n > count) n = count;
+    memcpy(buf, tmp, n);
+    return (isize)n;
+}
+
 isize procfs_read(const char *path, void *buf, usize count) {
     if (!path || !buf) return -1;
     if (path[0] == '/') path++;
@@ -141,6 +160,9 @@ isize procfs_read(const char *path, void *buf, usize count) {
     if (strcmp(path, "loadavg")  == 0) return procfs_loadavg(buf, count);
     if (strcmp(path, "procs")    == 0) return procfs_procs(buf, count);
     if (strcmp(path, "net")      == 0) return procfs_net(buf, count);
+    if (strcmp(path, "pressure/cpu")    == 0) return procfs_pressure(PSI_KIND_CPU, buf, count);
+    if (strcmp(path, "pressure/memory") == 0) return procfs_pressure(PSI_KIND_MEMORY, buf, count);
+    if (strcmp(path, "pressure/io")     == 0) return procfs_pressure(PSI_KIND_IO, buf, count);
     return -1;
 }
 

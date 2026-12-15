@@ -33,6 +33,8 @@ below is the prose version of some part of it.
 | [yamgraph.md](yamgraph.md) | The resource graph: nodes, edges, permissions, channels |
 | [phase2-spid3r-pal.md](phase2-spid3r-pal.md) | `x86_64-unknown-yamos`, PAL sysroot, `--profile=kernel`, `stdlib/yamos.matrix`, XSAVE/AVX2 |
 | [phase3-selfhost-jit.md](phase3-selfhost-jit.md) | Self-hosted `spvm`/`spid3r`, kernel `.matrixc`/`#!` `binfmt`, `SEC-B` Ed25519 pins, `jit-x86` (`W^X`), Stage-3, CLI tools |
+| [phase4-cloud-ram.md](phase4-cloud-ram.md) | 64 TiB sparse `vmemmap`, binary buddy + PCP, `#PF` demand paging, unified radix Page Cache |
+| [phase5-yamgc-overload.md](phase5-yamgc-overload.md) | `SYS_MADVISE` (`MADV_FREE`), YamGC 3.0 (2 MiB super-slabs, card tables, concurrent mark), `IoBuf`/`ArenaSlice`, `YAM_NODE_MEMORY`, cgroup v2 & PSI |
 | [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input |
 | [probes.md](probes.md) | The four probe scripts and how to add another |
 

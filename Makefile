@@ -123,6 +123,7 @@ SPID3R_HELLO_ELF    := $(BUILD_DIR)/spid3r-hello.elf
 SPID3R_SVC_ELF      := $(BUILD_DIR)/spid3r-svc.elf
 SPID3R_IPC_TEST_ELF := $(BUILD_DIR)/spid3r-ipc-test.elf
 SPID3R_SIMD_TEST_ELF := $(BUILD_DIR)/spid3r-simd-test.elf
+SPID3R_P5_TEST_ELF   := $(BUILD_DIR)/spid3r-p5-test.elf
 P2_XSAVE_TEST_ELF   := $(BUILD_DIR)/p2-xsave-test.elf
 P2_CONF_RUNNER_ELF  := $(BUILD_DIR)/p2-conformance-runner.elf
 P2_CONF_DISK        := $(BUILD_DIR)/p2-conformance.disk
@@ -130,6 +131,7 @@ P3_WX_TEST_ELF      := $(BUILD_DIR)/p3-wx-test.elf
 P3_EXEC_ELF         := $(BUILD_DIR)/p3-exec.elf
 P3_TOOLCHAIN_DISK   := $(BUILD_DIR)/p3-toolchain.disk
 P4_MM_TEST_ELF      := $(BUILD_DIR)/p4-mm-test.elf
+P5_OVERLOAD_ELF     := $(BUILD_DIR)/p5-overload-test.elf
 
 PAL_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
               -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse \
@@ -199,7 +201,7 @@ USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 sysroot-pal debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 sysroot-pal debug iso setup
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -373,6 +375,11 @@ $(P4_MM_TEST_ELF): src/os/apps/p4_mm_test.c src/os/apps/user.ld $(LIBC_OBJS)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p4_mm_test.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
+$(P5_OVERLOAD_ELF): src/os/apps/p5_overload_test.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p5_overload_test.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
 $(BUILD_DIR)/pal/spid3r_cli_entry.o: src/os/apps/spid3r_cli_entry.c
 	@mkdir -p $(dir $@)
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
@@ -541,7 +548,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P5_OVERLOAD_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -571,10 +578,12 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(P3_WX_TEST_ELF) $(ISO_DIR)/boot/p3-wx-test.elf
 	cp $(P3_EXEC_ELF) $(ISO_DIR)/boot/p3-exec.elf
 	cp $(P4_MM_TEST_ELF) $(ISO_DIR)/boot/p4-mm-test.elf
+	cp $(P5_OVERLOAD_ELF) $(ISO_DIR)/boot/p5-overload-test.elf
 	cp $(SPID3R_HELLO_ELF) $(ISO_DIR)/boot/spid3r-hello.elf
 	cp $(SPID3R_SVC_ELF) $(ISO_DIR)/boot/spid3r-svc.elf
 	cp $(SPID3R_IPC_TEST_ELF) $(ISO_DIR)/boot/spid3r-ipc-test.elf
 	cp $(SPID3R_SIMD_TEST_ELF) $(ISO_DIR)/boot/spid3r-simd-test.elf
+	cp $(SPID3R_P5_TEST_ELF) $(ISO_DIR)/boot/spid3r-p5-test.elf
 	
 	# Copy limine config
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
@@ -730,6 +739,10 @@ verify-p3: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
 verify-p4: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase 4 Cloud Huge-RAM (64G + 4T vmemmap), PCP, Demand Paging & Page Cache probes"
 	@python3 scripts/p4_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+verify-p5: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
+	@echo "[VERIFY] Running Phase 5 Memory Reclamation, YamGC 3.0, Off-Heap Buffers, Pressure Signaling & Cgroup/PSI probes"
+	@python3 scripts/p5_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 # Bounded serial-log verification for development/CI. Strict exit propagation
 # (zero || true masking) with JSON + JUnit XML output in build/.

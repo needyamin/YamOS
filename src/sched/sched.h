@@ -74,6 +74,7 @@ typedef struct task {
     u8            need_resched; /* Timer asked this task to yield soon */
     u8            accounted;    /* Included in total_tasks */
     u8            reap_queued;  /* On deferred dead-task cleanup list */
+    u8            cgroup_attached; /* 1 if counted against cgroup pid_current */
     volatile u32  on_cpu;       /* 1 while task's kernel stack is executing on a CPU */
     u64           start_tick;   /* When task was created */
     u64           rss_pages;    /* Resident set size (pages) */
@@ -196,6 +197,18 @@ void    sched_enable(void);
 void    sched_start(void) NORETURN;
 
 /* Process management */
+task_t *sched_find_task_by_pid(u64 id);
+typedef struct {
+    u64           pid;
+    u64           rss_pages;
+    struct cgroup *cgroup;
+    i8            nice;
+    task_state_t  state;
+    char          name[32];
+} sched_oom_cand_t;
+u32     sched_snapshot_oom_candidates(sched_oom_cand_t *out, u32 max, struct cgroup *cg_filter);
+u64     sched_oom_kill_target(u64 pid, struct cgroup *cg_filter);
+
 i64     sys_fork(u64 syscall_resume_rsp);
 i64     sched_waitpid(i64 pid, i32 *status, u32 options);
 void    task_exit(void);

@@ -8,10 +8,13 @@
 /* Strict ascending lock acquisition hierarchy (lower rank must be acquired first) */
 #define LOCK_RANK_NONE        0
 #define LOCK_RANK_VFS         10
+#define LOCK_RANK_MM_LIST     18
 #define LOCK_RANK_MM          20
 #define LOCK_RANK_PAGECACHE   25
 #define LOCK_RANK_RECLAIM     28
 #define LOCK_RANK_FILES       30
+#define LOCK_RANK_OOM         32
+#define LOCK_RANK_CGROUP      35
 #define LOCK_RANK_TASK_TREE   40
 #define LOCK_RANK_FUTEX       50
 #define LOCK_RANK_PIPE        55

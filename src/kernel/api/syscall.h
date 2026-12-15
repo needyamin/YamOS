@@ -116,8 +116,42 @@
 #define SYS_JIT_CAP           103
 #define SYS_MEM_INFO          104
 #define SYS_MEM_RECLAIM       105
+#define SYS_MADVISE           106
+#define SYS_CGROUP_CTL        107
+#define SYS_MEM_PRESSURE      108
 
-#define SYS_MAX               106
+#define SYS_MAX               109
+
+#ifndef YAM_MADV_OPS_DEFINED
+#define YAM_MADV_OPS_DEFINED
+#define MADV_NORMAL           0
+#define MADV_RANDOM           1
+#define MADV_SEQUENTIAL       2
+#define MADV_WILLNEED         3
+#define MADV_DONTNEED         4
+#define MADV_FREE             8
+#define MADV_HUGEPAGE         14
+#define MADV_NOHUGEPAGE       15
+#endif
+
+#ifndef YAM_CGROUP_ABI_DEFINED
+#define YAM_CGROUP_ABI_DEFINED
+#define YAM_CG_CREATE         1u
+#define YAM_CG_ATTACH         2u
+#define YAM_CG_SET_LIMITS     3u
+#define YAM_CG_GET_STATS      4u
+#define YAM_CG_DESTROY        5u
+#define YAM_CG_SELF           6u
+
+#define YAM_PRESSURE_NONE     0u
+#define YAM_PRESSURE_LOW      1u
+#define YAM_PRESSURE_CRITICAL 2u
+
+#define YAM_PRESSURE_OP_SUBSCRIBE 1u
+#define YAM_PRESSURE_OP_POLL      2u
+#define YAM_PRESSURE_OP_INJECT    3u
+#define YAM_PRESSURE_OP_PSI       4u
+#endif
 
 #define YAM_JIT_CAP_QUERY     0
 #define YAM_JIT_CAP_GRANT     1
@@ -303,7 +337,64 @@ typedef struct {
     u64 huge_faults;
     u64 stack_grows;
     u64 demand_faults;
+    u64 madv_free_pages;
+    u64 madv_free_reclaimed;
+    u64 oom_kills;
 } yam_mem_info_t;
+#endif
+
+#ifndef YAM_CGROUP_STRUCTS_DEFINED
+#define YAM_CGROUP_STRUCTS_DEFINED
+typedef struct {
+    u64 mem_high;
+    u64 mem_limit;
+    u64 cpu_quota_us;
+    u64 cpu_period_us;
+    u64 io_max_bps;
+    u32 pid_max;
+    u32 cpu_shares;
+} yam_cgroup_cfg_t;
+
+typedef struct {
+    u32 id;
+    u32 pid_current;
+    u32 pid_max;
+    u32 oom_kills;
+    u64 mem_usage;
+    u64 mem_high;
+    u64 mem_limit;
+    u64 rss_pages;
+    u64 cpu_quota_us;
+    u64 cpu_period_us;
+    u64 cpu_used_us;
+    u64 cpu_throttled_us;
+    u64 cpu_throttled_periods;
+    u64 io_max_bps;
+    u64 io_window_bytes;
+} yam_cgroup_stats_t;
+
+typedef struct {
+    u32 level;        /* YAM_PRESSURE_* */
+    u32 seq;          /* Monotonic watermark sequence */
+    u64 free_kb;
+    u64 total_kb;
+    u64 cgroup_usage;
+    u64 cgroup_limit;
+    u64 chan_node_id; /* YAM_NODE_MEMORY channel node if subscribed */
+} yam_mem_pressure_t;
+
+typedef struct {
+    u64 cpu_some_us;
+    u64 cpu_full_us;
+    u64 mem_some_us;
+    u64 mem_full_us;
+    u64 io_some_us;
+    u64 io_full_us;
+    u32 cpu_some_avg10;  /* percent * 100 (e.g. 1250 = 12.50%) */
+    u32 mem_some_avg10;
+    u32 io_some_avg10;
+    u32 _pad;
+} yam_psi_info_t;
 #endif
 
 typedef struct {

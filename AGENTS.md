@@ -6,7 +6,9 @@ This repository (`YamOS`, `c:\Users\needyamin\OneDrive\Desktop\YamOS`) tightly i
 
 Whenever you create, edit, move, or depend on any file inside `C:\Users\needyamin\OneDrive\Desktop\spid3r` from a YamOS task (for example compiler targets, runtime PAL hooks, stdlib bindings, diagnostics, JIT backends, selfhost modules, or `Cargo.toml` features), you MUST complete all four synchronization steps in the **same task**:
 
-1. **Update Spid3r's protection ledger (`ALWAYS`)**:
+1. **Update Spid3r's bug ledger (`C:\Users\needyamin\OneDrive\Desktop\spid3r\bug.html`)**:
+   - **STANDING USER RULE:** Whenever any issue, bug, crash, miscompilation, stdlib defect, or unexpected behavior in the **Spid3r** programming language is found during YamOS or Spid3r tests, ALWAYS create/update `C:\Users\needyamin\OneDrive\Desktop\spid3r\bug.html` with reproduction steps, root cause, affected files/symbols, and verification status (even if the user does not explicitly mention `bug.html` in future prompts).
+2. **Update Spid3r's protection ledger (`ALWAYS`)**:
    - Update `C:\Users\needyamin\OneDrive\Desktop\spid3r\AGENTS.md` (§0.3 counts, §0.4 YamOS protected integration surface, §3 unsafe allowlist if touched).
    - Update `C:\Users\needyamin\OneDrive\Desktop\spid3r\.agents\rules\yamos-protected-surface.md` so every added/modified file, symbol, Cargo feature, CLI flag, env var, and exit code is explicitly marked **NEVER REMOVE OR BREAK**.
 2. **Keep Spid3r CI invariants green**:

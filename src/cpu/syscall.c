@@ -5,6 +5,7 @@
 #include "gdt.h"
 #include "apic.h"
 #include "sched/sched.h"
+#include "sched/cgroup.h"
 #include "sched/wait.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -14,6 +15,7 @@
 #include "fs/poll.h"
 #include "mem/pmm.h"
 #include "mem/vmm.h"
+#include "mem/oom.h"
 #include "mem/slab.h"
 #include "mem/reclaim.h"
 #include "ipc/pipe.h"
@@ -523,6 +525,12 @@ static i64 sys_read_user(int fd, u64 ubuf, usize count) {
 
     isize n = sys_read(fd, kbuf, want);
     if (n > 0) {
+        if (fd >= 3) {
+            task_t *cur = this_cpu()->current;
+            if (cur && cur->cgroup && cur->cgroup->io_max_bps > 0) {
+                cgroup_charge_io(cur->cgroup, (u64)n);
+            }
+        }
         if (copy_to_user(ubuf, kbuf, (usize)n) != 0) {
             if (kbuf != ksmall) kfree(kbuf);
             return -14;
@@ -556,6 +564,12 @@ static i64 sys_write_user(int fd, u64 ubuf, usize count) {
         if (n <= 0) {
             if (kbuf != ksmall) kfree(kbuf);
             return done > 0 ? (i64)done : (i64)n;
+        }
+        if (fd >= 3) {
+            task_t *cur = this_cpu()->current;
+            if (cur && cur->cgroup && cur->cgroup->io_max_bps > 0) {
+                cgroup_charge_io(cur->cgroup, (u64)n);
+            }
         }
         done += (usize)n;
         if ((usize)n < want) break;
@@ -1119,6 +1133,8 @@ static i64 sys_mem_info_user(u64 uout) {
 
     vmm_get_stats(&info.zero_faults, &info.cow_faults, &info.huge_faults,
                   &info.stack_grows, &info.demand_faults);
+    vmm_get_madv_stats(&info.madv_free_pages, &info.madv_free_reclaimed);
+    info.oom_kills = oom_get_kills();
     return copy_to_user(uout, &info, sizeof(info));
 }
 
@@ -1127,7 +1143,79 @@ static i64 sys_mem_reclaim_user(u64 target_pages, u64 flags) {
         (void)pagecache_writeback_all();
     }
     if (target_pages == 0) target_pages = 256;
-    return (i64)reclaim_shrink(target_pages);
+    u64 madv = vmm_reclaim_madv_free(target_pages);
+    u64 cache = reclaim_shrink(target_pages);
+    return (i64)(madv + cache);
+}
+
+static i64 sys_cgroup_ctl_user(u64 op, u64 a1, u64 a2) {
+    switch (op) {
+    case YAM_CG_CREATE: {
+        char name[CGROUP_NAME_LEN];
+        memset(name, 0, sizeof(name));
+        if (a1) copy_user_string(name, sizeof(name), a1);
+        if (!name[0]) return -1;
+        cgroup_t *parent = (a2 == 0) ? cgroup_root() : cgroup_get_by_id((u32)a2);
+        cgroup_t *cg = cgroup_create(name, parent);
+        return cg ? (i64)cg->id : -1;
+    }
+    case YAM_CG_ATTACH:
+        return cgroup_attach_task((u32)a1, a2);
+    case YAM_CG_SET_LIMITS: {
+        yam_cgroup_cfg_t cfg;
+        if (!a2 || copy_from_user(&cfg, a2, sizeof(cfg)) != 0) return -14;
+        cgroup_t *cg = cgroup_get_by_id((u32)a1);
+        return cgroup_set_limits(cg, &cfg) ? 0 : -1;
+    }
+    case YAM_CG_GET_STATS: {
+        yam_cgroup_stats_t st;
+        cgroup_t *cg = cgroup_get_by_id((u32)a1);
+        if (!cg || !a2) return -1;
+        cgroup_get_stats(cg, &st);
+        return copy_to_user(a2, &st, sizeof(st));
+    }
+    case YAM_CG_DESTROY: {
+        cgroup_t *cg = cgroup_get_by_id((u32)a1);
+        if (!cg || cg->id == 0) return -1;
+        cgroup_destroy(cg);
+        return 0;
+    }
+    case YAM_CG_SELF: {
+        task_t *cur = sched_current();
+        cgroup_t *cg = (cur && cur->cgroup) ? cur->cgroup : cgroup_root();
+        return (i64)(cg ? cg->id : 0);
+    }
+    default:
+        return -1;
+    }
+}
+
+static i64 sys_mem_pressure_user(u64 op, u64 a1, u64 a2) {
+    (void)a2;
+    switch (op) {
+    case YAM_PRESSURE_OP_SUBSCRIBE: {
+        u64 cid = 0;
+        if (oom_subscribe_pressure(&cid) < 0) return -1;
+        if (a1 && copy_to_user(a1, &cid, sizeof(cid)) != 0) return -14;
+        return (i64)cid;
+    }
+    case YAM_PRESSURE_OP_POLL: {
+        yam_mem_pressure_t p;
+        if (!a1 || oom_poll_pressure(&p) < 0) return -1;
+        return copy_to_user(a1, &p, sizeof(p));
+    }
+    case YAM_PRESSURE_OP_INJECT:
+        oom_inject_pressure((u32)a1);
+        return 0;
+    case YAM_PRESSURE_OP_PSI: {
+        yam_psi_info_t psi;
+        if (!a1) return -1;
+        psi_get_info(&psi);
+        return copy_to_user(a1, &psi, sizeof(psi));
+    }
+    default:
+        return -1;
+    }
 }
 
 /* ---- Threads & Signals ---- */
@@ -1540,6 +1628,9 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_JIT_CAP:         return sys_jit_cap(a1);
     case SYS_MEM_INFO:        return sys_mem_info_user(a1);
     case SYS_MEM_RECLAIM:     return sys_mem_reclaim_user(a1, a2);
+    case SYS_MADVISE:         return sys_madvise((void *)a1, (usize)a2, (u32)a3);
+    case SYS_CGROUP_CTL:      return sys_cgroup_ctl_user(a1, a2, a3);
+    case SYS_MEM_PRESSURE:    return sys_mem_pressure_user(a1, a2, a3);
 
     default: return -1;
     }

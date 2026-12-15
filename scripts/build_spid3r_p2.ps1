@@ -32,7 +32,8 @@ try {
         @{ Src = "src\os\apps\spid3r_hello.matrix"; Out = "build\spid3r-hello.elf" },
         @{ Src = "src\os\apps\spid3r_svc.matrix"; Out = "build\spid3r-svc.elf" },
         @{ Src = "src\os\apps\spid3r_ipc_test.matrix"; Out = "build\spid3r-ipc-test.elf" },
-        @{ Src = "src\os\apps\spid3r_simd_test.matrix"; Out = "build\spid3r-simd-test.elf" }
+        @{ Src = "src\os\apps\spid3r_simd_test.matrix"; Out = "build\spid3r-simd-test.elf" },
+        @{ Src = "src\os\apps\spid3r_p5_test.matrix"; Out = "build\spid3r-p5-test.elf" }
     )
     foreach ($app in $r3Apps) {
         Write-Host "[SPID3R-R3] Building $($app.Src) -> $($app.Out)"

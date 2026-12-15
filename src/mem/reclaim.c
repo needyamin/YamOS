@@ -9,6 +9,7 @@
 #include "reclaim.h"
 #include "pmm.h"
 #include "vmm.h"
+#include "oom.h"
 #include "slab.h"
 #include "heap.h"
 #include "../fs/vfs.h"
@@ -690,7 +691,14 @@ u64 reclaim_shrink(u64 target_pages) {
 }
 
 static u64 pmm_reclaim_hook(u64 target_pages) {
-    return reclaim_shrink(target_pages);
+    u64 madv = vmm_reclaim_madv_free(target_pages);
+    if (madv >= target_pages) {
+        oom_notify_pressure(YAM_PRESSURE_LOW, NULL);
+        return madv;
+    }
+    u64 ev = reclaim_shrink(target_pages - madv);
+    oom_notify_pressure(pmm_is_low_memory() ? YAM_PRESSURE_CRITICAL : YAM_PRESSURE_LOW, NULL);
+    return madv + ev;
 }
 
 /* ---- Background Writeback & Pressure Reclaim Daemon ---- */
@@ -703,6 +711,8 @@ static void pagecache_writeback_task(void *arg) {
             (void)pagecache_writeback_all();
         }
         if (pmm_is_low_memory()) {
+            oom_notify_pressure(YAM_PRESSURE_CRITICAL, NULL);
+            (void)vmm_reclaim_madv_free(128);
             (void)reclaim_shrink(128);
         }
     }

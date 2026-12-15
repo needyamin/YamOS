@@ -25,6 +25,8 @@
 #define MADV_WILLNEED   3
 #define MADV_DONTNEED   4
 #define MADV_FREE       8
+#define MADV_HUGEPAGE   14
+#define MADV_NOHUGEPAGE 15
 
 static inline void *mmap(void *addr, usize length, int prot, int flags, int fd, long offset) {
     return (void *)syscall6(SYS_MMAP, (u64)addr, (u64)length, (u64)prot, (u64)flags, (u64)fd, (u64)offset);
@@ -39,10 +41,7 @@ static inline int mprotect(void *addr, usize len, int prot) {
 }
 
 static inline int madvise(void *addr, usize length, int advice) {
-    (void)addr;
-    (void)length;
-    (void)advice;
-    return 0;
+    return (int)(i64)syscall3(SYS_MADVISE, (u64)(uintptr_t)addr, (u64)length, (u64)(u32)advice);
 }
 
 #endif

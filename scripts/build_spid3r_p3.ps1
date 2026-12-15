@@ -226,6 +226,39 @@ fn main() -> int {
 '@
 
     [System.IO.File]::WriteAllBytes((Join-Path $p3Dir "empty.txt"), [byte[]]@())
+
+    Write-Utf8NoBom (Join-Path $p3Dir "p5_yamgc3.matrix") @'
+fn main() -> int {
+    let before_cells = gc_live_cells();
+    let buf = iobuf(16384);
+    let i = 0;
+    while i < 100 {
+        buf.reset();
+        let sl = buf.alloc(64);
+        sl.write_str("HTTP/1.1 200 OK");
+        i = i + 1;
+    }
+    let after_cells = gc_live_cells();
+    if after_cells != before_cells {
+        println("P5_VM_SPID3R FAIL gc_delta=" + string(after_cells - before_cells));
+        return 1;
+    }
+    let a = [1, 2];
+    let b = [3, 4];
+    a.push(b);
+    b.push(a);
+    let st0 = gc_stats();
+    let _c = gc_collect();
+    let st1 = gc_stats();
+    if st0["total_card_marks"] <= 0 or st1["concurrent_marks"] < 1 {
+        println("P5_VM_SPID3R FAIL card/concurrent");
+        return 2;
+    }
+    println("P5_VM_SPID3R PASS gc_delta=0 card_marks=" + string(st1["total_card_marks"]) + " stw_us=" + string(st1["last_stw_us"]));
+    return 0;
+}
+'@
+
     Write-Utf8NoBom (Join-Path $Stage "etc\yamos\system.conf") "hostname=yamos-cloud`nrelease=0.6.0-server`njit_policy=wx_capability`nsec_b=ed25519`n"
 
     Write-Host "[P3-DISK] Packing 256 MiB FAT32 build\p3-toolchain.disk inside yamos-build..."

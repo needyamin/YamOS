@@ -996,7 +996,11 @@ static bool procfs_exists(const char *path) {
            strcmp(path, "uptime") == 0 ||
            strcmp(path, "loadavg") == 0 ||
            strcmp(path, "procs") == 0 ||
-           strcmp(path, "net") == 0;
+           strcmp(path, "net") == 0 ||
+           strcmp(path, "pressure") == 0 ||
+           strcmp(path, "pressure/cpu") == 0 ||
+           strcmp(path, "pressure/memory") == 0 ||
+           strcmp(path, "pressure/io") == 0;
 }
 
 static bool vfs_path_exists_for_open(int mount_idx, const char *rel_path) {
@@ -1970,7 +1974,12 @@ static bool vfs_path_is_dir(const char *pathname) {
         ramfs_node_t *n = ramfs_find((ramfs_t *)g_mounts[midx].priv, rel);
         return n && n->is_dir;
     }
-    if (g_mounts[midx].type == FS_DEVFS || g_mounts[midx].type == FS_PROCFS) {
+    if (g_mounts[midx].type == FS_PROCFS) {
+        const char *p = rel;
+        if (p[0] == '/') p++;
+        return strcmp(rel, "/") == 0 || strcmp(p, "pressure") == 0;
+    }
+    if (g_mounts[midx].type == FS_DEVFS) {
         return strcmp(rel, "/") == 0;
     }
     if (g_mounts[midx].type == FS_FAT32) {
