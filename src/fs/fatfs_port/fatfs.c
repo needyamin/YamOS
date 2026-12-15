@@ -8,10 +8,13 @@
 #include <nexus/types.h>
 #include <lib/string.h>
 #include <lib/kprintf.h>
+#include <lib/spinlock.h>
 
 #include "fatfs.h"
 #include "diskio.h"
 #include "../../drivers/block/block.h"
+
+static spinlock_t g_fatfs_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_FATFS, "fatfs");
 
 /* Declared in diskio.c */
 int  fatfs_disk_register(struct block_device *dev, u64 start_lba);
@@ -120,7 +123,9 @@ bool fatfs_lookup(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *info) {
 
     if (!info || !build_path(vol, path, fpath, sizeof(fpath))) return false;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_stat(fpath, &fno);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     if (fr != FR_OK) return false;
 
     info->first_cluster = inode_from_path(path);
@@ -141,8 +146,9 @@ int fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out,
     if (!out || max_entries <= 0 || !build_path(vol, path, fpath, sizeof(fpath)))
         return 0;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_opendir(&dir, fpath);
-    if (fr != FR_OK) return 0;
+    if (fr != FR_OK) { spin_unlock_irqrestore(&g_fatfs_lock, lf); return 0; }
 
     while (n < max_entries) {
         char child[300];
@@ -169,6 +175,7 @@ int fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out,
     }
 
     f_closedir(&dir);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     return n;
 }
 
@@ -196,13 +203,15 @@ int fatfs_readdir_index(fatfs_vol_t *vol, const char *path, u32 index,
     if (!out || !build_path(vol, path, fpath, sizeof(fpath)))
         return -1;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_opendir(&dir, fpath);
-    if (fr != FR_OK) return -1;
+    if (fr != FR_OK) { spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
 
     for (;;) {
         fr = f_readdir(&dir, &fno);
         if (fr != FR_OK || fno.fname[0] == 0) {
             f_closedir(&dir);
+            spin_unlock_irqrestore(&g_fatfs_lock, lf);
             if (total_out) *total_out = seen;
             return -1;
         }
@@ -220,6 +229,7 @@ int fatfs_readdir_index(fatfs_vol_t *vol, const char *path, u32 index,
             out->file_size = (u32)fno.fsize;
             out->is_dir = (fno.fattrib & AM_DIR) != 0;
             f_closedir(&dir);
+            spin_unlock_irqrestore(&g_fatfs_lock, lf);
             return 0;
         }
         seen++;
@@ -235,18 +245,21 @@ bool fatfs_dir_has_entry(fatfs_vol_t *vol, const char *path, const char *name) {
     if (!name || !*name || !build_path(vol, path, fpath, sizeof(fpath)))
         return false;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_opendir(&dir, fpath);
-    if (fr != FR_OK) return false;
+    if (fr != FR_OK) { spin_unlock_irqrestore(&g_fatfs_lock, lf); return false; }
 
     for (;;) {
         fr = f_readdir(&dir, &fno);
         if (fr != FR_OK || fno.fname[0] == 0) break;
         if (ascii_ieq(fno.fname, name)) {
             f_closedir(&dir);
+            spin_unlock_irqrestore(&g_fatfs_lock, lf);
             return true;
         }
     }
     f_closedir(&dir);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     return false;
 }
 
@@ -262,28 +275,31 @@ isize fatfs_read_at(fatfs_vol_t *vol, const char *path, void *buf, usize count, 
     if (!buf && count) return -1;
     if (!build_path(vol, path, fpath, sizeof(fpath))) return -1;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_open(&fil, fpath, FA_READ);
-    if (fr != FR_OK) return -1;
+    if (fr != FR_OK) { spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
 
     FSIZE_t fsz = f_size(&fil);
     if ((FSIZE_t)offset >= fsz || count == 0) {
         f_close(&fil);
+        spin_unlock_irqrestore(&g_fatfs_lock, lf);
         return 0;
     }
 
     fr = f_lseek(&fil, (FSIZE_t)offset);
-    if (fr != FR_OK) { f_close(&fil); return -1; }
+    if (fr != FR_OK) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
 
     while ((usize)total < count) {
         UINT want = (UINT)((count - (usize)total) > 0xFFFFFFFFu
                            ? 0xFFFFFFFFu : (count - (usize)total));
         fr = f_read(&fil, (u8 *)buf + total, want, &got);
-        if (fr != FR_OK) { f_close(&fil); return -1; }
+        if (fr != FR_OK) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
         if (got == 0) break;
         total += (isize)got;
     }
 
     f_close(&fil);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     return total;
 }
 
@@ -297,8 +313,10 @@ isize fatfs_write_at(fatfs_vol_t *vol, const char *path, const void *data, usize
     if (!data && count) return -1;
     if (!build_path(vol, path, fpath, sizeof(fpath))) return -1;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_open(&fil, fpath, FA_WRITE | FA_OPEN_ALWAYS);
     if (fr != FR_OK) {
+        spin_unlock_irqrestore(&g_fatfs_lock, lf);
         kprintf("[FATFS] open for write_at failed: fr=%d path=%s\n", (int)fr, fpath);
         return -1;
     }
@@ -306,30 +324,31 @@ isize fatfs_write_at(fatfs_vol_t *vol, const char *path, const void *data, usize
     FSIZE_t cur_sz = f_size(&fil);
     if ((FSIZE_t)offset > cur_sz) {
         fr = f_lseek(&fil, cur_sz);
-        if (fr != FR_OK) { f_close(&fil); return -1; }
+        if (fr != FR_OK) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
         u8 zeros[128];
         memset(zeros, 0, sizeof(zeros));
         usize gap = (usize)((FSIZE_t)offset - cur_sz);
         while (gap > 0) {
             UINT chunk = (UINT)(gap > sizeof(zeros) ? sizeof(zeros) : gap);
             fr = f_write(&fil, zeros, chunk, &put);
-            if (fr != FR_OK || put == 0) { f_close(&fil); return -1; }
+            if (fr != FR_OK || put == 0) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
             gap -= put;
         }
     } else {
         fr = f_lseek(&fil, (FSIZE_t)offset);
-        if (fr != FR_OK) { f_close(&fil); return -1; }
+        if (fr != FR_OK) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
     }
 
     while ((usize)total < count) {
         UINT want = (UINT)((count - (usize)total) > 0xFFFFFFFFu
                            ? 0xFFFFFFFFu : (count - (usize)total));
         fr = f_write(&fil, (const u8 *)data + total, want, &put);
-        if (fr != FR_OK || put == 0) { f_close(&fil); return -1; }
+        if (fr != FR_OK || put == 0) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
         total += (isize)put;
     }
 
     fr = f_close(&fil);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     if (fr != FR_OK) return -1;
     return total;
 }
@@ -343,19 +362,21 @@ isize fatfs_read_file(fatfs_vol_t *vol, const char *path, void *buf, usize buf_s
 
     if (!buf || !build_path(vol, path, fpath, sizeof(fpath))) return -1;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_open(&fil, fpath, FA_READ);
-    if (fr != FR_OK) return -1;
+    if (fr != FR_OK) { spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
 
     while (total < (isize)buf_size) {
         UINT want = (UINT)((buf_size - (usize)total) > 0xFFFFFFFFu
                            ? 0xFFFFFFFFu : (buf_size - (usize)total));
         fr = f_read(&fil, (u8 *)buf + total, want, &got);
-        if (fr != FR_OK) { f_close(&fil); return -1; }
+        if (fr != FR_OK) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
         if (got == 0) break;
         total += (isize)got;
     }
 
     f_close(&fil);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     return total;
 }
 
@@ -370,10 +391,12 @@ isize fatfs_write_file(fatfs_vol_t *vol, const char *path, const void *data,
     if (!data && size) return -1;
     if (!build_path(vol, path, fpath, sizeof(fpath))) return -1;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     /* FA_CREATE_ALWAYS truncates, which matches the old fat32_write_file
      * contract (it freed the whole chain and rewrote). */
     fr = f_open(&fil, fpath, FA_WRITE | FA_CREATE_ALWAYS);
     if (fr != FR_OK) {
+        spin_unlock_irqrestore(&g_fatfs_lock, lf);
         kprintf("[FATFS] open for write failed: fr=%d path=%s\n", (int)fr, fpath);
         return -1;
     }
@@ -382,11 +405,12 @@ isize fatfs_write_file(fatfs_vol_t *vol, const char *path, const void *data,
         UINT want = (UINT)((size - (usize)total) > 0xFFFFFFFFu
                            ? 0xFFFFFFFFu : (size - (usize)total));
         fr = f_write(&fil, (const u8 *)data + total, want, &put);
-        if (fr != FR_OK || put == 0) { f_close(&fil); return -1; }
+        if (fr != FR_OK || put == 0) { f_close(&fil); spin_unlock_irqrestore(&g_fatfs_lock, lf); return -1; }
         total += (isize)put;
     }
 
     fr = f_close(&fil);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     if (fr != FR_OK) return -1;
     return total;
 }
@@ -399,7 +423,9 @@ bool fatfs_mkdir(fatfs_vol_t *vol, const char *path) {
 
     if (!build_path(vol, path, fpath, sizeof(fpath))) return false;
 
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fr = f_mkdir(fpath);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
     /* FR_EXIST is success from the VFS's point of view: the directory is there. */
     return fr == FR_OK || fr == FR_EXIST;
 }
@@ -407,7 +433,10 @@ bool fatfs_mkdir(fatfs_vol_t *vol, const char *path) {
 bool fatfs_unlink(fatfs_vol_t *vol, const char *path) {
     char fpath[300];
     if (!build_path(vol, path, fpath, sizeof(fpath))) return false;
-    return f_unlink(fpath) == FR_OK;
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
+    FRESULT fr = f_unlink(fpath);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
+    return fr == FR_OK;
 }
 
 bool fatfs_rename(fatfs_vol_t *vol, const char *oldpath, const char *newpath) {
@@ -422,5 +451,8 @@ bool fatfs_rename(fatfs_vol_t *vol, const char *oldpath, const char *newpath) {
      * read-the-whole-file-into-the-heap-and-write-it-back was not: the copy
      * needed file_size bytes of kernel heap, reset the timestamps, and left a
      * duplicate behind if the unlink half failed. */
-    return f_rename(fold, fnew) == FR_OK;
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
+    FRESULT fr = f_rename(fold, fnew);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
+    return fr == FR_OK;
 }

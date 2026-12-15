@@ -14,6 +14,7 @@ struct file;
 struct inode;
 struct dentry;
 struct task;
+struct address_space;
 
 #define FD_CHUNK_SHIFT   8
 #define FD_CHUNK_SIZE    (1u << FD_CHUNK_SHIFT)   /* 256 FDs per chunk */
@@ -113,6 +114,7 @@ int             files_set_rlimit(struct task *t, u64 cur, u64 max);
 int fd_alloc(file_t *file);
 file_t *fd_get(int fd);
 file_t *fd_get_ref(int fd);
+file_t *vfs_file_get_for_mmap(int fd, struct address_space **as_out);
 void fd_free(int fd);
 int fd_get_flags(int fd);
 int fd_set_flags(int fd, u32 flags);

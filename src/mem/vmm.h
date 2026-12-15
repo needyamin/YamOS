@@ -37,7 +37,11 @@
 #define MAP_FIXED       0x10
 #define MAP_ANONYMOUS   0x20
 #define MAP_GROWSDOWN   0x100   /* Stack-like: grows downward */
+#define MAP_STACK       0x20000
+#define MAP_HUGETLB     0x40000 /* Explicit 2 MiB huge pages */
 #define MAP_FAILED      ((void *)-1)
+
+#define VMM_MAX_VMAS_PER_MM 65536u
 
 /* VMA flags */
 #define VMA_FLAG_READ       0x01
@@ -52,15 +56,19 @@
 
 struct file;
 struct task;
+struct cgroup;
+struct address_space;
 
 typedef struct vma {
-    u64         start;
-    u64         end;
-    u32         flags;
-    u32         prot;
-    struct file *file;      /* If file-backed */
-    usize       pgoff;      /* Offset into file */
-    struct vma  *next;
+    u64                   start;
+    u64                   end;
+    u32                   flags;
+    u32                   prot;
+    struct file          *file;        /* If file-backed */
+    struct address_space *mapping;     /* Unified page-cache address_space */
+    usize                 pgoff;       /* Offset into file (in pages) */
+    u64                   stack_limit; /* Min address for MAP_GROWSDOWN */
+    struct vma           *next;
 } vma_t;
 
 typedef struct mm_struct {
@@ -77,6 +85,9 @@ typedef struct mm_struct {
     volatile u32    mm_users;
     volatile u32    mm_count;
     u16             pcid;
+    u32             vma_count;
+    u64             pt_pages;
+    struct cgroup  *owner_cg;
     u64             active_cpus[4];
     u64             loaded_cpus[4];
     u64             interp_text_start;
@@ -86,6 +97,7 @@ typedef struct mm_struct {
 
 /* Initialize VMM with the HHDM offset from Limine */
 void vmm_init(u64 hhdm_offset);
+void vmm_prealloc_kernel_pdpts(void);
 
 /* Map a virtual page to physical page */
 bool vmm_map_page(u64 *pml4, u64 virt, u64 phys, u64 flags);
@@ -118,6 +130,7 @@ u64   vmm_virt_hhdm_to_phys(void *virt);
 
 /* mmap / munmap / mprotect / brk syscalls */
 void *vmm_mm_mmap(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 flags);
+void *vmm_mm_mmap_fd(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 flags, int fd, usize offset);
 void  vmm_set_jit_cap_node(yam_node_id_t node_id);
 yam_node_id_t vmm_jit_cap_node(void);
 void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offset);
@@ -125,6 +138,8 @@ int   sys_munmap(void *addr, usize length);
 int   sys_mprotect(void *addr, usize length, u32 prot);
 u64   sys_brk(u64 new_brk);
 void  vmm_destroy_task_vmas(struct task *t);
+void  vmm_get_stats(u64 *zero_faults, u64 *cow_faults, u64 *huge_faults,
+                    u64 *stack_grows, u64 *demand_faults);
 
 /* Demand paging: called from #PF handler to lazily allocate pages */
 bool vmm_handle_page_fault(u64 fault_addr, u64 error_code);

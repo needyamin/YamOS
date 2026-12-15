@@ -14,6 +14,9 @@
 #define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
 #define MAP_ANON      MAP_ANONYMOUS
+#define MAP_GROWSDOWN 0x100
+#define MAP_STACK     0x20000
+#define MAP_HUGETLB   0x40000
 #define MAP_FAILED    ((void *)-1)
 
 #define MADV_NORMAL     0

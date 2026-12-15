@@ -42,15 +42,26 @@ void cgroup_destroy(cgroup_t *cg) {
 
 bool cgroup_charge_memory(cgroup_t *cg, u64 bytes) {
     if (!cg) return true;
-    if (cg->mem_limit > 0 && cg->mem_usage + bytes > cg->mem_limit) return false;
-    cg->mem_usage += bytes;
-    return true;
+    for (;;) {
+        u64 cur = __atomic_load_n(&cg->mem_usage, __ATOMIC_ACQUIRE);
+        if (cg->mem_limit > 0 && cur + bytes > cg->mem_limit) return false;
+        if (__atomic_compare_exchange_n(&cg->mem_usage, &cur, cur + bytes, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return true;
+        }
+    }
 }
 
 void cgroup_uncharge_memory(cgroup_t *cg, u64 bytes) {
     if (!cg) return;
-    if (cg->mem_usage >= bytes) cg->mem_usage -= bytes;
-    else cg->mem_usage = 0;
+    for (;;) {
+        u64 cur = __atomic_load_n(&cg->mem_usage, __ATOMIC_ACQUIRE);
+        u64 next = (cur >= bytes) ? (cur - bytes) : 0;
+        if (__atomic_compare_exchange_n(&cg->mem_usage, &cur, next, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
 }
 
 bool cgroup_can_fork(cgroup_t *cg) {

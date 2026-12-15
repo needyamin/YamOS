@@ -1,168 +1,129 @@
+/* ============================================================================
+ * YamKernel — Unified Block Cache (Phase 4)
+ * Backed by the shared radix-tree Page Cache (address_space) and clean
+ * LRU page reclaim in src/mem/reclaim.c instead of a fixed 1 MiB array.
+ * ============================================================================ */
+
 #include "bcache.h"
-#include "../mem/heap.h"
+#include "../mem/reclaim.h"
+#include "../mem/pmm.h"
+#include "../mem/vmm.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
-#include "../lib/spinlock.h"
 
-#define BCACHE_PAGE_SIZE 4096
-#define BCACHE_MAX_PAGES 256 // 1MB cache for now
+#define BCACHE_PAGE_SIZE 4096u
 
-typedef struct {
-    block_device_t *dev;
-    u64 page_lba;     // Start LBA of this 4KB page
-    u32 sectors;      // How many sectors in this page
-    u64 last_use;     // LRU timestamp
-    bool dirty;
-    u8 data[BCACHE_PAGE_SIZE];
-} bcache_entry_t;
+static int bdev_readpage(address_space_t *as, u64 pgoff, page_t *pg) {
+    if (!as || !as->bdev || !as->bdev->read) return -1;
+    u32 sec_sz = as->bdev->sector_size ? as->bdev->sector_size : 512u;
+    u32 sectors_per_page = BCACHE_PAGE_SIZE / sec_sz;
+    if (sectors_per_page == 0) sectors_per_page = 1;
+    u64 lba = pgoff * (u64)sectors_per_page;
+    return as->bdev->read(as->bdev, lba, sectors_per_page,
+                          vmm_phys_to_virt(page_to_phys(pg)));
+}
 
-static bcache_entry_t *g_bcache;
-static u64 g_bcache_ticks = 0;
-static spinlock_t g_bcache_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_BCACHE, "bcache");
+static int bdev_writepage(address_space_t *as, u64 pgoff, page_t *pg) {
+    if (!as || !as->bdev || !as->bdev->write) return -1;
+    u32 sec_sz = as->bdev->sector_size ? as->bdev->sector_size : 512u;
+    u32 sectors_per_page = BCACHE_PAGE_SIZE / sec_sz;
+    if (sectors_per_page == 0) sectors_per_page = 1;
+    u64 lba = pgoff * (u64)sectors_per_page;
+    return as->bdev->write(as->bdev, lba, sectors_per_page,
+                           vmm_phys_to_virt(page_to_phys(pg)));
+}
 
 void bcache_init(void) {
-    g_bcache = (bcache_entry_t *)kmalloc(sizeof(bcache_entry_t) * BCACHE_MAX_PAGES);
-    memset(g_bcache, 0, sizeof(bcache_entry_t) * BCACHE_MAX_PAGES);
-    kprintf_color(0xFF00FF88, "[BCACHE] Initialized LRU block cache (%d pages, %d KB)\n", BCACHE_MAX_PAGES, (BCACHE_MAX_PAGES * BCACHE_PAGE_SIZE) / 1024);
-}
-
-static bcache_entry_t *bcache_find(block_device_t *dev, u64 page_lba) {
-    for (int i = 0; i < BCACHE_MAX_PAGES; i++) {
-        if (g_bcache[i].dev == dev && g_bcache[i].page_lba == page_lba) {
-            g_bcache[i].last_use = ++g_bcache_ticks;
-            return &g_bcache[i];
-        }
-    }
-    return NULL;
-}
-
-static void bcache_evict(int index) {
-    bcache_entry_t *e = &g_bcache[index];
-    if (e->dev && e->dirty) {
-        if (e->dev->write) {
-            e->dev->write(e->dev, e->page_lba, e->sectors, e->data);
-        }
-        e->dirty = false;
-    }
-    e->dev = NULL;
-}
-
-static bcache_entry_t *bcache_alloc(block_device_t *dev, u64 page_lba, u32 sectors) {
-    int oldest_idx = 0;
-    u64 oldest_time = (u64)-1;
-
-    for (int i = 0; i < BCACHE_MAX_PAGES; i++) {
-        if (!g_bcache[i].dev) {
-            g_bcache[i].dev = dev;
-            g_bcache[i].page_lba = page_lba;
-            g_bcache[i].sectors = sectors;
-            g_bcache[i].last_use = ++g_bcache_ticks;
-            g_bcache[i].dirty = false;
-            return &g_bcache[i];
-        }
-        if (g_bcache[i].last_use < oldest_time) {
-            oldest_time = g_bcache[i].last_use;
-            oldest_idx = i;
-        }
-    }
-
-    bcache_evict(oldest_idx);
-    g_bcache[oldest_idx].dev = dev;
-    g_bcache[oldest_idx].page_lba = page_lba;
-    g_bcache[oldest_idx].sectors = sectors;
-    g_bcache[oldest_idx].last_use = ++g_bcache_ticks;
-    g_bcache[oldest_idx].dirty = false;
-    return &g_bcache[oldest_idx];
+    kprintf_color(0xFF00FF88,
+                  "[BCACHE] Unified radix page-cache block layer active (dynamic LRU)\n");
 }
 
 int bcache_read(block_device_t *dev, u64 lba, u32 count, void *buf) {
-    if (!dev || !dev->read || !buf || !g_bcache) return -1;
-    u64 flags = spin_lock_irqsave(&g_bcache_lock);
-    u32 sectors_per_page = BCACHE_PAGE_SIZE / dev->sector_size;
+    if (!dev || !dev->read || !buf) return -1;
+    u32 sec_sz = dev->sector_size ? dev->sector_size : 512u;
+    u32 sectors_per_page = BCACHE_PAGE_SIZE / sec_sz;
     if (sectors_per_page == 0) sectors_per_page = 1;
+
+    address_space_t *as = pagecache_get_bdev_as(dev, bdev_readpage, bdev_writepage);
+    if (!as) return -1;
 
     u8 *p = (u8 *)buf;
     u64 current_lba = lba;
     u32 remaining = count;
 
     while (remaining > 0) {
-        u64 page_lba = (current_lba / sectors_per_page) * sectors_per_page;
-        u32 offset_sectors = current_lba - page_lba;
+        u64 pgoff = current_lba / sectors_per_page;
+        u32 offset_sectors = (u32)(current_lba % sectors_per_page);
         u32 chunk_sectors = sectors_per_page - offset_sectors;
         if (chunk_sectors > remaining) chunk_sectors = remaining;
 
-        bcache_entry_t *e = bcache_find(dev, page_lba);
-        if (!e) {
-            e = bcache_alloc(dev, page_lba, sectors_per_page);
-            if (dev->read(dev, page_lba, sectors_per_page, e->data) < 0) {
-                e->dev = NULL;
-                spin_unlock_irqrestore(&g_bcache_lock, flags);
-                return -1;
-            }
+        bool hit = false;
+        page_t *pg = pagecache_get_or_read(as, pgoff, &hit);
+        if (!pg) {
+            pagecache_put_as(as);
+            return -1;
         }
+        u8 *data = (u8 *)vmm_phys_to_virt(page_to_phys(pg));
+        memcpy(p, data + offset_sectors * sec_sz, chunk_sectors * sec_sz);
+        pmm_page_unref(page_to_phys(pg));
 
-        memcpy(p, e->data + offset_sectors * dev->sector_size, chunk_sectors * dev->sector_size);
-        p += chunk_sectors * dev->sector_size;
+        p += chunk_sectors * sec_sz;
         current_lba += chunk_sectors;
         remaining -= chunk_sectors;
     }
-    spin_unlock_irqrestore(&g_bcache_lock, flags);
-    return count;
+
+    pagecache_put_as(as);
+    return (int)count;
 }
 
 int bcache_write(block_device_t *dev, u64 lba, u32 count, const void *buf) {
-    if (!dev || !dev->write || !buf || !g_bcache) return -1;
-    u64 flags = spin_lock_irqsave(&g_bcache_lock);
-    u32 sectors_per_page = BCACHE_PAGE_SIZE / dev->sector_size;
+    if (!dev || !dev->write || !buf) return -1;
+    u32 sec_sz = dev->sector_size ? dev->sector_size : 512u;
+    u32 sectors_per_page = BCACHE_PAGE_SIZE / sec_sz;
     if (sectors_per_page == 0) sectors_per_page = 1;
+
+    address_space_t *as = pagecache_get_bdev_as(dev, bdev_readpage, bdev_writepage);
+    if (!as) return -1;
 
     const u8 *p = (const u8 *)buf;
     u64 current_lba = lba;
     u32 remaining = count;
 
     while (remaining > 0) {
-        u64 page_lba = (current_lba / sectors_per_page) * sectors_per_page;
-        u32 offset_sectors = current_lba - page_lba;
+        u64 pgoff = current_lba / sectors_per_page;
+        u32 offset_sectors = (u32)(current_lba % sectors_per_page);
         u32 chunk_sectors = sectors_per_page - offset_sectors;
         if (chunk_sectors > remaining) chunk_sectors = remaining;
 
-        bcache_entry_t *e = bcache_find(dev, page_lba);
-        if (!e) {
-            e = bcache_alloc(dev, page_lba, sectors_per_page);
-            if (chunk_sectors < sectors_per_page) {
-                if (dev->read(dev, page_lba, sectors_per_page, e->data) < 0) {
-                    e->dev = NULL;
-                    spin_unlock_irqrestore(&g_bcache_lock, flags);
-                    return -1;
-                }
-            }
+        bool hit = false;
+        page_t *pg = pagecache_get_or_read(as, pgoff, &hit);
+        if (!pg) {
+            pagecache_put_as(as);
+            return -1;
         }
+        u8 *data = (u8 *)vmm_phys_to_virt(page_to_phys(pg));
+        memcpy(data + offset_sectors * sec_sz, p, chunk_sectors * sec_sz);
+        pagecache_mark_dirty(as, pg);
+        pmm_page_unref(page_to_phys(pg));
 
-        memcpy(e->data + offset_sectors * dev->sector_size, p, chunk_sectors * dev->sector_size);
-        e->dirty = true;
-        
-        p += chunk_sectors * dev->sector_size;
+        p += chunk_sectors * sec_sz;
         current_lba += chunk_sectors;
         remaining -= chunk_sectors;
     }
-    spin_unlock_irqrestore(&g_bcache_lock, flags);
-    return count;
+
+    pagecache_put_as(as);
+    return (int)count;
 }
 
 void bcache_flush(block_device_t *dev) {
-    if (!g_bcache) return;
-    u64 flags = spin_lock_irqsave(&g_bcache_lock);
-    for (int i = 0; i < BCACHE_MAX_PAGES; i++) {
-        bcache_entry_t *e = &g_bcache[i];
-        if (e->dev && (dev == NULL || e->dev == dev) && e->dirty) {
-            if (e->dev->write) {
-                e->dev->write(e->dev, e->page_lba, e->sectors, e->data);
-            }
-            e->dirty = false;
+    if (dev) {
+        address_space_t *as = pagecache_get_bdev_as(dev, bdev_readpage, bdev_writepage);
+        if (as) {
+            (void)pagecache_writeback_as(as);
+            pagecache_put_as(as);
         }
+        if (dev->flush) dev->flush(dev);
+    } else {
+        (void)pagecache_writeback_all();
     }
-    if (dev && dev->flush) {
-        dev->flush(dev);
-    }
-    spin_unlock_irqrestore(&g_bcache_lock, flags);
 }

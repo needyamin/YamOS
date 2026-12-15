@@ -8,6 +8,10 @@
 #include "../../sched/sched.h"
 #include "../../cpu/tsc.h"
 #include "../../net/net.h"
+#include "../../mem/pmm.h"
+#include "../../mem/heap.h"
+#include "../../mem/slab.h"
+#include "../../mem/reclaim.h"
 #include <nexus/types.h>
 
 extern usize pmm_total_memory(void);
@@ -31,16 +35,34 @@ static isize procfs_cpuinfo(void *buf, usize count) {
 }
 
 static isize procfs_meminfo(void *buf, usize count) {
-    char tmp[512];
+    char tmp[640];
     usize total_kb = pmm_total_memory() / 1024;
     usize free_kb  = pmm_free_memory()  / 1024;
+    pagecache_stats_t pcs;
+    pagecache_get_stats(&pcs);
+    u64 slab_caches = 0, slab_pages = 0;
+    slab_get_totals(&slab_caches, &slab_pages);
+    usize cached_kb = (usize)(pcs.cached_pages * 4);
+    usize avail_kb = free_kb + cached_kb;
     int len = ksnprintf(tmp, sizeof(tmp),
         "MemTotal:\t%lu kB\n"
         "MemFree:\t%lu kB\n"
         "MemAvailable:\t%lu kB\n"
         "Buffers:\t0 kB\n"
-        "Cached:\t\t0 kB\n",
-        total_kb, free_kb, free_kb);
+        "Cached:\t\t%lu kB\n"
+        "Active:\t\t%lu kB\n"
+        "Inactive:\t%lu kB\n"
+        "Dirty:\t\t%lu kB\n"
+        "Slab:\t\t%lu kB\n"
+        "VmallocUsed:\t%lu kB\n"
+        "VmemmapUsed:\t%lu kB\n",
+        total_kb, free_kb, avail_kb, cached_kb,
+        (unsigned long)(pcs.active_pages * 4),
+        (unsigned long)(pcs.inactive_pages * 4),
+        (unsigned long)(pcs.dirty_pages * 4),
+        (unsigned long)(slab_pages * 4),
+        (unsigned long)(vmalloc_used_bytes() / 1024),
+        (unsigned long)(pmm_vmemmap_mapped_bytes() / 1024));
     if (len < 0) len = 0;
     if ((usize)len > count) len = (int)count;
     memcpy(buf, tmp, (usize)len);

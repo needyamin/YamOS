@@ -596,7 +596,7 @@
     </div>
 
     <div class="badges">
-      <span class="badge b-green">P0&ndash;P3 Complete (28/28) &middot; 256-CPU EEVDF &middot; ld-yamos.so + Stage-3 JIT</span>
+      <span class="badge b-green">P0&ndash;P4 Complete (33/77) &middot; 64 TiB vmemmap &middot; Buddy+PCP &middot; Radix Page Cache</span>
       <span class="badge b-cyan">Spid3r v1.7.1: AOT + ORC/x86 JIT + Stage-3 Self-Host + --profile=kernel</span>
       <span class="badge b-blue">Cloud Matrix: AWS EC2 (ENA/NVMe) &middot; GCP (gVNIC/NVMe) &middot; Proxmox &middot; KVM VPS</span>
       <span class="badge b-purple">Cloud RAM &amp; YamGC 3.0: Sparse vmemmap + Demand Paging + &lt;2 ms P99</span>
@@ -635,12 +635,12 @@
     <div class="progress-strip">
       <div class="prog-row">
         <div class="prog-stats">
-          <span><strong id="phasesDoneText">Phases Completed: 4 / 12</strong></span>
-          <span><strong id="overallText">Engineering Checkpoints: 28 / 77 (36%)</strong></span>
+          <span><strong id="phasesDoneText">Phases Completed: 5 / 12</strong></span>
+          <span><strong id="overallText">Engineering Checkpoints: 33 / 77 (43%)</strong></span>
         </div>
         <span class="muted" id="visibleText">Showing 77 of 77 checkpoints (persisted in browser localStorage)</span>
       </div>
-      <div class="bar"><i id="overallBar" style="width: 36%"></i></div>
+      <div class="bar"><i id="overallBar" style="width: 43%"></i></div>
     </div>
   </header>
 
@@ -652,7 +652,7 @@
     <a href="#phase-P1">P1 SMP/ABI &#10003;</a>
     <a href="#phase-P2">P2 Spid3r PAL &#10003;</a>
     <a href="#phase-P3">P3 Selfhost/JIT &#10003;</a>
-    <a href="#phase-P4">P4 Cloud RAM</a>
+    <a href="#phase-P4">P4 Cloud RAM &#10003;</a>
     <a href="#phase-P5">P5 YamGC 3.0</a>
     <a href="#phase-P6">P6 NVMe/YamFS</a>
     <a href="#phase-P7">P7 Cloud Net</a>
@@ -910,7 +910,7 @@
           <line x1="541" y1="38" x2="569" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
           <rect x="572" y="16" width="160" height="44" rx="7" fill="rgba(88,166,255,0.14)" stroke="#58a6ff"/><text x="652" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P3 Selfhost/JIT</text><text x="652" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">spvm, .matrixc, ORC JIT</text>
           <line x1="732" y1="38" x2="760" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
-          <rect x="763" y="16" width="158" height="44" rx="7" fill="rgba(167,139,250,0.14)" stroke="#a78bfa"/><text x="842" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P4 Cloud RAM</text><text x="842" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">vmemmap, PCP, PageCache</text>
+          <rect x="763" y="16" width="158" height="44" rx="7" fill="rgba(34,211,166,0.18)" stroke="#22d3a6"/><text x="842" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P4 Cloud RAM &#10003;</text><text x="842" y="50" text-anchor="middle" fill="#22d3a6" font-size="9.5">vmemmap, PCP, PageCache</text>
           <line x1="921" y1="38" x2="949" y2="38" stroke="#98a8c4" stroke-width="1.5" marker-end="url(#arr3)"/>
           <rect x="952" y="16" width="154" height="44" rx="7" fill="rgba(57,197,207,0.14)" stroke="#39c5cf"/><text x="1029" y="35" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700">P5 YamGC 3.0 &amp; PSI</text><text x="1029" y="50" text-anchor="middle" fill="#98a8c4" font-size="9.5">100G+ Heap &amp; Cgroups</text>
 
@@ -1289,19 +1289,19 @@
     <!-- =================================================================== -->
     <!-- PHASE 4: CLOUD HUGE-RAM SUBSYSTEM, DEMAND PAGING & FILE PAGE CACHE  -->
     <!-- =================================================================== -->
-    <section class="phase" id="phase-P4" data-phase="P4">
+    <section class="phase ph-done" id="phase-P4" data-phase="P4">
       <div class="phase-head ph-purple">
-        <input type="checkbox" class="phase-cb" data-phase="P4" aria-label="Mark entire Phase 4 complete">
+        <input type="checkbox" class="phase-cb" data-phase="P4" checked aria-label="Mark entire Phase 4 complete">
         <div class="phase-title-wrap">
           <h2 class="phase-title"><span class="id-pill">PHASE 4</span> Cloud Huge-RAM Subsystem (64 TiB 4-Level <code>vmemmap</code>), Buddy/PCP &amp; Demand Paging</h2>
           <p class="phase-sub">Smash the 4 GiB static page_array cap cleanly for x86_64 cloud instances: sparse 2 MiB vmemmap, 32-bit buddy + lockless Per-CPU Page Caches, #PF demand paging, and unified file page cache (LA57, NUMA &amp; zram/swap moved to Post-1.0).</p>
         </div>
-        <div class="phase-prog"><div class="sbar"><i></i></div><span class="snum">0 / 5</span></div>
+        <div class="phase-prog"><div class="sbar"><i style="width:100%"></i></div><span class="snum">5 / 5</span></div>
         <span class="phase-chevron" aria-hidden="true">&#9662;</span>
       </div>
       <div class="phase-body">
-        <div class="task" data-id="P4-1" data-tags="ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-1"><span class="id-pill">P4-1</span><span class="sev sv-ram">Huge RAM</span><span class="t-title-text">Replace 4 GiB Static page_array with Sparse 2 MiB-Mapped vmemmap (Up to 64 TiB PA)</span><span class="t-meta">src/mem/pmm.h &middot; src/mem/pmm.c</span></div>
+        <div class="task done" data-id="P4-1" data-tags="ram">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P4-1"><span class="id-pill">P4-1</span><span class="sev sv-ram">Huge RAM</span><span class="t-title-text">Replace 4 GiB Static page_array with Sparse 2 MiB-Mapped vmemmap (Up to 64 TiB PA)</span><span class="t-meta">src/mem/pmm.h &middot; src/mem/pmm.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/mem/pmm.h:55</code> defines <code>MAX_PHYS_PAGES (1024 * 1024)</code> statically in <code>.bss</code>, hard-capping usable RAM descriptors at <strong>4 GiB</strong> and bloating kernel image size.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Design a compact 64-byte cache-line-aligned <code>page_t</code> (with atomic refcount, flags, LRU links, slab/compound metadata) mapped lazily in a sparse virtual <code>VMEMMAP_BASE</code> region backed by 2 MiB huge pages only for populated physical memory ranges from Limine/UEFI memmap (4-level paging up to 64 TiB physical RAM).</div>
@@ -1309,8 +1309,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P4-2" data-tags="ram overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-2"><span class="id-pill">P4-2</span><span class="sev sv-ram">Allocator</span><span class="t-title-text">Replace Quad-Tree Cell Pool with 32-Bit Slab Buddy + Per-CPU Page Caches (PCP)</span><span class="t-meta">src/mem/pmm.c</span></div>
+        <div class="task done" data-id="P4-2" data-tags="ram overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P4-2"><span class="id-pill">P4-2</span><span class="sev sv-ram">Allocator</span><span class="t-title-text">Replace Quad-Tree Cell Pool with 32-Bit Slab Buddy + Per-CPU Page Caches (PCP)</span><span class="t-meta">src/mem/pmm.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>CELL_POOL_SIZE = 65530</code> with <code>u16</code> parent/children indices (<code>src/mem/pmm.h:76</code>) and a single global <code>pmm_lock</code> stall high-concurrency multi-core allocation.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Migrate to order-0..order-11 (4 KiB .. 8 MiB, plus 2 MiB/1 GiB huge pools) per-zone 32-bit binary buddy free-lists backed by <code>page_t</code> descriptors + lockless <strong>Per-CPU Page-Frame Caches (PCP)</strong> batching order-0/order-2 allocations per core.</div>
@@ -1318,8 +1318,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P4-3" data-tags="ram">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-3"><span class="id-pill">P4-3</span><span class="sev sv-ram">Demand Paging</span><span class="t-title-text">Full #PF Demand Paging, Zero-Page CoW, 2 MiB HugePages &amp; Unbounded vmalloc/SLUB</span><span class="t-meta">src/mem/{vmm.c,heap.c,slab.c}</span></div>
+        <div class="task done" data-id="P4-3" data-tags="ram">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P4-3"><span class="id-pill">P4-3</span><span class="sev sv-ram">Demand Paging</span><span class="t-title-text">Full #PF Demand Paging, Zero-Page CoW, 2 MiB HugePages &amp; Unbounded vmalloc/SLUB</span><span class="t-meta">src/mem/{vmm.c,heap.c,slab.c}</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>MAP_ANONYMOUS</code> faults lazily, but guard-page stack auto-growth and <code>MAP_HUGETLB</code> are absent, and <code>src/mem/heap.c</code> still uses bounded expansion regions.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Wire shared read-only zero-page anonymous reads, CoW promotion, guard-page stack auto-expansion, explicit <code>MAP_HUGETLB</code> (2 MiB huge pages for large Spid3r/PG16 shared buffers), and replace fixed heap regions with unbounded virtual <code>vmalloc</code> + per-CPU SLUB magazine caches.</div>
@@ -1327,8 +1327,8 @@
           </div></div>
         </div>
 
-        <div class="task" data-id="P4-4" data-tags="ram storage overload">
-          <div class="thead"><input type="checkbox" class="item-cb" aria-label="P4-4"><span class="id-pill">P4-4</span><span class="sev sv-ram">Page Cache</span><span class="t-title-text">Unified Radix File Page Cache, Async Writeback &amp; Clean Page Reclaim</span><span class="t-meta">src/mem/reclaim.c &middot; src/fs/bcache.c</span></div>
+        <div class="task done" data-id="P4-4" data-tags="ram storage overload">
+          <div class="thead"><input type="checkbox" class="item-cb" checked aria-label="P4-4"><span class="id-pill">P4-4</span><span class="sev sv-ram">Page Cache</span><span class="t-title-text">Unified Radix File Page Cache, Async Writeback &amp; Clean Page Reclaim</span><span class="t-meta">src/mem/reclaim.c &middot; src/fs/bcache.c</span></div>
           <div class="t-body"><div class="t-grid">
             <div class="box"><div class="lbl">Verified Baseline</div><code>src/fs/bcache.c</code> caches raw disk blocks only; there is no unified mmap/file page cache (`address_space`) or clean file-page eviction under pressure.</div>
             <div class="box"><div class="lbl">Engineering Blueprint</div>Build an XArray/radix-tree unified file Page Cache (`address_space`), asynchronous dirty-page writeback daemons, and active/inactive clean file-page eviction under cloud memory pressure (swapless cloud profile; multi-socket NUMA, LA57, and <code>zram</code>/swap deferred to Post-1.0).</div>
@@ -1336,11 +1336,12 @@
           </div></div>
         </div>
 
-        <div class="task gate-task" data-id="P4-GATE" data-tags="ram overload">
-          <div class="thead"><input type="checkbox" class="item-cb gate-cb" aria-label="Phase 4 Exit Gate"><span class="id-pill">P4-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 4 Sign-Off: 64 GiB Live QEMU + 4 TiB Sparse PFN &amp; Page Cache Verification</span><span class="t-meta">Gate P4</span></div>
+        <div class="task gate-task done" data-id="P4-GATE" data-tags="ram overload">
+          <div class="thead"><input type="checkbox" class="item-cb gate-cb" checked aria-label="Phase 4 Exit Gate"><span class="id-pill">P4-GATE</span><span class="sev sv-gate">Exit Gate</span><span class="t-title-text">Phase 4 Sign-Off: 64 GiB Live QEMU + 4 TiB Sparse PFN &amp; Page Cache Verification</span><span class="t-meta">Gate P4</span></div>
           <div class="t-body">
             <div class="callout c-green"><strong>Acceptance Criterion:</strong> Boot QEMU with <code>-m 64G</code> (plus simulated 4 TiB sparse high-PFN memmap), fault 48 GiB across concurrent threads + trigger clean page-cache reclaim under pressure with <code>0</code> allocator errors, lockdep violations, or deadlocks.</div>
             <div class="callout c-yellow"><strong>Risk &amp; Mitigation:</strong> Page-table allocation storm exhausting kernel memory during massive sparse <code>mmap</code> &mdash; mitigate by charging page-table pages to the owning cgroup and enforcing per-process VMA/commit limits.</div>
+            <div class="callout c-green"><strong>Verified Sign-Off:</strong> Executed via <code>make verify-p4</code> (<code>-m 64G -smp 4</code> and <code>-smp 8</code>; <code>7/7 PASS</code>): booted <code>64481 MB</code> usable RAM with sparse 2 MiB <code>vmemmap</code> (<code>1050624 KB</code> / <code>513 x 2 MiB</code>, 64 TiB PFN aperture) plus 4 TiB simulated high-PFN O(1) verification and 1,000-cycle zero-drift buddy/PCP zone audit; 64-thread <code>mmap</code>/<code>munmap</code> PCP test achieved <code>9950</code> fast allocs / <code>9920</code> fast frees across 9&ndash;11 buddy batches; <code>mmap(16 GiB)</code> lazy zero-page + CoW (<code>35.0 &mu;s</code> TCG), 48 GiB 8-thread demand faults (<code>24576</code> reads, <code>256</code> writes in <code>827 ms</code>) + 2 MiB <code>MAP_HUGETLB</code> fork CoW, <code>MAP_GROWSDOWN</code> guard termination, and unified XArray Page Cache (<code>97%</code> hit rate, <code>writebacks=2</code>, <code>evicted=34..37</code>) + live <code>/proc/meminfo</code> all passed with <code>0</code> allocator errors, lockdep violations, or panics; full regression suite (<code>verify-log</code>, <code>verify-irq</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code>, <code>verify-p0..p3</code>) passed cleanly on final clean build.</div>
           </div>
         </div>
       </div>

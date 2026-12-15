@@ -167,8 +167,8 @@ static void default_exception_handler(interrupt_frame_t *frame) {
             kprintf_color(0xFFFFAA33,
                 "[EXC] user task '%s' (pid=%lu) killed by exception #%lu err=0x%lx rip=0x%lx\n",
                 cur->name, cur->id, frame->int_no, frame->error_code, frame->rip);
-            /* Encode signal-like exit status in the upper byte (128 + signo style). */
-            sched_exit_current((i32)((128u + (u32)frame->int_no) << 8));
+            /* Pass 128 + vector as exit code; sched_waitpid shifts exit_code << 8. */
+            sched_exit_current((i32)(128u + (u32)frame->int_no));
             /*
              * Never iret back into a faulting user frame (can recurse into
              * #DF/triple-fault if the task keeps faulting). Park this dead task

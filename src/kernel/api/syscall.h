@@ -114,8 +114,10 @@
 #define SYS_CHANNEL_CREATE    101
 #define SYS_KEYRING_VERIFY    102
 #define SYS_JIT_CAP           103
+#define SYS_MEM_INFO          104
+#define SYS_MEM_RECLAIM       105
 
-#define SYS_MAX               104
+#define SYS_MAX               106
 
 #define YAM_JIT_CAP_QUERY     0
 #define YAM_JIT_CAP_GRANT     1
@@ -275,6 +277,35 @@ typedef struct {
 } yam_sched_info_t;
 #endif
 
+#ifndef YAM_MEM_INFO_T_DEFINED
+#define YAM_MEM_INFO_T_DEFINED
+typedef struct {
+    u64 total_bytes;
+    u64 free_bytes;
+    u64 vmemmap_mapped_bytes;
+    u64 max_pfn;
+    u64 pcp_fast_allocs;
+    u64 pcp_fast_frees;
+    u64 buddy_fallbacks;
+    u64 vmalloc_used_bytes;
+    u64 slab_caches;
+    u64 slab_pages;
+    u64 pagecache_pages;
+    u64 pagecache_active;
+    u64 pagecache_inactive;
+    u64 pagecache_dirty;
+    u64 pagecache_hits;
+    u64 pagecache_misses;
+    u64 pagecache_evictions;
+    u64 pagecache_writebacks;
+    u64 zero_faults;
+    u64 cow_faults;
+    u64 huge_faults;
+    u64 stack_grows;
+    u64 demand_faults;
+} yam_mem_info_t;
+#endif
+
 typedef struct {
     u32 state;
     u32 last_error;
@@ -288,6 +319,8 @@ typedef struct {
     char message[160];
 } yam_installer_status_t;
 
+#ifndef YAM_OS_INFO_T_DEFINED
+#define YAM_OS_INFO_T_DEFINED
 typedef struct {
     u32 abi_version;
     u32 syscall_max;
@@ -298,6 +331,7 @@ typedef struct {
     char os_name[32];
     char kernel_name[32];
 } yam_os_info_t;
+#endif
 
 typedef struct {
     u32 abi_version;
@@ -323,11 +357,14 @@ typedef struct {
     char description[96];
 } yam_app_record_t;
 
+#ifndef YAM_DIRENT_T_DEFINED
+#define YAM_DIRENT_T_DEFINED
 typedef struct {
     char name[192];
     u64 size;
     u32 is_dir;
 } yam_dirent_t;
+#endif
 
 #ifndef YAM_SIGACTION_T_DEFINED
 #define YAM_SIGACTION_T_DEFINED

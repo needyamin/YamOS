@@ -27,6 +27,7 @@
 #include "mem/pmm.h"
 #include "mem/vmm.h"
 #include "mem/heap.h"
+#include "mem/reclaim.h"
 #include "drivers/serial/serial.h"
 #include "drivers/video/framebuffer.h"
 #include "drivers/timer/pit.h"
@@ -316,6 +317,8 @@ void kernel_main(void) {
     KTRACE("INIT", "PMM OK");
     heap_init();
     KTRACE("INIT", "Heap OK");
+    pagecache_init();
+    KTRACE("INIT", "PageCache OK");
 
     /* ---- Phase 5b: Modern interrupt + SMP topology ---- */
     KINFO("INIT", "Phase 2b: ACPI / APIC / SMP");
@@ -371,6 +374,7 @@ void kernel_main(void) {
     ksyms_self_test();
     clock_self_test();
     pmm_self_test();
+    reclaim_self_test();
     yamgraph_self_test();
     {
         extern void keyring_self_test(void);
@@ -420,6 +424,7 @@ void kernel_main(void) {
     KINFO("INIT", "Phase 6: Scheduler & Core Services");
     sched_init();
     sched_install_timer();
+    pagecache_start_daemon();
     cgroup_init();
     oom_init();
     power_init();

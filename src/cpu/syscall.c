@@ -14,6 +14,8 @@
 #include "fs/poll.h"
 #include "mem/pmm.h"
 #include "mem/vmm.h"
+#include "mem/slab.h"
+#include "mem/reclaim.h"
 #include "ipc/pipe.h"
 #include "drivers/bus/pci.h"
 #include "nexus/channel.h"
@@ -1092,6 +1094,42 @@ static i64 sys_jit_cap(u64 op) {
     }
 }
 
+static i64 sys_mem_info_user(u64 uout) {
+    if (!uout) return -1;
+    yam_mem_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.total_bytes = pmm_total_memory();
+    info.free_bytes  = pmm_free_memory();
+    info.vmemmap_mapped_bytes = pmm_vmemmap_mapped_bytes();
+    info.max_pfn     = pmm_max_pfn();
+    pmm_get_pcp_stats(&info.pcp_fast_allocs, &info.pcp_fast_frees, &info.buddy_fallbacks);
+    info.vmalloc_used_bytes = vmalloc_used_bytes();
+    slab_get_totals(&info.slab_caches, &info.slab_pages);
+
+    pagecache_stats_t pcs;
+    pagecache_get_stats(&pcs);
+    info.pagecache_pages      = pcs.cached_pages;
+    info.pagecache_active     = pcs.active_pages;
+    info.pagecache_inactive   = pcs.inactive_pages;
+    info.pagecache_dirty      = pcs.dirty_pages;
+    info.pagecache_hits       = pcs.hits;
+    info.pagecache_misses     = pcs.misses;
+    info.pagecache_evictions  = pcs.evictions;
+    info.pagecache_writebacks = pcs.writebacks;
+
+    vmm_get_stats(&info.zero_faults, &info.cow_faults, &info.huge_faults,
+                  &info.stack_grows, &info.demand_faults);
+    return copy_to_user(uout, &info, sizeof(info));
+}
+
+static i64 sys_mem_reclaim_user(u64 target_pages, u64 flags) {
+    if (flags & 1ULL) {
+        (void)pagecache_writeback_all();
+    }
+    if (target_pages == 0) target_pages = 256;
+    return (i64)reclaim_shrink(target_pages);
+}
+
 /* ---- Threads & Signals ---- */
 
 /*
@@ -1500,6 +1538,8 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_ARCH_PRCTL:      return sys_arch_prctl((int)a1, a2);
     case SYS_KEYRING_VERIFY:  return sys_keyring_verify(a1, (usize)a2, a3, a4, (u32)a5);
     case SYS_JIT_CAP:         return sys_jit_cap(a1);
+    case SYS_MEM_INFO:        return sys_mem_info_user(a1);
+    case SYS_MEM_RECLAIM:     return sys_mem_reclaim_user(a1, a2);
 
     default: return -1;
     }

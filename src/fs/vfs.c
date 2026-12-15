@@ -14,6 +14,8 @@
 #include "../lib/spinlock.h"
 #include "../mem/heap.h"
 #include "../mem/slab.h"
+#include "../mem/reclaim.h"
+#include "../mem/vmm.h"
 #include "../sched/sched.h"
 #include "../nexus/graph.h"
 
@@ -1546,6 +1548,7 @@ int sys_open(const char *pathname, u32 flags) {
                 spin_unlock_irqrestore(&g_vfs_lock, vflags);
                 return -1;
             }
+            if (trunc) pagecache_invalidate_file(midx, rel);
             if (g_mounts[midx].block_backed && vfs_flush_block_mount(&g_mounts[midx]) < 0) {
                 spin_unlock_irqrestore(&g_vfs_lock, vflags);
                 return -1;
@@ -1586,6 +1589,7 @@ int sys_unlink(const char *pathname) {
         } else if (g_mounts[midx].type == FS_FAT32) {
             fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
             if (vol && fatfs_unlink(vol, rel)) {
+                pagecache_invalidate_file(midx, rel);
                 if (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)
                     rc = 0;
             }
@@ -1619,6 +1623,8 @@ int sys_rename(const char *oldpath, const char *newpath) {
             fatfs_fileinfo_t info;
             if (vol && fatfs_lookup(vol, old_rel, &info) && !info.is_dir &&
                 fatfs_rename(vol, old_rel, new_rel)) {
+                pagecache_invalidate_file(old_midx, old_rel);
+                pagecache_invalidate_file(new_midx, new_rel);
                 if (!g_mounts[old_midx].block_backed || vfs_flush_block_mount(&g_mounts[old_midx]) >= 0)
                     rc = 0;
             }
@@ -1886,6 +1892,7 @@ int sys_ftruncate(int fd, isize length) {
                 isize n = vfs_do_write(midx, rel, tmp, size);
                 kfree(tmp);
                 if (n >= 0 && (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)) {
+                    pagecache_invalidate_file(midx, rel);
                     if (f->offset > size) f->offset = size;
                     rc = 0;
                 }
@@ -2034,6 +2041,96 @@ int sys_dup2(int oldfd, int newfd) {
     return newfd;
 }
 
+static int vfs_as_readpage(address_space_t *as, u64 pgoff, page_t *pg) {
+    if (!as || !pg || as->mount_idx < 0 || as->mount_idx >= g_mount_count) return -1;
+    vfs_mount_t *m = &g_mounts[as->mount_idx];
+    void *dst = vmm_phys_to_virt(page_to_phys(pg));
+    u64 off = pgoff * PAGE_SIZE;
+
+    if (m->type == FS_FAT32) {
+        fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
+        if (!vol || !vol->mounted) return -1;
+        isize got = fatfs_read_at(vol, as->path, dst, PAGE_SIZE, (usize)off);
+        return (got < 0) ? -1 : 0;
+    }
+    if (m->type == FS_INITRD) {
+        usize sz = 0;
+        void *data = initrd_lookup(as->path, &sz);
+        if (!data) return -1;
+        if (off < sz) {
+            usize avail = sz - (usize)off;
+            if (avail > PAGE_SIZE) avail = PAGE_SIZE;
+            memcpy(dst, (const u8 *)data + off, avail);
+        }
+        return 0;
+    }
+    if (m->type == FS_RAMFS) {
+        (void)ramfs_read((ramfs_t *)m->priv, as->path, dst, PAGE_SIZE, (usize)off);
+        return 0;
+    }
+    return -1;
+}
+
+static int vfs_as_writepage(address_space_t *as, u64 pgoff, page_t *pg) {
+    if (!as || !pg || as->mount_idx < 0 || as->mount_idx >= g_mount_count) return -1;
+    vfs_mount_t *m = &g_mounts[as->mount_idx];
+    if (m->type != FS_FAT32) return 0;
+
+    fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
+    if (!vol || !vol->mounted) return -1;
+    u64 off = pgoff * PAGE_SIZE;
+    if (off >= as->file_size) return 0;
+    usize wlen = PAGE_SIZE;
+    if (off + wlen > as->file_size) wlen = as->file_size - (usize)off;
+
+    isize put = fatfs_write_at(vol, as->path, vmm_phys_to_virt(page_to_phys(pg)),
+                               wlen, (usize)off);
+    if (put < 0) return -1;
+    if (m->block_backed && m->block_dev && m->block_dev->flush) {
+        m->block_dev->flush(m->block_dev);
+    }
+    return 0;
+}
+
+file_t *vfs_file_get_for_mmap(int fd, address_space_t **as_out) {
+    if (as_out) *as_out = NULL;
+    file_t *f = fd_get_ref(fd);
+    if (!f) return NULL;
+    if (f->mount_idx < 0 || !f->path[0]) {
+        vfs_file_release(f);
+        return NULL;
+    }
+
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    const char *rel;
+    char relbuf[256];
+    int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
+    if (midx < 0 ||
+        (g_mounts[midx].type != FS_FAT32 &&
+         g_mounts[midx].type != FS_INITRD &&
+         g_mounts[midx].type != FS_RAMFS)) {
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        vfs_file_release(f);
+        return NULL;
+    }
+
+    yam_stat_t st;
+    usize fsz = 0;
+    if (sys_stat_unlocked(f->path, &st) == 0 && st.size >= 0) {
+        fsz = (usize)st.size;
+    }
+    address_space_t *as = pagecache_get_file_as(midx, rel,
+                                                vfs_as_readpage, vfs_as_writepage, fsz);
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+
+    if (!as) {
+        vfs_file_release(f);
+        return NULL;
+    }
+    if (as_out) *as_out = as;
+    return f;
+}
+
 isize sys_read(int fd, void *buf, usize count) {
     file_t *f = fd_get(fd);
     if (!f) return -1;
@@ -2044,6 +2141,52 @@ isize sys_read(int fd, void *buf, usize count) {
     const char *rel;
     char relbuf[256];
     int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
+    if (midx >= 0 && g_mounts[midx].type == FS_FAT32) {
+        fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
+        fatfs_fileinfo_t fi;
+        if (!vol || !vol->mounted || !fatfs_lookup(vol, rel, &fi) || fi.is_dir) {
+            spin_unlock_irqrestore(&g_vfs_lock, vflags);
+            return -1;
+        }
+        usize fsz = (usize)fi.file_size;
+        if (f->offset >= fsz || count == 0) {
+            spin_unlock_irqrestore(&g_vfs_lock, vflags);
+            return 0;
+        }
+        usize want = count;
+        if (f->offset + want > fsz) want = fsz - f->offset;
+        address_space_t *as = pagecache_get_file_as(midx, rel,
+                                                    vfs_as_readpage, vfs_as_writepage, fsz);
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        if (!as) return -1;
+
+        u8 *dst = (u8 *)buf;
+        usize done = 0;
+        usize cur_off = f->offset;
+        while (done < want) {
+            u64 pgoff = (u64)(cur_off >> PAGE_SHIFT);
+            usize pg_off = cur_off & (PAGE_SIZE - 1);
+            usize chunk = PAGE_SIZE - pg_off;
+            if (chunk > (want - done)) chunk = want - done;
+
+            bool hit = false;
+            page_t *pg = pagecache_get_or_read(as, pgoff, &hit);
+            if (!pg) {
+                pagecache_put_as(as);
+                return (done > 0) ? (isize)done : -1;
+            }
+            const u8 *src = (const u8 *)vmm_phys_to_virt(page_to_phys(pg));
+            memcpy(dst + done, src + pg_off, chunk);
+            pmm_page_unref(page_to_phys(pg));
+
+            done += chunk;
+            cur_off += chunk;
+        }
+        f->offset += done;
+        pagecache_put_as(as);
+        return (isize)done;
+    }
+
     isize n = -1;
     if (midx >= 0) {
         n = vfs_do_read(midx, rel, buf, count, f->offset);
@@ -2095,8 +2238,33 @@ isize sys_write(int fd, const void *buf, usize count) {
     } else if (g_mounts[midx].type == FS_FAT32) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
         if (vol && vol->mounted) {
-            isize w = fatfs_write_at(vol, rel, buf, count, f->offset);
+            usize write_off = f->offset;
+            isize w = fatfs_write_at(vol, rel, buf, count, write_off);
             if (w >= 0 && (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)) {
+                usize new_end = write_off + (usize)w;
+                address_space_t *as = pagecache_get_file_as(midx, rel,
+                                                            vfs_as_readpage, vfs_as_writepage,
+                                                            new_end);
+                if (as) {
+                    if (new_end > as->file_size) as->file_size = new_end;
+                    const u8 *src = (const u8 *)buf;
+                    usize done = 0;
+                    while (done < (usize)w) {
+                        usize cur_off = write_off + done;
+                        u64 pgoff = (u64)(cur_off >> PAGE_SHIFT);
+                        usize pg_off = cur_off & (PAGE_SIZE - 1);
+                        usize chunk = PAGE_SIZE - pg_off;
+                        if (chunk > ((usize)w - done)) chunk = (usize)w - done;
+                        page_t *pg = pagecache_find_get_page(as, pgoff);
+                        if (pg) {
+                            u8 *dst = (u8 *)vmm_phys_to_virt(page_to_phys(pg));
+                            memcpy(dst + pg_off, src + done, chunk);
+                            pmm_page_unref(page_to_phys(pg));
+                        }
+                        done += chunk;
+                    }
+                    pagecache_put_as(as);
+                }
                 f->offset += (usize)w;
                 n = w;
             }
