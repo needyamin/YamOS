@@ -1,6 +1,6 @@
-# Phase 11 — Cloud Hardware Certification, Hardening & LTS (`1.0.0-LTS`)
+# Cloud Hardware Certification, Hardening & LTS (`1.0.0-LTS`)
 
-Phase 11 hardens YamOS (`YAMOS_VERSION` `"1.0.0-LTS"`) for production cloud hypervisors, deterministic builds, continuous fuzzing/soak testing, and signed software bills of materials.
+YamOS `1.0.0-LTS` (`YAMOS_VERSION`) is hardened for production cloud hypervisors, deterministic builds, continuous fuzzing/soak testing, and signed software bills of materials.
 
 ## `P11-1` — Hypervisor Runtime (`NO_HZ`, `kvm-clock`, `virtio-rng`)
 

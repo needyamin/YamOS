@@ -1,6 +1,6 @@
-# Phase 7: Cloud Networking, YamRing & YamFilter (`P7-1` .. `P7-GATE`)
+# Cloud Networking, YamRing & YamFilter
 
-Phase 7 upgrades YamOS from a single-CPU polled IPv4 interface (`g_net_iface`) with Ring-0 TLS to a multi-interface, namespace-aware cloud networking stack paired with O(1) `epoll`, shared lockless `YamRing` queues, Ring-3 TLS workers, and a Spid3r `--profile=kernel` firewall/conntrack/NAT engine (`YamFilter`).
+The cloud networking stack upgrades YamOS from a single-CPU polled IPv4 interface (`g_net_iface`) with Ring-0 TLS to a multi-interface, namespace-aware architecture paired with O(1) `epoll`, shared lockless `YamRing` queues, Ring-3 TLS workers, and a Spid3r `--profile=kernel` firewall/conntrack/NAT engine (`YamFilter`).
 
 ## Architecture Overview
 

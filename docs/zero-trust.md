@@ -1,6 +1,6 @@
-# Phase 8: Enforced YamGraph Capability Kernel, `authd`, `YamSSH`, Hardening & Measured Boot (`P8-1` .. `P8-GATE`)
+# Enforced YamGraph Capability Kernel, `authd`, `YamSSH`, Hardening & Measured Boot
 
-Phase 8 closes the Phase 7 security and layering gaps by turning YamGraph into the Ring-0 mandatory reference monitor, isolating authentication into Ring-3 Spid3r `authd` + `/etc/yamos/shadow` (`Argon2id` + `TOTP` + Ed25519 SSH keys), disabling unauthenticated `telnetd` by default in favor of Ring-3 Spid3r `YamSSH` (`SSHv2` + `SFTP v3`) and `/bin/mtls-admin`, enabling hardware exploit mitigations + Intel VT-d IOMMU DMA isolation, and adding signed boot manifests, `YAMOSYPKG3` Ed25519 checks, and a SHA-256 hash-chained audit log.
+YamOS hardens kernel-to-userland boundaries by using YamGraph as the Ring-0 mandatory reference monitor, isolating authentication into Ring-3 Spid3r `authd` + `/etc/yamos/shadow` (`Argon2id` + `TOTP` + Ed25519 SSH keys), disabling unauthenticated `telnetd` by default in favor of Ring-3 Spid3r `YamSSH` (`SSHv2` + `SFTP v3`) and `/bin/mtls-admin`, enabling hardware exploit mitigations + Intel VT-d IOMMU DMA isolation, and adding signed boot manifests, `YAMOSYPKG3` Ed25519 checks, and a SHA-256 hash-chained audit log.
 
 ## Architecture Overview
 

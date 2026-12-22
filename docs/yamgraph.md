@@ -70,7 +70,7 @@ void          yamgraph_walk_incoming(yam_node_id_t id, yamgraph_walk_fn fn, void
 ```
 
 `yamgraph_self_test()` runs as part of boot and its result shows up in the
-self-test phase of `main.c`.
+self-test stage of `main.c`.
 
 ## Channels
 
@@ -102,7 +102,7 @@ parent's permissions, so a holder cannot grant more than it has.
 
 ## Honest status
 
-Since Phase 8 (`P8-1` / `P8-2`), YamGraph is both the live resource topology **and** the mandatory Ring-0 syscall reference monitor (`src/nexus/graph.c`, `src/nexus/capability.c`, `src/cpu/syscall.c`):
+YamGraph is both the live resource topology **and** the mandatory Ring-0 syscall reference monitor (`src/nexus/graph.c`, `src/nexus/capability.c`, `src/cpu/syscall.c`):
 
 - **Syscall enforcement (`YAM_CAP_*`)**: security-sensitive syscalls (`open` on protected paths such as `/etc/yamos/shadow` and `/var/log/audit.yamlog`, `socket`/`bind`, `mmap(PROT_EXEC)`, `kill`, `SYS_CHANNEL_SEND`, `SYS_AUDIT_LOG`, `SYS_CAP_CTL`, `SYS_SETUID`) verify live `YAM_EDGE_CAPABILITY` grants via an O(1) epoch-cached task bitmask and fail with `-EPERM` when stripped.
 - **Hierarchical delegation & transitive revocation**: `cap_delegate()`, `cap_attenuate()`, and `cap_revoke()` narrow masks and increment the global revocation generation atomically so downstream delegated capabilities invalidate immediately without restarting host services.

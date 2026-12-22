@@ -1,6 +1,6 @@
-# Phase 9: Spid3r Web Hosting Engine (`YamWeb`) & Full Native Database Stack (`P9-1` .. `P9-GATE`)
+# Spid3r Web Hosting Engine (`YamWeb`) & Full Native Database Stack
 
-Phase 9 turns YamOS into a self-contained web and database application server: multi-worker Ring-3 Spid3r AOT `YamWeb` (`HTTP/1.1`, `HTTP/2`, `TLS 1.3`, `WebSocket`, `SSE`, `FastCGI`, `RFC 8555 ACMEv2`, zero-downtime `SCM_RIGHTS` rolling reloads) backed by native `SQLite 3`, `PostgreSQL 16` (`pg16d`), and `MySQL 8.4` (`mysqld`), all persistent on NVMe `YamFS` with O(1) point-in-time CoW snapshot backups and rollbacks.
+YamOS serves web and database workloads with multi-worker Ring-3 Spid3r AOT `YamWeb` (`HTTP/1.1`, `HTTP/2`, `TLS 1.3`, `WebSocket`, `SSE`, `FastCGI`, `RFC 8555 ACMEv2`, zero-downtime `SCM_RIGHTS` rolling reloads) backed by native `SQLite 3`, `PostgreSQL 16` (`pg16d`), and `MySQL 8.4` (`mysqld`), all persistent on NVMe `YamFS` with O(1) point-in-time CoW snapshot backups and rollbacks.
 
 ## Architecture Overview
 

@@ -1,4 +1,4 @@
-# Phase 2: Spid3r Target Triple, YamOS PAL & Freestanding Kernel Dialect
+# Spid3r Target Triple, YamOS PAL & Freestanding Kernel Dialect
 
 This subsystem connects the Spid3r compiler toolchain (`x86_64-unknown-yamos`) to both YamOS Ring-3 userland and Ring-0 kernel code while preserving a strict no-SSE, zero-GC kernel ABI.
 

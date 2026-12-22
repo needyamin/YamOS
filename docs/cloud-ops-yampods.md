@@ -1,6 +1,6 @@
-# Phase 10 — Cloud Ops, `yamd`, `YamPods`, Focused DB POSIX Runtime & `cloud-init`
+# Cloud Ops, `yamd`, `YamPods`, Focused DB POSIX Runtime & `cloud-init`
 
-Phase 10 delivers operational cloud readiness on top of YamOS's kernel, storage (`YamFS`), networking (`YamFilter`/`virtio-net`), and zero-trust (`YamGraph`) layers.
+The cloud operations stack delivers operational readiness on top of YamOS's kernel, storage (`YamFS`), networking (`YamFilter`/`virtio-net`), and zero-trust (`YamGraph`) layers.
 
 ## Subsystems & Binaries
 
@@ -11,9 +11,9 @@ Phase 10 delivers operational cloud readiness on top of YamOS's kernel, storage 
 | `P10-3` Daemonless `YamPods` | `/bin/yamctl` (`src/os/apps/cli/yamctl.matrix`), `src/nexus/ns.{h,c}` | Kernel namespaces (`SYS_NS_CTL`: `YAM_NS_CLONE_PID`, `MNT`, `NET`, `IPC`, `UTS`, `USER`), strict chroot jailing (`task_t.root_dir`) in `vfs_resolve_path`, `podbr0` + `veth` bridged pod IPs, per-namespace `vpid`, scoped SysV SHM (`ipc_ns_id`), isolated UTS hostnames, `cgroup v2` limits, `YamGraph` cap drops (`YAM_CAP_SHADOW | YAM_CAP_MMIO`), `YamFS` CoW snapshots (`image build`, `run`, `ps`, `exec`, `logs`, `rm`). |
 | `P10-4` Focused DB POSIX SDK | `src/os/lib/libc/`, `src/os/lib/ldso/ldso.c`, `ports/db_posix_test.c`, `ports/README.md` | Real `dladdr()`/`dladdr1()` in `ld-yamos.so`, `locale_t`/`newlocale`/`uselocale`/`setlocale("C.UTF-8")`/`nl_langinfo_l`, atomic `SYS_PREAD64`/`SYS_PWRITE64` + vectored `readv`/`writev`/`preadv`/`pwritev`/`truncate`, `SYS_MSYNC` + shared `MAP_SHARED` CoW fault handling across `fork()`, `SYS_UNAME`/`gethostname`/`sethostname`, and PIE dynamic `/bin/db-posix-test` with SQLite 3.46.1. |
 | `P10-5` Cloud-Init, `ysh`, `yamlog` | `/bin/cloud-init`, `/bin/ysh`, `/bin/yamlog` | `cloud-init` (`src/os/apps/cloud_init.matrix`) provisioning hostname + `/etc/yamos/authorized_keys` + net config from EC2 IMDSv2 (`PUT /latest/api/token`), GCE (`Metadata-Flavor: Google`), and Proxmox/KVM NoCloud; Ring-3 POSIX pipeline shell `ysh` (`src/os/apps/cli/ysh.matrix`); JSON log aggregator & Prometheus `/metrics` server `yamlog` (`src/os/apps/cli/yamlog.matrix`). |
-| `P10-GATE` Automated Verification | `scripts/p10_probe.py` (`make verify-p10`) | 2-boot QEMU SMP (`-smp 4`, NVMe + VirtIO-blk + VirtIO-net-mq) suite verifying all 6 Phase 10 milestones, real HTTP EC2/GCE/`ypkg3` repo servers, `/bin/db-posix-test` on host & inside `YamPod`, and real QEMU reboot verifying `YamFS` A/B rollback. |
+| `P10-GATE` Automated Verification | `scripts/p10_probe.py` (`make verify-p10`) | 2-boot QEMU SMP (`-smp 4`, NVMe + VirtIO-blk + VirtIO-net-mq) suite verifying all 6 cloud-ops milestones, real HTTP EC2/GCE/`ypkg3` repo servers, `/bin/db-posix-test` on host & inside `YamPod`, and real QEMU reboot verifying `YamFS` A/B rollback. |
 
-## Kernel Syscalls & Fixes Landed in Phase 10
+## Kernel Syscalls & Fixes for Containers & DB POSIX
 
 - **Syscalls (`146..151`)**: `SYS_NS_CTL=146`, `SYS_PREAD64=147`, `SYS_PWRITE64=148`, `SYS_MSYNC=149`, `SYS_UNAME=150`, `SYS_BOOT_CTL=151`.
 - **Chroot-safe `f->path` statting (`src/fs/vfs.c`)**: Added `sys_stat_abs()` / `sys_stat_abs_unlocked()` for `sys_fstat()`, `vfs_file_get_for_mmap()`, `vfs_write_at_offset()`, and `vfs_file_identity()` so host-canonical open file paths are not double-prefixed by `root_dir` inside jailed `YamPods`.

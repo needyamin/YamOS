@@ -1,6 +1,6 @@
-# Phase 6: Cloud Storage Drivers (ECAM/MSI-X, VirtIO 1.2, PCIe NVMe) & Crash-Safe YamFS
+# Cloud Storage Drivers (ECAM/MSI-X, VirtIO 1.2, PCIe NVMe) & Crash-Safe YamFS
 
-Phase 6 moves YamOS beyond legacy 40 MiB FAT32 test disks and `disable-modern=on` VirtIO 0.9.5 devices onto native PCIe ECAM + MSI-X, Modern VirtIO 1.2 (`virtio-blk`, `virtio-net`, `virtio-scsi`), multi-queue PCIe NVMe + CRC32-verified GPT, full POSIX VFS semantics (`symlink`/`readlink`/`link`/`chmod`/`chown`/xattrs/`flock`/`fcntl`/`fsync`/`O_DIRECT`), FatFs strictly scoped to `/boot/efi`, and YamFS — a freestanding zero-GC CoW B+tree server filesystem written in Spid3r `--profile=kernel` + C.
+The cloud storage stack moves YamOS beyond legacy 40 MiB FAT32 test disks and `disable-modern=on` VirtIO 0.9.5 devices onto native PCIe ECAM + MSI-X, Modern VirtIO 1.2 (`virtio-blk`, `virtio-net`, `virtio-scsi`), multi-queue PCIe NVMe + CRC32-verified GPT, full POSIX VFS semantics (`symlink`/`readlink`/`link`/`chmod`/`chown`/xattrs/`flock`/`fcntl`/`fsync`/`O_DIRECT`), FatFs strictly scoped to `/boot/efi`, and YamFS — a freestanding zero-GC CoW B+tree server filesystem written in Spid3r `--profile=kernel` + C.
 
 ## Key Subsystems
 

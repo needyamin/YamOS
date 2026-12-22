@@ -158,4 +158,4 @@ Two facts from that port worth keeping even if the branch is discarded:
 | `src/fs/poll.c` & `src/ipc/yamring.c` | O(1) `epoll` (`131,072` watch slab) and `YamRing` lockless shared SQE/CQE ring + zero-copy `SYS_SENDFILE` |
 | `src/os/apps/tls_worker.c` & `src/os/apps/cli/yfw.matrix` | Unprivileged Ring-3 TLS 1.2/1.3 worker (port `2323` -> `lo:2324`) and Spid3r AOT `yfw` firewall CLI |
 
-See [phase7-cloud-networking.md](phase7-cloud-networking.md) for the Phase 7 architecture and verification details.
+See [cloud-networking.md](cloud-networking.md) for the cloud networking architecture and verification details.

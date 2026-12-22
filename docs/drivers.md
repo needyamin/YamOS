@@ -20,7 +20,7 @@ number that is not tiny. This bit `pci.c` and `nexus/types.h`.
 
 ### There is no I2C, SPI or USB layer
 
-`src/drivers/bus/api.c` and `src/drivers/usb/` were deleted in plan2 Phase 0
+`src/drivers/bus/api.c` and `src/drivers/usb/` were deleted during the truth-pass cleanup
 (2026-12-13). The I2C/SPI entry points printed `[BUS] I2C core ready` /
 `[BUS] SPI core ready` from empty functions and their transfer calls discarded
 every argument; the USB stack scanned for an xHCI controller that never exists
@@ -46,9 +46,9 @@ with:
 `disable-modern=on` matters: the driver speaks the legacy interface (IO BAR0,
 `VIRTIO_PCI_QUEUE_NOTIFY` at 0x10). A `0x1042` modern device is *detected* and
 logged as `modern PCI transport not enabled yet` — it is not driven. Enabling
-that transport is plan2 Phase 4.
+that transport was added later in [cloud-storage-yamfs.md](cloud-storage-yamfs.md).
 
-**There is no SATA/AHCI driver.** `ahci.c` was deleted in plan2 Phase 0: it had
+**There is no SATA/AHCI driver.** `ahci.c` was deleted during the truth-pass cleanup: it had
 never bound a controller, because every QEMU line puts the disk on virtio-blk.
 If real SATA hardware matters later, it comes back from git with a probe that
 actually attaches a controller.

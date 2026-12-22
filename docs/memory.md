@@ -76,7 +76,7 @@ is worth re-reading before blaming a caller.
 (`mem_pressure_cb_t(zone, free_pages)`). The OOM path is a last resort that
 logs and refuses rather than silently overcommitting.
 
-## Accounting invariant (fixed in Phase 0)
+## Accounting invariant (resolved)
 
 Root cells are split at `ZONE_DMA_LIMIT` and `ZONE_DMA32_LIMIT` so every cell
 belongs to a single zone, and `zones[z].free_pages` is updated strictly on leaf

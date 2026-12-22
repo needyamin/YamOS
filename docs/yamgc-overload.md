@@ -1,6 +1,6 @@
-# Phase 5: Kernel-Cooperative YamGC 3.0 & Extreme Overload Control Plane
+# Kernel-Cooperative YamGC 3.0 & Extreme Overload Control Plane
 
-Phase 5 connects YamOS's kernel memory-management subsystem directly to the Spid3r runtime and introduces cgroup v2 resource isolation, Pressure Stall Information (PSI), and deterministic cgroup-scoped OOM reaping.
+The overload control plane connects YamOS's kernel memory-management subsystem directly to the Spid3r runtime and adds cgroup v2 resource isolation, Pressure Stall Information (PSI), and deterministic cgroup-scoped OOM reaping.
 
 ## Key Subsystems
 
@@ -12,7 +12,7 @@ Phase 5 connects YamOS's kernel memory-management subsystem directly to the Spid
   - Spid3r's runtime pressure bridge (`spid3r_on_memory_pressure`, `spid3r_set_os_pressure_hook`, and `yamos_gc_handle_pressure` in `spid3r/stdlib/yamos.matrix`) responds to pressure watermarks by running `collect_full` + `madvise` reclamation (`MADV_FREE` on low pressure, `MADV_DONTNEED` on critical pressure).
 - **YamGC 3.0 & Off-Heap Zero-GC Buffers (`spid3r/src/value/gc.rs`, `spid3r/src/value/mod.rs`, `spid3r/src/value/collections/{seq.rs,mod.rs}`, `spid3r/src/native/rt.rs`)**:
   - 512-byte Card-Table byte-map write barrier (`CARD_SHIFT = 9`, `card_write_barrier`, `drain_dirty_cards`) across Tenured container mutations (including VM `VecData::try_push_item`) plus SATB pre-write barrier (`satb_pre_write_barrier`).
-  - Split `collect_full()` into a micro-STW snapshot handshake (`LAST_STW_US`/`MAX_STW_US`), concurrent multi-core CSR + SATB marking, and incremental 256-cell paced sweeping (`maybe_collect_mt_highwater()` runs only Phase 1 inside `try_stw_collect`).
+  - Split `collect_full()` into a micro-STW snapshot handshake (`LAST_STW_US`/`MAX_STW_US`), concurrent multi-core CSR + SATB marking, and incremental 256-cell paced sweeping (`maybe_collect_mt_highwater()` runs only the initial step inside `try_stw_collect`).
   - `2 MiB` regional `SuperSlab` (`512 x 4 KiB` sub-slabs) in `spid3r/src/native/rt.rs` with `MADV_FREE`/`MADV_DONTNEED` return paths.
   - Off-heap zero-GC `IoBuf` and request-scoped `ArenaSlice` backed by `OffHeapSlab` (`mmap`/`munmap`/`madvise`), living outside YamGC's cycle registry and wired into `tcp_write_bytes`.
 - **Cgroup v2 Quotas, PSI (`/proc/pressure/*`) & Deterministic OOM Reaper (`src/sched/cgroup.{h,c}`, `src/sched/sched.{h,c}`, `src/mem/oom.{h,c}`, `src/os/proc/procfs.c`, `src/fs/vfs.c`)**:

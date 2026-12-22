@@ -1,6 +1,6 @@
-# Phase 4: Cloud Huge-RAM (64 TiB vmemmap, Buddy + PCP, Demand Paging & Radix Page Cache)
+# Cloud Huge-RAM (`64 TiB` vmemmap, Buddy + PCP, Demand Paging & Radix Page Cache)
 
-Phase 4 replaces YamOS's fixed-size physical memory bitmaps and quad-tree allocator with a production 64-bit kernel memory hierarchy scaling cleanly up to 64 GiB+ live QEMU guests and 64 TiB physical address apertures.
+This subsystem replaces YamOS's fixed-size physical memory bitmaps and quad-tree allocator with a 64-bit kernel memory hierarchy scaling up to 64 GiB+ live QEMU guests and 64 TiB physical address apertures.
 
 ## Key Subsystems
 

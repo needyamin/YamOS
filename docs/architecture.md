@@ -41,8 +41,7 @@ so their warnings cannot block a build.
 
 ## Boot order
 
-`src/kernel/main.c` runs this sequence. The `Phase N` banners it prints do not
-match the comment numbering in the file — trust this list.
+`src/kernel/main.c` runs this sequence. The numbered banners it prints in serial output do not match the comment numbering in the file — trust this list.
 
 1. **Early console.** `serial_init()` first, so a failure before the framebuffer
    still reaches COM1. Everything after this is mirrored to serial.

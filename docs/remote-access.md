@@ -122,9 +122,10 @@ the guest's reported uptime against wall clock. See [probes.md](probes.md).
 scheduled at a time, so a guest blocked writing to an unread COM1 stalls
 `httpd`/`telnetd` — which looks exactly like a network bug and is not one.
 
-## Stage C is done, client auth is not
+## TLS termination milestone
 
-Phase 7 stage C landed: port 2323 speaks TLS and a plaintext client is refused.
-What remains open is **client** authentication — the listener will hand a console
-to any peer that completes a handshake, so `login` is still the only barrier.
-That is tracked in [known-issues.md](known-issues.md), not as unfinished stage C.
+Port 2323 speaks TLS and a plaintext client is refused. What remains open in
+legacy `telnetd` is **client** authentication — the listener will hand a
+console to any peer that completes a handshake, so `login` is the barrier if
+enabled (disabled by default in `services.conf`; use `YamSSH` or `mtls-admin`
+instead). See [known-issues.md](known-issues.md).

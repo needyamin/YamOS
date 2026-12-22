@@ -1,4 +1,4 @@
-# Phase 3: Self-Hosted Spid3r Toolchain, Tiered VM/JIT & Native `.matrixc` Execution
+# Self-Hosted Spid3r Toolchain, Tiered VM/JIT & Native `.matrixc` Execution
 
 This subsystem brings native Spid3r bytecode execution, kernel `binfmt` dispatch, `SEC-B` cryptographic runtime pinning, offline Stage-3 self-hosted compilation, `W^X`-gated Tier-1 x86-64 JIT execution, and memory-safe Spid3r AOT CLI utilities onto YamOS.
 

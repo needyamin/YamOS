@@ -48,7 +48,7 @@ is absent on QEMU's default `qemu64` model — the guard is a CPUID check
 (`cfg_cpu_has_rdrand`). Removing that guard produces an Invalid Opcode (#6)
 panic, not a graceful failure.
 
-## The TLS server (Phase 7 stage C)
+## The TLS server (port 2323 listener)
 
 `src/net/tls_server.c` puts TLS in front of the console listener on port 2323.
 It is the same mbed TLS build and the same poll-driven BIO as `https.c` — the
@@ -105,7 +105,7 @@ forwarding, so nothing ever reaches the port.
 
 The file once held a fake anchor table, a hand-rolled ClientHello and a probe
 that only proved *some* peer answered. All of that was deleted (2026-12-13,
-plan2 Phase 0) — it had zero callers and `https.c`/`tls_server.c` were the real
+truth-pass cleanup) — it had zero callers and `https.c`/`tls_server.c` were the real
 paths. What is left is `net_tls_init()` (a note explaining the deferral) and
 `net_tls_psa_late_init()`, which calls `psa_crypto_init()` from PID 1. That call
 is **load-bearing**: `https_get()`, `ypkg` and the 2323 listener all fail with
