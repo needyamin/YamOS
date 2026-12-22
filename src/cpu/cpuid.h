@@ -40,6 +40,16 @@ typedef struct {
     bool has_avx2;
     bool has_xsaveopt;
     bool has_invariant_tsc;
+    bool has_rdseed;
+    /* Hypervisor / KVM paravirtual features */
+    bool in_hypervisor;
+    bool has_kvm_pv;
+    bool has_kvm_clock;
+    bool has_kvm_clock2;
+    bool has_kvm_nop_iodelay;
+    bool has_kvm_pv_eoi;
+    bool has_kvm_clock_stable;
+    char hypervisor_vendor[16];
     /* Derived/Extended state */
     u32  xsave_size;
     u32  xsave_xcr0_lo;

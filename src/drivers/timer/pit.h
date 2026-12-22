@@ -16,6 +16,9 @@ void pit_init(u32 frequency_hz);
 /* Advance the tick counter by one. Called from the LAPIC timer ISR. */
 void pit_tick_advance(void);
 
+/* Advance the tick counter monotonically up to `target_ticks` (used after NO_HZ idle). */
+void pit_sync_ticks_at_least(u64 target_ticks);
+
 /* Get the number of ticks since boot */
 u64 pit_get_ticks(void);
 

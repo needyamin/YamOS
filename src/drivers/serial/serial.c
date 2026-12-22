@@ -3,6 +3,13 @@
  * ============================================================================ */
 
 #include "serial.h"
+#include "../../lib/spinlock.h"
+
+static spinlock_t g_serial_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE_SUB, "serial");
+
+void serial_panic_unlock(void) {
+    __atomic_clear(&g_serial_lock.locked, __ATOMIC_RELEASE);
+}
 
 void serial_init(void) {
     outb(SERIAL_COM1 + 1, 0x00);    /* Disable interrupts */
@@ -19,17 +26,34 @@ static int serial_transmit_ready(void) {
     return inb(SERIAL_COM1 + 5) & 0x20;
 }
 
-void serial_putchar(char c) {
+static void serial_putchar_unlocked(char c) {
     while (!serial_transmit_ready());
     outb(SERIAL_COM1, (u8)c);
 }
 
+void serial_putchar(char c) {
+    u64 f = spin_lock_irqsave(&g_serial_lock);
+    serial_putchar_unlocked(c);
+    spin_unlock_irqrestore(&g_serial_lock, f);
+}
+
 void serial_write(const char *str) {
+    u64 f = spin_lock_irqsave(&g_serial_lock);
     while (*str) {
         if (*str == '\n')
-            serial_putchar('\r');
-        serial_putchar(*str++);
+            serial_putchar_unlocked('\r');
+        serial_putchar_unlocked(*str++);
     }
+    spin_unlock_irqrestore(&g_serial_lock, f);
+}
+
+void serial_write_raw_n(const char *buf, usize len) {
+    if (!buf || len == 0) return;
+    u64 f = spin_lock_irqsave(&g_serial_lock);
+    for (usize i = 0; i < len; i++) {
+        serial_putchar_unlocked(buf[i]);
+    }
+    spin_unlock_irqrestore(&g_serial_lock, f);
 }
 
 /* ---- Serial console input (RX) ----

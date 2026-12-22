@@ -104,9 +104,15 @@ typedef struct task {
     /* Cgroup */
     struct cgroup *cgroup;
 
-    /* YamGraph & Credentials / NetNS */
+    /* YamGraph & Credentials / NetNS & YamPods Namespaces */
     u32           graph_node;
     u32           net_ns_id;
+    u32           pid_ns_id;
+    u64           vpid;
+    u32           ipc_ns_id;
+    u32           uts_ns_id;
+    u32           user_ns_id;
+    char          root_dir[256];
     u32           uid;
     u32           gid;
     u64           jit_cap_edge;
@@ -144,6 +150,7 @@ typedef struct task {
     /* Links */
     struct task  *next;
     struct task  *wait_next;
+    struct task  *reap_next;
 } task_t;
 
 /* Per-CPU EEVDF run queue */
@@ -197,6 +204,7 @@ void    sched_init_ap(u32 cpu_id);
 void    sched_finish_switch(void);
 task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio);
 void    sched_yield(void);
+void    sched_cpu_idle(void);
 void    sched_drain_deferred_reaps(void);
 void    sched_maybe_preempt(void);
 void    sched_tick(void);

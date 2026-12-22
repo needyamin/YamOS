@@ -1,0 +1,243 @@
+// ============================================================================
+// YamOS Phase 9 — Declarative Web & DB Hosting Control Plane (/bin/yamwebctl)
+// Supports:
+//   yamwebctl site add <host> --app <path> --db <pg16|mysql|sqlite> --tls <acme|local>
+//   yamwebctl site list [--json]
+//   yamwebctl reload
+//   yamwebctl db status [--json]
+//   yamwebctl db snapshot <name> [volume]
+//   yamwebctl db rollback <name> [volume]
+// ============================================================================
+import "yamos";
+import "db";
+
+const SITES_DIR   = "/etc/yamos/sites";
+const RELOAD_FLAG = "/etc/yamos/yamweb.reload";
+
+fn ensure_dir(p: string) {
+    let _r = dir_create(p);
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i < argv.len() {
+        if argv[i] == name && i + 1 < argv.len() {
+            return argv[i + 1];
+        }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv {
+        if a == name { return true; }
+    }
+    return false;
+}
+
+fn db_dsn_for(kind: string) -> string {
+    if kind == "pg16" || kind == "postgres" {
+        return "postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable";
+    }
+    if kind == "mysql" || kind == "mariadb" {
+        return "mysql://root@127.0.0.1:3306/yamos?ssl=disable";
+    }
+    return "sqlite:///var/lib/sqlite/yamos.db";
+}
+
+fn cmd_site_add(argv: list) -> int {
+    if argv.len() < 3 {
+        eprint("usage: yamwebctl site add <host> --app <path> --db <pg16|mysql|sqlite> --tls <acme|local>\n");
+        return 2;
+    }
+    let host     = argv[2];
+    let app      = flag_val(argv, "--app", "/bin/yamweb-app");
+    let db_kind  = flag_val(argv, "--db", "pg16");
+    let tls_mode = flag_val(argv, "--tls", "acme");
+    let upstream = flag_val(argv, "--upstream", "127.0.0.1:9001");
+    let waf      = flag_val(argv, "--waf", "on");
+    let rl       = flag_val(argv, "--rate-limit", "1000");
+
+    ensure_dir("/etc");
+    ensure_dir("/etc/yamos");
+    ensure_dir(SITES_DIR);
+    ensure_dir("/var");
+    ensure_dir("/var/www");
+    ensure_dir("/var/www/" + host);
+    ensure_dir("/etc/yamos/certs");
+
+    let dsn = db_dsn_for(db_kind);
+
+    // Provision per-site cgroup slice & verify capability profile
+    let cg = yamos_cgroup_create("site-" + host, 0);
+    if cg > 0 {
+        let _lim = yamos_cgroup_set_limits(cg, 67108864, 134217728, 80000, 100000, 64, 0);
+    }
+
+    let doc_root = "/var/www/" + host;
+    let idx_r = write_file(doc_root + "/index.html",
+                           "<html><body><h1>YamWeb Host: " + host + "</h1></body></html>\n");
+    if idx_r.is_err() {
+        eprint("yamwebctl: failed writing " + doc_root + "/index.html\n");
+        return 1;
+    }
+
+    let toml_path = SITES_DIR + "/" + host + ".toml";
+    let toml_body =
+        "[site]\n" +
+        "host = \"" + host + "\"\n" +
+        "app = \"" + app + "\"\n" +
+        "doc_root = \"" + doc_root + "\"\n" +
+        "upstream = \"" + upstream + "\"\n" +
+        "db_driver = \"" + db_kind + "\"\n" +
+        "db_dsn = \"" + dsn + "\"\n" +
+        "tls = \"" + tls_mode + "\"\n" +
+        "waf = \"" + waf + "\"\n" +
+        "rate_limit_rps = " + rl + "\n" +
+        "cgroup_id = " + string(cg) + "\n";
+
+    let wr = write_file(toml_path, toml_body);
+    if wr.is_err() {
+        eprint("yamwebctl: failed writing " + toml_path + "\n");
+        return 1;
+    }
+    let _fs = yamos_fsync_file(toml_path);
+    let _al = yamos_audit_log("YAMWEBCTL", "site add " + host + " db=" + db_kind + " tls=" + tls_mode);
+    let _fl = yamos_audit_flush();
+
+    if has_flag(argv, "--json") {
+        println(json_stringify(map(
+            "ok", true,
+            "host", host,
+            "toml", toml_path,
+            "app", app,
+            "db", db_kind,
+            "dsn", dsn,
+            "tls", tls_mode,
+            "upstream", upstream,
+            "cgroup_id", cg
+        )));
+        return 0;
+    }
+
+    println("YAMWEBCTL PASS site=" + host + " toml=" + toml_path + " db=" + db_kind + " tls=" + tls_mode + " cgroup=" + string(cg));
+    return 0;
+}
+
+fn cmd_site_list(argv: list) -> int {
+    let entries = [];
+    let dr = list_dir(SITES_DIR);
+    if dr.is_ok() {
+        for name in dr.unwrap() {
+            if name.ends_with(".toml") {
+                entries.push(name);
+            }
+        }
+    }
+    if has_flag(argv, "--json") {
+        println(json_stringify(map("sites", entries, "count", entries.len())));
+        return 0;
+    }
+    println("sites_count=" + string(entries.len()));
+    for e in entries {
+        println("  " + SITES_DIR + "/" + e);
+    }
+    return 0;
+}
+
+fn cmd_reload() -> int {
+    let wr = write_file(RELOAD_FLAG, string(yamos_unix_time()) + "\n");
+    if wr.is_err() {
+        eprint("yamwebctl: failed to write reload sentinel\n");
+        return 1;
+    }
+    let _fs = yamos_fsync_file(RELOAD_FLAG);
+    println("YAMWEBCTL RELOAD queued");
+    return 0;
+}
+
+fn cmd_db_status(argv: list) -> int {
+    let pg_ok = false;
+    let pg_ver = "";
+    let pg_r = db_connect("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable");
+    if pg_r.is_ok() {
+        let c = pg_r.unwrap();
+        let q = c.query("SELECT version()");
+        if q.is_ok() {
+            pg_ok = true;
+            let rows = q.unwrap();
+            if rows.len() > 0 { pg_ver = string(rows[0]["version"]); }
+        }
+        c.close();
+    }
+
+    let my_ok = false;
+    let my_ver = "";
+    let my_r = db_connect("mysql://root@127.0.0.1:3306/yamos?ssl=disable");
+    if my_r.is_ok() {
+        let c = my_r.unwrap();
+        let q = c.query("SELECT VERSION()");
+        if q.is_ok() {
+            my_ok = true;
+            let rows = q.unwrap();
+            if rows.len() > 0 { my_ver = string(rows[0]["VERSION()"]); }
+        }
+        c.close();
+    }
+
+    let sq_ok = false;
+    let sh = yamos_sqlite_open("/var/lib/sqlite/yamos.db");
+    if sh > 0 {
+        let _e = yamos_sqlite_exec(sh, "CREATE TABLE IF NOT EXISTS _hc (id INTEGER PRIMARY KEY);");
+        let _c = yamos_sqlite_close(sh);
+        sq_ok = true;
+    }
+
+    if has_flag(argv, "--json") {
+        println(json_stringify(map(
+            "postgres_ok", pg_ok, "postgres_version", pg_ver,
+            "mysql_ok", my_ok, "mysql_version", my_ver,
+            "sqlite_ok", sq_ok
+        )));
+        return 0;
+    }
+
+    println("pg16=" + string(pg_ok) + " (" + pg_ver + ") mysql84=" + string(my_ok) + " (" + my_ver + ") sqlite=" + string(sq_ok));
+    return 0;
+}
+
+fn cmd_db_snap(argv: list, is_rollback: bool) -> int {
+    if argv.len() < 3 {
+        eprint("usage: yamwebctl db snapshot|rollback <name> [volume]\n");
+        return 2;
+    }
+    let name = argv[2];
+    let vol  = if argv.len() >= 4 { argv[3] } else { "/mnt/yamfs" };
+    let op   = if is_rollback { "rollback" } else { "snapshot" };
+    let out  = yamos_exec_as("/bin/yamfsctl " + op + " " + vol + " " + name, 0, 0, 0);
+    println(out);
+    if out.starts_with("0:") { return 0; }
+    return 1;
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("yamwebctl usage: site add|list | reload | db status|snapshot|rollback");
+        return 0;
+    }
+    let c0 = argv[0];
+    if c0 == "site" && argv.len() >= 2 {
+        if argv[1] == "add"  { return cmd_site_add(argv); }
+        if argv[1] == "list" { return cmd_site_list(argv); }
+    }
+    if c0 == "reload" { return cmd_reload(); }
+    if c0 == "db" && argv.len() >= 2 {
+        if argv[1] == "status"   { return cmd_db_status(argv); }
+        if argv[1] == "snapshot" { return cmd_db_snap(argv, false); }
+        if argv[1] == "rollback" { return cmd_db_snap(argv, true); }
+    }
+    eprint("yamwebctl: unknown command\n");
+    return 2;
+}

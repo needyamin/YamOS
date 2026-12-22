@@ -8,6 +8,7 @@
 #include "../sched/sched.h"
 #include "../sched/wait.h"
 #include "../cpu/msr.h"
+#include "../cpu/percpu.h"
 #include "../cpu/tsc.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
@@ -16,24 +17,45 @@
 #include "../mem/pmm.h"
 #include "../mem/vmm.h"
 
+extern i64 uaccess_copy_safe(void *dst, const void *src, u64 len, u64 *fixup_slot, int use_smap);
+
 #define POLL_BATCH_SIZE 256u
 
-static void poll_copy_from_user(void *dst, const void *usrc, usize len) {
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac" ::: "memory");
+static int poll_copy_from_user(void *dst, const void *usrc, usize len) {
+    u64 addr = (u64)(uintptr_t)usrc;
+    if (!usrc || len == 0 || addr < 0x1000ULL || addr + len <= addr ||
+        addr + len > 0x0000800000000000ULL) {
+        return -14;
+    }
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    if (percpu_is_ready()) {
+        return (uaccess_copy_safe(dst, usrc, (u64)len, &this_cpu()->uaccess_fixup_rip, use_smap) == 0) ? 0 : -14;
+    }
+    if (use_smap) __asm__ volatile ("stac" ::: "memory");
     memcpy(dst, usrc, len);
-    if (smap) __asm__ volatile ("clac" ::: "memory");
+    if (use_smap) __asm__ volatile ("clac" ::: "memory");
+    return 0;
 }
 
-static void poll_copy_to_user(void *udst, const void *src, usize len) {
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac" ::: "memory");
+static int poll_copy_to_user(void *udst, const void *src, usize len) {
+    u64 addr = (u64)(uintptr_t)udst;
+    if (!udst || len == 0 || addr < 0x1000ULL || addr + len <= addr ||
+        addr + len > 0x0000800000000000ULL) {
+        return -14;
+    }
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    if (percpu_is_ready()) {
+        return (uaccess_copy_safe(udst, src, (u64)len, &this_cpu()->uaccess_fixup_rip, use_smap) == 0) ? 0 : -14;
+    }
+    if (use_smap) __asm__ volatile ("stac" ::: "memory");
     memcpy(udst, src, len);
-    if (smap) __asm__ volatile ("clac" ::: "memory");
+    if (use_smap) __asm__ volatile ("clac" ::: "memory");
+    return 0;
 }
 
 int sys_poll(pollfd_t *fds, u32 nfds, i64 timeout_ms) {
     if (nfds > 0 && !fds) return -1;
+    if (nfds > 1048576u) return -22;
 
     u64 deadline_ns = 0;
     if (timeout_ms > 0) {
@@ -49,7 +71,9 @@ int sys_poll(pollfd_t *fds, u32 nfds, i64 timeout_ms) {
             u32 chunk = nfds - base;
             if (chunk > POLL_BATCH_SIZE) chunk = POLL_BATCH_SIZE;
 
-            poll_copy_from_user(batch, fds + base, (usize)chunk * sizeof(pollfd_t));
+            if (poll_copy_from_user(batch, fds + base, (usize)chunk * sizeof(pollfd_t)) != 0) {
+                return -14;
+            }
 
             for (u32 i = 0; i < chunk; i++) {
                 batch[i].revents = 0;
@@ -84,7 +108,9 @@ int sys_poll(pollfd_t *fds, u32 nfds, i64 timeout_ms) {
                 vfs_file_release(f);
             }
 
-            poll_copy_to_user(fds + base, batch, (usize)chunk * sizeof(pollfd_t));
+            if (poll_copy_to_user(fds + base, batch, (usize)chunk * sizeof(pollfd_t)) != 0) {
+                return -14;
+            }
         }
 
         if (ready > 0) return ready;
@@ -445,7 +471,7 @@ int sys_epoll_ctl(int epfd, int op, int fd, const epoll_event_t *event_u) {
     epoll_event_t ev = {0, 0};
     if (op != EPOLL_CTL_DEL) {
         if (!event_u) return -22;
-        poll_copy_from_user(&ev, event_u, sizeof(ev));
+        if (poll_copy_from_user(&ev, event_u, sizeof(ev)) != 0) return -14;
     }
 
     int init_poll = 0;
@@ -506,8 +532,14 @@ int sys_epoll_ctl(int epfd, int op, int fd, const epoll_event_t *event_u) {
             u32 tc = (u32)tcp_fd >> EPOLL_CHUNK_SHIFT;
             u32 to = (u32)tcp_fd & (EPOLL_CHUNK_SIZE - 1u);
             if (ep_ensure_tcp_map_chunk(tc)) {
-                g_tcp_ep_chunks[tc][to].ep_idx = (i32)ep->id;
-                g_tcp_ep_chunks[tc][to].watch_idx = widx;
+                if (g_tcp_ep_chunks[tc][to].ep_idx >= 0 &&
+                    g_tcp_ep_chunks[tc][to].ep_idx != (i32)ep->id) {
+                    /* Shared SCM_RIGHTS TCP listener/socket watched by multiple workers */
+                    ep_direct_add_locked(ep, widx);
+                } else {
+                    g_tcp_ep_chunks[tc][to].ep_idx = (i32)ep->id;
+                    g_tcp_ep_chunks[tc][to].watch_idx = widx;
+                }
             }
         } else {
             ep_direct_add_locked(ep, widx);
@@ -541,13 +573,15 @@ int sys_epoll_ctl(int epfd, int op, int fd, const epoll_event_t *event_u) {
         }
         epoll_watch_t *w = ep_watch_at(ep, existing);
         ep_ready_remove_locked(ep, existing);
-        if (!w->is_tcp) ep_direct_del_locked(ep, existing);
+        ep_direct_del_locked(ep, existing);
 
         int tfd = w->file ? socket_file_tcp_fd(w->file) : -1;
         if (tfd >= 0 && (u32)tfd < EPOLL_MAX_WATCHES) {
             u32 tc = (u32)tfd >> EPOLL_CHUNK_SHIFT;
             u32 to = (u32)tfd & (EPOLL_CHUNK_SIZE - 1u);
-            if (g_tcp_ep_chunks[tc] && g_tcp_ep_chunks[tc][to].watch_idx == existing) {
+            if (g_tcp_ep_chunks[tc] &&
+                g_tcp_ep_chunks[tc][to].ep_idx == (i32)ep->id &&
+                g_tcp_ep_chunks[tc][to].watch_idx == existing) {
                 g_tcp_ep_chunks[tc][to].ep_idx = -1;
                 g_tcp_ep_chunks[tc][to].watch_idx = -1;
             }
@@ -685,7 +719,9 @@ int sys_epoll_wait(int epfd, epoll_event_t *events_u, int maxevents, int timeout
         }
 
         if (n > 0) {
-            poll_copy_to_user(events_u, kout, (usize)n * sizeof(epoll_event_t));
+            if (poll_copy_to_user(events_u, kout, (usize)n * sizeof(epoll_event_t)) != 0) {
+                return -14;
+            }
             return n;
         }
         if (timeout_ms == 0) return 0;

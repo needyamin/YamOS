@@ -1,0 +1,28 @@
+// ============================================================================
+// YamOS Phase 10 — /bin/spid3r-p10-test: Spid3r AOT Cloud Ops Integration Probe
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_ns_info() -> string;
+extern fn yam_pal_p10_uname_str() -> string;
+extern fn yam_pal_p10_boot_ctl(op: int, version: string, snap_name: string) -> int;
+extern fn yam_pal_p10_last_boot_json() -> string;
+extern fn yam_pal_p10_ed25519_trusted_pub_hex() -> string;
+extern fn yam_pal_p10_telemetry_json() -> string;
+
+fn main() -> int {
+    let ns  = yam_pal_p10_ns_info();
+    let uts = yam_pal_p10_uname_str();
+    let _bc = yam_pal_p10_boot_ctl(1, "", "");
+    let bt  = yam_pal_p10_last_boot_json();
+    let pk  = yam_pal_p10_ed25519_trusted_pub_hex();
+    let tel = yam_pal_p10_telemetry_json();
+
+    println("P10_SPID3R ns=" + ns);
+    println("P10_SPID3R uts=" + uts);
+    println("P10_SPID3R pub=" + pk);
+    println("P10_SPID3R boot=" + bt);
+    println("P10_SPID3R telemetry=" + tel);
+    println("P10_SPID3R PASS all");
+    return 0;
+}

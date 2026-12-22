@@ -1,0 +1,127 @@
+// ============================================================================
+// YamOS Phase 10 — /bin/ysh: Ring-3 POSIX & Spid3r Shell
+// Supports multi-stage pipelines (`cmd1 | cmd2 | cmd3`), `>` / `>>` redirects,
+// builtins (`echo`, `pwd`, `export`, `$VAR`), `-c "<cmd>"` & interactive mode.
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_spawn_pipeline(cmdline: string, redir_out: string, append: int) -> int;
+extern fn yam_pal_p10_last_output() -> string;
+
+fn str_find(s: string, sub: string) -> int {
+    let sl = s.len();
+    let nl = sub.len();
+    if nl == 0 { return 0; }
+    if nl > sl { return -1; }
+    let i = 0;
+    while i <= sl - nl {
+        if s.slice(i, i + nl) == sub { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn eval_line(line: string, env_keys: list, env_vals: list) -> int {
+    let cmd = line.trim();
+    if cmd == "" || cmd.starts_with("#") { return 0; }
+
+    if cmd.starts_with("export ") {
+        let rest = cmd.slice(7, cmd.len()).trim();
+        let eq = str_find(rest, "=");
+        if eq > 0 {
+            env_keys.push(rest.slice(0, eq).trim());
+            env_vals.push(rest.slice(eq + 1, rest.len()).trim());
+            return 0;
+        }
+    }
+
+    // Substitute known $VAR values
+    let i = 0;
+    while i < env_keys.len() {
+        cmd = cmd.replace("$" + env_keys[i], env_vals[i]);
+        i = i + 1;
+    }
+
+    // Extract stdout redirection (`>> file` or `> file`) when outside quotes
+    let redir = "";
+    let append = 0;
+    let app_pos = str_find(cmd, ">>");
+    if app_pos >= 0 {
+        redir = cmd.slice(app_pos + 2, cmd.len()).trim();
+        cmd = cmd.slice(0, app_pos).trim();
+        append = 1;
+    } else {
+        let gt_pos = str_find(cmd, ">");
+        if gt_pos >= 0 {
+            redir = cmd.slice(gt_pos + 1, cmd.len()).trim();
+            cmd = cmd.slice(0, gt_pos).trim();
+            append = 0;
+        }
+    }
+
+    // Single-stage pure echo fastpath (handles echo "text" | external-filter cleanly via pipeline too)
+    if not cmd.contains("|") && cmd.starts_with("echo ") {
+        let txt = cmd.slice(5, cmd.len()).trim();
+        if txt.len() >= 2 && ((txt.starts_with("\"") && txt.ends_with("\"")) ||
+                              (txt.starts_with("'") && txt.ends_with("'"))) {
+            txt = txt.slice(1, txt.len() - 1);
+        }
+        if redir != "" {
+            let prev = "";
+            if append == 1 {
+                let rr = read_file(redir);
+                if rr.is_ok() { prev = rr.unwrap(); }
+            }
+            let _w = write_file(redir, prev + txt + "\n");
+        } else {
+            println(txt);
+        }
+        return 0;
+    }
+
+    let rc = yam_pal_p10_spawn_pipeline(cmd, redir, append);
+    if redir == "" {
+        print(yam_pal_p10_last_output());
+    }
+    return rc;
+}
+
+fn main() -> int {
+    let argv = args();
+    let env_keys = ["SHELL", "OS"];
+    let env_vals = ["/bin/ysh", "YamOS"];
+
+    if argv.len() >= 2 && argv[0] == "-c" {
+        let joined = "";
+        let ai = 1;
+        while ai < argv.len() {
+            if joined != "" { joined = joined + " "; }
+            joined = joined + argv[ai];
+            ai = ai + 1;
+        }
+        joined = joined.trim();
+        if joined.len() >= 2 && ((joined.starts_with("\"") && joined.ends_with("\"")) ||
+                                    (joined.starts_with("'") && joined.ends_with("'"))) {
+            joined = joined.slice(1, joined.len() - 1);
+        }
+        let last_rc = 0;
+        for part in joined.split(";") {
+            last_rc = eval_line(part, env_keys, env_vals);
+        }
+        return last_rc;
+    }
+
+    println("YamOS /bin/ysh 1.0 (POSIX + Spid3r shell, type 'exit' to quit)");
+    while true {
+        print("ysh> ");
+        let raw = yamos_fd_read_str(0, 1024);
+        if raw == "" { break; }
+        for part in raw.split("\n") {
+            let line = part.trim();
+            if line == "" { continue; }
+            if line == "exit" || line == "quit" { return 0; }
+            let _rc = eval_line(line, env_keys, env_vals);
+        }
+    }
+    return 0;
+}

@@ -16,6 +16,7 @@
 #include "cpu/percpu.h"
 #include "cpu/apic.h"
 #include "cpu/tsc.h"
+#include "drivers/crypto/virtio_rng.h"
 #include "drivers/timer/pit.h"
 #include "drivers/timer/rtc.h"
 #include "net/net.h"
@@ -76,7 +77,15 @@ static void draw_bar(u32 percent, int width, u32 fill_color) {
 static void cmd_clock(void) {
     u64 mono = clock_monotonic_ns();
     u64 real = clock_realtime_ns();
-    kprintf_color(C_HEADER, "  Clocksource : %s\n", clock_source_name());
+    apic_timer_stats_t ts;
+    apic_timer_get_stats(&ts);
+    kprintf_color(C_HEADER, "  Clocksource : %s (hv=%s kvm=%u)\n",
+                  clock_source_name(), clock_hypervisor_name(), clock_kvm_active() ? 1u : 0u);
+    kprintf_color(C_HEADER, "  Timer Mode  : %s (nohz=%u irqs=%lu halts=%lu suppressed=%lu)\n",
+                  apic_timer_mode_name(), ts.nohz_enabled ? 1u : 0u,
+                  (unsigned long)ts.total_timer_irqs,
+                  (unsigned long)ts.total_cstate_halts,
+                  (unsigned long)ts.total_suppressed_ticks);
     kprintf_color(C_DIM,    "  TSC Hz      : %lu\n", (unsigned long)clock_tsc_hz());
     kprintf_color(C_DIM,    "  Resolution  : %lu ns\n", (unsigned long)clock_res_ns());
     kprintf_color(C_VALUE,  "  Monotonic   : %lu.%09lu s\n",
@@ -85,6 +94,27 @@ static void cmd_clock(void) {
     kprintf_color(C_VALUE,  "  Realtime    : %lu.%09lu s\n",
                   (unsigned long)(real / 1000000000ULL),
                   (unsigned long)(real % 1000000000ULL));
+}
+
+static void cmd_hypervisor(void) {
+    apic_timer_stats_t ts;
+    apic_timer_get_stats(&ts);
+    virtio_rng_stats_t vr;
+    virtio_rng_get_stats(&vr);
+    kprintf_color(C_HEADER, "  Hypervisor  : %s\n", clock_hypervisor_name());
+    kprintf_color(C_VALUE,  "  Clocksource : %s (kvm_clock=%u tsc_deadline=%u nohz=%u mode=%s)\n",
+                  clock_source_name(), clock_kvm_active() ? 1u : 0u,
+                  ts.tsc_deadline ? 1u : 0u, ts.nohz_enabled ? 1u : 0u,
+                  apic_timer_mode_name());
+    kprintf_color(C_VALUE,  "  Timer Stats : total_irqs=%lu cpu0=%lu cpu1=%lu cstate_halts=%lu suppressed=%lu\n",
+                  (unsigned long)ts.total_timer_irqs,
+                  (unsigned long)ts.per_cpu_timer_irqs[0],
+                  (unsigned long)ts.per_cpu_timer_irqs[1],
+                  (unsigned long)ts.total_cstate_halts,
+                  (unsigned long)ts.total_suppressed_ticks);
+    kprintf_color(C_VALUE,  "  VirtIO-RNG  : present=%u mode=%s bytes=%lu health=%s\n",
+                  vr.present ? 1u : 0u, vr.modern ? "modern" : "legacy",
+                  (unsigned long)vr.bytes_drawn, vr.health_ok ? "PASS" : "N/A");
 }
 
 __attribute__((noinline))
@@ -2408,6 +2438,8 @@ static void parse_command_inner(char *cmd) {
         yamos_deliberate_pf_test();
     } else if (strcmp(cmd, "clock") == 0) {
         cmd_clock();
+    } else if (strcmp(cmd, "hypervisor") == 0) {
+        cmd_hypervisor();
     } else {
         /* Not a builtin: treat it as a program to run (ypkg packages, /bin). */
         sh_run_program(cmd);

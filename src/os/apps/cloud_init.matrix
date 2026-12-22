@@ -1,0 +1,190 @@
+// ============================================================================
+// YamOS Phase 10 — /bin/cloud-init: EC2 IMDSv2, GCE Metadata & NoCloud Seed
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_ns_sethostname(hostname: string) -> int;
+
+fn str_find(s: string, sub: string) -> int {
+    let sl = s.len();
+    let nl = sub.len();
+    if nl == 0 { return 0; }
+    if nl > sl { return -1; }
+    let i = 0;
+    while i <= sl - nl {
+        if s.slice(i, i + nl) == sub { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == name { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn http_req(host: string, port: int, method: string, path: string, extra_hdr: string) -> string {
+    let fd = yamos_tcp_connect(host, port);
+    if fd < 0 { return ""; }
+    let req = method + " " + path + " HTTP/1.0\r\nHost: " + host + "\r\n";
+    if extra_hdr != "" { req = req + extra_hdr + "\r\n"; }
+    req = req + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    let _w = yamos_fd_write_str(fd, req);
+    let resp = "";
+    let tries = 0;
+    while tries < 200 {
+        let chunk = yamos_fd_read_str(fd, 8192);
+        if chunk == "EOF" { break; }
+        elif chunk.starts_with("OK:") {
+            resp = resp + chunk.slice(3, chunk.len());
+        } else {
+            let _s = yamos_sleep_ms(10);
+        }
+        tries = tries + 1;
+    }
+    let _c = yamos_fd_close(fd);
+    let sep = str_find(resp, "\r\n\r\n");
+    if sep >= 0 { return resp.slice(sep + 4, resp.len()).trim(); }
+    return "";
+}
+
+fn apply_provisioning(provider: string, host: string, ssh_key: string, ip_cfg: string) {
+    let _d0 = dir_create("/etc");
+    let _d1 = dir_create("/etc/yamos");
+    let _d2 = dir_create("/var");
+    let _d3 = dir_create("/var/lib");
+    let _d4 = dir_create("/var/lib/cloud-init");
+
+    if host != "" {
+        let _sh = yam_pal_p10_ns_sethostname(host);
+    }
+    if ssh_key != "" {
+        let prev = "";
+        let rr = read_file("/etc/yamos/authorized_keys");
+        if rr.is_ok() { prev = rr.unwrap(); }
+        if not prev.contains(ssh_key) {
+            let nl = if prev != "" && not prev.ends_with("\n") { "\n" } else { "" };
+            let _wk = write_file("/etc/yamos/authorized_keys", prev + nl + ssh_key + "\n");
+        }
+    }
+    if ip_cfg != "" {
+        let _wn = write_file("/etc/yamos/cloud-net.conf", "ip=" + ip_cfg + "\n");
+    }
+
+    let runs = 1;
+    let sr = read_file("/var/lib/cloud-init/status.json");
+    if sr.is_ok() {
+        let prev_st = json_parse(sr.unwrap());
+        runs = int(prev_st["runs"]) + 1;
+    }
+    let st = map(
+        "provider", provider,
+        "hostname", host,
+        "ssh_key_installed", ssh_key != "",
+        "ip", ip_cfg,
+        "runs", runs,
+        "ts", yamos_unix_time()
+    );
+    let _ws = write_file("/var/lib/cloud-init/status.json", json_stringify(st));
+    let _fs = yamos_fsync_file("/var/lib/cloud-init/status.json");
+    println("CLOUD_INIT PASS provider=" + provider + " host=" + host + " ssh=" + string(ssh_key != "") + " runs=" + string(runs));
+}
+
+fn run_ec2(host: string, port: int) -> int {
+    let tok = http_req(host, port, "PUT", "/latest/api/token", "X-aws-ec2-metadata-token-ttl-seconds: 21600");
+    if tok == "" {
+        eprint("cloud-init ec2: IMDSv2 token request failed\n");
+        return 1;
+    }
+    let hdr = "X-aws-ec2-metadata-token: " + tok;
+    let hn  = http_req(host, port, "GET", "/latest/meta-data/hostname", hdr);
+    let key = http_req(host, port, "GET", "/latest/meta-data/public-keys/0/openssh-key", hdr);
+    let ip  = http_req(host, port, "GET", "/latest/meta-data/local-ipv4", hdr);
+    if hn == "" {
+        eprint("cloud-init ec2: hostname fetch failed\n");
+        return 1;
+    }
+    apply_provisioning("ec2-imdsv2", hn, key, ip);
+    return 0;
+}
+
+fn run_gce(host: string, port: int) -> int {
+    let hdr = "Metadata-Flavor: Google";
+    let hn  = http_req(host, port, "GET", "/computeMetadata/v1/instance/hostname", hdr);
+    let key = http_req(host, port, "GET", "/computeMetadata/v1/instance/attributes/ssh-keys", hdr);
+    let ip  = http_req(host, port, "GET", "/computeMetadata/v1/instance/network-interfaces/0/ip", hdr);
+    if hn == "" {
+        eprint("cloud-init gce: metadata fetch failed\n");
+        return 1;
+    }
+    apply_provisioning("gce-metadata", hn, key, ip);
+    return 0;
+}
+
+fn run_nocloud(dir_p: string) -> int {
+    let mr = read_file(dir_p + "/meta-data");
+    if mr.is_err() {
+        eprint("cloud-init nocloud: missing " + dir_p + "/meta-data\n");
+        return 1;
+    }
+    let hn = "";
+    let ip = "";
+    let key = "";
+    for raw in mr.unwrap().split("\n") {
+        let l = raw.trim();
+        if l.starts_with("local-hostname:") { hn = l.slice(15, l.len()).trim(); }
+        elif l.starts_with("hostname:")     { hn = l.slice(9, l.len()).trim(); }
+        elif l.starts_with("local-ipv4:")   { ip = l.slice(11, l.len()).trim(); }
+        elif l.starts_with("ssh-authorized-key:") { key = l.slice(19, l.len()).trim(); }
+    }
+    let ur = read_file(dir_p + "/user-data");
+    if ur.is_ok() {
+        for raw in ur.unwrap().split("\n") {
+            let l = raw.trim();
+            if key == "" && l.starts_with("- ssh-") { key = l.slice(2, l.len()).trim(); }
+        }
+    }
+    if hn == "" { hn = "yamos-nocloud"; }
+    apply_provisioning("proxmox-nocloud", hn, key, ip);
+    return 0;
+}
+
+fn main() -> int {
+    let argv   = args();
+    let mode   = flag_val(argv, "--mode", "nocloud");
+    let srv    = flag_val(argv, "--server", "169.254.169.254:80");
+    let ncdir  = flag_val(argv, "--nocloud-dir", "/etc/cloud-init/nocloud");
+
+    let col    = str_find(srv, ":");
+    let host   = if col > 0 { srv.slice(0, col) } else { srv };
+    let port   = if col > 0 { parse_int(srv.slice(col + 1, srv.len()), 80) } else { 80 };
+
+    if mode == "ec2" { return run_ec2(host, port); }
+    if mode == "gce" { return run_gce(host, port); }
+    if mode == "nocloud" { return run_nocloud(ncdir); }
+    if mode == "status" {
+        let rr = read_file("/var/lib/cloud-init/status.json");
+        println(if rr.is_ok() { rr.unwrap() } else { "{}" });
+        return 0;
+    }
+    eprint("usage: cloud-init --mode <ec2|gce|nocloud|status> [--server ip:port] [--nocloud-dir path]\n");
+    return 2;
+}

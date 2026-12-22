@@ -7,6 +7,10 @@
 #include "../../lib/string.h"
 #include "../../sched/sched.h"
 #include "../../cpu/tsc.h"
+#include "../../cpu/apic.h"
+#include "../../cpu/cpuid.h"
+#include "../../drivers/crypto/virtio_rng.h"
+#include "../../fs/vfs.h"
 #include "../../net/net.h"
 #include "../../mem/pmm.h"
 #include "../../mem/heap.h"
@@ -20,6 +24,7 @@
 extern usize pmm_total_memory(void);
 extern usize pmm_free_memory(void);
 extern u32   smp_cpu_count(void);
+extern void  devfs_rng_get_stats(u64 *reseeds, u64 *virtio_b, u64 *rdrand_b, u64 *rdseed_b, bool *health_ok);
 
 static isize procfs_cpuinfo(void *buf, usize count) {
     char tmp[512];
@@ -142,6 +147,142 @@ static isize procfs_net(void *buf, usize count) {
     return len;
 }
 
+static isize procfs_mounts(void *buf, usize count) {
+    char tmp[1024];
+    vfs_mount_info_t ms[16];
+    int n = vfs_mount_list_unlocked(ms, 16);
+    int pos = 0;
+    for (int i = 0; i < n && (usize)pos + 64 < sizeof(tmp); i++) {
+        const char *dev = ms[i].device[0] ? ms[i].device : "-";
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos, "%s %s %s rw 0 0\n",
+                          dev, ms[i].mount_point, ms[i].fs_type);
+        if (w <= 0) break;
+        pos += w;
+    }
+    if ((usize)pos > count) pos = (int)count;
+    memcpy(buf, tmp, (usize)pos);
+    return pos;
+}
+
+static isize procfs_hypervisor(void *buf, usize count) {
+    char tmp[1024];
+    const cpuid_info_t *ci = cpuid_get_info();
+    apic_timer_stats_t ts;
+    apic_timer_get_stats(&ts);
+    virtio_rng_stats_t vr;
+    virtio_rng_get_stats(&vr);
+    u64 reseeds = 0, vb = 0, rdb = 0, rsb = 0;
+    bool rng_ok = false;
+    devfs_rng_get_stats(&reseeds, &vb, &rdb, &rsb, &rng_ok);
+    u64 up_ms = clock_monotonic_ns() / 1000000ULL;
+    if (up_ms == 0) up_ms = 1;
+    int len = ksnprintf(tmp, sizeof(tmp),
+        "hypervisor=%s\n"
+        "clocksource=%s\n"
+        "kvm_clock=%u\n"
+        "nohz=%u\n"
+        "timer_mode=%s\n"
+        "tsc_deadline=%u\n"
+        "tsc_hz=%lu\n"
+        "uptime_ms=%lu\n"
+        "timer_irqs_total=%lu\n"
+        "cstate_halts=%lu\n"
+        "nohz_idle_entries=%lu\n"
+        "nohz_suppressed_ticks=%lu\n"
+        "cpu0_timer_irqs=%lu\n"
+        "cpu1_timer_irqs=%lu\n"
+        "virtio_rng_present=%u\n"
+        "virtio_rng_modern=%u\n"
+        "virtio_rng_bytes=%lu\n"
+        "csprng_health=%s\n"
+        "csprng_reseeds=%lu\n"
+        "rdrand=%u\n"
+        "rdseed=%u\n"
+        "rdrand_bytes=%lu\n"
+        "rdseed_bytes=%lu\n",
+        clock_hypervisor_name(),
+        clock_source_name(),
+        clock_kvm_active() ? 1u : 0u,
+        ts.nohz_enabled ? 1u : 0u,
+        apic_timer_mode_name(),
+        ts.tsc_deadline ? 1u : 0u,
+        (unsigned long)clock_tsc_hz(),
+        (unsigned long)up_ms,
+        (unsigned long)ts.total_timer_irqs,
+        (unsigned long)ts.total_cstate_halts,
+        (unsigned long)ts.total_nohz_idle_entries,
+        (unsigned long)ts.total_suppressed_ticks,
+        (unsigned long)ts.per_cpu_timer_irqs[0],
+        (unsigned long)ts.per_cpu_timer_irqs[1],
+        vr.present ? 1u : 0u,
+        vr.modern ? 1u : 0u,
+        (unsigned long)vr.bytes_drawn,
+        rng_ok ? "PASS" : "FAIL",
+        (unsigned long)reseeds,
+        ci->has_rdrand ? 1u : 0u,
+        ci->has_rdseed ? 1u : 0u,
+        (unsigned long)rdb,
+        (unsigned long)rsb);
+    if (len < 0) len = 0;
+    if ((usize)len > count) len = (int)count;
+    memcpy(buf, tmp, (usize)len);
+    return len;
+}
+
+static isize procfs_timer_stats(void *buf, usize count) {
+    char tmp[1024];
+    apic_timer_stats_t ts;
+    apic_timer_get_stats(&ts);
+    u32 n = smp_cpu_count();
+    if (n == 0) n = 1;
+    if (n > 16) n = 16;
+    int pos = ksnprintf(tmp, sizeof(tmp),
+        "mode=%s nohz=%u tick_hz=%u total_irqs=%lu total_halts=%lu suppressed_ticks=%lu\n",
+        apic_timer_mode_name(), ts.nohz_enabled ? 1u : 0u, ts.tick_hz,
+        (unsigned long)ts.total_timer_irqs,
+        (unsigned long)ts.total_cstate_halts,
+        (unsigned long)ts.total_suppressed_ticks);
+    if (pos < 0) pos = 0;
+    for (u32 c = 0; c < n && (usize)pos + 64 < sizeof(tmp); c++) {
+        int m = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+                          "cpu%u irqs=%lu halts=%lu suppressed=%lu\n",
+                          c,
+                          (unsigned long)ts.per_cpu_timer_irqs[c],
+                          (unsigned long)ts.per_cpu_halts[c],
+                          (unsigned long)ts.per_cpu_suppressed[c]);
+        if (m <= 0) break;
+        pos += m;
+    }
+    if ((usize)pos > count) pos = (int)count;
+    memcpy(buf, tmp, (usize)pos);
+    return pos;
+}
+
+static isize procfs_entropy(void *buf, usize count) {
+    char tmp[512];
+    const cpuid_info_t *ci = cpuid_get_info();
+    virtio_rng_stats_t vr;
+    virtio_rng_get_stats(&vr);
+    u64 reseeds = 0, vb = 0, rdb = 0, rsb = 0;
+    bool rng_ok = false;
+    devfs_rng_get_stats(&reseeds, &vb, &rdb, &rsb, &rng_ok);
+    int len = ksnprintf(tmp, sizeof(tmp),
+        "csprng=chacha20 health=%s reseeds=%lu virtio_rng=%u mode=%s vrng_bytes=%lu rdrand=%u rdrand_bytes=%lu rdseed=%u rdseed_bytes=%lu\n",
+        rng_ok ? "PASS" : "FAIL",
+        (unsigned long)reseeds,
+        vr.present ? 1u : 0u,
+        vr.modern ? "modern" : "legacy",
+        (unsigned long)vr.bytes_drawn,
+        ci->has_rdrand ? 1u : 0u,
+        (unsigned long)rdb,
+        ci->has_rdseed ? 1u : 0u,
+        (unsigned long)rsb);
+    if (len < 0) len = 0;
+    if ((usize)len > count) len = (int)count;
+    memcpy(buf, tmp, (usize)len);
+    return len;
+}
+
 static isize procfs_pressure(int kind, void *buf, usize count) {
     char tmp[256];
     usize n = psi_format_proc(kind, tmp, sizeof(tmp));
@@ -160,6 +301,10 @@ isize procfs_read(const char *path, void *buf, usize count) {
     if (strcmp(path, "loadavg")  == 0) return procfs_loadavg(buf, count);
     if (strcmp(path, "procs")    == 0) return procfs_procs(buf, count);
     if (strcmp(path, "net")      == 0) return procfs_net(buf, count);
+    if (strcmp(path, "mounts")   == 0) return procfs_mounts(buf, count);
+    if (strcmp(path, "hypervisor") == 0) return procfs_hypervisor(buf, count);
+    if (strcmp(path, "timer_stats") == 0) return procfs_timer_stats(buf, count);
+    if (strcmp(path, "entropy")  == 0) return procfs_entropy(buf, count);
     if (strcmp(path, "pressure/cpu")    == 0) return procfs_pressure(PSI_KIND_CPU, buf, count);
     if (strcmp(path, "pressure/memory") == 0) return procfs_pressure(PSI_KIND_MEMORY, buf, count);
     if (strcmp(path, "pressure/io")     == 0) return procfs_pressure(PSI_KIND_IO, buf, count);

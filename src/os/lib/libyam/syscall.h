@@ -135,6 +135,20 @@
 #define SYS_SETUID            140
 #define SYS_AUDIT_LOG         141
 
+/* Phase 9: AF_UNIX Socket Passing (SCM_RIGHTS) & HugePage SysV/POSIX SHM */
+#define SYS_SOCKETPAIR        142
+#define SYS_SENDMSG           143
+#define SYS_RECVMSG           144
+#define SYS_SHM_CTL           145
+
+/* Phase 10: YamPods Namespaces, DB POSIX I/O & Atomic YamFS A/B Boot */
+#define SYS_NS_CTL            146
+#define SYS_PREAD64           147
+#define SYS_PWRITE64          148
+#define SYS_MSYNC             149
+#define SYS_UNAME             150
+#define SYS_BOOT_CTL          151
+
 #define YAM_CAP_OP_QUERY      0u
 #define YAM_CAP_OP_DROP       1u
 #define YAM_CAP_OP_DELEGATE   2u
@@ -667,6 +681,134 @@ typedef struct {
 } yam_yfw_ctl_arg_t;
 
 #endif /* YAM_PHASE7_ABI_DEFINED */
+
+#ifndef YAM_PHASE9_ABI_DEFINED
+#define YAM_PHASE9_ABI_DEFINED
+
+#ifndef AF_UNIX
+#define AF_UNIX               1
+#endif
+#ifndef SCM_RIGHTS
+#define SCM_RIGHTS            1
+#endif
+
+#define YAM_SHM_HUGETLB       0x01u
+#define YAM_SHM_CREATE        0x02u
+
+#define YAM_SHM_OP_GET        1u
+#define YAM_SHM_OP_ATTACH     2u
+#define YAM_SHM_OP_DETACH     3u
+#define YAM_SHM_OP_UNLINK     4u
+#define YAM_SHM_OP_STAT       5u
+
+typedef struct {
+    char  name[64];
+    i32   key;
+    u32   flags;
+    u64   size;
+    i32   shm_id;
+    u32   is_huge;
+    u64   page_count;
+    u32   attach_count;
+    u32   _pad;
+    u64   phys_base;
+} yam_shm_arg_t;
+
+typedef struct {
+    void *iov_base;
+    usize iov_len;
+} yam_iovec_t;
+
+typedef struct {
+    usize cmsg_len;
+    i32   cmsg_level;
+    i32   cmsg_type;
+} yam_cmsghdr_t;
+
+typedef struct {
+    void        *msg_name;
+    u32          msg_namelen;
+    u32          _pad0;
+    yam_iovec_t *msg_iov;
+    usize        msg_iovlen;
+    void        *msg_control;
+    usize        msg_controllen;
+    i32          msg_flags;
+    i32          _pad1;
+} yam_msghdr_t;
+
+#endif /* YAM_PHASE9_ABI_DEFINED */
+
+#ifndef YAM_PHASE10_ABI_DEFINED
+#define YAM_PHASE10_ABI_DEFINED
+
+#define YAM_NS_CLONE_PID      (1u << 0)
+#define YAM_NS_CLONE_MNT      (1u << 1)
+#define YAM_NS_CLONE_NET      (1u << 2)
+#define YAM_NS_CLONE_IPC      (1u << 3)
+#define YAM_NS_CLONE_UTS      (1u << 4)
+#define YAM_NS_CLONE_USER     (1u << 5)
+
+#define YAM_NS_OP_UNSHARE     1u
+#define YAM_NS_OP_ENTER       2u
+#define YAM_NS_OP_INFO        3u
+#define YAM_NS_OP_SETHOSTNAME 4u
+#define YAM_NS_OP_GETHOSTNAME 5u
+#define YAM_NS_OP_CHROOT      6u
+
+typedef struct {
+    u32  flags;
+    u32  ns_id;
+    u32  pid_ns_id;
+    u32  net_ns_id;
+    u32  ipc_ns_id;
+    u32  uts_ns_id;
+    u32  user_ns_id;
+    u32  _pad0;
+    u64  vpid;
+    u64  real_pid;
+    u32  uid_base;
+    u32  gid_base;
+    u32  ipv4;
+    u32  gateway;
+    u8   prefix;
+    u8   _pad1[3];
+    char root_dir[256];
+    char hostname[64];
+    char net_if_name[16];
+} yam_ns_arg_t;
+
+typedef struct {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+} yam_utsname_t;
+
+#define YAM_BOOT_OP_STATUS     1u
+#define YAM_BOOT_OP_STAGE      2u
+#define YAM_BOOT_OP_CONFIRM    3u
+#define YAM_BOOT_OP_FAIL_NEXT  4u
+#define YAM_BOOT_OP_ROLLBACK   5u
+#define YAM_BOOT_OP_CHECK_BOOT 6u
+
+typedef struct {
+    char active_slot;
+    char try_slot;
+    u8   confirmed;
+    u8   health_fail;
+    u32  boot_attempts;
+    u32  max_attempts;
+    u32  rollback_count;
+    char volume[64];
+    char snap_a[64];
+    char snap_b[64];
+    char version[32];
+    char last_event[64];
+} yam_boot_arg_t;
+
+#endif /* YAM_PHASE10_ABI_DEFINED */
 
 static inline u64 syscall0(u64 num) {
     u64 ret;

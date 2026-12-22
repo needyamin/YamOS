@@ -11,6 +11,7 @@
 #include "../mem/heap.h"
 #include "../nexus/graph.h"
 #include "../sched/sched.h"
+#include "../sched/wait.h"
 
 /* NIC probe order. virtio-net first, then cloud/legacy NICs. Each driver fills
  * g_net_iface (and registers its net_if_t) and returns true when it bound. */
@@ -853,7 +854,9 @@ void net_poll(void) {
 }
 
 void net_coop_yield(u32 spin_iter) {
-    if ((spin_iter & 0x3FFu) == 0) {
+    if (spin_iter > 64u && (spin_iter & 0x3FFu) == 0x3FFu) {
+        task_sleep_ms(10);
+    } else if ((spin_iter & 0x1Fu) == 0) {
         sched_yield();
     }
     __asm__ volatile("pause");

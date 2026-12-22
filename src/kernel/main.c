@@ -47,12 +47,14 @@
 #include "nexus/graph.h"
 #include "nexus/capability.h"
 #include "nexus/channel.h"
+#include "nexus/ns.h"
 #include "drivers/bus/pci.h"
 #include "drivers/core/driver_manager.h"
 #include "drivers/block/block.h"
 #include "drivers/block/virtio_blk.h"
 #include "drivers/block/virtio_scsi.h"
 #include "drivers/block/nvme.h"
+#include "drivers/crypto/virtio_rng.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/input/evdev.h"
 #include "sched/wait.h"
@@ -145,7 +147,7 @@ typedef struct {
     usize size;
 } boot_initrd_mod_t;
 
-#define MAX_EXTRA_BOOT_MODS 48
+#define MAX_EXTRA_BOOT_MODS 64
 boot_initrd_mod_t g_extra_boot_mods[MAX_EXTRA_BOOT_MODS];
 usize g_extra_boot_mod_count = 0;
 
@@ -164,11 +166,15 @@ static void register_extra_boot_module(const char *path, void *addr, usize size)
         memcpy(m->initrd_path, "/lib/", 5);
         memcpy(m->initrd_path + 5, base, blen + 1);
     } else if (blen > 4 && strcmp(base + blen - 4, ".elf") == 0) {
-        usize stem = blen - 4;
-        if (5 + stem >= sizeof(m->initrd_path)) return;
-        memcpy(m->initrd_path, "/bin/", 5);
-        memcpy(m->initrd_path + 5, base, stem);
-        m->initrd_path[5 + stem] = '\0';
+        if (strcmp(base, "yamd.elf") == 0) {
+            memcpy(m->initrd_path, "/sbin/yamd", 11);
+        } else {
+            usize stem = blen - 4;
+            if (5 + stem >= sizeof(m->initrd_path)) return;
+            memcpy(m->initrd_path, "/bin/", 5);
+            memcpy(m->initrd_path + 5, base, stem);
+            m->initrd_path[5 + stem] = '\0';
+        }
     } else {
         return;
     }
@@ -199,9 +205,12 @@ static void print_banner(void) {
     );
     kprintf_color(0xFF00FF88,
         "\n  " YAMOS_VERSION_LINE " — " YAMOS_ARCH " server kernel\n");
+#ifndef YAMOS_BUILD_STAMP
+#define YAMOS_BUILD_STAMP __DATE__ " " __TIME__
+#endif
     kprintf_color(0xFF888888,
         "  Model: " YAMOS_MODEL " | Console: VTTY 0 mirrored to COM1\n"
-        "  Built: " __DATE__ " " __TIME__ "\n\n");
+        "  Built: " YAMOS_BUILD_STAMP "\n\n");
 }
 
 /* ============================================================================
@@ -449,6 +458,7 @@ void kernel_main(void) {
     KINFO("INIT", "Phase 3: YamGraph Resource Graph");
     kprintf_color(0xFFFFDD00, "\n=== Phase 3: YamGraph Resource Graph ===\n");
     yamgraph_init();
+    yam_ns_init();
 
     /* Register kernel subsystems as graph nodes */
     yam_node_id_t pmm_node = yamgraph_node_create(YAM_NODE_NAMESPACE, "pmm", NULL);
@@ -514,6 +524,7 @@ void kernel_main(void) {
         driver_bind_pci_inventory();
         iommu_init();
         iommu_self_test();
+        virtio_rng_init();
         block_init();
         virtio_blk_init_all();
         virtio_scsi_init_all();
@@ -558,7 +569,6 @@ void kernel_main(void) {
 
     /* Task 0 becomes the Idle Task */
     for (;;) {
-        sched_yield();
-        __asm__ volatile("hlt");
+        sched_cpu_idle();
     }
 }

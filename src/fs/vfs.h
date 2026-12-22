@@ -98,6 +98,7 @@ typedef struct {
 
 /* Fills out[0..count) with the active mounts. Returns the mount count. */
 int vfs_mount_list(vfs_mount_info_t *out, int max);
+int vfs_mount_list_unlocked(vfs_mount_info_t *out, int max);
 
 void vfs_init(void);
 
@@ -156,6 +157,8 @@ int    sys_chdir(const char *pathname);
 isize  sys_getcwd(char *buf, usize size);
 isize  sys_read(int fd, void *buf, usize count);
 isize  sys_write(int fd, const void *buf, usize count);
+isize  sys_pread64(int fd, void *buf, usize count, u64 offset);
+isize  sys_pwrite64(int fd, const void *buf, usize count, u64 offset);
 isize  sys_lseek(int fd, isize offset, int whence);
 
 /* fb console output for stdout/stderr */

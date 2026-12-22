@@ -1,0 +1,238 @@
+// ============================================================================
+// YamOS Phase 9 — Native Spid3r web.matrix + DbPool App Worker (/bin/yamweb-app)
+// Serves HTTP backend (127.0.0.1:9001) + FastCGI responder (127.0.0.1:9000)
+// executing ACID transactions against PostgreSQL 16, MySQL 8.4 & SQLite 3.
+// ============================================================================
+import "yamos";
+import "web";
+import "db";
+
+fn parse_uint(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i < argv.len() {
+        if argv[i] == name && i + 1 < argv.len() { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn ensure_schemas(pg_pool, my_pool, sq_h: int) {
+    let _p1 = pg_pool.exec("CREATE TABLE IF NOT EXISTS yamweb_orders (id SERIAL PRIMARY KEY, item TEXT, amount INTEGER)");
+    let _m1 = my_pool.exec("CREATE TABLE IF NOT EXISTS yamweb_orders (id INTEGER PRIMARY KEY AUTO_INCREMENT, item VARCHAR(128), amount INTEGER)");
+    if sq_h > 0 {
+        let _s1 = yamos_sqlite_exec(sq_h, "CREATE TABLE IF NOT EXISTS yamweb_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT, amount INTEGER);");
+    }
+}
+
+fn main() -> int {
+    let argv = args();
+    let port = parse_uint(flag_val(argv, "--port", "9001"), 9001);
+    let _m0a = dir_create("/var");
+    let _m0b = dir_create("/var/lib");
+    let _m1 = dir_create("/var/lib/sqlite");
+
+    let pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable",
+                            map("min_size", 1, "max_size", 4));
+    let my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable",
+                            map("min_size", 1, "max_size", 4));
+    let sq_h = yamos_sqlite_open("/var/lib/sqlite/app.db");
+
+    if pg_pool_r.is_err() || my_pool_r.is_err() || sq_h <= 0 {
+        println("YAMWEB_APP DB connect wait/retry pg=" + string(pg_pool_r.is_ok()) +
+                " my=" + string(my_pool_r.is_ok()) + " sq=" + string(sq_h));
+        yamos_sleep_ms(500);
+        if pg_pool_r.is_err() { pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable", map("min_size", 1, "max_size", 4)); }
+        if my_pool_r.is_err() { my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable", map("min_size", 1, "max_size", 4)); }
+        if sq_h <= 0 { sq_h = yamos_sqlite_open("/var/lib/sqlite/app.db"); }
+    }
+
+    let have_pg = pg_pool_r.is_ok();
+    let have_my = my_pool_r.is_ok();
+    let pg_pool = if have_pg { pg_pool_r.unwrap() } else { null };
+    let my_pool = if have_my { my_pool_r.unwrap() } else { null };
+    if have_pg && have_my {
+        ensure_schemas(pg_pool, my_pool, sq_h);
+    }
+
+    let lfd = yamos_tcp_listen("127.0.0.1", port, 1);
+    let fcgi_port = parse_uint(flag_val(argv, "--fcgi-port", "9000"), 9000);
+    let fcfd = yamos_tcp_listen("127.0.0.1", fcgi_port, 1);
+    if lfd < 0 {
+        eprint("YAMWEB_APP listen failed on port " + string(port) + "\n");
+        return 1;
+    }
+    let epfd = yamos_epoll_create();
+    let _ec = yamos_epoll_ctl(epfd, 1, lfd, 1);
+    if fcfd >= 0 { let _ef = yamos_epoll_ctl(epfd, 1, fcfd, 1); }
+
+    let app = web_app();
+    app.get("/api/health", fn(_req) {
+        return json_response(200, map(
+            "ok", true,
+            "service", "yamweb-app",
+            "pg16", have_pg,
+            "mysql84", have_my,
+            "sqlite3", sq_h > 0
+        ));
+    });
+
+    app.get("/api/tx", fn(_req) {
+        let pg_cnt = 0;
+        let my_cnt = 0;
+        let sq_cnt = 0;
+        let err_msg = "";
+        if have_pg {
+            try {
+                pg_pool.transaction(fn(tx) {
+                    let _i = tx.exec("INSERT INTO yamweb_orders(item, amount) VALUES ($1, $2)", ["widget", 42]);
+                    let qr = tx.query("SELECT COUNT(*) AS cnt FROM yamweb_orders");
+                    if qr.is_ok() {
+                        let rs = qr.unwrap();
+                        if rs.len() > 0 { pg_cnt = rs[0]["cnt"]; }
+                    }
+                });
+            } catch (e) {
+                err_msg = err_msg + "pg:" + string(e) + ";";
+            }
+        }
+        if have_my {
+            try {
+                my_pool.transaction(fn(tx) {
+                    let _i = tx.exec("INSERT INTO yamweb_orders(item, amount) VALUES ('widget', 42)");
+                    let qr = tx.query("SELECT COUNT(*) AS cnt FROM yamweb_orders");
+                    if qr.is_ok() {
+                        let rs = qr.unwrap();
+                        if rs.len() > 0 { my_cnt = rs[0]["cnt"]; }
+                    }
+                });
+            } catch (e) {
+                err_msg = err_msg + "my:" + string(e) + ";";
+            }
+        }
+        if sq_h > 0 {
+            let _b = yamos_sqlite_exec(sq_h, "BEGIN; INSERT INTO yamweb_orders(item, amount) VALUES ('widget', 42); COMMIT;");
+            let qj = yamos_sqlite_query_json(sq_h, "SELECT COUNT(*) AS cnt FROM yamweb_orders;");
+            if not qj.starts_with("ERR:") {
+                let arr = json_parse(qj);
+                if arr.len() > 0 { sq_cnt = arr[0]["cnt"]; }
+            }
+        }
+        return json_response(200, map(
+            "acid", "committed",
+            "pg16_rows", pg_cnt,
+            "mysql84_rows", my_cnt,
+            "sqlite_rows", sq_cnt,
+            "err", err_msg
+        ));
+    });
+
+    println("YAMWEB_APP listening http=127.0.0.1:" + string(port) + " fcgi=127.0.0.1:" + string(fcgi_port) +
+            " pg16=" + string(have_pg) + " mysql84=" + string(have_my));
+
+    let fcgi_conns = map();
+    while true {
+        let csv = yamos_epoll_wait_csv(epfd, 25);
+        if csv == "" { continue; }
+        for item in csv.split(",") {
+            if item == "" { continue; }
+            let pair = item.split(":");
+            if pair.len() < 1 { continue; }
+            let fd = parse_uint(pair[0], -1);
+            if fd == lfd {
+                while true {
+                    let cfd = yamos_tcp_accept(lfd);
+                    if cfd < 0 { break; }
+                    let _ac = yamos_epoll_ctl(epfd, 1, cfd, 1);
+                }
+            } elif fd == fcfd && fcfd >= 0 {
+                while true {
+                    let cfd = yamos_tcp_accept(fcfd);
+                    if cfd < 0 { break; }
+                    let _af = yamos_epoll_ctl(epfd, 1, cfd, 1);
+                    fcgi_conns[string(cfd)] = true;
+                }
+            } elif fd >= 0 && fcgi_conns.has(string(fd)) {
+                let rr = yamos_fd_read_hex(fd, 8192);
+                if rr == "EOF" {
+                    let _df = yamos_epoll_ctl(epfd, 2, fd, 0);
+                    let _cf = yamos_fd_close(fd);
+                    fcgi_conns.remove(string(fd));
+                } elif rr.starts_with("OK:") {
+                    // Respond to FastCGI request with FCGI_STDOUT + FCGI_END_REQUEST
+                    let body = json_stringify(map(
+                        "ok", true,
+                        "gateway", "fastcgi",
+                        "pg16", have_pg,
+                        "mysql84", have_my,
+                        "sqlite3", sq_h > 0
+                    ));
+                    let pay = "Status: 200 OK\r\nContent-Type: application/json\r\n\r\n" + body;
+                    let hex_digits = "0123456789abcdef";
+                    let phex = "";
+                    let k = 0;
+                    while k < pay.len() {
+                        let b = ord(pay.slice(k, k + 1)) & 255;
+                        phex = phex + hex_digits.slice((b >> 4) & 15, ((b >> 4) & 15) + 1) +
+                               hex_digits.slice(b & 15, (b & 15) + 1);
+                        k = k + 1;
+                    }
+                    let cl_hi = (pay.len() >> 8) & 255;
+                    let cl_lo = pay.len() & 255;
+                    let hdr = "01060001" +
+                              hex_digits.slice((cl_hi >> 4) & 15, ((cl_hi >> 4) & 15) + 1) +
+                              hex_digits.slice(cl_hi & 15, (cl_hi & 15) + 1) +
+                              hex_digits.slice((cl_lo >> 4) & 15, ((cl_lo >> 4) & 15) + 1) +
+                              hex_digits.slice(cl_lo & 15, (cl_lo & 15) + 1) +
+                              "0000";
+                    let end_rec = "0106000100000000" + "0103000100080000" + "0000000000000000";
+                    let _wf = yamos_fd_write_hex(fd, hdr + phex + end_rec);
+                }
+            } elif fd >= 0 {
+                let rr = yamos_fd_read_str(fd, 8192);
+                if rr == "EOF" {
+                    let _dc = yamos_epoll_ctl(epfd, 2, fd, 0);
+                    let _cl = yamos_fd_close(fd);
+                } elif rr.starts_with("OK:") {
+                    let raw = rr.slice(3, rr.len());
+                    let first_nl = raw.index_of("\r\n");
+                    let req_line = if first_nl > 0 { raw.slice(0, first_nl) } else { raw };
+                    let parts = req_line.split(" ");
+                    let method = if parts.len() >= 1 { parts[0] } else { "GET" };
+                    let path = if parts.len() >= 2 { parts[1] } else { "/" };
+                    let qidx = path.index_of("?");
+                    let clean_path = if qidx >= 0 { path.slice(0, qidx) } else { path };
+
+                    let res = app.dispatch(map("method", method, "path", clean_path, "headers", map(), "body", ""));
+                    let st = res["status"];
+                    let body = string(res["body"]);
+                    let want_close = raw.lower().contains("connection: close");
+                    let hdr = "HTTP/1.1 " + string(st) + " OK\r\n" +
+                              "Content-Type: application/json\r\n" +
+                              "Content-Length: " + string(body.len()) + "\r\n" +
+                              "Connection: " + (if want_close { "close" } else { "keep-alive" }) + "\r\n" +
+                              "X-YamWeb-Worker: spid3r-web-app\r\n\r\n";
+                    let _w = yamos_fd_write_str(fd, hdr + body);
+                    if want_close {
+                        let _dc = yamos_epoll_ctl(epfd, 2, fd, 0);
+                        let _cl = yamos_fd_close(fd);
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}

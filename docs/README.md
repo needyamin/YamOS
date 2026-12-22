@@ -38,6 +38,9 @@ below is the prose version of some part of it.
 | [phase6-cloud-storage-yamfs.md](phase6-cloud-storage-yamfs.md) | PCIe ECAM + MSI-X, Modern VirtIO 1.2 (`blk`/`scsi`/`net`), PCIe NVMe + CRC32 GPT, POSIX VFS + `/boot/efi` ESP, `YamFS` CoW B+tree (Spid3r `--profile=kernel`) |
 | [phase7-cloud-networking.md](phase7-cloud-networking.md) | Cloud NIC Trio (`virtio-net` MQ, `ENA`, `gVNIC`), `lo`/LPM/NetNS/Bridge/`veth`, NAPI/RSS, 131k TCP/CUBIC/SACK/SYN cookies, O(1) `epoll`/`YamRing`, Ring-3 TLS worker & `YamFilter`/`yfw` |
 | [phase8-zero-trust.md](phase8-zero-trust.md) | `YamGraph` mandatory reference monitor, `authd` (`Argon2id` + `/etc/yamos/shadow`), `YamSSH` + SFTP v3, `/bin/mtls-admin`, SMEP/SMAP/UMIP/KASLR/PIE/VT-d, Ed25519 boot manifest & `YAMOSYPKG3`, `/var/log/audit.yamlog` |
+| [phase9-yamweb-databases.md](phase9-yamweb-databases.md) | `YamWeb` (`HTTP/1.1`, `h2`, `TLS 1.3`, `ACMEv2`, `FastCGI`, `WS`/`SSE`, rolling reload), `pg16d`, `mysqld`, `SQLite 3`, `yamwebctl`, `2 MiB` SHM & `YamFS` PIT snapshots |
+| [phase10-cloud-ops-yampods.md](phase10-cloud-ops-yampods.md) | `/sbin/yamd` DAG supervisor, `/bin/ypkg3` + atomic `YamFS` A/B boot rollback, `/bin/yamctl` `YamPods` namespaces, musl DB POSIX SDK, `/bin/cloud-init`, `/bin/ysh`, `/bin/yamlog` |
+| [phase11-cloud-certification-lts.md](phase11-cloud-certification-lts.md) | `1.0.0-LTS`: `NO_HZ` + `kvm-clock` + `virtio-rng` ChaCha20 CSPRNG, `make cloud-images` (EC2/GCE/Proxmox/KVM), `/bin/yam-fuzz`, `/bin/cloud-soak`, `SOURCE_DATE_EPOCH` reproducible builds & signed SPDX/CycloneDX SBOMs |
 | [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input |
 | [probes.md](probes.md) | The four probe scripts and how to add another |
 

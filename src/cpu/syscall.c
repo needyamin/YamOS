@@ -25,10 +25,12 @@
 #include "drivers/net/gvnic.h"
 #include "nexus/channel.h"
 #include "nexus/graph.h"
+#include "nexus/ns.h"
 #include "cpu/smp.h"
 #include "cpu/tsc.h"
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
+#include "os/services/config/ab_boot.h"
 #include "net/net.h"
 #include "net/net_socket.h"
 #include "mem/heap.h"
@@ -79,25 +81,41 @@ void syscall_init(void) {
 
 /* ---- Individual syscall handlers ---- */
 
+static i64 copy_to_user(u64 uout, const void *src, usize len);
+static i64 copy_from_user(void *dst, u64 usrc, usize len);
+
 static i64 sys_write_serial(u64 fd, u64 ubuf, u64 len) {
     (void)fd;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    const char *p = (const char *)ubuf;
-    for (u64 i = 0; i < len; i++) serial_putchar(p[i]);
-    if (smap) __asm__ volatile ("clac");
-    return (i64)len;
+    if (!ubuf || len == 0) return 0;
+    if (len > 4096) len = 4096;
+    char kbuf[256];
+    u64 done = 0;
+    while (done < len) {
+        usize chunk = (usize)(len - done);
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+        if (copy_from_user(kbuf, ubuf + done, chunk) != 0) {
+            return done > 0 ? (i64)done : -14;
+        }
+        serial_write_raw_n(kbuf, chunk);
+        done += chunk;
+    }
+    return (i64)done;
 }
 
-static i64 sys_getpid(void) { return (i64)this_cpu()->current->id; }
+static i64 sys_getpid(void) {
+    task_t *cur = this_cpu()->current;
+    return (cur->pid_ns_id > 0 && cur->vpid > 0) ? (i64)cur->vpid : (i64)cur->id;
+}
 static i64 sys_getppid(void) {
     task_t *t = this_cpu()->current;
-    return t->parent ? (i64)t->parent->id : 0;
+    if (!t->parent) return 0;
+    if (t->pid_ns_id > 0) {
+        return (t->parent->pid_ns_id == t->pid_ns_id) ? (i64)t->parent->vpid : 0;
+    }
+    return (i64)t->parent->id;
 }
 static i64 sys_yield(void) { sched_yield(); return 0; }
 static i64 sys_sleepms(u64 ms) { task_sleep_ms(ms); return 0; }
-static i64 copy_to_user(u64 uout, const void *src, usize len);
-static i64 copy_from_user(void *dst, u64 usrc, usize len);
 
 static i64 sys_exit(u64 code) {
     task_t *t = this_cpu()->current;
@@ -149,11 +167,7 @@ static i64 sys_getrusage(u64 uout) {
     ru.cpu = t ? t->cpu : 0;
     ru.affinity = t ? t->cpu_affinity : 1;
 
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy((void *)uout, &ru, sizeof(ru));
-    if (smap) __asm__ volatile ("clac");
-    return 0;
+    return copy_to_user(uout, &ru, sizeof(ru));
 }
 
 static i64 sys_sched_setaffinity(u64 mask) {
@@ -215,11 +229,7 @@ static i64 sys_sched_info(u64 uout) {
     out.lifetime_orphans_detached = info.lifetime_orphans_detached;
     out.lifetime_detached_tasks_reaped = info.lifetime_detached_tasks_reaped;
 
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy((void *)uout, &out, sizeof(out));
-    if (smap) __asm__ volatile ("clac");
-    return 0;
+    return copy_to_user(uout, &out, sizeof(out));
 }
 
 static char g_clipboard[1024];
@@ -228,11 +238,7 @@ static u32 g_clipboard_len = 0;
 static i64 sys_clipboard_set(u64 utext, u32 len) {
     if (!utext) return -1;
     if (len >= sizeof(g_clipboard)) len = sizeof(g_clipboard) - 1;
-
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy(g_clipboard, (const void *)utext, len);
-    if (smap) __asm__ volatile ("clac");
+    if (len > 0 && copy_from_user(g_clipboard, utext, len) != 0) return -14;
 
     g_clipboard[len] = '\0';
     g_clipboard_len = len;
@@ -244,34 +250,57 @@ static i64 sys_clipboard_get(u64 uout, u32 cap) {
     if (!uout || cap == 0) return -1;
     u32 n = g_clipboard_len;
     if (n >= cap) n = cap - 1;
-
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy((void *)uout, g_clipboard, n);
-    ((char *)uout)[n] = '\0';
-    if (smap) __asm__ volatile ("clac");
+    char z = '\0';
+    if (n > 0 && copy_to_user(uout, g_clipboard, n) != 0) return -14;
+    if (copy_to_user(uout + n, &z, 1) != 0) return -14;
     return (i64)n;
 }
 
 static void copy_user_string(char *dst, usize cap, u64 usrc) {
     if (!dst || cap == 0) return;
     dst[0] = 0;
-    if (!usrc) return;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    const char *src = (const char *)usrc;
-    usize i = 0;
-    for (; i + 1 < cap && src[i]; i++) dst[i] = src[i];
-    dst[i] = 0;
-    if (smap) __asm__ volatile ("clac");
+    if (usrc < 0x1000ULL || usrc >= 0x0000800000000000ULL) return;
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    usize pos = 0;
+    while (pos + 1 < cap) {
+        u64 cur = usrc + pos;
+        if (cur >= 0x0000800000000000ULL) { dst[pos] = 0; return; }
+        usize page_rem = (usize)(0x1000ULL - (cur & 0xFFFULL));
+        usize want = (cap - 1) - pos;
+        if (want > page_rem) want = page_rem;
+        if (want > 64u) want = 64u;
+        char chunk[64];
+        if (percpu_is_ready()) {
+            if (uaccess_copy_safe(chunk, (const void *)cur, want,
+                                  &this_cpu()->uaccess_fixup_rip, use_smap) != 0) {
+                for (usize k = 0; k < want && pos + 1 < cap; k++) {
+                    char ch = 0;
+                    if (uaccess_copy_safe(&ch, (const void *)(usrc + pos), 1,
+                                          &this_cpu()->uaccess_fixup_rip, use_smap) != 0) {
+                        dst[0] = 0;
+                        return;
+                    }
+                    dst[pos++] = ch;
+                    if (!ch) return;
+                }
+                continue;
+            }
+        } else {
+            if (use_smap) __asm__ volatile ("stac");
+            memcpy(chunk, (const void *)cur, want);
+            if (use_smap) __asm__ volatile ("clac");
+        }
+        for (usize k = 0; k < want && pos + 1 < cap; k++) {
+            dst[pos++] = chunk[k];
+            if (!chunk[k]) return;
+        }
+    }
+    dst[cap - 1] = 0;
 }
 
 static i64 copy_installer_status_to_user(u64 uout, const yam_installer_status_t *st, i64 rc) {
     if (!uout || !st) return -1;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy((void *)uout, st, sizeof(*st));
-    if (smap) __asm__ volatile ("clac");
+    if (copy_to_user(uout, st, sizeof(*st)) != 0) return -14;
     return rc;
 }
 
@@ -444,12 +473,9 @@ static int copy_user_string_vector(u64 uargv, const char *fallback,
         return 1;
     }
 
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
     for (; argc < max_argc; argc++) {
         u64 uptr = 0;
-        if (smap) __asm__ volatile ("stac");
-        uptr = ((const u64 *)uargv)[argc];
-        if (smap) __asm__ volatile ("clac");
+        if (copy_from_user(&uptr, uargv + (u64)argc * sizeof(u64), sizeof(u64)) != 0) break;
         if (!uptr) break;
         argv[argc] = (char *)kmalloc(256);
         if (!argv[argc]) break;
@@ -1379,20 +1405,11 @@ static inline void yfds_set(yam_fd_set_t *s, int fd) {
 
 static i64 sys_select_user(int nfds, u64 readfds_u, u64 writefds_u, i64 timeout_ms) {
     if (nfds <= 0 || nfds > 128) return -1;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
     yam_fd_set_t rfds_k, wfds_k;
     memset(&rfds_k, 0, sizeof(rfds_k));
     memset(&wfds_k, 0, sizeof(wfds_k));
-    if (readfds_u) {
-        if (smap) __asm__ volatile ("stac");
-        memcpy(&rfds_k, (const void *)readfds_u, sizeof(yam_fd_set_t));
-        if (smap) __asm__ volatile ("clac");
-    }
-    if (writefds_u) {
-        if (smap) __asm__ volatile ("stac");
-        memcpy(&wfds_k, (const void *)writefds_u, sizeof(yam_fd_set_t));
-        if (smap) __asm__ volatile ("clac");
-    }
+    if (readfds_u && copy_from_user(&rfds_k, readfds_u, sizeof(yam_fd_set_t)) != 0) return -14;
+    if (writefds_u && copy_from_user(&wfds_k, writefds_u, sizeof(yam_fd_set_t)) != 0) return -14;
     pollfd_t pfds[128];
     int pcount = 0;
     int fd_to_poll[128];
@@ -1411,22 +1428,20 @@ static i64 sys_select_user(int nfds, u64 readfds_u, u64 writefds_u, i64 timeout_
     if (pcount == 0) return 0;
     int ready = sys_poll(pfds, (u32)pcount, timeout_ms);
     if (readfds_u) {
-        if (smap) __asm__ volatile ("stac");
-        yam_fd_set_t *rout = (yam_fd_set_t *)readfds_u;
-        memset(rout, 0, sizeof(yam_fd_set_t));
+        yam_fd_set_t rout;
+        memset(&rout, 0, sizeof(rout));
         for (int i = 0; i < pcount; i++)
             if (pfds[i].revents & (POLLIN | POLLERR | POLLHUP))
-                yfds_set(rout, fd_to_poll[i]);
-        if (smap) __asm__ volatile ("clac");
+                yfds_set(&rout, fd_to_poll[i]);
+        if (copy_to_user(readfds_u, &rout, sizeof(rout)) != 0) return -14;
     }
     if (writefds_u) {
-        if (smap) __asm__ volatile ("stac");
-        yam_fd_set_t *wout = (yam_fd_set_t *)writefds_u;
-        memset(wout, 0, sizeof(yam_fd_set_t));
+        yam_fd_set_t wout;
+        memset(&wout, 0, sizeof(wout));
         for (int i = 0; i < pcount; i++)
             if (pfds[i].revents & POLLOUT)
-                yfds_set(wout, fd_to_poll[i]);
-        if (smap) __asm__ volatile ("clac");
+                yfds_set(&wout, fd_to_poll[i]);
+        if (copy_to_user(writefds_u, &wout, sizeof(wout)) != 0) return -14;
     }
     return ready;
 }
@@ -1622,6 +1637,688 @@ static i64 sys_audit_log_user(u32 op, u64 a1, u64 a2) {
         return ok ? (i64)ok_entries : -1;
     }
     return -1;
+}
+
+/* ---- Phase 9: AF_UNIX Socketpair + SCM_RIGHTS FD Passing ---- */
+#define UNIX_BUF_CAP 4096u
+#define UNIX_FD_CAP  16u
+
+typedef struct {
+    u8      data[UNIX_BUF_CAP];
+    u32     head;
+    u32     tail;
+    file_t *passed_fds[UNIX_FD_CAP];
+    u32     fd_head;
+    u32     fd_tail;
+    bool    closed;
+} unix_sock_end_t;
+
+typedef struct {
+    spinlock_t      lock;
+    unix_sock_end_t ends[2];
+    u32             refcount;
+} yam_unix_pair_t;
+
+typedef struct {
+    yam_unix_pair_t *pair;
+    int              idx;
+    bool             nonblocking;
+} yam_unix_handle_t;
+
+static isize unix_end_write_locked(unix_sock_end_t *dst, const u8 *src, usize count) {
+    usize avail = UNIX_BUF_CAP - 1u - (usize)((dst->tail - dst->head) % UNIX_BUF_CAP);
+    if (avail == 0) return -EAGAIN;
+    usize w = count < avail ? count : avail;
+    for (usize i = 0; i < w; i++) {
+        dst->data[dst->tail] = src[i];
+        dst->tail = (dst->tail + 1u) % UNIX_BUF_CAP;
+    }
+    return (isize)w;
+}
+
+static isize unix_end_read_locked(unix_sock_end_t *src, u8 *dst, usize count) {
+    usize used = (usize)((src->tail - src->head) % UNIX_BUF_CAP);
+    if (used == 0) return 0;
+    usize r = count < used ? count : used;
+    for (usize i = 0; i < r; i++) {
+        dst[i] = src->data[src->head];
+        src->head = (src->head + 1u) % UNIX_BUF_CAP;
+    }
+    return (isize)r;
+}
+
+static isize unix_sock_read(file_t *file, void *buf, usize count) {
+    yam_unix_handle_t *h = (yam_unix_handle_t *)file->private_data;
+    if (!h || !h->pair || !buf || count == 0) return -EINVAL;
+    for (;;) {
+        u64 f = spin_lock_irqsave(&h->pair->lock);
+        unix_sock_end_t *me = &h->pair->ends[h->idx];
+        unix_sock_end_t *peer = &h->pair->ends[1 - h->idx];
+        isize r = unix_end_read_locked(me, (u8 *)buf, count);
+        if (r > 0) {
+            spin_unlock_irqrestore(&h->pair->lock, f);
+            return r;
+        }
+        if (peer->closed) {
+            spin_unlock_irqrestore(&h->pair->lock, f);
+            return 0;
+        }
+        bool nb = h->nonblocking;
+        spin_unlock_irqrestore(&h->pair->lock, f);
+        if (nb) return -EAGAIN;
+        sched_yield();
+    }
+}
+
+static isize unix_sock_write(file_t *file, const void *buf, usize count) {
+    yam_unix_handle_t *h = (yam_unix_handle_t *)file->private_data;
+    if (!h || !h->pair || !buf || count == 0) return -EINVAL;
+    u64 f = spin_lock_irqsave(&h->pair->lock);
+    unix_sock_end_t *peer = &h->pair->ends[1 - h->idx];
+    if (peer->closed) {
+        spin_unlock_irqrestore(&h->pair->lock, f);
+        return -32; /* EPIPE */
+    }
+    isize w = unix_end_write_locked(peer, (const u8 *)buf, count);
+    spin_unlock_irqrestore(&h->pair->lock, f);
+    return w;
+}
+
+static int unix_sock_poll(file_t *file) {
+    yam_unix_handle_t *h = (yam_unix_handle_t *)file->private_data;
+    if (!h || !h->pair) return 0;
+    u64 f = spin_lock_irqsave(&h->pair->lock);
+    unix_sock_end_t *me = &h->pair->ends[h->idx];
+    unix_sock_end_t *peer = &h->pair->ends[1 - h->idx];
+    int ev = 0;
+    if (me->head != me->tail || me->fd_head != me->fd_tail || peer->closed) ev |= POLLIN;
+    if (!peer->closed && ((peer->tail - peer->head) % UNIX_BUF_CAP) < UNIX_BUF_CAP - 1u) ev |= POLLOUT;
+    spin_unlock_irqrestore(&h->pair->lock, f);
+    return ev;
+}
+
+static int unix_sock_close(file_t *file) {
+    yam_unix_handle_t *h = (yam_unix_handle_t *)file->private_data;
+    if (!h) return 0;
+    yam_unix_pair_t *pair = h->pair;
+    file_t *to_rel[UNIX_FD_CAP];
+    u32 rel_n = 0;
+    bool free_pair = false;
+    if (pair) {
+        u64 f = spin_lock_irqsave(&pair->lock);
+        unix_sock_end_t *me = &pair->ends[h->idx];
+        me->closed = true;
+        while (me->fd_head != me->fd_tail && rel_n < UNIX_FD_CAP) {
+            to_rel[rel_n++] = me->passed_fds[me->fd_head];
+            me->passed_fds[me->fd_head] = NULL;
+            me->fd_head = (me->fd_head + 1u) % UNIX_FD_CAP;
+        }
+        if (pair->refcount > 0) pair->refcount--;
+        free_pair = (pair->refcount == 0);
+        spin_unlock_irqrestore(&pair->lock, f);
+    }
+    for (u32 i = 0; i < rel_n; i++) vfs_file_release(to_rel[i]);
+    if (free_pair) kfree(pair);
+    kfree(h);
+    file->private_data = NULL;
+    return 0;
+}
+
+static file_operations_t unix_sock_fops = {
+    .read = unix_sock_read,
+    .write = unix_sock_write,
+    .mmap = NULL,
+    .poll = unix_sock_poll,
+    .close = unix_sock_close,
+};
+
+static i64 sys_socketpair_user(int domain, int type, int proto, u64 usv) {
+    (void)proto;
+    if (domain != AF_UNIX || !usv) return -EINVAL;
+    bool nb = (type & SOCK_NONBLOCK) != 0;
+    bool ce = (type & SOCK_CLOEXEC) != 0;
+    int base = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (base != SOCK_STREAM) return -EOPNOTSUPP;
+
+    yam_unix_pair_t *pair = (yam_unix_pair_t *)kmalloc(sizeof(*pair));
+    if (!pair) return -ENOMEM;
+    memset(pair, 0, sizeof(*pair));
+    spin_init_ranked(&pair->lock, LOCK_RANK_PIPE, "unix_sock");
+    pair->refcount = 2;
+
+    file_t *files[2] = { NULL, NULL };
+    int sv[2] = { -1, -1 };
+    for (int i = 0; i < 2; i++) {
+        yam_unix_handle_t *h = (yam_unix_handle_t *)kmalloc(sizeof(*h));
+        file_t *f = vfs_file_alloc();
+        if (!h || !f) {
+            if (h) kfree(h);
+            if (f) vfs_file_release(f);
+            goto fail;
+        }
+        memset(h, 0, sizeof(*h));
+        h->pair = pair;
+        h->idx = i;
+        h->nonblocking = nb;
+        f->fops = &unix_sock_fops;
+        f->private_data = h;
+        f->ref_count = 1;
+        f->mount_idx = -1;
+        strncpy(f->path, "socket:[unix]", sizeof(f->path) - 1);
+        files[i] = f;
+        sv[i] = fd_alloc(f);
+        if (sv[i] < 0) goto fail;
+        if (ce) fd_set_flags(sv[i], YAM_FD_CLOEXEC);
+    }
+    if (copy_to_user(usv, sv, sizeof(sv)) != 0) goto fail;
+    return 0;
+
+fail:
+    if (sv[0] >= 0) fd_free(sv[0]);
+    if (sv[1] >= 0) fd_free(sv[1]);
+    if (files[0] && sv[0] < 0) vfs_file_release(files[0]);
+    if (files[1] && sv[1] < 0) vfs_file_release(files[1]);
+    return -ENOMEM;
+}
+
+static i64 sys_sendmsg_user(int fd, u64 umsg, int flags) {
+    (void)flags;
+    file_t *f = fd_get(fd);
+    if (!f || !umsg) return -EBADF;
+    yam_msghdr_t msg;
+    if (copy_from_user(&msg, umsg, sizeof(msg)) != 0) return -14;
+
+    if (f->fops == &socket_fops) {
+        yam_iovec_t iov;
+        if (!msg.msg_iov || msg.msg_iovlen == 0) return 0;
+        isize total = 0;
+        for (usize i = 0; i < msg.msg_iovlen && i < 16; i++) {
+            if (copy_from_user(&iov, (u64)msg.msg_iov + i * sizeof(iov), sizeof(iov)) != 0)
+                return total > 0 ? total : -14;
+            if (!iov.iov_base || iov.iov_len == 0) continue;
+            i64 w = sys_sendto_user(fd, (u64)iov.iov_base, iov.iov_len, flags, 0, 0);
+            if (w <= 0) return total > 0 ? total : w;
+            total += (isize)w;
+        }
+        return total;
+    }
+
+    if (f->fops != &unix_sock_fops || !f->private_data) return -ENOTSOCK;
+    yam_unix_handle_t *h = (yam_unix_handle_t *)f->private_data;
+
+    file_t *send_files[UNIX_FD_CAP];
+    u32 n_send_fds = 0;
+    if (msg.msg_control && msg.msg_controllen >= sizeof(yam_cmsghdr_t)) {
+        u8 cbuf[256];
+        usize clen = msg.msg_controllen > sizeof(cbuf) ? sizeof(cbuf) : msg.msg_controllen;
+        if (copy_from_user(cbuf, (u64)msg.msg_control, clen) != 0) return -14;
+        yam_cmsghdr_t ch;
+        memcpy(&ch, cbuf, sizeof(ch));
+        if (ch.cmsg_level == SOL_SOCKET && ch.cmsg_type == SCM_RIGHTS &&
+            ch.cmsg_len >= sizeof(yam_cmsghdr_t) && ch.cmsg_len <= clen) {
+            usize data_bytes = ch.cmsg_len - sizeof(yam_cmsghdr_t);
+            u32 nf = (u32)(data_bytes / sizeof(int));
+            for (u32 i = 0; i < nf && n_send_fds < UNIX_FD_CAP; i++) {
+                int sfd = -1;
+                memcpy(&sfd, cbuf + sizeof(yam_cmsghdr_t) + i * sizeof(int), sizeof(int));
+                file_t *sf = fd_get_ref(sfd);
+                if (!sf) {
+                    for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+                    return -EBADF;
+                }
+                send_files[n_send_fds++] = sf;
+            }
+        }
+    }
+
+    u8 kbuf[1024];
+    usize total_bytes = 0;
+    isize wrote = 0;
+    u8 *flat = NULL;
+    if (msg.msg_iov && msg.msg_iovlen > 0) {
+        yam_iovec_t iov0;
+        if (copy_from_user(&iov0, (u64)msg.msg_iov, sizeof(iov0)) != 0) {
+            for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+            return -14;
+        }
+        total_bytes = iov0.iov_len > sizeof(kbuf) ? sizeof(kbuf) : iov0.iov_len;
+        if (total_bytes > 0 && iov0.iov_base) {
+            if (copy_from_user(kbuf, (u64)iov0.iov_base, total_bytes) != 0) {
+                for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+                return -14;
+            }
+            flat = kbuf;
+        }
+    }
+
+    u64 lf = spin_lock_irqsave(&h->pair->lock);
+    unix_sock_end_t *peer = &h->pair->ends[1 - h->idx];
+    if (peer->closed) {
+        spin_unlock_irqrestore(&h->pair->lock, lf);
+        for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+        return -32;
+    }
+    u32 fd_used = (peer->fd_tail - peer->fd_head) % UNIX_FD_CAP;
+    if (n_send_fds > (UNIX_FD_CAP - 1u - fd_used)) {
+        spin_unlock_irqrestore(&h->pair->lock, lf);
+        for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+        return -EAGAIN;
+    }
+    if (flat && total_bytes > 0) {
+        wrote = unix_end_write_locked(peer, flat, total_bytes);
+        if (wrote < 0 && n_send_fds == 0) {
+            spin_unlock_irqrestore(&h->pair->lock, lf);
+            return wrote;
+        }
+        if (wrote < 0) wrote = 0;
+    }
+    for (u32 k = 0; k < n_send_fds; k++) {
+        peer->passed_fds[peer->fd_tail] = send_files[k];
+        peer->fd_tail = (peer->fd_tail + 1u) % UNIX_FD_CAP;
+    }
+    spin_unlock_irqrestore(&h->pair->lock, lf);
+    return wrote;
+}
+
+static i64 sys_recvmsg_user(int fd, u64 umsg, int flags) {
+    file_t *f = fd_get(fd);
+    if (!f || !umsg) return -EBADF;
+    yam_msghdr_t msg;
+    if (copy_from_user(&msg, umsg, sizeof(msg)) != 0) return -14;
+
+    if (f->fops == &socket_fops) {
+        if (!msg.msg_iov || msg.msg_iovlen == 0) return 0;
+        yam_iovec_t iov;
+        if (copy_from_user(&iov, (u64)msg.msg_iov, sizeof(iov)) != 0) return -14;
+        if (!iov.iov_base || iov.iov_len == 0) return 0;
+        return sys_recvfrom_user(fd, (u64)iov.iov_base, iov.iov_len, flags, 0, 0);
+    }
+
+    if (f->fops != &unix_sock_fops || !f->private_data) return -ENOTSOCK;
+    yam_unix_handle_t *h = (yam_unix_handle_t *)f->private_data;
+    bool nb = h->nonblocking || ((flags & MSG_DONTWAIT) != 0);
+
+    u8 kbuf[1024];
+    file_t *recv_files[UNIX_FD_CAP];
+    u32 n_recv_fds = 0;
+    isize got = 0;
+
+    usize want_bytes = 0;
+    yam_iovec_t iov0;
+    memset(&iov0, 0, sizeof(iov0));
+    if (msg.msg_iov && msg.msg_iovlen > 0) {
+        if (copy_from_user(&iov0, (u64)msg.msg_iov, sizeof(iov0)) != 0) return -14;
+        want_bytes = iov0.iov_len > sizeof(kbuf) ? sizeof(kbuf) : iov0.iov_len;
+    }
+
+    u32 max_fit = 0;
+    if (msg.msg_control && msg.msg_controllen >= sizeof(yam_cmsghdr_t)) {
+        max_fit = (u32)((msg.msg_controllen - sizeof(yam_cmsghdr_t)) / sizeof(int));
+        if (max_fit > UNIX_FD_CAP) max_fit = UNIX_FD_CAP;
+    }
+
+    for (u32 spin = 0;; spin++) {
+        u64 lf = spin_lock_irqsave(&h->pair->lock);
+        unix_sock_end_t *me = &h->pair->ends[h->idx];
+        unix_sock_end_t *peer = &h->pair->ends[1 - h->idx];
+        if (want_bytes > 0) got = unix_end_read_locked(me, kbuf, want_bytes);
+        while (me->fd_head != me->fd_tail && n_recv_fds < max_fit) {
+            recv_files[n_recv_fds++] = me->passed_fds[me->fd_head];
+            me->passed_fds[me->fd_head] = NULL;
+            me->fd_head = (me->fd_head + 1u) % UNIX_FD_CAP;
+        }
+        bool eof = peer->closed;
+        spin_unlock_irqrestore(&h->pair->lock, lf);
+
+        if (got > 0 || n_recv_fds > 0 || eof) break;
+        if (nb || spin > 50000u) return -EAGAIN;
+        sched_yield();
+    }
+
+    if (got > 0 && iov0.iov_base) {
+        if (copy_to_user((u64)iov0.iov_base, kbuf, (usize)got) != 0) {
+            for (u32 k = 0; k < n_recv_fds; k++) vfs_file_release(recv_files[k]);
+            return -14;
+        }
+    }
+
+    if (n_recv_fds > 0 && msg.msg_control && msg.msg_controllen >= sizeof(yam_cmsghdr_t)) {
+        u8 cbuf[256];
+        memset(cbuf, 0, sizeof(cbuf));
+        u32 max_fit = (u32)((msg.msg_controllen - sizeof(yam_cmsghdr_t)) / sizeof(int));
+        u32 emit = n_recv_fds < max_fit ? n_recv_fds : max_fit;
+        yam_cmsghdr_t ch;
+        ch.cmsg_level = SOL_SOCKET;
+        ch.cmsg_type = SCM_RIGHTS;
+        ch.cmsg_len = sizeof(yam_cmsghdr_t) + (usize)emit * sizeof(int);
+        memcpy(cbuf, &ch, sizeof(ch));
+        for (u32 i = 0; i < emit; i++) {
+            int nfd = fd_alloc(recv_files[i]);
+            if (nfd < 0) vfs_file_release(recv_files[i]);
+            memcpy(cbuf + sizeof(yam_cmsghdr_t) + i * sizeof(int), &nfd, sizeof(int));
+        }
+        for (u32 i = emit; i < n_recv_fds; i++) vfs_file_release(recv_files[i]);
+        if (copy_to_user((u64)msg.msg_control, cbuf, ch.cmsg_len) != 0) return -14;
+        msg.msg_controllen = ch.cmsg_len;
+        (void)copy_to_user(umsg, &msg, sizeof(msg));
+    } else {
+        for (u32 i = 0; i < n_recv_fds; i++) vfs_file_release(recv_files[i]);
+        msg.msg_controllen = 0;
+        (void)copy_to_user(umsg, &msg, sizeof(msg));
+    }
+
+    return got;
+}
+
+/* ---- Phase 9: SysV / POSIX Shared Memory + 2 MiB HugePage Buffer Pool ---- */
+#define YAM_SHM_MAX_REGIONS  32
+#define YAM_SHM_MAX_ATTACHES 128
+
+typedef struct {
+    bool   active;
+    bool   unlinked;
+    bool   is_huge;
+    i32    id;
+    i32    key;
+    u32    ipc_ns_id;
+    char   name[64];
+    u64    size;
+    usize  chunk_count;
+    u64   *phys_list;
+    u32    attach_count;
+} yam_shm_region_t;
+
+typedef struct {
+    bool   active;
+    i32    shm_id;
+    u64    pml4_phys;
+    u64    vaddr;
+    u64    size;
+} yam_shm_attach_t;
+
+static spinlock_t g_shm_lock = SPINLOCK_INIT;
+static yam_shm_region_t g_shm_regions[YAM_SHM_MAX_REGIONS];
+static yam_shm_attach_t g_shm_attaches[YAM_SHM_MAX_ATTACHES];
+static i32 g_next_shm_id = 1;
+
+static void shm_free_region_pages(yam_shm_region_t *r) {
+    if (!r || !r->phys_list) return;
+    for (usize i = 0; i < r->chunk_count; i++) {
+        if (r->phys_list[i]) {
+            if (r->is_huge) pmm_free_pages(r->phys_list[i], 512);
+            else pmm_free_page(r->phys_list[i]);
+        }
+    }
+    kfree(r->phys_list);
+    r->phys_list = NULL;
+    r->chunk_count = 0;
+    r->active = false;
+    r->unlinked = false;
+}
+
+static i64 sys_shm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
+    (void)a3;
+    task_t *cur = sched_current();
+    if (!cur || !cur->mm) return -EINVAL;
+
+    if (op == YAM_SHM_OP_GET) {
+        yam_shm_arg_t req;
+        if (!a1 || copy_from_user(&req, a1, sizeof(req)) != 0) return -14;
+        req.name[sizeof(req.name) - 1] = 0;
+
+        u64 lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_REGIONS; i++) {
+            yam_shm_region_t *r = &g_shm_regions[i];
+            if (!r->active || r->unlinked || r->ipc_ns_id != cur->ipc_ns_id) continue;
+            bool match = (req.name[0] && r->name[0] && strcmp(r->name, req.name) == 0) ||
+                         (req.key != 0 && r->key == req.key);
+            if (match) {
+                req.shm_id = r->id;
+                req.size = r->size;
+                req.is_huge = r->is_huge ? 1u : 0u;
+                req.page_count = r->chunk_count;
+                req.attach_count = r->attach_count;
+                req.phys_base = (r->chunk_count > 0 && r->phys_list) ? r->phys_list[0] : 0ULL;
+                spin_unlock_irqrestore(&g_shm_lock, lf);
+                (void)copy_to_user(a1, &req, sizeof(req));
+                return (i64)req.shm_id;
+            }
+        }
+        if (!(req.flags & YAM_SHM_CREATE) || req.size == 0) {
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -ENOENT;
+        }
+        int free_slot = -1;
+        for (int i = 0; i < YAM_SHM_MAX_REGIONS; i++) {
+            if (!g_shm_regions[i].active) { free_slot = i; break; }
+        }
+        if (free_slot < 0) {
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -ENOMEM;
+        }
+        bool want_huge = (req.flags & YAM_SHM_HUGETLB) != 0;
+        u64 unit = want_huge ? HUGE_PAGE_SIZE : PAGE_SIZE;
+        usize chunks = (usize)((req.size + unit - 1ULL) / unit);
+        if (chunks == 0 || chunks > 256u) {
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -EINVAL;
+        }
+        g_shm_regions[free_slot].active = true;
+        g_shm_regions[free_slot].unlinked = false;
+        g_shm_regions[free_slot].id = g_next_shm_id++;
+        g_shm_regions[free_slot].key = req.key;
+        g_shm_regions[free_slot].ipc_ns_id = cur->ipc_ns_id;
+        memset(g_shm_regions[free_slot].name, 0, 64);
+        memcpy(g_shm_regions[free_slot].name, req.name, 63);
+        g_shm_regions[free_slot].is_huge = want_huge;
+        g_shm_regions[free_slot].size = (u64)chunks * unit;
+        g_shm_regions[free_slot].chunk_count = 0;
+        g_shm_regions[free_slot].phys_list = NULL;
+        g_shm_regions[free_slot].attach_count = 0;
+        i32 assigned_id = g_shm_regions[free_slot].id;
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+
+        u64 *plist = (u64 *)kmalloc(chunks * sizeof(u64));
+        if (!plist) {
+            lf = spin_lock_irqsave(&g_shm_lock);
+            g_shm_regions[free_slot].active = false;
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -ENOMEM;
+        }
+        memset(plist, 0, chunks * sizeof(u64));
+        for (usize c = 0; c < chunks; c++) {
+            u64 p = want_huge ? pmm_alloc_pages(512) : pmm_alloc_page();
+            if (!p) {
+                for (usize j = 0; j < c; j++) {
+                    if (want_huge) pmm_free_pages(plist[j], 512);
+                    else pmm_free_page(plist[j]);
+                }
+                kfree(plist);
+                lf = spin_lock_irqsave(&g_shm_lock);
+                g_shm_regions[free_slot].active = false;
+                spin_unlock_irqrestore(&g_shm_lock, lf);
+                return -ENOMEM;
+            }
+            memset(vmm_phys_to_virt(p), 0, (usize)unit);
+            plist[c] = p;
+        }
+
+        lf = spin_lock_irqsave(&g_shm_lock);
+        g_shm_regions[free_slot].phys_list = plist;
+        g_shm_regions[free_slot].chunk_count = chunks;
+        req.shm_id = assigned_id;
+        req.size = g_shm_regions[free_slot].size;
+        req.is_huge = want_huge ? 1u : 0u;
+        req.page_count = chunks;
+        req.attach_count = 0;
+        req.phys_base = plist[0];
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+        (void)copy_to_user(a1, &req, sizeof(req));
+        return (i64)assigned_id;
+    }
+
+    if (op == YAM_SHM_OP_ATTACH) {
+        i32 shm_id = (i32)a1;
+        u32 prot = a2 ? (u32)a2 : (PROT_READ | PROT_WRITE);
+        u64 *plist_copy = NULL;
+        usize chunks = 0;
+        bool is_huge = false;
+        u64 sz = 0;
+        int slot = -1;
+
+        u64 lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_REGIONS; i++) {
+            if (g_shm_regions[i].active && g_shm_regions[i].id == shm_id &&
+                g_shm_regions[i].phys_list && g_shm_regions[i].chunk_count > 0) {
+                slot = i;
+                chunks = g_shm_regions[i].chunk_count;
+                is_huge = g_shm_regions[i].is_huge;
+                sz = g_shm_regions[i].size;
+                g_shm_regions[i].attach_count++;
+                break;
+            }
+        }
+        if (slot < 0) {
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -ENOENT;
+        }
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+
+        plist_copy = (u64 *)kmalloc(chunks * sizeof(u64));
+        if (!plist_copy) {
+            lf = spin_lock_irqsave(&g_shm_lock);
+            if (g_shm_regions[slot].attach_count > 0) g_shm_regions[slot].attach_count--;
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -ENOMEM;
+        }
+        lf = spin_lock_irqsave(&g_shm_lock);
+        memcpy(plist_copy, g_shm_regions[slot].phys_list, chunks * sizeof(u64));
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+
+        u64 va = vmm_map_shm_pages(cur->mm, plist_copy, chunks, is_huge, prot);
+        kfree(plist_copy);
+        if (!va) {
+            lf = spin_lock_irqsave(&g_shm_lock);
+            if (g_shm_regions[slot].attach_count > 0) g_shm_regions[slot].attach_count--;
+            spin_unlock_irqrestore(&g_shm_lock, lf);
+            return -ENOMEM;
+        }
+
+        lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_ATTACHES; i++) {
+            if (!g_shm_attaches[i].active) {
+                g_shm_attaches[i].active = true;
+                g_shm_attaches[i].shm_id = shm_id;
+                g_shm_attaches[i].pml4_phys = cur->mm->pml4_phys;
+                g_shm_attaches[i].vaddr = va;
+                g_shm_attaches[i].size = sz;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+        return (i64)va;
+    }
+
+    if (op == YAM_SHM_OP_DETACH) {
+        u64 vaddr = a1;
+        i32 shm_id = -1;
+        u64 sz = 0;
+        u64 lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_ATTACHES; i++) {
+            if (g_shm_attaches[i].active &&
+                g_shm_attaches[i].pml4_phys == cur->mm->pml4_phys &&
+                g_shm_attaches[i].vaddr == vaddr) {
+                shm_id = g_shm_attaches[i].shm_id;
+                sz = g_shm_attaches[i].size;
+                g_shm_attaches[i].active = false;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+        if (shm_id < 0 || sz == 0) return -EINVAL;
+        (void)sys_munmap((void *)vaddr, (usize)sz);
+
+        yam_shm_region_t temp;
+        bool need_free = false;
+        memset(&temp, 0, sizeof(temp));
+        lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_REGIONS; i++) {
+            yam_shm_region_t *r = &g_shm_regions[i];
+            if (r->active && r->id == shm_id) {
+                if (r->attach_count > 0) r->attach_count--;
+                if (r->unlinked && r->attach_count == 0) {
+                    temp = *r;
+                    r->active = false;
+                    r->phys_list = NULL;
+                    need_free = true;
+                }
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+        if (need_free) shm_free_region_pages(&temp);
+        return 0;
+    }
+
+    if (op == YAM_SHM_OP_UNLINK) {
+        i32 shm_id = (i32)a1;
+        char name_buf[64];
+        memset(name_buf, 0, sizeof(name_buf));
+        if (a2) copy_user_string(name_buf, sizeof(name_buf), a2);
+
+        yam_shm_region_t temp;
+        bool need_free = false;
+        int rc = -ENOENT;
+        memset(&temp, 0, sizeof(temp));
+        u64 lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_REGIONS; i++) {
+            yam_shm_region_t *r = &g_shm_regions[i];
+            if (!r->active) continue;
+            bool match = (shm_id > 0 && r->id == shm_id) ||
+                         (name_buf[0] && r->name[0] && strcmp(r->name, name_buf) == 0);
+            if (match) {
+                r->unlinked = true;
+                rc = 0;
+                if (r->attach_count == 0) {
+                    temp = *r;
+                    r->active = false;
+                    r->phys_list = NULL;
+                    need_free = true;
+                }
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+        if (need_free) shm_free_region_pages(&temp);
+        return rc;
+    }
+
+    if (op == YAM_SHM_OP_STAT) {
+        i32 shm_id = (i32)a1;
+        yam_shm_arg_t out;
+        memset(&out, 0, sizeof(out));
+        u64 lf = spin_lock_irqsave(&g_shm_lock);
+        for (int i = 0; i < YAM_SHM_MAX_REGIONS; i++) {
+            yam_shm_region_t *r = &g_shm_regions[i];
+            if (r->active && r->id == shm_id) {
+                memcpy(out.name, r->name, 64);
+                out.key = r->key;
+                out.shm_id = r->id;
+                out.size = r->size;
+                out.is_huge = r->is_huge ? 1u : 0u;
+                out.page_count = r->chunk_count;
+                out.attach_count = r->attach_count;
+                out.phys_base = (r->chunk_count > 0 && r->phys_list) ? r->phys_list[0] : 0ULL;
+                spin_unlock_irqrestore(&g_shm_lock, lf);
+                if (a2 && copy_to_user(a2, &out, sizeof(out)) != 0) return -14;
+                return 0;
+            }
+        }
+        spin_unlock_irqrestore(&g_shm_lock, lf);
+        return -ENOENT;
+    }
+
+    return -EINVAL;
 }
 
 static i64 sys_keyring_verify(u64 umsg, usize msg_len, u64 usig, u64 upub, u32 flags) {
@@ -1856,6 +2553,10 @@ static void deliver_pending_signals(task_t *t, syscall_frame_t *frame) {
             if (sig != 17 && sig != 18 && sig != 20) {
                 kprintf_color(0xFFFF3333, "[SYS] signal %d default: kill task %lu\n", sig, t->id);
                 sched_exit_current(128 + sig);
+                for (;;) {
+                    sched_yield();
+                    __asm__ volatile("hlt");
+                }
             }
             continue;
         }
@@ -2124,6 +2825,91 @@ static void syscall_restore_current_address_space(void) {
     write_cr3(phys);
 }
 
+/* ---- Phase 10: YamPods Namespaces, DB Positional I/O, uname & A/B Boot ---- */
+
+static i64 sys_ns_ctl_user(u32 op, u64 uarg) {
+    yam_ns_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
+    arg.root_dir[sizeof(arg.root_dir) - 1] = '\0';
+    arg.hostname[sizeof(arg.hostname) - 1] = '\0';
+    arg.net_if_name[sizeof(arg.net_if_name) - 1] = '\0';
+    i64 rc = yam_ns_ctl(op, &arg);
+    if (uarg) (void)copy_to_user(uarg, &arg, sizeof(arg));
+    return rc;
+}
+
+static i64 sys_pread64_user(int fd, u64 ubuf, usize count, u64 offset) {
+    if (count == 0) return 0;
+    if (!ubuf || ubuf < 0x1000ULL || ubuf + count <= ubuf ||
+        ubuf + count > 0x0000800000000000ULL) return -14;
+    usize want = count > SYS_IO_BOUNCE_MAX ? SYS_IO_BOUNCE_MAX : count;
+    u8 ksmall[1024];
+    u8 *kbuf = want <= sizeof(ksmall) ? ksmall : (u8 *)kmalloc(want);
+    if (!kbuf) return -12;
+    isize n = sys_pread64(fd, kbuf, want, offset);
+    if (n > 0 && copy_to_user(ubuf, kbuf, (usize)n) != 0) {
+        if (kbuf != ksmall) kfree(kbuf);
+        return -14;
+    }
+    if (kbuf != ksmall) kfree(kbuf);
+    return (i64)n;
+}
+
+static i64 sys_pwrite64_user(int fd, u64 ubuf, usize count, u64 offset) {
+    if (count == 0) return 0;
+    if (!ubuf || ubuf < 0x1000ULL || ubuf + count <= ubuf ||
+        ubuf + count > 0x0000800000000000ULL) return -14;
+    usize cap = count > SYS_IO_BOUNCE_MAX ? SYS_IO_BOUNCE_MAX : count;
+    u8 ksmall[1024];
+    u8 *kbuf = cap <= sizeof(ksmall) ? ksmall : (u8 *)kmalloc(cap);
+    if (!kbuf) return -12;
+    usize done = 0;
+    while (done < count) {
+        usize want = count - done;
+        if (want > cap) want = cap;
+        if (copy_from_user(kbuf, ubuf + done, want) != 0) {
+            if (kbuf != ksmall) kfree(kbuf);
+            return -14;
+        }
+        isize n = sys_pwrite64(fd, kbuf, want, offset + done);
+        if (n <= 0) {
+            if (kbuf != ksmall) kfree(kbuf);
+            return done > 0 ? (i64)done : (i64)n;
+        }
+        done += (usize)n;
+        if ((usize)n < want) break;
+    }
+    if (kbuf != ksmall) kfree(kbuf);
+    return (i64)done;
+}
+
+static i64 sys_uname_user(u64 ubuf) {
+    if (!ubuf) return -14;
+    yam_utsname_t u;
+    memset(&u, 0, sizeof(u));
+    strncpy(u.sysname, "YamOS", sizeof(u.sysname) - 1);
+    task_t *cur = sched_current();
+    yam_ns_get_uts_hostname(cur ? cur->uts_ns_id : 0u, u.nodename, sizeof(u.nodename));
+    strncpy(u.release, "1.0.0-p10", sizeof(u.release) - 1);
+    strncpy(u.version, "#1 SMP YamKernel x86_64", sizeof(u.version) - 1);
+    strncpy(u.machine, "x86_64", sizeof(u.machine) - 1);
+    return copy_to_user(ubuf, &u, sizeof(u));
+}
+
+static i64 sys_boot_ctl_user(u32 op, u64 uarg) {
+    yam_boot_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
+    arg.volume[sizeof(arg.volume) - 1] = '\0';
+    arg.snap_a[sizeof(arg.snap_a) - 1] = '\0';
+    arg.snap_b[sizeof(arg.snap_b) - 1] = '\0';
+    arg.version[sizeof(arg.version) - 1] = '\0';
+    i64 rc = yam_ab_boot_ctl(op, &arg);
+    if (uarg) (void)copy_to_user(uarg, &arg, sizeof(arg));
+    return rc;
+}
+
 /* ---- Dispatch ---- */
 static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     switch (nr) {
@@ -2257,6 +3043,16 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_GETUID:          return sys_getuid_user();
     case SYS_SETUID:          return sys_setuid_user((u32)a1, (u32)a2);
     case SYS_AUDIT_LOG:       return sys_audit_log_user((u32)a1, a2, a3);
+    case SYS_SOCKETPAIR:      return sys_socketpair_user((int)a1, (int)a2, (int)a3, a4);
+    case SYS_SENDMSG:         return sys_sendmsg_user((int)a1, a2, (int)a3);
+    case SYS_RECVMSG:         return sys_recvmsg_user((int)a1, a2, (int)a3);
+    case SYS_SHM_CTL:         return sys_shm_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_NS_CTL:          return sys_ns_ctl_user((u32)a1, a2);
+    case SYS_PREAD64:         return sys_pread64_user((int)a1, a2, (usize)a3, a4);
+    case SYS_PWRITE64:        return sys_pwrite64_user((int)a1, a2, (usize)a3, a4);
+    case SYS_MSYNC:           return sys_msync((void *)a1, (usize)a2, (int)a3);
+    case SYS_UNAME:           return sys_uname_user(a1);
+    case SYS_BOOT_CTL:        return sys_boot_ctl_user((u32)a1, a2);
 
     default: return -1;
     }

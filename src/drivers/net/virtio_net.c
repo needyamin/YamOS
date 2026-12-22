@@ -72,6 +72,7 @@ typedef struct {
 
     spinlock_t rx_lock;
     spinlock_t tx_lock;
+    volatile u32 rx_polling;
     net_napi_t napi;
     u16        qidx;
 } vnet_qpair_t;
@@ -247,8 +248,15 @@ static int vnet_poll_qpair(vnet_qpair_t *qp, int budget) {
     virtio_net_dev_t *d = &g_vnet;
     if (!d->ready || !qp) return 0;
 
+    if (__atomic_test_and_set(&qp->rx_polling, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+
     int slot = vnet_alloc_rx_slot();
-    if (slot < 0) return 0;
+    if (slot < 0) {
+        __atomic_clear(&qp->rx_polling, __ATOMIC_RELEASE);
+        return 0;
+    }
     u8 *scratch = g_vnet_scratch[slot];
     int work = 0;
 
@@ -294,6 +302,7 @@ static int vnet_poll_qpair(vnet_qpair_t *qp, int budget) {
     }
 
     __atomic_fetch_and(&g_vnet_slot_mask, ~(1u << (u32)slot), __ATOMIC_RELEASE);
+    __atomic_clear(&qp->rx_polling, __ATOMIC_RELEASE);
     return work;
 }
 

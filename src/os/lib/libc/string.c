@@ -128,6 +128,18 @@ char *strpbrk(const char *s, const char *accept) {
     return NULL;
 }
 
+usize strspn(const char *s, const char *accept) {
+    usize n = 0;
+    for (; s[n]; n++) {
+        int found = 0;
+        for (const char *a = accept; *a; a++) {
+            if (s[n] == *a) { found = 1; break; }
+        }
+        if (!found) return n;
+    }
+    return n;
+}
+
 usize strcspn(const char *s, const char *reject) {
     usize n = 0;
     for (; s[n]; n++) {

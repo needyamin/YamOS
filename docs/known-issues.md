@@ -126,7 +126,24 @@ reused. See [drivers.md](drivers.md) for the current inventory.
 
 `src/nexus/{graph.c,capability.c}` and `src/cpu/syscall.c` enforce `YAM_CAP_*` grants (`-EPERM` when revoked) with hierarchical delegation/attenuation and transitive generation invalidation, verified by `/bin/p8-redteam-test` (`P8_REDTEAM PASS all=5`) and `/bin/spid3r-p8-test`.
 
+### Fixed in Phase 9 (`P9-1`..`P9-GATE`): stdio FD reservation, pipe EOF on zombie exit, multi-worker `EPOLL_CTL_DEL`, and non-blocking upstream reads
+
+- `fd_alloc()` now delegates to `fd_alloc_from(file, 3)` (`src/fs/vfs.c`) so files/sockets never silently hijack console FDs `0..2`, and libc `printf()`/`puts()` write to FD `1` via `SYS_WRITE_FD` so `dup2` pipe redirection captures child output.
+- `sched_exit_current()` closes open FDs (`vfs_task_close_fds(cur)`) immediately on task exit (`src/sched/sched.c`) instead of deferring FD teardown until parent `waitpid()`, preventing `pipe_read` / `waitpid` deadlocks in `popen`-style `yam_pal_exec_as()`.
+- Multi-worker `EPOLL_CTL_DEL` (`src/fs/poll.c`) removes shared TCP watches from `direct_watches` and verifies both `ep_idx` and `watch_idx` before clearing `g_tcp_ep_chunks`.
+- Blocking `tcp_recv()` loops `1,000,000` spins before returning `0`; long-lived HTTP/ACME upstream clients (`yamweb.matrix`) switch upstream FDs to non-blocking mode and parse `Content-Length` cleanly.
+
 ## Remaining Architectural & Environment Limitations
+
+### Phase 11 CI environment notes (TCG vs KVM, bounded soak, offline cloud images)
+
+- **Tickless timer & PV clocksource under QEMU TCG**: QEMU software emulation (`verify-p11`) does not expose `CPUID.01H:ECX.tsc-deadline` or `KVMKVMKVM`, so `make verify-p11` verifies `lapic-oneshot` + HPET tickless `NO_HZ` (`ap1_hz=0.00/s`, `suppressed=104`, `vrng=160B`, `csprng=PASS`), while `IA32_TSC_DEADLINE` (`0x6E0`) and `kvm-clock` compile in and activate automatically on KVM/hardware advertising those CPUID leaves.
+- **Bounded CI soak vs. 24-hour soak**: `make verify-p11` runs a bounded 8-second CI soak (`/bin/cloud-soak --soak-secs 8`, `126` iterations, `max_stw_us=3163`), while `make soak-24h` / `/bin/cloud-soak --duration 86400` provides the full 24-hour certification profile.
+- **Cloud image verification scope**: `make cloud-images` builds and locally boot-verifies `ec2-nitro` (`.raw`/`.vmdk` on NVMe), `gce` (`.tar.gz` sparse `disk.raw` on VirtIO-SCSI), `proxmox` (`.qcow2` on VirtIO-SCSI), and `kvm` (`.qcow2` + `yamos-nocloud-seed.iso` on VirtIO-Blk) in QEMU; live cloud account uploads (`aws ec2 import-image`, `gcloud compute images import`) require external credentials and are not executed in offline Docker CI.
+
+### Phase 9 HTTP throughput measurement environment
+
+`make verify-p9` verifies zero-downtime `SCM_RIGHTS` worker reloads (`ok=36 errs=0`, `0` 5xx/timeouts across `gen=1 -> gen=2`) under QEMU TCG software emulation (`36.5 req/s` in `verify-p9`); bare-metal `50k+` RPS / `10 Gbps` NIC saturation benchmarks require non-emulated hardware or KVM execution outside the CPU-bound container.
 
 ### UEFI Secure Boot live OVMF boot in build container
 
@@ -173,6 +190,13 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
   staging, and panics unwind RBP frames resolved against Limine's `.symtab`.
 - `make verify-log` runs `scripts/verify_log.py` with zero `|| true` masking and
   emits JSON + JUnit XML reports in `build/report-*.{json,xml}`.
+
+### Fixed in Phase 10 (`P10`): Chroot `f->path` statting, `kmalloc(4096)` bucket refill & `SIGKILL` signal delivery
+
+- **Chroot double-prefixing on open FDs**: `sys_fstat()`, `vfs_file_get_for_mmap()`, `vfs_write_at_offset()`, and `vfs_file_identity()` previously passed host-canonical `f->path` back into `sys_stat()`/`sys_stat_unlocked()`, prepending `task_t.root_dir` a second time inside jailed `YamPods`. Routed through `sys_stat_abs()` / `sys_stat_abs_unlocked()`.
+- **`kmalloc(4096)` leak in `bucket_refill()`**: `4096 + sizeof(bucket_hdr_t)` exceeds one `4096 B` page, leaving `count = 0` and leaking a page per call under heavy `YamFS` writes; `bucket_refill()` now allocates `align_up(stride * 4, PAGE_SIZE)`.
+- **Fatal signal delivery & sleep queue aliasing**: `deliver_pending_signals()` now yields permanently via `sched_exit_current()` + halt loop, `tcp_accept()` checks pending signals, `sys_kill()` removes waiters from `sleep_head`, and `task_t.reap_next` is separated from `wait_next`.
+- **`MAP_SHARED` fork CoW & PID namespace `fork()`**: Shared file mappings promote in-place on write after `fork()`, and `sys_fork()` returns `child->vpid` inside PID namespaces (`pid_ns_id > 0`).
 
 ## Resolved Phase 1 SMP, Process Table & Dynamic ELF ABI Items
 

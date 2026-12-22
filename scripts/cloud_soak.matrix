@@ -1,0 +1,137 @@
+// ============================================================================
+// YamOS Phase 11 — /bin/cloud-soak: Continuous 24h Cloud Soak & Chaos Engine
+// Default duration: 86400s (24 hours). Override via: --duration <seconds>
+// Exercises: YamGC 3.0 cycles + <2ms pause SLA, demand-paged mmap + MADV_FREE,
+// SQLite3 WAL ACID transactions, YamFS/boot health, /proc/hypervisor + entropy.
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_sqlite_open(path: string) -> int;
+extern fn yam_pal_sqlite_close(h: int) -> int;
+extern fn yam_pal_sqlite_exec(h: int, sql: string) -> int;
+extern fn yam_pal_sqlite_query_json(h: int, sql: string) -> string;
+extern fn yam_pal_p10_boot_ctl(op: int, version: string, snap_name: string) -> int;
+extern fn yam_pal_p10_last_boot_json() -> string;
+extern fn yam_pal_p10_telemetry_json() -> string;
+extern fn yam_pal_p10_mono_us() -> int;
+extern fn yam_pal_p10_madvise_soak(kb: int) -> int;
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 or c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn read_text(path: string) -> string {
+    let r = read_file(path);
+    if r.is_ok() { return r.unwrap(); }
+    return "";
+}
+
+fn run_gc_round(round_id: int) -> int {
+    let t0 = yam_pal_p10_mono_us();
+    let cyc_a = [round_id, round_id + 1, "soak"];
+    let cyc_b = [round_id + 2, round_id + 3, "chaos"];
+    cyc_a.push(cyc_b);
+    cyc_b.push(cyc_a);
+    let _freed = gc_collect();
+    let dt = yam_pal_p10_mono_us() - t0;
+    if dt < 0 { return 0; }
+    return dt;
+}
+
+fn main() -> int {
+    let argv = args();
+    let duration_s = 86400;
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == "--duration" {
+            duration_s = parse_int(argv[i + 1], 86400);
+            i = i + 2;
+        } else {
+            i = i + 1;
+        }
+    }
+    if duration_s < 1 { duration_s = 1; }
+
+    let db_path = "/var/log/p11_soak.db";
+    if read_text("/proc/mounts").contains("yamfs") {
+        db_path = "/home/p11_soak.db";
+    }
+    let db = yam_pal_sqlite_open(db_path);
+    if db <= 0 {
+        println("CLOUD_SOAK FAIL sqlite open path=" + db_path);
+        return 1;
+    }
+    if yam_pal_sqlite_exec(db, "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS soak (id INTEGER PRIMARY KEY, val INTEGER, tag TEXT);") < 0 {
+        println("CLOUD_SOAK FAIL sqlite init");
+        let _c = yam_pal_sqlite_close(db);
+        return 2;
+    }
+
+    let t_start_us = yam_pal_p10_mono_us();
+    let deadline_us = t_start_us + (duration_s * 1000000);
+    let iters = 0;
+    let max_stw_us = 0;
+    let slow_gc_cnt = 0;
+    let err_cnt = 0;
+    let pages_soak = 0;
+
+    while yam_pal_p10_mono_us() < deadline_us or iters < 5 {
+        // 1. YamGC 3.0 cycle & microsecond pause latency check (< 2000 us = 2 ms P99)
+        let stw = run_gc_round(iters);
+        if stw > max_stw_us { max_stw_us = stw; }
+        if stw >= 2000 { slow_gc_cnt = slow_gc_cnt + 1; }
+
+        // 2. Demand-paged anonymous mmap + MADV_FREE reclaim soak (512 KiB/iter)
+        let pg = yam_pal_p10_madvise_soak(512);
+        if pg <= 0 { err_cnt = err_cnt + 1; }
+        else { pages_soak = pages_soak + pg; }
+
+        // 3. SQLite3 transactional write
+        let rc = yam_pal_sqlite_exec(db, "INSERT INTO soak(val, tag) VALUES(" + string(iters) + ", 'ok');");
+        if rc < 0 { err_cnt = err_cnt + 1; }
+
+        // 4. Boot/YamFS + /proc/entropy health check every 5 rounds
+        if (iters % 5) == 0 {
+            let _bc = yam_pal_p10_boot_ctl(1, "", "");
+            let ent = read_text("/proc/entropy");
+            if not ent.contains("health=PASS") {
+                err_cnt = err_cnt + 1;
+            }
+        }
+
+        iters = iters + 1;
+        let _s = yamos_sleep_ms(10);
+    }
+
+    let qjson = yam_pal_sqlite_query_json(db, "SELECT COUNT(*) AS n FROM soak;");
+    let _cl = yam_pal_sqlite_close(db);
+
+    let hv = read_text("/proc/hypervisor");
+    let ent2 = read_text("/proc/entropy");
+    let tel = yam_pal_p10_telemetry_json();
+    let elapsed_s = (yam_pal_p10_mono_us() - t_start_us) / 1000000;
+
+    println("SOAK_TELEMETRY iters=" + string(iters) + " elapsed_s=" + string(elapsed_s) + " pages=" + string(pages_soak) + " max_stw_us=" + string(max_stw_us) + " slow_gc_cnt=" + string(slow_gc_cnt) + " errors=" + string(err_cnt) + " sql=" + qjson);
+    println("SOAK_HV " + hv);
+    println("SOAK_ENT " + ent2);
+    println("SOAK_BOOT " + yam_pal_p10_last_boot_json() + " tel=" + tel);
+
+    let p99_ok = (slow_gc_cnt * 100) <= iters;
+    if iters < 20 and slow_gc_cnt > 0 { p99_ok = false; }
+    if err_cnt != 0 or not p99_ok {
+        println("CLOUD_SOAK FAIL errors=" + string(err_cnt) + " max_stw_us=" + string(max_stw_us) + " slow_gc_cnt=" + string(slow_gc_cnt));
+        return 3;
+    }
+    println("CLOUD_SOAK PASS iters=" + string(iters) + " pages=" + string(pages_soak) + " max_stw_us=" + string(max_stw_us));
+    return 0;
+}

@@ -1,13 +1,24 @@
 #ifndef _LIBC_LOCALE_H
 #define _LIBC_LOCALE_H
 
-#define LC_CTYPE 0
-#define LC_NUMERIC 1
-#define LC_TIME 2
-#define LC_COLLATE 3
+#define LC_CTYPE    0
+#define LC_NUMERIC  1
+#define LC_TIME     2
+#define LC_COLLATE  3
 #define LC_MONETARY 4
 #define LC_MESSAGES 5
-#define LC_ALL 6
+#define LC_ALL      6
+
+#define LC_CTYPE_MASK    (1 << LC_CTYPE)
+#define LC_NUMERIC_MASK  (1 << LC_NUMERIC)
+#define LC_TIME_MASK     (1 << LC_TIME)
+#define LC_COLLATE_MASK  (1 << LC_COLLATE)
+#define LC_MONETARY_MASK (1 << LC_MONETARY)
+#define LC_MESSAGES_MASK (1 << LC_MESSAGES)
+#define LC_ALL_MASK      (0x3F)
+
+typedef struct __yam_locale *locale_t;
+#define LC_GLOBAL_LOCALE ((locale_t)-1)
 
 struct lconv {
     char *decimal_point;
@@ -30,18 +41,11 @@ struct lconv {
     char n_sign_posn;
 };
 
-static inline char *setlocale(int category, const char *locale) {
-    (void)category;
-    (void)locale;
-    return "C";
-}
-
-static inline struct lconv *localeconv(void) {
-    static struct lconv c_locale = {
-        ".", "", "", "", "", ".", "", "", "", "",
-        127, 127, 127, 127, 127, 127, 127, 127
-    };
-    return &c_locale;
-}
+char *setlocale(int category, const char *locale);
+struct lconv *localeconv(void);
+locale_t newlocale(int category_mask, const char *locale, locale_t base);
+locale_t duplocale(locale_t locobj);
+void freelocale(locale_t locobj);
+locale_t uselocale(locale_t newloc);
 
 #endif

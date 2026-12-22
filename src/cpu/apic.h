@@ -20,8 +20,33 @@ void  apic_init_local(void);          /* call on every CPU */
 void  apic_eoi(void);
 bool  apic_active(void);
 bool  apic_is_x2apic(void);
-void  apic_timer_start(u32 hz);       /* periodic, vector = APIC_VEC_TIMER */
+void  apic_timer_start(u32 hz);       /* tickless-capable one-shot / NO_HZ timer */
 void  apic_timer_start_ap(u32 hz);    /* arm AP LAPIC timer using BSP calibration */
+void  apic_timer_on_irq(u32 cpu_id);
+void  apic_timer_rearm_active(u32 cpu_id);
+void  apic_timer_ensure_active(u32 cpu_id);
+void  apic_nohz_enter_idle(u32 cpu_id, u64 horizon_ns);
+void  apic_nohz_exit_idle(u32 cpu_id, bool has_work);
+void  apic_nohz_record_halt(u32 cpu_id);
+bool  apic_cpu_in_nohz(u32 cpu_id);
+bool  apic_nohz_enabled(void);
+u64   apic_calc_monotonic_ticks(void);
+const char *apic_timer_mode_name(void);
+
+typedef struct {
+    bool nohz_enabled;
+    bool tsc_deadline;
+    u32  tick_hz;
+    u64  total_timer_irqs;
+    u64  total_cstate_halts;
+    u64  total_nohz_idle_entries;
+    u64  total_suppressed_ticks;
+    u64  per_cpu_timer_irqs[16];
+    u64  per_cpu_halts[16];
+    u64  per_cpu_suppressed[16];
+} apic_timer_stats_t;
+
+void  apic_timer_get_stats(apic_timer_stats_t *out);
 void  apic_send_ipi(u32 apic_id, u8 vector);
 void  apic_broadcast_ipi(u8 vector, bool include_self);
 void  apic_broadcast_tlb_shootdown(u64 virt, bool flush_all);

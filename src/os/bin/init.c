@@ -18,8 +18,10 @@
 #include "../services/telnetd/telnetd.h"
 #include "../services/httpd/httpd.h"
 #include "../services/config/yamos_config.h"
+#include "../services/config/ab_boot.h"
 #include "../../security/audit.h"
 #include "../../nexus/graph.h"
+#include <yamos_version.h>
 
 extern void dhcp_start(void);
 extern void vtty_init(void);
@@ -61,6 +63,10 @@ static void init_net_task(void *arg);
 static void init_telnetd_task(void *arg);
 static void init_yamssh_task(void *arg);
 static void init_mtls_admin_task(void *arg);
+static void init_pg16d_task(void *arg);
+static void init_mysqld_task(void *arg);
+static void init_yamweb_app_task(void *arg);
+static void init_yamweb_task(void *arg);
 static void init_httpd_task(void *arg);
 static void init_dhcpd_task(void *arg);
 static void init_syslog_task(void *arg);
@@ -82,6 +88,10 @@ static service_t g_services[] = {
     { "telnetd",     init_telnetd_task,     false, false },
     { "yamssh",      init_yamssh_task,      true,  false },
     { "mtls-admin",  init_mtls_admin_task,  true,  false },
+    { "pg16d",       init_pg16d_task,       false, false },
+    { "mysqld",      init_mysqld_task,      false, false },
+    { "yamweb-app",  init_yamweb_app_task,  false, false },
+    { "yamweb",      init_yamweb_task,      false, false },
     { "shell",       init_shell_task,       true,  false },
     { "boot-probes", init_boot_probes_task, true,  false },
 };
@@ -213,6 +223,26 @@ static void init_yamssh_task(void *arg) {
 static void init_mtls_admin_task(void *arg) {
     (void)arg;
     init_spawn_daemon("/bin/mtls-admin");
+}
+
+static void init_pg16d_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/pg16d");
+}
+
+static void init_mysqld_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/mysqld");
+}
+
+static void init_yamweb_app_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/yamweb-app");
+}
+
+static void init_yamweb_task(void *arg) {
+    (void)arg;
+    init_spawn_daemon("/bin/yamweb");
 }
 
 static void init_telnetd_task(void *arg) {
@@ -454,11 +484,16 @@ static void init_cron_task(void *arg) {
 
 static void init_shell_task(void *arg) {
     (void)arg;
+    /* Keep interactive serial/VTTY0 console on CPU 0 (COM1 IRQ4 target) so AP
+     * vCPUs remain in tickless NO_HZ C-states while idle. */
+    sched_set_affinity(sched_current(), 1ULL);
+    task_sleep_ms(10);
+
     /* VTTY 0 is the server console. The interactive kernel REPL below owns
      * this terminal; kprintf mirrors every byte to COM1, so the same session
      * is reachable over `-serial stdio` (serial is the alternate console). */
     const char *banner =
-        "\033[1;32mYamOS\033[0m v0.4.0 — Virtual Console\n"
+        "\033[1;32mYamOS\033[0m v" YAMOS_VERSION " — Virtual Console\n"
         "Type 'help' for available commands.\n\n";
     vtty_write(0, banner, strlen(banner));
 
@@ -802,6 +837,7 @@ void init_task(void *arg) {
     }
 
     init_seed_tls_credentials();
+    yam_ab_boot_init();
 
     /* Start autostart services (authd starts first and creates auth_channel + /etc/yamos/shadow) */
     int started = 0;

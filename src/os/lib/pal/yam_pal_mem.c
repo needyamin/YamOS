@@ -277,3 +277,56 @@ int madvise(void *addr, size_t len, int advice) {
     }
     return 0;
 }
+
+/* ---- SysV & POSIX Shared Memory (+ 2 MiB HugePage Buffers) ---- */
+int shmget(int key, size_t size, int shmflg) {
+    yam_shm_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.key = key;
+    arg.size = (uint64_t)size;
+    if (shmflg & 01000 /* IPC_CREAT */) arg.flags |= YAM_SHM_CREATE;
+    if (shmflg & 04000 /* SHM_HUGETLB */) arg.flags |= YAM_SHM_HUGETLB;
+    int rc = (int)syscall4(SYS_SHM_CTL, YAM_SHM_OP_GET, (uint64_t)(uintptr_t)&arg, 0, 0);
+    if (rc < 0) {
+        *__errno_location() = -rc;
+        return -1;
+    }
+    return rc;
+}
+
+void *shmat(int shmid, const void *shmaddr, int shmflg) {
+    (void)shmaddr;
+    uint32_t prot = (shmflg & 010000 /* SHM_RDONLY */) ? 0x1u : 0x3u;
+    int64_t rc = (int64_t)syscall4(SYS_SHM_CTL, YAM_SHM_OP_ATTACH, (uint64_t)shmid, (uint64_t)prot, 0);
+    if (rc <= 0) {
+        *__errno_location() = (rc < 0) ? (int)(-rc) : PAL_ENOMEM;
+        return (void *)(intptr_t)-1;
+    }
+    return (void *)(uintptr_t)rc;
+}
+
+int shmdt(const void *shmaddr) {
+    int rc = (int)syscall4(SYS_SHM_CTL, YAM_SHM_OP_DETACH, (uint64_t)(uintptr_t)shmaddr, 0, 0);
+    if (rc < 0) {
+        *__errno_location() = -rc;
+        return -1;
+    }
+    return 0;
+}
+
+int shmctl(int shmid, int cmd, void *buf) {
+    if (cmd == 0 /* IPC_RMID */) {
+        int rc = (int)syscall4(SYS_SHM_CTL, YAM_SHM_OP_UNLINK, (uint64_t)shmid, 0, 0);
+        if (rc < 0) { *__errno_location() = -rc; return -1; }
+        return 0;
+    }
+    if (cmd == 2 /* IPC_STAT */ && buf) {
+        yam_shm_arg_t arg;
+        memset(&arg, 0, sizeof(arg));
+        int rc = (int)syscall4(SYS_SHM_CTL, YAM_SHM_OP_STAT, (uint64_t)shmid, (uint64_t)(uintptr_t)&arg, 0);
+        if (rc < 0) { *__errno_location() = -rc; return -1; }
+        memcpy(buf, &arg, sizeof(arg));
+        return 0;
+    }
+    return 0;
+}

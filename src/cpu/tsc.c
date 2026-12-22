@@ -1,29 +1,68 @@
 /* ============================================================================
- * YamKernel — TSC Calibration + HPET/ACPI Nanosecond Clocksource
+ * YamKernel — TSC Calibration + KVM kvm-clock + HPET/ACPI Nanosecond Clocksource
  * ============================================================================ */
 #include "tsc.h"
 #include "cpuid.h"
 #include "acpi.h"
+#include "msr.h"
+#include "percpu.h"
 #include "../drivers/timer/hpet.h"
 #include "../drivers/timer/pit.h"
 #include "../drivers/timer/rtc.h"
+#include "../mem/vmm.h"
 #include "../lib/kprintf.h"
+#include "../lib/string.h"
 
-#define ACPI_PM_TMR_HZ 3579545ULL
+#define ACPI_PM_TMR_HZ            3579545ULL
+#define KVM_WALL_CLOCK_NEW_MSR    0x4B564D00u
+#define KVM_SYSTEM_TIME_NEW_MSR   0x4B564D01u
+#define KVM_WALL_CLOCK_OLD_MSR    0x11u
+#define KVM_SYSTEM_TIME_OLD_MSR   0x12u
+#define KVM_MAX_VCPUS             256u
 
 typedef enum {
     CLKSRC_PIT = 0,
     CLKSRC_HPET,
     CLKSRC_TSC,
-    CLKSRC_TSC_NONINV
+    CLKSRC_TSC_NONINV,
+    CLKSRC_KVMCLOCK
 } clock_src_t;
+
+typedef struct PACKED {
+    u32 version;
+    u32 pad0;
+    u64 tsc_timestamp;
+    u64 system_time;
+    u32 tsc_to_system_mul;
+    i8  tsc_shift;
+    u8  flags;
+    u8  pad[2];
+} pvclock_vcpu_time_info_t;
+
+typedef struct PACKED {
+    u32 version;
+    u32 sec;
+    u32 nsec;
+} pvclock_wall_clock_t;
+
+typedef struct {
+    pvclock_vcpu_time_info_t info;
+    u8 pad[64 - sizeof(pvclock_vcpu_time_info_t)];
+} kvm_pvclock_slot_t;
+
+static __attribute__((aligned(4096))) kvm_pvclock_slot_t g_kvm_pvclock[KVM_MAX_VCPUS];
+static __attribute__((aligned(4096))) pvclock_wall_clock_t g_kvm_wall;
 
 static bool         g_tsc_deadline = false;
 static bool         g_clock_calibrated = false;
+static bool         g_kvmclock_active = false;
+static u32          g_kvm_sys_msr = 0;
+static u32          g_kvm_wall_msr = 0;
 static clock_src_t  g_clock_src = CLKSRC_PIT;
 static u64          g_tsc_hz = 0;
 static u64          g_tsc_boot = 0;
 static u64          g_base_ns = 0;
+static u64          g_kvm_base_ns = 0;
 static u64          g_realtime_offset_ns = 0;
 static volatile u64 g_last_mono_ns = 0;
 
@@ -43,11 +82,107 @@ bool tsc_deadline_available(void) {
     return g_tsc_deadline;
 }
 
+bool clock_kvm_active(void) {
+    return g_kvmclock_active;
+}
+
+const char *clock_hypervisor_name(void) {
+    const cpuid_info_t *c = cpuid_get_info();
+    if (c->has_kvm_pv) return "KVM";
+    if (c->in_hypervisor && c->hypervisor_vendor[0]) return c->hypervisor_vendor;
+    return "baremetal";
+}
+
 void tsc_init(void) {
     const cpuid_info_t *c = cpuid_get_info();
     g_tsc_deadline = c->has_tsc && c->has_apic && c->has_msr && c->has_tsc_deadline;
-    kprintf_color(0xFF00FF88, "[TSC] rdtsc=%u invariant=%u deadline=%u sample=0x%lx\n",
-                  c->has_tsc, c->has_invariant_tsc, g_tsc_deadline, tsc_read());
+    kprintf_color(0xFF00FF88, "[TSC] rdtsc=%u invariant=%u deadline=%u hv=%s sample=0x%lx\n",
+                  c->has_tsc, c->has_invariant_tsc, g_tsc_deadline,
+                  clock_hypervisor_name(), tsc_read());
+}
+
+static bool kvmclock_sample_slot(u32 cpu_id, u64 *out_ns) {
+    if (cpu_id >= KVM_MAX_VCPUS || !out_ns) return false;
+    volatile pvclock_vcpu_time_info_t *ti = &g_kvm_pvclock[cpu_id].info;
+
+    for (u32 tries = 0; tries < 64; tries++) {
+        u32 v1 = __atomic_load_n(&ti->version, __ATOMIC_ACQUIRE);
+        if (v1 & 1u) {
+            __asm__ volatile ("pause");
+            continue;
+        }
+        __asm__ volatile ("lfence" ::: "memory");
+        u64 tsc_ts = ti->tsc_timestamp;
+        u64 sys_t  = ti->system_time;
+        u32 mul    = ti->tsc_to_system_mul;
+        i8  shift  = ti->tsc_shift;
+        u64 now    = tsc_read_ordered();
+        __asm__ volatile ("lfence" ::: "memory");
+        u32 v2 = __atomic_load_n(&ti->version, __ATOMIC_ACQUIRE);
+        if (v1 != v2) continue;
+        if (mul == 0) return false;
+
+        u64 delta = (now >= tsc_ts) ? (now - tsc_ts) : 0;
+        if (shift >= 0) {
+            if ((u8)shift < 64) delta <<= (u8)shift;
+        } else {
+            u8 rsh = (u8)(-shift);
+            if (rsh < 64) delta >>= rsh;
+        }
+        u64 off_ns = (u64)(((__uint128_t)delta * (u64)mul) >> 32);
+        *out_ns = sys_t + off_ns;
+        return true;
+    }
+    return false;
+}
+
+static bool kvmclock_init_bsp(void) {
+    const cpuid_info_t *c = cpuid_get_info();
+    if (!c->has_kvm_pv || (!c->has_kvm_clock2 && !c->has_kvm_clock)) return false;
+    u64 *pml4 = vmm_get_kernel_pml4();
+    if (!pml4) return false;
+
+    u64 phys = vmm_virt_to_phys(pml4, (u64)&g_kvm_pvclock[0].info);
+    if (!phys) return false;
+
+    memset(&g_kvm_pvclock[0], 0, sizeof(g_kvm_pvclock[0]));
+    g_kvm_sys_msr  = c->has_kvm_clock2 ? KVM_SYSTEM_TIME_NEW_MSR : KVM_SYSTEM_TIME_OLD_MSR;
+    g_kvm_wall_msr = c->has_kvm_clock2 ? KVM_WALL_CLOCK_NEW_MSR  : KVM_WALL_CLOCK_OLD_MSR;
+
+    wrmsr(g_kvm_sys_msr, phys | 1ULL);
+    __asm__ volatile ("mfence" ::: "memory");
+
+    u64 ns = 0;
+    if (!kvmclock_sample_slot(0, &ns)) {
+        wrmsr(g_kvm_sys_msr, 0ULL);
+        return false;
+    }
+
+    g_kvmclock_active = true;
+    g_kvm_base_ns = ns;
+    return true;
+}
+
+void kvmclock_init_ap(u32 cpu_id) {
+    if (!g_kvmclock_active || cpu_id == 0 || cpu_id >= KVM_MAX_VCPUS || !g_kvm_sys_msr) return;
+    u64 *pml4 = vmm_get_kernel_pml4();
+    if (!pml4) return;
+    u64 phys = vmm_virt_to_phys(pml4, (u64)&g_kvm_pvclock[cpu_id].info);
+    if (!phys) return;
+    memset(&g_kvm_pvclock[cpu_id], 0, sizeof(g_kvm_pvclock[cpu_id]));
+    wrmsr(g_kvm_sys_msr, phys | 1ULL);
+}
+
+static u64 kvmclock_tsc_hz(void) {
+    volatile pvclock_vcpu_time_info_t *ti = &g_kvm_pvclock[0].info;
+    u32 mul = __atomic_load_n(&ti->tsc_to_system_mul, __ATOMIC_ACQUIRE);
+    i8 shift = ti->tsc_shift;
+    if (mul == 0) return 0;
+    /* ns_per_tsc = mul * 2^shift / 2^32 => tsc_hz = (1e9 * 2^32) / (mul * 2^shift) */
+    __uint128_t num = (__uint128_t)1000000000ULL << 32;
+    if (shift >= 0) num >>= (u8)shift;
+    else            num <<= (u8)(-shift);
+    return (u64)(num / (u64)mul);
 }
 
 static u64 calibrate_tsc_against_hpet(void) {
@@ -113,6 +248,16 @@ static u64 rtc_to_unix_epoch(const rtc_time_t *rt) {
 
 static u64 raw_monotonic_ns(void) {
     switch (g_clock_src) {
+        case CLKSRC_KVMCLOCK: {
+            u64 ns = 0;
+            u32 cpu = percpu_is_ready() ? percpu_current_id() : 0u;
+            if (!kvmclock_sample_slot(cpu, &ns) && cpu != 0u) {
+                (void)kvmclock_sample_slot(0, &ns);
+            }
+            if (ns >= g_kvm_base_ns) return g_base_ns + (ns - g_kvm_base_ns);
+            u64 dt = tsc_read_ordered() - g_tsc_boot;
+            return g_base_ns + (g_tsc_hz ? (u64)(((__uint128_t)dt * 1000000000ULL) / g_tsc_hz) : 0ULL);
+        }
         case CLKSRC_TSC:
         case CLKSRC_TSC_NONINV: {
             u64 dt = tsc_read_ordered() - g_tsc_boot;
@@ -133,6 +278,7 @@ void tsc_calibrate(void) {
     const cpuid_info_t *c = cpuid_get_info();
     const acpi_info_t *a = acpi_get();
 
+    bool kvm_ok = kvmclock_init_bsp();
     u64 hz = calibrate_tsc_against_hpet();
     if (hz == 0 && a->pm_tmr_blk) {
         hz = calibrate_tsc_against_pm_tmr(a->pm_tmr_blk, a->pm_tmr_32bit);
@@ -140,9 +286,16 @@ void tsc_calibrate(void) {
     if (hz == 0 && c->tsc_denom && c->tsc_numer && c->tsc_crystal_hz) {
         hz = ((u64)c->tsc_crystal_hz * (u64)c->tsc_numer) / (u64)c->tsc_denom;
     }
+    if (hz == 0 && kvm_ok) {
+        hz = kvmclock_tsc_hz();
+    }
     g_tsc_hz = hz;
 
-    if (c->has_invariant_tsc && g_tsc_hz > 0) {
+    if (kvm_ok) {
+        g_clock_src = CLKSRC_KVMCLOCK;
+        g_base_ns = hpet_available() ? hpet_elapsed_ns() : 0;
+        g_tsc_boot = tsc_read_ordered();
+    } else if (c->has_invariant_tsc && g_tsc_hz > 0) {
         g_clock_src = CLKSRC_TSC;
         g_base_ns = hpet_available() ? hpet_elapsed_ns() : 0;
         g_tsc_boot = tsc_read_ordered();
@@ -160,16 +313,32 @@ void tsc_calibrate(void) {
     __atomic_store_n(&g_last_mono_ns, raw_monotonic_ns(), __ATOMIC_RELEASE);
     g_clock_calibrated = true;
 
-    rtc_time_t rt;
-    rtc_read(&rt);
-    u64 epoch_sec = rtc_to_unix_epoch(&rt);
+    u64 epoch_sec = 0;
+    if (g_kvmclock_active && g_kvm_wall_msr) {
+        u64 wphys = vmm_virt_to_phys(vmm_get_kernel_pml4(), (u64)&g_kvm_wall);
+        if (wphys) {
+            memset(&g_kvm_wall, 0, sizeof(g_kvm_wall));
+            wrmsr(g_kvm_wall_msr, wphys);
+            __asm__ volatile ("lfence" ::: "memory");
+            if (g_kvm_wall.sec > 1700000000u) {
+                epoch_sec = (u64)g_kvm_wall.sec;
+            }
+        }
+    }
+    if (epoch_sec == 0) {
+        rtc_time_t rt;
+        rtc_read(&rt);
+        epoch_sec = rtc_to_unix_epoch(&rt);
+    }
+
     u64 mono_now = clock_monotonic_ns();
     u64 epoch_ns = epoch_sec * 1000000000ULL;
     g_realtime_offset_ns = (epoch_ns > mono_now) ? (epoch_ns - mono_now) : 0;
 
     kprintf_color(0xFF00FF88,
-                  "[CLOCK] source=%s tsc_hz=%lu hpet_hz=%lu res_ns=%lu epoch=%lu\n",
-                  clock_source_name(), g_tsc_hz, hpet_frequency_hz(),
+                  "[CLOCK] source=%s kvm_clock=%u tsc_hz=%lu hpet_hz=%lu res_ns=%lu epoch=%lu\n",
+                  clock_source_name(), g_kvmclock_active ? 1u : 0u,
+                  g_tsc_hz, hpet_frequency_hz(),
                   clock_res_ns(), epoch_sec);
 }
 
@@ -179,6 +348,7 @@ bool clock_is_calibrated(void) {
 
 const char *clock_source_name(void) {
     switch (g_clock_src) {
+        case CLKSRC_KVMCLOCK:   return "kvm-clock";
         case CLKSRC_TSC:        return "tsc";
         case CLKSRC_HPET:       return "hpet";
         case CLKSRC_TSC_NONINV: return "tsc-noninv";
@@ -192,6 +362,7 @@ u64 clock_tsc_hz(void) {
 
 u64 clock_res_ns(void) {
     switch (g_clock_src) {
+        case CLKSRC_KVMCLOCK:
         case CLKSRC_TSC:
         case CLKSRC_TSC_NONINV:
             return 1;

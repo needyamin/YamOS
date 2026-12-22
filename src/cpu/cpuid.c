@@ -81,7 +81,12 @@ void cpuid_init(void) {
         cpuid(7, &eax, &ebx, &ecx, &edx);
         g_cpuid.has_avx2    = (ebx >> 5) & 1;
         g_cpuid.has_invpcid = (ebx >> 10) & 1;
+        g_cpuid.has_rdseed  = (ebx >> 18) & 1;
     }
+
+    /* ECX bit 31 on leaf 1 indicates running inside a hypervisor */
+    cpuid(1, &eax, &ebx, &ecx, &edx);
+    g_cpuid.in_hypervisor = ((ecx >> 31) & 1) != 0;
 
     /* ---- Leaf 0x0D: XSAVE Features & Size ---- */
     if (g_cpuid.has_xsave && max_leaf >= 0x0D) {
@@ -125,12 +130,41 @@ void cpuid_init(void) {
         g_cpuid.has_invariant_tsc = (edx >> 8) & 1;
     }
 
+    /* ---- Hypervisor Paravirtual Leaves (0x40000000..0x40000100) ---- */
+    if (g_cpuid.in_hypervisor) {
+        for (u32 base = 0x40000000u; base <= 0x40000100u; base += 0x100u) {
+            cpuid(base, &eax, &ebx, &ecx, &edx);
+            char sig[13];
+            *(u32 *)&sig[0] = ebx;
+            *(u32 *)&sig[4] = ecx;
+            *(u32 *)&sig[8] = edx;
+            sig[12] = 0;
+            if (g_cpuid.hypervisor_vendor[0] == '\0' && sig[0] != '\0') {
+                memcpy(g_cpuid.hypervisor_vendor, sig, 13);
+            }
+            if (strcmp(sig, "KVMKVMKVM") == 0) {
+                g_cpuid.has_kvm_pv = true;
+                memcpy(g_cpuid.hypervisor_vendor, sig, 13);
+                if (eax >= base + 1) {
+                    cpuid(base + 1, &eax, &ebx, &ecx, &edx);
+                    g_cpuid.has_kvm_clock        = (eax & (1u << 0)) != 0;
+                    g_cpuid.has_kvm_nop_iodelay  = (eax & (1u << 1)) != 0;
+                    g_cpuid.has_kvm_clock2       = (eax & (1u << 3)) != 0;
+                    g_cpuid.has_kvm_pv_eoi       = (eax & (1u << 6)) != 0;
+                    g_cpuid.has_kvm_clock_stable = (eax & (1u << 24)) != 0;
+                }
+                break;
+            }
+        }
+    }
+
     kprintf_color(0xFF00FF88, "[CPU] %s — %s\n", g_cpuid.vendor, g_cpuid.brand);
     kprintf_color(0xFF00FF88, "[CPU] Family %u, Model %u, Stepping %u\n",
                   g_cpuid.family, g_cpuid.model, g_cpuid.stepping);
-    kprintf_color(0xFF00FF88, "[CPU] TSC=%u invariant=%u deadline=%u x2apic=%u pcid=%u invpcid=%u\n",
+    kprintf_color(0xFF00FF88, "[CPU] TSC=%u invariant=%u deadline=%u x2apic=%u pcid=%u invpcid=%u hv=%s\n",
                   g_cpuid.has_tsc, g_cpuid.has_invariant_tsc, g_cpuid.has_tsc_deadline,
-                  g_cpuid.has_x2apic, g_cpuid.has_pcid, g_cpuid.has_invpcid);
+                  g_cpuid.has_x2apic, g_cpuid.has_pcid, g_cpuid.has_invpcid,
+                  g_cpuid.has_kvm_pv ? "KVM" : (g_cpuid.in_hypervisor ? g_cpuid.hypervisor_vendor : "baremetal"));
 }
 
 const cpuid_info_t* cpuid_get_info(void) {

@@ -1,0 +1,348 @@
+// ============================================================================
+// YamOS Phase 10 — /bin/ypkg3: Unified Package Manager (SAT Solver + Ed25519)
+// & Atomic YamFS A/B Boot Environment Manager
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_ed25519_verify_hex(msg: string, sig_hex: string, pub_hex: string) -> int;
+extern fn yam_pal_p10_ed25519_trusted_pub_hex() -> string;
+extern fn yam_pal_p10_boot_ctl(op: int, version: string, snap_name: string) -> int;
+extern fn yam_pal_p10_last_boot_json() -> string;
+extern fn yam_pal_p10_yamfs_ctl(op: int, vol: string, name1: string, name2: string) -> int;
+
+fn str_find(s: string, sub: string) -> int {
+    let sl = s.len();
+    let nl = sub.len();
+    if nl == 0 { return 0; }
+    if nl > sl { return -1; }
+    let i = 0;
+    while i <= sl - nl {
+        if s.slice(i, i + nl) == sub { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == name { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv { if a == name { return true; } }
+    return false;
+}
+
+// Compare dotted version "1.2.3" -> major*10000 + minor*100 + patch
+fn ver_score(v: string) -> int {
+    let parts = v.trim().split(".");
+    let maj = if parts.len() >= 1 { parse_int(parts[0], 0) } else { 0 };
+    let min = if parts.len() >= 2 { parse_int(parts[1], 0) } else { 0 };
+    let pat = if parts.len() >= 3 { parse_int(parts[2], 0) } else { 0 };
+    return maj * 10000 + min * 100 + pat;
+}
+
+fn ver_matches(ver: string, constraint: string) -> bool {
+    let c = constraint.trim();
+    if c == "" || c == "*" { return true; }
+    let s = ver_score(ver);
+    for clause in c.split(",") {
+        let cl = clause.trim();
+        if cl == "" { continue; }
+        if cl.starts_with(">=") {
+            if s < ver_score(cl.slice(2, cl.len())) { return false; }
+        } elif cl.starts_with("<=") {
+            if s > ver_score(cl.slice(2, cl.len())) { return false; }
+        } elif cl.starts_with(">") {
+            if s <= ver_score(cl.slice(1, cl.len())) { return false; }
+        } elif cl.starts_with("<") {
+            if s >= ver_score(cl.slice(1, cl.len())) { return false; }
+        } elif cl.starts_with("=") {
+            if s != ver_score(cl.slice(1, cl.len())) { return false; }
+        } else {
+            if s != ver_score(cl) { return false; }
+        }
+    }
+    return true;
+}
+
+fn http_get_raw(host: string, port: int, path: string) -> string {
+    let fd = yamos_tcp_connect(host, port);
+    if fd < 0 { return ""; }
+    let req = "GET " + path + " HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+    let _w = yamos_fd_write_str(fd, req);
+    let resp = "";
+    let tries = 0;
+    while tries < 200 {
+        let chunk = yamos_fd_read_str(fd, 8192);
+        if chunk == "EOF" { break; }
+        elif chunk.starts_with("OK:") {
+            resp = resp + chunk.slice(3, chunk.len());
+        } else {
+            let _s = yamos_sleep_ms(10);
+        }
+        tries = tries + 1;
+    }
+    let _c = yamos_fd_close(fd);
+    let sep = str_find(resp, "\r\n\r\n");
+    if sep >= 0 { return resp.slice(sep + 4, resp.len()); }
+    return "";
+}
+
+fn load_repo_text(repo: string, rel_path: string) -> string {
+    if repo.starts_with("http://") {
+        let rest = repo.slice(7, repo.len());
+        let slash = str_find(rest, "/");
+        let hp = if slash >= 0 { rest.slice(0, slash) } else { rest };
+        let base_p = if slash >= 0 { rest.slice(slash, rest.len()) } else { "" };
+        let col = str_find(hp, ":");
+        let host = if col > 0 { hp.slice(0, col) } else { hp };
+        let port = if col > 0 { parse_int(hp.slice(col + 1, hp.len()), 80) } else { 80 };
+        return http_get_raw(host, port, base_p + "/" + rel_path);
+    }
+    let rr = read_file(repo + "/" + rel_path);
+    if rr.is_ok() { return rr.unwrap(); }
+    return "";
+}
+
+fn verify_pkg_manifest(pkg: map) -> bool {
+    let msg = "YAMOSYPKG3|" + string(pkg["name"]) + "|" + string(pkg["version"]) + "|" +
+              string(pkg["sha256_b64u"]) + "|" + string(pkg["deps_csv"]);
+    let sig = string(pkg["ed25519_sig"]);
+    let pubk = string(pkg["pubkey"]);
+    if yam_pal_p10_ed25519_verify_hex(msg, sig, pubk) != 1 {
+        return false;
+    }
+    let pay = string(pkg["payload"]);
+    if pay != "" && yamos_sha256_b64u(pay) != string(pkg["sha256_b64u"]) {
+        return false;
+    }
+    return true;
+}
+
+// SAT/Constraint Solver across repo index JSON
+fn solve_constraints(index_pkgs: list, root_reqs: list) -> map {
+    let chosen_names = [];
+    let chosen_vers  = [];
+    let chosen_pkgs  = [];
+    let queue_name = [];
+    let queue_req  = [];
+    for r in root_reqs {
+        queue_name.push(string(r["name"]));
+        queue_req.push(string(r["req"]));
+    }
+    let qi = 0;
+    while qi < queue_name.len() {
+        let qn = queue_name[qi];
+        let qr = queue_req[qi];
+        qi = qi + 1;
+
+        // Check if already assigned -> verify constraint compatibility
+        let existing_idx = -1;
+        let ci = 0;
+        while ci < chosen_names.len() {
+            if chosen_names[ci] == qn { existing_idx = ci; break; }
+            ci = ci + 1;
+        }
+        if existing_idx >= 0 {
+            if not ver_matches(chosen_vers[existing_idx], qr) {
+                return map("ok", false, "error", "SAT conflict on " + qn + ": selected " + chosen_vers[existing_idx] + " violates " + qr);
+            }
+            continue;
+        }
+
+        // Pick highest compatible candidate (SAT unit propagation)
+        let best = map();
+        let best_score = -1;
+        for cand in index_pkgs {
+            if string(cand["name"]) == qn && ver_matches(string(cand["version"]), qr) {
+                let sc = ver_score(string(cand["version"]));
+                if sc > best_score {
+                    best_score = sc;
+                    best = cand;
+                }
+            }
+        }
+        if best_score < 0 {
+            return map("ok", false, "error", "UNSAT: no package " + qn + " satisfies " + qr);
+        }
+        chosen_names.push(qn);
+        chosen_vers.push(string(best["version"]));
+        chosen_pkgs.push(best);
+
+        let deps_csv = string(best["deps_csv"]);
+        if deps_csv != "" {
+            for d in deps_csv.split(";") {
+                let dt = d.trim();
+                if dt == "" { continue; }
+                let sp = str_find(dt, "@");
+                let dn = if sp > 0 { dt.slice(0, sp) } else { dt };
+                let dr = if sp > 0 { dt.slice(sp + 1, dt.len()) } else { "*" };
+                queue_name.push(dn);
+                queue_req.push(dr);
+            }
+        }
+    }
+    return map("ok", true, "packages", chosen_pkgs);
+}
+
+fn cmd_verify(argv: list) -> int {
+    if argv.len() < 2 { eprint("usage: ypkg3 verify <manifest.json>\n"); return 2; }
+    let rr = read_file(argv[1]);
+    if rr.is_err() { eprint("ypkg3: cannot read manifest\n"); return 1; }
+    let pkg = json_parse(rr.unwrap());
+    if not verify_pkg_manifest(pkg) {
+        println("YPKG3 FAIL signature_or_sha256_invalid pkg=" + string(pkg["name"]));
+        return 1;
+    }
+    println("YPKG3 PASS verified ed25519 pkg=" + string(pkg["name"]) + " ver=" + string(pkg["version"]));
+    return 0;
+}
+
+fn cmd_resolve(argv: list) -> int {
+    if argv.len() < 2 { eprint("usage: ypkg3 resolve <pkg[@req]> [--repo <path_or_http>] [--lock <spider.lock>]\n"); return 2; }
+    let repo = flag_val(argv, "--repo", "/etc/yamos/ypkg/repo");
+    let lock_path = flag_val(argv, "--lock", "/etc/yamos/ypkg/spider.lock");
+    let idx_txt = load_repo_text(repo, "index.json");
+    if idx_txt == "" { eprint("ypkg3: cannot load repo index\n"); return 1; }
+    let idx_json = json_parse(idx_txt);
+
+    let spec = argv[1];
+    let at = str_find(spec, "@");
+    let reqs = [map("name", if at > 0 { spec.slice(0, at) } else { spec },
+                    "req", if at > 0 { spec.slice(at + 1, spec.len()) } else { "*" })];
+    let sol = solve_constraints(idx_json["packages"], reqs);
+    if not bool(sol["ok"]) {
+        println("YPKG3 FAIL " + string(sol["error"]));
+        return 1;
+    }
+    let _d = dir_create("/etc");
+    let _d1b = dir_create("/etc/yamos");
+    let _d2 = dir_create("/etc/yamos/ypkg");
+    let _w = write_file(lock_path, json_stringify(sol));
+    println("YPKG3 RESOLVE PASS count=" + string(sol["packages"].len()) + " lock=" + lock_path);
+    return 0;
+}
+
+fn cmd_install(argv: list) -> int {
+    if argv.len() < 2 { eprint("usage: ypkg3 install <pkg[@req]> [--repo <path_or_http>] [--root <dir>]\n"); return 2; }
+    let repo = flag_val(argv, "--repo", "/etc/yamos/ypkg/repo");
+    let root = flag_val(argv, "--root", "");
+    let idx_txt = load_repo_text(repo, "index.json");
+    if idx_txt == "" { eprint("ypkg3: repo unavailable\n"); return 1; }
+    let idx_json = json_parse(idx_txt);
+
+    let spec = argv[1];
+    let at = str_find(spec, "@");
+    let reqs = [map("name", if at > 0 { spec.slice(0, at) } else { spec },
+                    "req", if at > 0 { spec.slice(at + 1, spec.len()) } else { "*" })];
+    let sol = solve_constraints(idx_json["packages"], reqs);
+    if not bool(sol["ok"]) {
+        println("YPKG3 INSTALL FAIL " + string(sol["error"]));
+        return 1;
+    }
+
+    // Fail-closed: verify ALL manifests & payloads BEFORE installing any file
+    for p in sol["packages"] {
+        if not verify_pkg_manifest(p) {
+            println("YPKG3 INSTALL REJECTED tampered Ed25519/SHA256 pkg=" + string(p["name"]));
+            let _al = yamos_audit_log("YPKG3", "REJECT tampered pkg=" + string(p["name"]));
+            return 1;
+        }
+    }
+
+    let _d1 = dir_create("/etc");
+    let _d1b = dir_create("/etc/yamos");
+    let _d2 = dir_create("/etc/yamos/ypkg");
+    if root != "" { let _dr = dir_create(root); let _db = dir_create(root + "/bin"); }
+    else { let _db = dir_create("/usr"); let _db2 = dir_create("/usr/local"); let _db3 = dir_create("/usr/local/bin"); }
+
+    let installed = [];
+    for p in sol["packages"] {
+        let dest_dir = if root != "" { root + "/bin" } else { "/usr/local/bin" };
+        let dest = dest_dir + "/" + string(p["name"]);
+        let _w = write_file(dest, string(p["payload"]));
+        let _fs = yamos_fsync_file(dest);
+        installed.push(map("name", p["name"], "version", p["version"], "path", dest));
+    }
+    let _wl = write_file("/etc/yamos/ypkg/installed.json", json_stringify(installed));
+    let _al = yamos_audit_log("YPKG3", "installed " + spec + " count=" + string(installed.len()));
+    let _fl = yamos_audit_flush();
+    println("YPKG3 INSTALL PASS pkgs=" + string(installed.len()));
+    return 0;
+}
+
+fn cmd_boot(argv: list) -> int {
+    if argv.len() < 2 { eprint("usage: ypkg3 boot <status|stage <ver>|confirm|fail-next|rollback> [--json]\n"); return 2; }
+    let sub = argv[1];
+    let vol = flag_val(argv, "--vol", "/mnt/yamfs");
+    if sub == "status" {
+        let _rc = yam_pal_p10_boot_ctl(1, "", "");
+        println(yam_pal_p10_last_boot_json());
+        return 0;
+    }
+    if sub == "stage" {
+        let ver = if argv.len() >= 3 && not argv[2].starts_with("--") { argv[2] } else { "0.10.1" };
+        let snap = flag_val(argv, "--snap", "ab_slot_prev");
+        // Snapshot current YamFS volume atomically prior to staging B slot
+        let _sc = yam_pal_p10_yamfs_ctl(2 /* YAMFS_CTL_SNAP_CREATE */, vol, snap, "");
+        let rc = yam_pal_p10_boot_ctl(2, ver, snap);
+        println(yam_pal_p10_last_boot_json());
+        return if rc == 0 { 0 } else { 1 };
+    }
+    if sub == "confirm" {
+        let rc = yam_pal_p10_boot_ctl(3, "", "");
+        println(yam_pal_p10_last_boot_json());
+        return if rc == 0 { 0 } else { 1 };
+    }
+    if sub == "fail-next" {
+        let rc = yam_pal_p10_boot_ctl(4, "", "");
+        println(yam_pal_p10_last_boot_json());
+        return if rc == 0 { 0 } else { 1 };
+    }
+    if sub == "rollback" {
+        let rc = yam_pal_p10_boot_ctl(5, "", "");
+        println(yam_pal_p10_last_boot_json());
+        return if rc == 0 { 0 } else { 1 };
+    }
+    eprint("ypkg3 boot: unknown action\n");
+    return 2;
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("usage: ypkg3 <verify|resolve|install|boot|list> [args...]");
+        return 0;
+    }
+    let sub = argv[0];
+    if sub == "verify"  { return cmd_verify(argv); }
+    if sub == "resolve" { return cmd_resolve(argv); }
+    if sub == "install" { return cmd_install(argv); }
+    if sub == "boot"    { return cmd_boot(argv); }
+    if sub == "list" {
+        let rr = read_file("/etc/yamos/ypkg/installed.json");
+        println(if rr.is_ok() { rr.unwrap() } else { "[]" });
+        return 0;
+    }
+    eprint("ypkg3: unknown subcommand\n");
+    return 2;
+}

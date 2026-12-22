@@ -1,0 +1,159 @@
+// ============================================================================
+// YamOS Phase 10 — /bin/yamlog: Structured JSON Logs & OpenMetrics /metrics
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_telemetry_json() -> string;
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == name { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv { if a == name { return true; } }
+    return false;
+}
+
+fn build_logs_json(unit_filter: string) -> string {
+    let rows = [];
+    let jr = read_file("/var/log/yamd/journal.jsonl");
+    if jr.is_ok() {
+        for raw in jr.unwrap().split("\n") {
+            let t = raw.trim();
+            if t == "" { continue; }
+            if unit_filter != "" && not t.contains("\"unit\":\"" + unit_filter + "\"") { continue; }
+            rows.push(json_parse(t));
+        }
+    }
+    return json_stringify(map("count", rows.len(), "entries", rows));
+}
+
+fn build_prometheus_metrics() -> string {
+    let tel = json_parse(yam_pal_p10_telemetry_json());
+    let yamd_units = 0;
+    let yamd_restarts = 0;
+    let sr = read_file("/var/lib/yamd/state.json");
+    if sr.is_ok() {
+        let st = json_parse(sr.unwrap());
+        yamd_units = st["units"].len();
+        for u in st["units"] { yamd_restarts = yamd_restarts + int(u["restarts"]); }
+    }
+    let pods_cnt = 0;
+    let pd = list_dir("/var/lib/yampods");
+    if pd.is_ok() {
+        for f in pd.unwrap() { if f.ends_with(".json") { pods_cnt = pods_cnt + 1; } }
+    }
+    let ci_runs = 0;
+    let cr = read_file("/var/lib/cloud-init/status.json");
+    if cr.is_ok() {
+        let cs = json_parse(cr.unwrap());
+        ci_runs = int(cs["runs"]);
+    }
+
+    let out = "";
+    out = out + "# HELP yamos_sched_tasks Total scheduled tasks\n";
+    out = out + "# TYPE yamos_sched_tasks gauge\n";
+    out = out + "yamos_sched_tasks " + string(tel["tasks"]) + "\n";
+    out = out + "# HELP yamos_mem_free_bytes Free physical memory in bytes\n";
+    out = out + "# TYPE yamos_mem_free_bytes gauge\n";
+    out = out + "yamos_mem_free_bytes " + string(tel["mem_free"]) + "\n";
+    out = out + "# HELP yamos_pagecache_hits_total Page cache hits\n";
+    out = out + "# TYPE yamos_pagecache_hits_total counter\n";
+    out = out + "yamos_pagecache_hits_total " + string(tel["pc_hits"]) + "\n";
+    out = out + "# HELP yamos_psi_cpu_some_us_total CPU PSI stall microseconds\n";
+    out = out + "# TYPE yamos_psi_cpu_some_us_total counter\n";
+    out = out + "yamos_psi_cpu_some_us_total " + string(tel["psi_cpu_us"]) + "\n";
+    out = out + "# HELP yamos_yamfs_gen Current YamFS generation\n";
+    out = out + "# TYPE yamos_yamfs_gen counter\n";
+    out = out + "yamos_yamfs_gen " + string(tel["yamfs_gen"]) + "\n";
+    out = out + "# HELP yamos_yamd_units Managed yamd service units\n";
+    out = out + "# TYPE yamos_yamd_units gauge\n";
+    out = out + "yamos_yamd_units " + string(yamd_units) + "\n";
+    out = out + "# HELP yamos_yamd_restarts_total Total yamd watchdog restarts\n";
+    out = out + "# TYPE yamos_yamd_restarts_total counter\n";
+    out = out + "yamos_yamd_restarts_total " + string(yamd_restarts) + "\n";
+    out = out + "# HELP yamos_yampods_total Active/tracked YamPods\n";
+    out = out + "# TYPE yamos_yampods_total gauge\n";
+    out = out + "yamos_yampods_total " + string(pods_cnt) + "\n";
+    out = out + "# HELP yamos_cloud_init_runs_total Cloud-init runs completed\n";
+    out = out + "# TYPE yamos_cloud_init_runs_total counter\n";
+    out = out + "yamos_cloud_init_runs_total " + string(ci_runs) + "\n";
+    return out;
+}
+
+fn cmd_serve(port: int, max_reqs: int) -> int {
+    let lfd = yamos_tcp_listen("0.0.0.0", port, 1);
+    if lfd < 0 {
+        eprint("yamlog: listen failed on port " + string(port) + "\n");
+        return 1;
+    }
+    println("YAMLOG LISTEN 0.0.0.0:" + string(port));
+    let handled = 0;
+    while max_reqs == 0 || handled < max_reqs {
+        let cfd = yamos_tcp_accept(lfd);
+        if cfd >= 0 {
+            let req = yamos_fd_read_str(cfd, 4096);
+            let body = "";
+            let ct = "text/plain; version=0.0.4";
+            if req.contains("GET /logs") {
+                body = build_logs_json("");
+                ct = "application/json";
+            } else {
+                body = build_prometheus_metrics();
+            }
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + ct + "\r\nContent-Length: " +
+                      string(body.len()) + "\r\nConnection: close\r\n\r\n";
+            let _w = yamos_fd_write_str(cfd, hdr + body);
+            let _c = yamos_fd_close(cfd);
+            handled = handled + 1;
+        } else {
+            let _s = yamos_sleep_ms(10);
+        }
+    }
+    let _cl = yamos_fd_close(lfd);
+    return 0;
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("usage: yamlog <query|metrics|serve> [options]");
+        return 0;
+    }
+    let sub = argv[0];
+    if sub == "query" {
+        let unit = flag_val(argv, "--unit", "");
+        println(build_logs_json(unit));
+        return 0;
+    }
+    if sub == "metrics" {
+        print(build_prometheus_metrics());
+        return 0;
+    }
+    if sub == "serve" {
+        let port = parse_int(flag_val(argv, "--port", "9100"), 9100);
+        let maxr = parse_int(flag_val(argv, "--max-reqs", "0"), 0);
+        return cmd_serve(port, maxr);
+    }
+    eprint("yamlog: unknown subcommand\n");
+    return 2;
+}

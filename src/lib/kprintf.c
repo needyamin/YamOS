@@ -274,6 +274,7 @@ static spinlock_t g_kprintf_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE, "kprin
 
 void kprintf_panic_unlock(void) {
     __atomic_clear(&g_kprintf_lock.locked, __ATOMIC_RELEASE);
+    serial_panic_unlock();
     fb_panic_unlock();
 }
 

@@ -285,7 +285,7 @@ int sscanf(const char *str, const char *fmt, ...) {
 int printf(const char *fmt, ...) {
     char buf[2048]; va_list a; va_start(a, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, a); va_end(a);
-    syscall3(SYS_WRITE, 1, (u64)buf, (u64)n);
+    if (n > 0) syscall3(SYS_WRITE_FD, 1, (u64)buf, (u64)n);
     return n;
 }
 int fprintf(FILE *fp, const char *fmt, ...) {
@@ -321,8 +321,8 @@ int setvbuf(FILE *fp, char *buf, int mode, usize size) {
 }
 int puts(const char *s) {
     if (!s) return -1;
-    syscall3(SYS_WRITE, 1, (u64)s, (u64)strlen(s));
-    syscall3(SYS_WRITE, 1, (u64)"\n", 1);
+    syscall3(SYS_WRITE_FD, 1, (u64)s, (u64)strlen(s));
+    syscall3(SYS_WRITE_FD, 1, (u64)"\n", 1);
     return 0;
 }
 void perror(const char *s) {

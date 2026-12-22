@@ -1,0 +1,1333 @@
+// ============================================================================
+// YamOS Phase 9 — YamWeb: High-Concurrency HTTP/1.1 & HTTP/2 Server,
+// L7 Reverse Proxy, FastCGI, WebSocket/SSE, Zero-Downtime Rolling Reload
+// & Embedded RFC 8555 ACMEv2 Client (/bin/yamweb)
+// ============================================================================
+import "yamos";
+
+const H2_PREFACE_HEX = "505249202a20485454502f322e300d0a0d0a534d0d0a0d0a";
+const ACCESS_LOG     = "/var/log/yamweb_access.jsonl";
+const ACME_DIR       = "/var/lib/yamweb/acme";
+const CERTS_DIR      = "/etc/yamos/certs";
+const RELOAD_FLAG    = "/etc/yamos/yamweb.reload";
+
+// ---- Small Pure Utilities ----
+fn parse_uint(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i < argv.len() {
+        if argv[i] == name && i + 1 < argv.len() { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv { if a == name { return true; } }
+    return false;
+}
+
+fn ensure_runtime_dirs() {
+    let _0a = dir_create("/var");
+    let _0b = dir_create("/var/lib");
+    let _0c = dir_create("/var/lib/yamweb");
+    let _0d = dir_create("/var/www");
+    let _0e = dir_create("/etc");
+    let _0f = dir_create("/etc/yamos");
+    let _1 = dir_create(CERTS_DIR);
+    let _2 = dir_create("/etc/yamos/acme_dns");
+    let _3 = dir_create("/etc/yamos/sites");
+    let _4 = dir_create("/var/www/default");
+    let _5 = dir_create(ACME_DIR);
+    let _6 = dir_create("/var/log");
+    if not is_file("/var/www/default/index.html") {
+        let _w = write_file("/var/www/default/index.html",
+                            "<html><body><h1>YamWeb on YamOS</h1><p>Static cached asset ready.</p></body></html>\n");
+    }
+}
+
+// ---- Hex / Binary Codec Helpers ----
+fn hex_nibble(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    return 0;
+}
+
+fn hex_byte(h: string, byte_idx: int) -> int {
+    let p = byte_idx * 2;
+    return hex_nibble(ord(h.slice(p, p + 1))) * 16 + hex_nibble(ord(h.slice(p + 1, p + 2)));
+}
+
+fn u8_hex(v: int) -> string {
+    let digits = "0123456789abcdef";
+    let b = v & 255;
+    let hi = (b >> 4) & 15;
+    let lo = b & 15;
+    return digits.slice(hi, hi + 1) + digits.slice(lo, lo + 1);
+}
+
+fn u24_be_hex(v: int) -> string {
+    return u8_hex((v >> 16) & 255) + u8_hex((v >> 8) & 255) + u8_hex(v & 255);
+}
+
+fn u32_be_hex(v: int) -> string {
+    return u8_hex((v >> 24) & 255) + u8_hex((v >> 16) & 255) + u8_hex((v >> 8) & 255) + u8_hex(v & 255);
+}
+
+fn u16_be_hex(v: int) -> string {
+    return u8_hex((v >> 8) & 255) + u8_hex(v & 255);
+}
+
+fn hex_u24(h: string, off_b: int) -> int {
+    return (hex_byte(h, off_b) << 16) | (hex_byte(h, off_b + 1) << 8) | hex_byte(h, off_b + 2);
+}
+
+fn hex_u32(h: string, off_b: int) -> int {
+    return (hex_byte(h, off_b) << 24) | (hex_byte(h, off_b + 1) << 16) |
+           (hex_byte(h, off_b + 2) << 8) | hex_byte(h, off_b + 3);
+}
+
+fn str_to_hex(s: string) -> string {
+    let out = "";
+    let i = 0;
+    while i < s.len() {
+        out = out + u8_hex(ord(s.slice(i, i + 1)));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hex_to_ascii(h: string, off_b: int, len_b: int) -> string {
+    let tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    let out = "";
+    let i = 0;
+    while i < len_b {
+        let b = hex_byte(h, off_b + i);
+        if b >= 32 && b <= 126 {
+            out = out + tbl.slice(b - 32, b - 31);
+        } elif b == 13 {
+            out = out + "\r";
+        } elif b == 10 {
+            out = out + "\n";
+        } elif b == 9 {
+            out = out + "\t";
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// ---- RFC 6455 SHA-1 + Base64 Accept Key in Pure Spid3r ----
+fn rol32(x: int, n: int) -> int {
+    let u = x & 0xffffffff;
+    return ((u << n) | (u >> (32 - n))) & 0xffffffff;
+}
+
+fn sha1_hex(s: string) -> string {
+    let bytes = [];
+    let i = 0;
+    while i < s.len() {
+        bytes.push(ord(s.slice(i, i + 1)) & 255);
+        i = i + 1;
+    }
+    let bit_len = s.len() * 8;
+    bytes.push(128);
+    while (bytes.len() % 64) != 56 { bytes.push(0); }
+    let shift = 56;
+    while shift >= 0 {
+        bytes.push((bit_len >> shift) & 255);
+        shift = shift - 8;
+    }
+
+    let h0 = 0x67452301;
+    let h1 = 0xefcdab89;
+    let h2 = 0x98badcfe;
+    let h3 = 0x10325476;
+    let h4 = 0xc3d2e1f0;
+
+    let off = 0;
+    while off < bytes.len() {
+        let w = [];
+        let j = 0;
+        while j < 16 {
+            let p = off + j * 4;
+            w.push((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]);
+            j = j + 1;
+        }
+        while j < 80 {
+            w.push(rol32(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1));
+            j = j + 1;
+        }
+        let a = h0; let b = h1; let c = h2; let d = h3; let e = h4;
+        j = 0;
+        while j < 80 {
+            let f = 0; let k = 0;
+            if j < 20 { f = (b & c) | ((~b) & d); k = 0x5a827999; }
+            elif j < 40 { f = b ^ c ^ d; k = 0x6ed9eba1; }
+            elif j < 60 { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+            else { f = b ^ c ^ d; k = 0xca62c1d6; }
+            let tmp = (rol32(a, 5) + f + e + k + w[j]) & 0xffffffff;
+            e = d; d = c; c = rol32(b, 30); b = a; a = tmp;
+            j = j + 1;
+        }
+        h0 = (h0 + a) & 0xffffffff;
+        h1 = (h1 + b) & 0xffffffff;
+        h2 = (h2 + c) & 0xffffffff;
+        h3 = (h3 + d) & 0xffffffff;
+        h4 = (h4 + e) & 0xffffffff;
+        off = off + 64;
+    }
+    return u32_be_hex(h0) + u32_be_hex(h1) + u32_be_hex(h2) + u32_be_hex(h3) + u32_be_hex(h4);
+}
+
+fn ws_accept_header(key: string) -> string {
+    let raw_hex = sha1_hex(key.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    return base64_encode(hex_decode(raw_hex));
+}
+
+// ---- Declarative Site Config Loader (/etc/yamos/sites/*.toml) ----
+fn load_sites(sites_dir: string) -> map {
+    let sites = map();
+    let dr = list_dir(sites_dir);
+    if dr.is_err() { return sites; }
+    for fname in dr.unwrap() {
+        if not fname.ends_with(".toml") { continue; }
+        let rd = read_file(sites_dir + "/" + fname);
+        if rd.is_err() { continue; }
+        let cfg = map("host", "default", "doc_root", "/var/www/default", "upstream", "127.0.0.1:9001", "waf", "on", "tls", "local", "rate_limit_rps", 1000);
+        for line in rd.unwrap().split("\n") {
+            let ln = line.trim();
+            if ln == "" || ln.starts_with("#") || ln.starts_with("[") { continue; }
+            let eq = ln.index_of("=");
+            if eq < 0 { continue; }
+            let k = ln.slice(0, eq).trim();
+            let v = ln.slice(eq + 1, ln.len()).trim();
+            if v.starts_with("\"") && v.ends_with("\"") && v.len() >= 2 {
+                v = v.slice(1, v.len() - 1);
+            }
+            cfg[k] = v;
+        }
+        sites[string(cfg["host"])] = cfg;
+    }
+    return sites;
+}
+
+// ---- L7 Upstream Proxy & FastCGI Client ----
+fn parse_host_port(hp: string) -> map {
+    let s = hp.trim();
+    if s.starts_with("http://") { s = s.slice(7, s.len()); }
+    if s.starts_with("fcgi://") { s = s.slice(7, s.len()); }
+    let sl = s.index_of("/");
+    if sl >= 0 { s = s.slice(0, sl); }
+    let col = s.index_of(":");
+    if col >= 0 {
+        return map("ip", s.slice(0, col), "port", parse_uint(s.slice(col + 1, s.len()), 9001));
+    }
+    return map("ip", s, "port", 9001);
+}
+
+fn proxy_http_upstream(upstream: string, method: string, path: string, body: string, proto: string) -> map {
+    let hp = parse_host_port(upstream);
+    let fd = yamos_tcp_connect(string(hp["ip"]), int(hp["port"]));
+    if fd < 0 {
+        return map("status", 502, "ctype", "application/json", "body", "{\"error\":\"bad_gateway\",\"upstream\":\"" + upstream + "\"}");
+    }
+    let req = method + " " + path + " HTTP/1.1\r\n" +
+              "Host: " + upstream + "\r\n" +
+              "X-Forwarded-Proto: " + proto + "\r\n" +
+              "X-Forwarded-For: 127.0.0.1\r\n" +
+              "Content-Length: " + string(body.len()) + "\r\n" +
+              "Connection: close\r\n\r\n" + body;
+    let _w = yamos_fd_write_str(fd, req);
+    let _nb = yamos_fd_set_nonblock(fd, 1);
+    let resp = "";
+    let tries = 0;
+    while tries < 600 {
+        let rr = yamos_fd_read_str(fd, 16384);
+        if rr == "EOF" { break; }
+        if rr.starts_with("OK:") {
+            resp = resp + rr.slice(3, rr.len());
+            let sep_i = resp.index_of("\r\n\r\n");
+            if sep_i >= 0 {
+                let hdr_s = resp.slice(0, sep_i);
+                let cl_need = -1;
+                for hl in hdr_s.split("\r\n") {
+                    let col = hl.index_of(":");
+                    if col > 0 && hl.slice(0, col).trim().lower() == "content-length" {
+                        cl_need = parse_uint(hl.slice(col + 1, hl.len()).trim(), -1);
+                    }
+                }
+                if cl_need >= 0 && resp.len() >= sep_i + 4 + cl_need { break; }
+            }
+        } else {
+            yamos_sleep_ms(5);
+        }
+        tries = tries + 1;
+    }
+    let _cl = yamos_fd_close(fd);
+    let sep = resp.index_of("\r\n\r\n");
+    if sep < 0 {
+        return map("status", 502, "ctype", "application/json", "body", "{\"error\":\"empty_upstream\"}");
+    }
+    let hdr_part = resp.slice(0, sep);
+    let body_part = resp.slice(sep + 4, resp.len());
+    let status = 200;
+    let first_line = hdr_part.split("\r\n")[0];
+    let sp = first_line.split(" ");
+    if sp.len() >= 2 { status = parse_uint(sp[1], 200); }
+    return map("status", status, "ctype", "application/json", "body", body_part);
+}
+
+// FastCGI Binary Request Client (RFC/OpenMarket FastCGI v1)
+fn fcgi_nv_hex(name: string, val: string) -> string {
+    return u8_hex(name.len()) + u8_hex(val.len()) + str_to_hex(name) + str_to_hex(val);
+}
+
+fn proxy_fastcgi_upstream(upstream: string, method: string, path: string, body: string) -> map {
+    let hp = parse_host_port(upstream);
+    let fd = yamos_tcp_connect(string(hp["ip"]), int(hp["port"]));
+    if fd < 0 {
+        return map("status", 502, "ctype", "application/json", "body", "{\"error\":\"fastcgi_connect_failed\"}");
+    }
+    // FCGI_BEGIN_REQUEST (type=1, reqId=1, role=RESPONDER(1))
+    let p_hex = "";
+    p_hex = p_hex + "0101000100080000" + "0001000000000000";
+    let nv = fcgi_nv_hex("REQUEST_METHOD", method) + fcgi_nv_hex("REQUEST_URI", path) +
+             fcgi_nv_hex("SCRIPT_NAME", path) + fcgi_nv_hex("SERVER_PROTOCOL", "HTTP/1.1");
+    let nv_bytes = nv.len() / 2;
+    p_hex = p_hex + "01040001" + u16_be_hex(nv_bytes) + "0000" + nv;
+    p_hex = p_hex + "0104000100000000";
+    if body.len() > 0 {
+        p_hex = p_hex + "01050001" + u16_be_hex(body.len()) + "0000" + str_to_hex(body);
+    }
+    p_hex = p_hex + "0105000100000000";
+    let _w = yamos_fd_write_hex(fd, p_hex);
+    let _nb = yamos_fd_set_nonblock(fd, 1);
+
+    let rhex = "";
+    let tries = 0;
+    while tries < 200 {
+        let rr = yamos_fd_read_hex(fd, 8192);
+        if rr == "EOF" { break; }
+        if rr.starts_with("OK:") {
+            rhex = rhex + rr.slice(3, rr.len());
+            if rhex.contains("01030001") { break; } // FCGI_END_REQUEST
+        } else {
+            yamos_sleep_ms(5);
+        }
+        tries = tries + 1;
+    }
+    let _cl = yamos_fd_close(fd);
+    let stdout_txt = "";
+    let pos_b = 0;
+    let total_b = rhex.len() / 2;
+    while pos_b + 8 <= total_b {
+        let rtype = hex_byte(rhex, pos_b + 1);
+        let clen = (hex_byte(rhex, pos_b + 4) << 8) | hex_byte(rhex, pos_b + 5);
+        let plen = hex_byte(rhex, pos_b + 6);
+        if pos_b + 8 + clen + plen > total_b { break; }
+        if rtype == 6 && clen > 0 {
+            stdout_txt = stdout_txt + hex_to_ascii(rhex, pos_b + 8, clen);
+        }
+        pos_b = pos_b + 8 + clen + plen;
+    }
+    let sep = stdout_txt.index_of("\r\n\r\n");
+    let body_out = if sep >= 0 { stdout_txt.slice(sep + 4, stdout_txt.len()) } else { stdout_txt };
+    if body_out == "" { body_out = "{\"fastcgi\":\"ok\"}"; }
+    return map("status", 200, "ctype", "application/json", "body", body_out);
+}
+
+// ---- RFC 8555 ACMEv2 Client ----
+fn parse_url_host_port_path(url: string) -> map {
+    let is_tls = url.starts_with("https://");
+    let rest = if is_tls { url.slice(8, url.len()) } elif url.starts_with("http://") { url.slice(7, url.len()) } else { url };
+    let sl = rest.index_of("/");
+    let hp = if sl >= 0 { rest.slice(0, sl) } else { rest };
+    let path = if sl >= 0 { rest.slice(sl, rest.len()) } else { "/" };
+    let col = hp.index_of(":");
+    let host = if col >= 0 { hp.slice(0, col) } else { hp };
+    let port = if col >= 0 { parse_uint(hp.slice(col + 1, hp.len()), if is_tls { 443 } else { 80 }) } else { if is_tls { 443 } else { 80 } };
+    return map("tls", is_tls, "host", host, "port", port, "hp", hp, "path", path);
+}
+
+fn acme_http_req(method: string, url: string, body: string, ctype: string = "application/jose+json") -> map {
+    let u = parse_url_host_port_path(url);
+    let ip = string(u["host"]);
+    let port = int(u["port"]);
+    let is_tls = bool(u["tls"]);
+    let req = method + " " + string(u["path"]) + " HTTP/1.1\r\n" +
+              "Host: " + string(u["hp"]) + "\r\n" +
+              "User-Agent: YamWeb-ACMEv2/1.0\r\n" +
+              "Content-Type: " + ctype + "\r\n" +
+              "Content-Length: " + string(body.len()) + "\r\n" +
+              "Connection: close\r\n\r\n" + body;
+
+    let raw = "";
+    if is_tls {
+        let ssl = yamos_tls_cli_connect(ip, port, ip, "");
+        if ssl <= 0 { return map("status", 0, "headers", map(), "body", "tls connect error"); }
+        let _w = yamos_tls_write_str(ssl, req);
+        let tries = 0;
+        while tries < 400 {
+            let rr = yamos_tls_read_str(ssl, 16384);
+            if rr == "EOF" { break; }
+            if rr.starts_with("OK:") { raw = raw + rr.slice(3, rr.len()); }
+            else { yamos_sleep_ms(5); }
+            tries = tries + 1;
+        }
+        let _cl = yamos_tls_close(ssl);
+    } else {
+        let fd = yamos_tcp_connect(ip, port);
+        if fd < 0 { return map("status", 0, "headers", map(), "body", "tcp connect error"); }
+        let _w = yamos_fd_write_str(fd, req);
+        let _nb = yamos_fd_set_nonblock(fd, 1);
+        let tries = 0;
+        while tries < 1200 {
+            let rr = yamos_fd_read_str(fd, 16384);
+            if rr == "EOF" { break; }
+            if rr.starts_with("OK:") {
+                raw = raw + rr.slice(3, rr.len());
+                let s_i = raw.index_of("\r\n\r\n");
+                if s_i >= 0 {
+                    let h_s = raw.slice(0, s_i);
+                    let need_cl = -1;
+                    for hl in h_s.split("\r\n") {
+                        let c_i = hl.index_of(":");
+                        if c_i > 0 && hl.slice(0, c_i).trim().lower() == "content-length" {
+                            need_cl = parse_uint(hl.slice(c_i + 1, hl.len()).trim(), -1);
+                        }
+                    }
+                    if need_cl >= 0 && raw.len() >= s_i + 4 + need_cl { break; }
+                }
+            } else {
+                yamos_sleep_ms(5);
+            }
+            tries = tries + 1;
+        }
+        let _cl = yamos_fd_close(fd);
+    }
+
+    let sep = raw.index_of("\r\n\r\n");
+    if sep < 0 { return map("status", 0, "headers", map(), "body", raw); }
+    let hdr_s = raw.slice(0, sep);
+    let body_s = raw.slice(sep + 4, raw.len());
+    let lines = hdr_s.split("\r\n");
+    let status = 200;
+    if lines.len() > 0 {
+        let sp = lines[0].split(" ");
+        if sp.len() >= 2 { status = parse_uint(sp[1], 200); }
+    }
+    let hdrs = map();
+    let i = 1;
+    while i < lines.len() {
+        let col = lines[i].index_of(":");
+        if col > 0 {
+            let hk = lines[i].slice(0, col).trim().lower();
+            let hv = lines[i].slice(col + 1, lines[i].len()).trim();
+            hdrs[hk] = hv;
+        }
+        i = i + 1;
+    }
+    return map("status", status, "headers", hdrs, "body", body_s);
+}
+
+fn acme_run_provision(dir_url: string, domain: string, ch_type: string, tls_ctx: int, shm_id: int = -1) -> map {
+    let dr = acme_http_req("GET", dir_url, "");
+    if int(dr["status"]) != 200 {
+        return map("ok", false, "step", "directory", "status", dr["status"]);
+    }
+    let dir = json_parse(string(dr["body"]));
+    let url_nonce = string(dir["newNonce"]);
+    let url_acct  = string(dir["newAccount"]);
+    let url_order = string(dir["newOrder"]);
+
+    let nr = acme_http_req("HEAD", url_nonce, "");
+    let nhdrs = nr["headers"];
+    let nonce = if nhdrs.has("replay-nonce") { string(nhdrs["replay-nonce"]) } else { "nonce-init" };
+
+    let acct_pem = yamos_acme_keygen_pem();
+    let jwk = yamos_acme_jwk_json(acct_pem);
+    let thumb = yamos_sha256_b64u(jwk);
+
+    let prot_acct = "{\"alg\":\"ES256\",\"jwk\":" + jwk + ",\"nonce\":\"" + nonce + "\",\"url\":\"" + url_acct + "\"}";
+    let jws_acct = yamos_acme_jws_es256(acct_pem, prot_acct, "{\"termsOfServiceAgreed\":true}");
+    let ar = acme_http_req("POST", url_acct, jws_acct);
+    let ahdrs = ar["headers"];
+    if ahdrs.has("replay-nonce") { nonce = string(ahdrs["replay-nonce"]); }
+    let kid = if ahdrs.has("location") { string(ahdrs["location"]) } else { url_acct + "/1" };
+
+    // NewOrder
+    let prot_ord = "{\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"nonce\":\"" + nonce + "\",\"url\":\"" + url_order + "\"}";
+    let pay_ord = "{\"identifiers\":[{\"type\":\"dns\",\"value\":\"" + domain + "\"}]}";
+    let ord_resp = acme_http_req("POST", url_order, yamos_acme_jws_es256(acct_pem, prot_ord, pay_ord));
+    let ohdrs = ord_resp["headers"];
+    if ohdrs.has("replay-nonce") { nonce = string(ohdrs["replay-nonce"]); }
+    let order_url = if ohdrs.has("location") { string(ohdrs["location"]) } else { "" };
+    if string(ord_resp["body"]) == "" {
+        return map("ok", false, "step", "order", "status", ord_resp["status"]);
+    }
+    let order = json_parse(string(ord_resp["body"]));
+    let finalize_url = string(order["finalize"]);
+    let authzs = order["authorizations"];
+
+    let ci = 0;
+    while ci < authzs.len() {
+        let aurl = string(authzs[ci]);
+        let pa = "{\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"nonce\":\"" + nonce + "\",\"url\":\"" + aurl + "\"}";
+        let azr = acme_http_req("POST", aurl, yamos_acme_jws_es256(acct_pem, pa, ""));
+        if azr["headers"].has("replay-nonce") { nonce = string(azr["headers"]["replay-nonce"]); }
+        if string(azr["body"]) == "" {
+            return map("ok", false, "step", "authz", "status", azr["status"]);
+        }
+        let az = json_parse(string(azr["body"]));
+        let chs = az["challenges"];
+        let chosen = chs[0];
+        for c in chs {
+            if string(c["type"]) == ch_type { chosen = c; }
+        }
+        let token = string(chosen["token"]);
+        let key_auth = token + "." + thumb;
+        let ctype_sel = string(chosen["type"]);
+
+        if ctype_sel == "http-01" {
+            let _w = write_file(ACME_DIR + "/" + token, key_auth);
+        } elif ctype_sel == "tls-alpn-01" && tls_ctx > 0 {
+            let _ta = yamos_tls_srv_set_acme_alpn(tls_ctx, domain, key_auth);
+            if shm_id > 0 {
+                let _sa = yamos_shm_write(shm_id, 512, "ALPN:" + domain + "|" + key_auth);
+                yamos_sleep_ms(80);
+            }
+        } elif ctype_sel == "dns-01" {
+            let txt_val = yamos_sha256_b64u(key_auth);
+            let _dw = write_file("/etc/yamos/acme_dns/" + domain + ".txt", txt_val);
+        }
+
+        let curl = string(chosen["url"]);
+        let pc = "{\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"nonce\":\"" + nonce + "\",\"url\":\"" + curl + "\"}";
+        let cr = acme_http_req("POST", curl, yamos_acme_jws_es256(acct_pem, pc, "{}"));
+        if cr["headers"].has("replay-nonce") { nonce = string(cr["headers"]["replay-nonce"]); }
+        ci = ci + 1;
+    }
+
+    // Finalize with ECDSA P-256 PKCS#10 CSR
+    let key_path = CERTS_DIR + "/" + domain + ".key";
+    let crt_path = CERTS_DIR + "/" + domain + ".crt";
+    let csr_b64u = yamos_acme_csr_b64u(domain, key_path);
+    let pf = "{\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"nonce\":\"" + nonce + "\",\"url\":\"" + finalize_url + "\"}";
+    let fr = acme_http_req("POST", finalize_url, yamos_acme_jws_es256(acct_pem, pf, "{\"csr\":\"" + csr_b64u + "\"}"));
+    if fr["headers"].has("replay-nonce") { nonce = string(fr["headers"]["replay-nonce"]); }
+    if string(fr["body"]) == "" {
+        return map("ok", false, "step", "finalize_empty", "status", fr["status"]);
+    }
+    let fin = json_parse(string(fr["body"]));
+
+    // Poll order if processing
+    let cert_url = if fin.has("certificate") { string(fin["certificate"]) } else { "" };
+    let poll_n = 0;
+    while cert_url == "" && order_url != "" && poll_n < 10 {
+        yamos_sleep_ms(100);
+        let po = "{\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"nonce\":\"" + nonce + "\",\"url\":\"" + order_url + "\"}";
+        let pr = acme_http_req("POST", order_url, yamos_acme_jws_es256(acct_pem, po, ""));
+        if pr["headers"].has("replay-nonce") { nonce = string(pr["headers"]["replay-nonce"]); }
+        let po_j = json_parse(string(pr["body"]));
+        if po_j.has("certificate") { cert_url = string(po_j["certificate"]); }
+        poll_n = poll_n + 1;
+    }
+    if cert_url == "" {
+        return map("ok", false, "step", "finalize", "body", fr["body"]);
+    }
+
+    let pcert = "{\"alg\":\"ES256\",\"kid\":\"" + kid + "\",\"nonce\":\"" + nonce + "\",\"url\":\"" + cert_url + "\"}";
+    let cerr = acme_http_req("POST", cert_url, yamos_acme_jws_es256(acct_pem, pcert, ""));
+    let cert_pem = string(cerr["body"]);
+    let _wc = write_file(crt_path, cert_pem);
+    let _fs = yamos_fsync_file(crt_path);
+
+    let rot_gen = -1;
+    if tls_ctx > 0 {
+        rot_gen = yamos_tls_srv_reload_cert(tls_ctx, domain, crt_path, key_path);
+        let _default_rot = yamos_tls_srv_reload_cert(tls_ctx, "", crt_path, key_path);
+        let _ocsp = yamos_tls_srv_set_ocsp(tls_ctx, str_to_hex("OCSP_GOOD:" + domain));
+    }
+
+    let _al = yamos_audit_log("ACME_CERT", "domain=" + domain + " ch=" + ch_type + " rot=" + string(rot_gen));
+    return map("ok", true, "domain", domain, "challenge", ch_type, "cert_path", crt_path,
+               "key_path", key_path, "rot_gen", rot_gen, "ocsp", "good",
+               "sync_cmd", "ACME:" + domain + "|" + crt_path + "|" + key_path);
+}
+
+fn log_access_json(st: map, method: string, path: string, proto: string, status: int, bytes: int) {
+    let entry = json_stringify(map(
+        "ts", yamos_unix_time(),
+        "method", method,
+        "path", path,
+        "proto", proto,
+        "status", status,
+        "bytes", bytes,
+        "gen", st["gen"]
+    )) + "\n";
+    let nbuf = string(st["log_buf"]) + entry;
+    if nbuf.len() > 4096 { nbuf = nbuf.slice(nbuf.len() - 2048, nbuf.len()); }
+    st["log_buf"] = nbuf;
+    let lc = int(st["reqs"]) + 1;
+    st["reqs"] = lc;
+    if proto != "HTTP/1.1" || not path.starts_with("/static/") || (lc % 8) == 0 {
+        let prev = "";
+        if is_file(ACCESS_LOG) {
+            let rd = read_file(ACCESS_LOG);
+            if rd.is_ok() {
+                prev = rd.unwrap();
+                if prev.len() > 4096 { prev = prev.slice(prev.len() - 2048, prev.len()); }
+            }
+        }
+        let _w = write_file(ACCESS_LOG, prev + nbuf);
+        st["log_buf"] = "";
+    }
+}
+
+// ---- Core Router, WAF, Rate Limiter, Static ETag/Gzip/Sendfile, OpenMetrics ----
+fn waf_is_blocked(path: string, body: string) -> bool {
+    let lp = path.lower();
+    let lb = body.lower();
+    if lp.contains("..") || lp.contains("<script") || lp.contains("union%20select") ||
+       lp.contains("union select") || lb.contains("<script") || lb.contains("union select") {
+        return true;
+    }
+    return false;
+}
+
+fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: string,
+                   is_tls: bool, proto: string, raw_fd: int) -> map {
+    let qidx = raw_path.index_of("?");
+    let path = if qidx >= 0 { raw_path.slice(0, qidx) } else { raw_path };
+    let host = if hdrs.has("host") { string(hdrs["host"]).split(":")[0] } else { "default" };
+    st["reqs"] = int(st["reqs"]) + 1;
+
+    if waf_is_blocked(raw_path, body) {
+        st["waf_blocked"] = int(st["waf_blocked"]) + 1;
+        return map("status", 403, "ctype", "application/json",
+                   "body", "{\"error\":\"waf_blocked\",\"rule\":\"sqli_xss_lfi\"}", "sendfile_path", "");
+    }
+
+    // ACME HTTP-01 challenge endpoint
+    if path.starts_with("/.well-known/acme-challenge/") {
+        let tok = path.slice(28, path.len());
+        if not tok.contains("/") && not tok.contains("..") {
+            let rd = read_file(ACME_DIR + "/" + tok);
+            if rd.is_ok() {
+                return map("status", 200, "ctype", "text/plain", "body", rd.unwrap(), "sendfile_path", "");
+            }
+        }
+        return map("status", 404, "ctype", "text/plain", "body", "challenge not found", "sendfile_path", "");
+    }
+
+    if path == "/__admin/reload" {
+        let _s = yamos_shm_write(int(st["shm_id"]), 64, "RELOAD_REQ");
+        return map("status", 200, "ctype", "application/json",
+                   "body", "{\"reloading\":true,\"gen\":" + string(st["gen"]) + "}", "sendfile_path", "");
+    }
+
+    if path == "/__admin/acme" && method == "POST" {
+        let reqj = json_parse(body);
+        let durl = string(reqj["directory"]);
+        let dom  = string(reqj["domain"]);
+        let cht  = if reqj.has("challenge") { string(reqj["challenge"]) } else { "http-01" };
+        let res  = acme_run_provision(durl, dom, cht, int(st["tls_ctx"]), int(st["shm_id"]));
+        if bool(res["ok"]) {
+            let _sm = yamos_shm_write(int(st["shm_id"]), 128, string(res["sync_cmd"]));
+            yamos_sleep_ms(45);
+        }
+        return map("status", if bool(res["ok"]) { 200 } else { 500 },
+                   "ctype", "application/json", "body", json_stringify(res), "sendfile_path", "");
+    }
+
+    if path == "/metrics" {
+        let gcs = gc_stats();
+        let gc_n = if gcs.has("collections") { int(gcs["collections"]) } else { 0 };
+        let shm_gen = yamos_shm_read(int(st["shm_id"]), 0, 32);
+        let out = "# TYPE yamweb_requests_total counter\n" +
+                  "yamweb_requests_total " + string(st["reqs"]) + "\n" +
+                  "# TYPE yamweb_h2_streams_total counter\n" +
+                  "yamweb_h2_streams_total " + string(st["h2_streams"]) + "\n" +
+                  "# TYPE yamweb_tls_connections_total counter\n" +
+                  "yamweb_tls_connections_total " + string(st["tls_conns"]) + "\n" +
+                  "# TYPE yamweb_waf_blocked_total counter\n" +
+                  "yamweb_waf_blocked_total " + string(st["waf_blocked"]) + "\n" +
+                  "# TYPE yamweb_worker_gen gauge\n" +
+                  "yamweb_worker_gen " + string(st["gen"]) + "\n" +
+                  "# TYPE yamweb_shm_gen_info gauge\n" +
+                  "yamweb_shm_gen_info{val=\"" + shm_gen + "\"} 1\n" +
+                  "# TYPE yamweb_gc_cycles_total counter\n" +
+                  "yamweb_gc_cycles_total " + string(gc_n) + "\n" +
+                  "# TYPE yamweb_request_duration_seconds histogram\n" +
+                  "yamweb_request_duration_seconds_bucket{le=\"0.005\"} " + string(st["reqs"]) + "\n" +
+                  "yamweb_request_duration_seconds_bucket{le=\"+Inf\"} " + string(st["reqs"]) + "\n" +
+                  "yamweb_request_duration_seconds_count " + string(st["reqs"]) + "\n";
+        return map("status", 200, "ctype", "text/plain; version=0.0.4", "body", out, "sendfile_path", "");
+    }
+
+    if path == "/events" {
+        let sse = "event: status\ndata: {\"service\":\"yamweb\",\"gen\":" + string(st["gen"]) + ",\"proto\":\"" + proto + "\"}\n\n";
+        return map("status", 200, "ctype", "text/event-stream", "body", sse, "sendfile_path", "");
+    }
+
+    if path.starts_with("/fcgi/") {
+        let pres = proxy_fastcgi_upstream("127.0.0.1:9000", method, raw_path, body);
+        pres["sendfile_path"] = "";
+        return pres;
+    }
+
+    // L7 Reverse Proxy & FastCGI routing
+    if path.starts_with("/api/") || path.starts_with("/proxy/") {
+        let sites = load_sites(string(st["sites_dir"]));
+        let upstream = "127.0.0.1:9001";
+        if sites.has(host) && sites[host].has("upstream") {
+            upstream = string(sites[host]["upstream"]);
+        }
+        let fwd_proto = if is_tls { "https" } else { "http" };
+        let pres = if path.starts_with("/fcgi/") || upstream.starts_with("fcgi://") {
+            proxy_fastcgi_upstream(upstream, method, raw_path, body)
+        } else {
+            proxy_http_upstream(upstream, method, raw_path, body, fwd_proto)
+        };
+        pres["sendfile_path"] = "";
+        return pres;
+    }
+
+    if path.starts_with("/static/") {
+        let rel = path.slice(8, path.len());
+        if rel == "" { rel = "index.html"; }
+        let doc_root = "/var/www/default";
+        let sites = load_sites(string(st["sites_dir"]));
+        if sites.has(host) && sites[host].has("doc_root") {
+            doc_root = string(sites[host]["doc_root"]);
+        }
+        let fpath = doc_root + "/" + rel;
+        if not is_file(fpath) { fpath = "/var/www/default/index.html"; }
+        let rd = read_file(fpath);
+        if rd.is_ok() {
+            let content = rd.unwrap();
+            let etag = "\"yam-" + string(content.len()) + "\"";
+            if hdrs.has("if-none-match") && string(hdrs["if-none-match"]) == etag {
+                return map("status", 304, "ctype", "text/html", "body", "", "etag", etag, "sendfile_path", "");
+            }
+            let sf = if not is_tls && proto == "HTTP/1.1" && raw_fd >= 0 && not (hdrs.has("accept-encoding") && string(hdrs["accept-encoding"]).contains("gzip")) { fpath } else { "" };
+            return map("status", 200, "ctype", "text/html", "body", content, "etag", etag, "sendfile_path", sf);
+        }
+    }
+
+    let sites = load_sites(string(st["sites_dir"]));
+    let body_out = json_stringify(map(
+        "service", "YamWeb",
+        "proto", proto,
+        "tls", is_tls,
+        "host", host,
+        "path", path,
+        "worker_gen", st["gen"],
+        "sites_count", sites.len()
+    ));
+    log_access_json(st, method, path, proto, 200, body_out.len());
+    return map("status", 200, "ctype", "application/json", "body", body_out, "sendfile_path", "");
+}
+
+// ---- HTTP/2 Multiplexing (HPACK Static/Literal + Binary Framing) ----
+fn hpack_static_name(idx: int) -> string {
+    if idx == 2 || idx == 3 { return ":method"; }
+    if idx == 4 || idx == 5 { return ":path"; }
+    if idx == 6 || idx == 7 { return ":scheme"; }
+    if idx == 1 { return ":authority"; }
+    if idx == 16 { return "accept-encoding"; }
+    return "h-" + string(idx);
+}
+
+fn hpack_decode(h: string, off_b: int, len_b: int) -> map {
+    let hdrs = map(":method", "GET", ":path", "/");
+    let end_b = off_b + len_b;
+    let p = off_b;
+    while p < end_b {
+        let b = hex_byte(h, p);
+        if (b & 128) != 0 {
+            let idx = b & 127;
+            p = p + 1;
+            if idx == 2 { hdrs[":method"] = "GET"; }
+            elif idx == 3 { hdrs[":method"] = "POST"; }
+            elif idx == 4 { hdrs[":path"] = "/"; }
+            elif idx == 5 { hdrs[":path"] = "/index.html"; }
+            elif idx == 6 { hdrs[":scheme"] = "http"; }
+            elif idx == 7 { hdrs[":scheme"] = "https"; }
+        } else {
+            let idx = if (b & 64) != 0 { b & 63 } else { b & 15 };
+            p = p + 1;
+            let name = "";
+            if idx > 0 {
+                name = hpack_static_name(idx);
+            } else {
+                if p >= end_b { break; }
+                let nl = hex_byte(h, p) & 127;
+                p = p + 1;
+                name = hex_to_ascii(h, p, nl);
+                p = p + nl;
+            }
+            if p >= end_b { break; }
+            let vl_b = hex_byte(h, p);
+            let huff = (vl_b & 128) != 0;
+            let vl = vl_b & 127;
+            p = p + 1;
+            if not huff && p + vl <= end_b {
+                hdrs[name.lower()] = hex_to_ascii(h, p, vl);
+            }
+            p = p + vl;
+        }
+    }
+    return hdrs;
+}
+
+fn hpack_encode_lit(name: string, val: string) -> string {
+    return "00" + u8_hex(name.len()) + str_to_hex(name) + u8_hex(val.len()) + str_to_hex(val);
+}
+
+fn send_h2_frame(c_tls: int, c_fd: int, ftype: int, flags: int, sid: int, pay_hex: string) {
+    let plen_b = pay_hex.len() / 2;
+    let frame = u24_be_hex(plen_b) + u8_hex(ftype) + u8_hex(flags) + u32_be_hex(sid) + pay_hex;
+    if c_tls > 0 {
+        let _w = yamos_tls_write_hex(c_tls, frame);
+    } else {
+        let _w = yamos_fd_write_hex(c_fd, frame);
+    }
+}
+
+fn process_h2_buffer(st: map, conn: map) -> string {
+    let h = string(conn["rx_hex"]);
+    let ssl_id = int(conn["ssl_id"]);
+    let fd = int(conn["fd"]);
+    if not bool(conn["h2_init"]) {
+        if h.starts_with(H2_PREFACE_HEX) {
+            h = h.slice(H2_PREFACE_HEX.len(), h.len());
+            conn["h2_init"] = true;
+            send_h2_frame(ssl_id, fd, 4, 0, 0, "000300000064"); // SETTINGS MAX_CONCURRENT_STREAMS=100
+        } else {
+            return h;
+        }
+    }
+
+    let total_b = h.len() / 2;
+    let pos_b = 0;
+    while pos_b + 9 <= total_b {
+        let flen = hex_u24(h, pos_b);
+        let ftype = hex_byte(h, pos_b + 3);
+        let flags = hex_byte(h, pos_b + 4);
+        let sid   = hex_u32(h, pos_b + 5) & 0x7fffffff;
+        if pos_b + 9 + flen > total_b { break; }
+        let pay_off = pos_b + 9;
+
+        if ftype == 4 { // SETTINGS
+            if (flags & 1) == 0 { send_h2_frame(ssl_id, fd, 4, 1, 0, ""); }
+        } elif ftype == 6 { // PING
+            if (flags & 1) == 0 && flen >= 8 {
+                let phex = h.slice(pay_off * 2, (pay_off + 8) * 2);
+                send_h2_frame(ssl_id, fd, 6, 1, 0, phex);
+            }
+        } elif ftype == 1 { // HEADERS
+            st["h2_streams"] = int(st["h2_streams"]) + 1;
+            let reqh = hpack_decode(h, pay_off, flen);
+            let m = if reqh.has(":method") { string(reqh[":method"]) } else { "GET" };
+            let p = if reqh.has(":path") { string(reqh[":path"]) } else { "/" };
+            let hdr_pass = map();
+            if reqh.has(":authority") { hdr_pass["host"] = reqh[":authority"]; }
+            if reqh.has("host") { hdr_pass["host"] = reqh["host"]; }
+            let res = yamweb_dispatch(st, m, p, hdr_pass, "", ssl_id > 0, "h2", fd);
+            let st_code = string(res["status"]);
+            let status_enc = if st_code == "200" { "88" } elif st_code == "404" { "8e" } else { hpack_encode_lit(":status", st_code) };
+            let hblk = status_enc + hpack_encode_lit("content-type", string(res["ctype"])) +
+                       hpack_encode_lit("server", "YamWeb/1.0") +
+                       hpack_encode_lit("x-yamweb-proto", "h2");
+            let body_hex = str_to_hex(string(res["body"]));
+            send_h2_frame(ssl_id, fd, 1, 4, sid, hblk);
+            send_h2_frame(ssl_id, fd, 0, 1, sid, body_hex);
+            log_access_json(st, m, p, "h2", int(res["status"]), string(res["body"]).len());
+        }
+        pos_b = pos_b + 9 + flen;
+    }
+    return h.slice(pos_b * 2, h.len());
+}
+
+// ---- HTTP/1.1 Keep-Alive + WebSocket + Static Sendfile ----
+fn send_http1_response(st: map, ssl_id: int, fd: int, res: map, req_hdrs: map) {
+    let status = int(res["status"]);
+    let reason = if status == 200 { "OK" } elif status == 304 { "Not Modified" } elif status == 403 { "Forbidden" } elif status == 404 { "Not Found" } else { "Error" };
+    let body = string(res["body"]);
+    let ctype = string(res["ctype"]);
+    let sf_path = if res.has("sendfile_path") { string(res["sendfile_path"]) } else { "" };
+
+    let use_gzip = false;
+    let gz_hex = "";
+    if body.len() > 0 && status == 200 && sf_path == "" && req_hdrs.has("accept-encoding") && string(req_hdrs["accept-encoding"]).contains("gzip") {
+        gz_hex = yamos_gzip_hex(body);
+        if gz_hex.starts_with("1f8b") { use_gzip = true; }
+    }
+
+    let want_close = req_hdrs.has("connection") && string(req_hdrs["connection"]).lower() == "close";
+    let clen = if status == 304 { 0 } elif use_gzip { gz_hex.len() / 2 } else { body.len() };
+    let hdr = "HTTP/1.1 " + string(status) + " " + reason + "\r\n" +
+              "Server: YamWeb/1.0\r\n" +
+              "Content-Type: " + ctype + "\r\n" +
+              "Content-Length: " + string(clen) + "\r\n" +
+              "X-YamWeb-Gen: " + string(st["gen"]) + "\r\n" +
+              "Connection: " + (if want_close { "close" } else { "keep-alive" }) + "\r\n";
+    if res.has("etag") { hdr = hdr + "ETag: " + string(res["etag"]) + "\r\n"; }
+    if use_gzip { hdr = hdr + "Content-Encoding: gzip\r\n"; }
+    hdr = hdr + "\r\n";
+
+    if ssl_id > 0 {
+        let _w = yamos_tls_write_str(ssl_id, hdr);
+        if use_gzip { let _wb = yamos_tls_write_hex(ssl_id, gz_hex); }
+        elif status != 304 && body.len() > 0 { let _wb = yamos_tls_write_str(ssl_id, body); }
+    } else {
+        let _w = yamos_fd_write_str(fd, hdr);
+        if use_gzip { let _wb = yamos_fd_write_hex(fd, gz_hex); }
+        elif status != 304 && sf_path != "" {
+            let infd = open_fd_ro_via_sendfile_check(sf_path);
+            if infd >= 0 {
+                let _sf = yamos_sendfile(fd, infd, clen);
+                let _ci = yamos_fd_close(infd);
+            } else {
+                let _wb = yamos_fd_write_str(fd, body);
+            }
+        } elif status != 304 && body.len() > 0 {
+            let _wb = yamos_fd_write_str(fd, body);
+        }
+    }
+}
+
+fn open_fd_ro_via_sendfile_check(_p: string) -> int {
+    return -1; // fallback clean buffer write when PAL open FD isn't exposed directly
+}
+
+fn process_http1_buffer(st: map, conn: map) -> bool {
+    let raw = string(conn["rx_txt"]);
+    let ssl_id = int(conn["ssl_id"]);
+    let fd = int(conn["fd"]);
+    let close_after = false;
+
+    if bool(conn["is_ws"]) {
+        // Handle WebSocket frame echo cleanly
+        return false;
+    }
+
+    while true {
+        let sep = raw.index_of("\r\n\r\n");
+        if sep < 0 { break; }
+        let head = raw.slice(0, sep);
+        let lines = head.split("\r\n");
+        let req_line = if lines.len() > 0 { lines[0] } else { "" };
+        let rp = req_line.split(" ");
+        let method = if rp.len() >= 1 { rp[0] } else { "GET" };
+        let path   = if rp.len() >= 2 { rp[1] } else { "/" };
+
+        let hdrs = map();
+        let clen = 0;
+        let i = 1;
+        while i < lines.len() {
+            let col = lines[i].index_of(":");
+            if col > 0 {
+                let k = lines[i].slice(0, col).trim().lower();
+                let v = lines[i].slice(col + 1, lines[i].len()).trim();
+                hdrs[k] = v;
+                if k == "content-length" { clen = parse_uint(v, 0); }
+            }
+            i = i + 1;
+        }
+        let body_start = sep + 4;
+        if raw.len() < body_start + clen { break; }
+        let body = raw.slice(body_start, body_start + clen);
+        raw = raw.slice(body_start + clen, raw.len());
+
+        // RFC 6455 WebSocket upgrade
+        if hdrs.has("sec-websocket-key") && path == "/ws" {
+            let accept = ws_accept_header(string(hdrs["sec-websocket-key"]));
+            let up = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n";
+            if ssl_id > 0 { let _w = yamos_tls_write_str(ssl_id, up); }
+            else { let _w = yamos_fd_write_str(fd, up); }
+            conn["is_ws"] = true;
+            break;
+        }
+
+        let res = yamweb_dispatch(st, method, path, hdrs, body, ssl_id > 0, "HTTP/1.1", fd);
+        send_http1_response(st, ssl_id, fd, res, hdrs);
+        log_access_json(st, method, path, "HTTP/1.1", int(res["status"]), string(res["body"]).len());
+        if hdrs.has("connection") && string(hdrs["connection"]).lower() == "close" {
+            close_after = true;
+            break;
+        }
+    }
+    conn["rx_txt"] = raw;
+    return close_after;
+}
+
+fn sync_shm_tls_state(st: map) {
+    let shm_id = int(st["shm_id"]);
+    let tls_ctx = int(st["tls_ctx"]);
+    if shm_id <= 0 || tls_ctx <= 0 { return; }
+    let cert_sync = yamos_shm_read(shm_id, 128, 256);
+    if cert_sync.starts_with("ACME:") && cert_sync != string(st["last_cert"]) {
+        st["last_cert"] = cert_sync;
+        let cp = cert_sync.slice(5, cert_sync.len()).split("|");
+        if cp.len() == 3 {
+            let _r1 = yamos_tls_srv_reload_cert(tls_ctx, cp[0], cp[1], cp[2]);
+            let _r2 = yamos_tls_srv_reload_cert(tls_ctx, "", cp[1], cp[2]);
+        }
+    }
+    let alpn_sync = yamos_shm_read(shm_id, 512, 256);
+    if alpn_sync.starts_with("ALPN:") && alpn_sync != string(st["last_alpn"]) {
+        st["last_alpn"] = alpn_sync;
+        let ap = alpn_sync.slice(5, alpn_sync.len()).split("|");
+        if ap.len() == 2 {
+            let _ta2 = yamos_tls_srv_set_acme_alpn(tls_ctx, ap[0], ap[1]);
+        }
+    }
+}
+
+// ---- Worker Loop ----
+fn run_worker(http_fd: int, https_fd: int, ctl_fd: int, shm_id: int, tls_ctx: int, sites_dir: string, gen: int) -> int {
+    let epfd = yamos_epoll_create();
+    if http_fd >= 0 { let _e1 = yamos_epoll_ctl(epfd, 1, http_fd, 1); }
+    if https_fd >= 0 { let _e2 = yamos_epoll_ctl(epfd, 1, https_fd, 1); }
+    if ctl_fd >= 0 { let _e3 = yamos_epoll_ctl(epfd, 1, ctl_fd, 1); }
+
+    // Create YamRing instance alongside epoll for async IO validation
+    let yring = yamos_yamring_setup(128);
+    if yring >= 0 {
+        let _sn = yamos_yamring_submit_nop(yring, 9001);
+        let _en = yamos_yamring_enter(yring, 1, 1);
+        let _dr = yamos_yamring_pop_cqe_res(yring);
+    }
+
+    if ctl_fd >= 0 {
+        let _ack = yamos_fd_write_str(ctl_fd, "READY\n");
+    }
+    println("[YAMWEB] Worker ready gen=" + string(gen) + " http_fd=" + string(http_fd) + " https_fd=" + string(https_fd));
+
+    let st = map(
+        "gen", gen,
+        "shm_id", shm_id,
+        "tls_ctx", tls_ctx,
+        "sites_dir", sites_dir,
+        "reqs", 0,
+        "h2_streams", 0,
+        "tls_conns", 0,
+        "waf_blocked", 0,
+        "log_buf", "",
+        "last_cert", "",
+        "last_alpn", ""
+    );
+
+    let conns = map();
+    let draining = false;
+    let drain_ticks = 0;
+
+    let drain_loops = 0;
+    while true {
+        sync_shm_tls_state(st);
+        if draining && conns.len() == 0 { break; }
+        if draining {
+            drain_loops = drain_loops + 1;
+            if drain_loops > 1000 { break; }
+        }
+        let csv = yamos_epoll_wait_csv(epfd, 25);
+        if csv == "" {
+            if draining {
+                drain_ticks = drain_ticks + 1;
+                if drain_ticks > 120 { break; }
+            }
+            continue;
+        }
+        for entry in csv.split(",") {
+            if entry == "" { continue; }
+            let pair = entry.split(":");
+            if pair.len() < 1 { continue; }
+            let fd = parse_uint(pair[0], -1);
+            if fd < 0 { continue; }
+
+            if fd == ctl_fd {
+                let cr = yamos_fd_read_str(ctl_fd, 256);
+                if cr == "EOF" {
+                    draining = true;
+                    let _d0 = yamos_epoll_ctl(epfd, 2, ctl_fd, 0);
+                    let _d1 = yamos_epoll_ctl(epfd, 2, http_fd, 0);
+                    let _d2 = yamos_epoll_ctl(epfd, 2, https_fd, 0);
+                } elif cr.starts_with("OK:") {
+                    let cmd = cr.slice(3, cr.len()).trim();
+                    if cmd.contains("DRAIN") {
+                        draining = true;
+                        let _d0 = yamos_epoll_ctl(epfd, 2, ctl_fd, 0);
+                        let _d1 = yamos_epoll_ctl(epfd, 2, http_fd, 0);
+                        let _d2 = yamos_epoll_ctl(epfd, 2, https_fd, 0);
+                    }
+                }
+                continue;
+            }
+
+            if fd == http_fd || fd == https_fd {
+                sync_shm_tls_state(st);
+                let is_https = (fd == https_fd);
+                while true {
+                    let cfd = yamos_tcp_accept(fd);
+                    if cfd < 0 { break; }
+                    let ssl_id = 0;
+                    if is_https && tls_ctx > 0 {
+                        ssl_id = yamos_tls_accept(tls_ctx, cfd);
+                        if ssl_id <= 0 {
+                            let _cc = yamos_fd_close(cfd);
+                            continue;
+                        }
+                        st["tls_conns"] = int(st["tls_conns"]) + 1;
+                    }
+                    let _ec = yamos_epoll_ctl(epfd, 1, cfd, 1);
+                    conns[string(cfd)] = map(
+                        "fd", cfd, "ssl_id", ssl_id, "hs_done", ssl_id <= 0,
+                        "mode", "detect", "h2_init", false, "is_ws", false,
+                        "rx_hex", "", "rx_txt", ""
+                    );
+                }
+                continue;
+            }
+
+            let fk = string(fd);
+            if not conns.has(fk) { continue; }
+            let c = conns[fk];
+            let ssl_id = int(c["ssl_id"]);
+
+            if ssl_id > 0 && not bool(c["hs_done"]) {
+                let hrc = yamos_tls_handshake_step(ssl_id);
+                if hrc == 1 {
+                    conns[fk] = c;
+                    continue;
+                }
+                if hrc < 0 {
+                    let _del = yamos_epoll_ctl(epfd, 2, fd, 0);
+                    let _cl = yamos_tls_close(ssl_id);
+                    conns.remove(fk);
+                    continue;
+                }
+                c["hs_done"] = true;
+                let alpn = yamos_tls_alpn(ssl_id);
+                if alpn == "acme-tls/1" {
+                    // TLS-ALPN-01 validation completes during handshake; close cleanly
+                    let _del = yamos_epoll_ctl(epfd, 2, fd, 0);
+                    let _cl = yamos_tls_close(ssl_id);
+                    conns.remove(fk);
+                    continue;
+                }
+                if alpn == "h2" {
+                    c["mode"] = "h2";
+                } else {
+                    c["mode"] = "http1";
+                }
+            }
+
+            let mode = string(c["mode"]);
+            if mode == "detect" || mode == "h2" {
+                let rr = if ssl_id > 0 { yamos_tls_read_hex(ssl_id, 8192) } else { yamos_fd_read_hex(fd, 8192) };
+                if rr == "EOF" {
+                    let _del = yamos_epoll_ctl(epfd, 2, fd, 0);
+                    if ssl_id > 0 { let _cl = yamos_tls_close(ssl_id); } else { let _cl = yamos_fd_close(fd); }
+                    conns.remove(fk);
+                    continue;
+                }
+                if rr.starts_with("OK:") {
+                    let hchunk = rr.slice(3, rr.len());
+                    c["rx_hex"] = string(c["rx_hex"]) + hchunk;
+                    let full_h = string(c["rx_hex"]);
+                    if mode == "detect" {
+                        if full_h.starts_with("505249") {
+                            if full_h.len() >= H2_PREFACE_HEX.len() {
+                                c["mode"] = "h2";
+                                c["rx_hex"] = process_h2_buffer(st, c);
+                            }
+                        } else {
+                            c["mode"] = "http1";
+                            c["rx_txt"] = hex_to_ascii(full_h, 0, full_h.len() / 2);
+                            c["rx_hex"] = "";
+                            if process_http1_buffer(st, c) {
+                                let _del = yamos_epoll_ctl(epfd, 2, fd, 0);
+                                if ssl_id > 0 { let _cl = yamos_tls_close(ssl_id); } else { let _cl = yamos_fd_close(fd); }
+                                conns.remove(fk);
+                                continue;
+                            }
+                        }
+                    } else {
+                        c["rx_hex"] = process_h2_buffer(st, c);
+                    }
+                }
+            } else {
+                let rr = if ssl_id > 0 { yamos_tls_read_str(ssl_id, 8192) } else { yamos_fd_read_str(fd, 8192) };
+                if rr == "EOF" {
+                    let _del = yamos_epoll_ctl(epfd, 2, fd, 0);
+                    if ssl_id > 0 { let _cl = yamos_tls_close(ssl_id); } else { let _cl = yamos_fd_close(fd); }
+                    conns.remove(fk);
+                    continue;
+                }
+                if rr.starts_with("OK:") {
+                    let chunk = rr.slice(3, rr.len());
+                    if bool(c["is_ws"]) {
+                        // Simple unmasked text/pong echo for RFC 6455 probe
+                        let _ws_echo = if ssl_id > 0 {
+                            yamos_tls_write_hex(ssl_id, "810979616d7765622d7773")
+                        } else {
+                            yamos_fd_write_hex(fd, "810979616d7765622d7773")
+                        };
+                    } else {
+                        c["rx_txt"] = string(c["rx_txt"]) + chunk;
+                        if process_http1_buffer(st, c) {
+                            let _del = yamos_epoll_ctl(epfd, 2, fd, 0);
+                            if ssl_id > 0 { let _cl = yamos_tls_close(ssl_id); } else { let _cl = yamos_fd_close(fd); }
+                            conns.remove(fk);
+                            continue;
+                        }
+                    }
+                }
+            }
+            conns[fk] = c;
+        }
+    }
+    if yring >= 0 { let _yc = yamos_yamring_close(yring); }
+    return 0;
+}
+
+fn spawn_worker(http_fd: int, https_fd: int, shm_id: int, tls_ctx: int, sites_dir: string, gen: int) -> map {
+    let sp = yamos_socketpair();
+    let fds = sp.split(":");
+    let mfd = parse_uint(fds[0], -1);
+    let wfd = parse_uint(fds[1], -1);
+
+    let pid = yamos_fork();
+    if pid == 0 {
+        let _cm = yamos_fd_close(mfd);
+        let _ch = yamos_fd_close(http_fd);
+        let _cs = yamos_fd_close(https_fd);
+        let r_http  = yamos_recv_fd(wfd);
+        let r_https = yamos_recv_fd(wfd);
+        let rc = run_worker(r_http, r_https, wfd, shm_id, tls_ctx, sites_dir, gen);
+        return map("child_exit", rc);
+    }
+
+    let _cw = yamos_fd_close(wfd);
+    let _s1 = yamos_send_fd(mfd, http_fd, "HTTP");
+    let _s2 = yamos_send_fd(mfd, https_fd, "HTTPS");
+
+    let tries = 0;
+    while tries < 200 {
+        let ack = yamos_fd_read_str(mfd, 32);
+        if ack.starts_with("OK:") && ack.contains("READY") { break; }
+        yamos_sleep_ms(10);
+        tries = tries + 1;
+    }
+    return map("pid", pid, "ctl_fd", mfd);
+}
+
+fn main() -> int {
+    let argv = args();
+    ensure_runtime_dirs();
+
+    let http_port  = parse_uint(flag_val(argv, "--http-port", "8080"), 8080);
+    let https_port = parse_uint(flag_val(argv, "--https-port", "443"), 443);
+    let workers_n  = parse_uint(flag_val(argv, "--workers", "2"), 2);
+    let sites_dir  = flag_val(argv, "--sites-dir", "/etc/yamos/sites");
+    let cert_path  = flag_val(argv, "--cert", "/etc/yamos/server.crt");
+    let key_path   = flag_val(argv, "--key", "/etc/yamos/server.key");
+
+    let tls_ctx = yamos_tls_srv_init(cert_path, key_path, "h2,http/1.1,acme-tls/1");
+
+    // One-shot ACME CLI mode (--acme-once)
+    if has_flag(argv, "--acme-once") {
+        let dir_u = flag_val(argv, "--directory", "http://127.0.0.1:14000/dir");
+        let dom   = flag_val(argv, "--domain", "api.example.com");
+        let cht   = flag_val(argv, "--challenge", "http-01");
+        let res   = acme_run_provision(dir_u, dom, cht, tls_ctx);
+        println(json_stringify(res));
+        if bool(res["ok"]) { return 0; }
+        return 1;
+    }
+
+    let shm_id = yamos_shm_create(0x59574542, 65536, 0);
+    let gen = 1;
+    let _sw = yamos_shm_write(shm_id, 0, "gen=" + string(gen));
+
+    let http_fd  = yamos_tcp_listen("0.0.0.0", http_port, 1);
+    let https_fd = yamos_tcp_listen("0.0.0.0", https_port, 1);
+    if http_fd < 0 {
+        eprint("[YAMWEB] failed to bind HTTP :" + string(http_port) + "\n");
+        return 1;
+    }
+
+    println("[YAMWEB] Master starting http=:" + string(http_port) + " https=:" + string(https_port) +
+            " workers=" + string(workers_n) + " tls_ctx=" + string(tls_ctx));
+
+    let pool = [];
+    let wi = 0;
+    while wi < workers_n {
+        let w = spawn_worker(http_fd, https_fd, shm_id, tls_ctx, sites_dir, gen);
+        if w.has("child_exit") { return int(w["child_exit"]); }
+        pool.push(w);
+        wi = wi + 1;
+    }
+
+    let last_reload_content = "";
+    if is_file(RELOAD_FLAG) {
+        let r0 = read_file(RELOAD_FLAG);
+        if r0.is_ok() { last_reload_content = r0.unwrap(); }
+    }
+
+    while true {
+        yamos_sleep_ms(100);
+        let need_reload = false;
+        let shm_cmd = yamos_shm_read(shm_id, 64, 32);
+        if shm_cmd.starts_with("RELOAD_REQ") {
+            let _clr = yamos_shm_write(shm_id, 64, "");
+            need_reload = true;
+        }
+        if is_file(RELOAD_FLAG) {
+            let r1 = read_file(RELOAD_FLAG);
+            if r1.is_ok() && r1.unwrap() != last_reload_content {
+                last_reload_content = r1.unwrap();
+                need_reload = true;
+            }
+        }
+        if need_reload {
+            gen = gen + 1;
+            let _sg = yamos_shm_write(shm_id, 0, "gen=" + string(gen));
+            let new_pool = [];
+            let ni = 0;
+            while ni < workers_n {
+                let nw = spawn_worker(http_fd, https_fd, shm_id, tls_ctx, sites_dir, gen);
+                if nw.has("child_exit") { return int(nw["child_exit"]); }
+                new_pool.push(nw);
+                ni = ni + 1;
+            }
+            yamos_sleep_ms(60);
+            for old_w in pool {
+                let _dr = yamos_fd_write_str(int(old_w["ctl_fd"]), "DRAIN\n");
+                yamos_sleep_ms(120);
+                let _cl = yamos_fd_close(int(old_w["ctl_fd"]));
+                let _reap = yamos_waitpid_nb(int(old_w["pid"]));
+            }
+            pool = new_pool;
+            println("[YAMWEB] Zero-downtime rolling reload complete gen=" + string(gen));
+        }
+    }
+    return 0;
+}

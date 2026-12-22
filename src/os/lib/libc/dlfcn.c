@@ -21,6 +21,10 @@ __attribute__((weak)) char *dlerror(void) {
     return "dynamic loading unavailable";
 }
 
+__attribute__((weak)) int dladdr(const void *addr, Dl_info *info) {
+    return dladdr1(addr, info, (void *)0, 0);
+}
+
 __attribute__((weak)) int dladdr1(const void *addr, Dl_info *info, void **extra_info, int flags) {
     (void)addr;
     (void)flags;

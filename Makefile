@@ -20,14 +20,22 @@ endif
 
 HOST_CC := gcc
 
+# Reproducible build epoch & stamp
+SOURCE_DATE_EPOCH ?= 1766400000
+export SOURCE_DATE_EPOCH
+YAMOS_BUILD_STAMP := $(shell date -u -d @$(SOURCE_DATE_EPOCH) "+%b %d %Y %H:%M:%S" 2>/dev/null || echo "Dec 22 2026 00:00:00")
+YAMOS_ISO_DT      := $(shell date -u -d @$(SOURCE_DATE_EPOCH) "+%Y%m%d%H%M%S00" 2>/dev/null || echo "2026122200000000")
+
 # Flags
 CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
           -fno-pie -fno-pic -fno-omit-frame-pointer -m64 -march=x86-64 -mno-80387 -mno-mmx \
           -mno-sse -mno-sse2 -mno-red-zone -mcmodel=kernel \
           -Wall -Wextra -Werror -O2 -g \
+          -frandom-seed=$(SOURCE_DATE_EPOCH) -fdebug-prefix-map=$(CURDIR)=. \
           -Isrc/include -Isrc
 
 KERNEL_CFLAGS := $(patsubst -fno-stack-protector,-fstack-protector-strong -mstack-protector-guard=global,$(CFLAGS)) -DYAM_KERNEL -DYAM_LOCKDEP \
+                 -DYAMOS_BUILD_STAMP='"$(YAMOS_BUILD_STAMP)"' \
                  -Ithird_party/mbedtls/include \
                  -Ithird_party/fatfs/source -Isrc/fs/fatfs_port \
                  -MMD -MP
@@ -72,7 +80,7 @@ ADMIN_CA_EMBED_SRC := $(BUILD_DIR)/net/yamos_admin_ca_pem.c
 ADMIN_CA_EMBED_OBJ := $(BUILD_DIR)/net/yamos_admin_ca_pem.o
 
 # Source files (Exclude OS-level apps, drivers, and userspace libs from kernel build; services are kept)
-C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*')
+C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/os/services/pg16d/*' -not -path '$(SRC_DIR)/os/services/mysqld/*')
 ASM_SRCS := $(shell find $(SRC_DIR) -name '*.asm' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*')
 
 # Object files
@@ -119,8 +127,9 @@ DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
 SPID3R        ?= $(shell command -v spid3r 2>/dev/null || echo spid3r)
 SYSROOT_DIR   := $(BUILD_DIR)/sysroot
 PAL_DIR       := $(SRC_DIR)/os/lib/pal
-PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(LIBC_DIR)/string.c
-PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/libc_string.o
+PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_p9.c $(PAL_DIR)/yam_pal_p10.c src/crypto/ed25519.c $(LIBC_DIR)/string.c
+PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_p9.o $(BUILD_DIR)/pal/yam_pal_p10.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/libc_string.o
+SQLITE_LIB    := $(BUILD_DIR)/sqlite3/libsqlite3.a
 PAL_CRT0_OBJ  := $(SYSROOT_DIR)/lib/crt0.o
 PAL_LIB       := $(SYSROOT_DIR)/lib/libyam_pal.a
 PAL_LDSCRIPT  := $(SYSROOT_DIR)/lib/yamos.ld
@@ -150,12 +159,29 @@ MTLS_ADMIN_ELF      := $(BUILD_DIR)/mtls-admin.elf
 YAUDIT_ELF          := $(BUILD_DIR)/yaudit.elf
 P8_REDTEAM_ELF      := $(BUILD_DIR)/p8-redteam-test.elf
 SPID3R_P8_ELF       := $(BUILD_DIR)/spid3r-p8-test.elf
+PG16D_ELF           := $(BUILD_DIR)/pg16d.elf
+MYSQLD_ELF          := $(BUILD_DIR)/mysqld.elf
+YAMWEB_ELF          := $(BUILD_DIR)/yamweb.elf
+YAMWEBCTL_ELF       := $(BUILD_DIR)/yamwebctl.elf
+YAMWEB_APP_ELF      := $(BUILD_DIR)/yamweb-app.elf
+SPID3R_P9_ELF       := $(BUILD_DIR)/spid3r-p9-test.elf
+YAMFSCTL_ELF        := $(BUILD_DIR)/yamfsctl.elf
+DB_POSIX_TEST_ELF   := $(BUILD_DIR)/db-posix-test.elf
+YAMD_ELF            := $(BUILD_DIR)/yamd.elf
+YPKG3_ELF           := $(BUILD_DIR)/ypkg3.elf
+YAMCTL_ELF          := $(BUILD_DIR)/yamctl.elf
+CLOUD_INIT_ELF      := $(BUILD_DIR)/cloud-init.elf
+YSH_ELF             := $(BUILD_DIR)/ysh.elf
+YAMLOG_ELF          := $(BUILD_DIR)/yamlog.elf
+SPID3R_P10_ELF      := $(BUILD_DIR)/spid3r-p10-test.elf
+YAM_FUZZ_ELF        := $(BUILD_DIR)/yam-fuzz.elf
+CLOUD_SOAK_ELF      := $(BUILD_DIR)/cloud-soak.elf
 
 PAL_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
               -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse \
               -mno-red-zone -O2 -g -Wall -Wextra -Werror \
               -ffunction-sections -fdata-sections \
-              -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc -Ithird_party/mbedtls/include
+              -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc -Ithird_party/mbedtls/include -Ithird_party/sqlite3
 
 OBJS += $(SPID3R_KHELPER_OBJ) $(YAMFS_ENGINE_OBJ) $(YAMFILTER_ENGINE_OBJ)
 
@@ -219,7 +245,7 @@ USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 sysroot-pal debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p9 verify-p10 verify-p11 cloud-images sbom verify-reproducible soak-24h sysroot-pal debug iso setup
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -451,6 +477,11 @@ $(BUILD_DIR)/pal/libc_string.o: $(LIBC_DIR)/string.c
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
 	@echo "[PAL]  $<"
 
+$(BUILD_DIR)/pal/ed25519.o: src/crypto/ed25519.c
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
 $(PAL_CRT0_OBJ): $(PAL_DIR)/crt0.asm
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
@@ -460,12 +491,22 @@ $(PAL_LDSCRIPT): $(PAL_DIR)/yamos.ld
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(PAL_LIB): $(PAL_OBJS) third_party/mbedtls/library/libmbedcrypto.a
+$(SQLITE_LIB): src/os/lib/sqlite3/yam_sqlite3.c third_party/sqlite3/sqlite3.c third_party/sqlite3/sqlite3.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse -mno-red-zone -O2 -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc -Ithird_party/sqlite3 -DHAVE_MREMAP=0 -DSQLITE_OMIT_WAL=0 -DSQLITE_DEFAULT_SYNCHRONOUS=3 -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 -Wno-implicit-function-declaration -Wno-unused-function -c $< -o $(BUILD_DIR)/sqlite3/sqlite3.o
+	ar rcs $@ $(BUILD_DIR)/sqlite3/sqlite3.o
+	@echo "[SQLITE] $@"
+
+$(PAL_LIB): $(PAL_OBJS) $(SQLITE_LIB) $(MBEDTLS_LIBS)
 	@mkdir -p $(dir $@) $(BUILD_DIR)/pal/mbed
 	@rm -f $(BUILD_DIR)/pal/mbed/*.o $@
-	@(cd $(BUILD_DIR)/pal/mbed && ar x $(CURDIR)/third_party/mbedtls/library/libmbedcrypto.a)
+	@(cd $(BUILD_DIR)/pal/mbed && \
+		ar x $(CURDIR)/third_party/mbedtls/library/libmbedcrypto.a && \
+		ar x $(CURDIR)/third_party/mbedtls/library/libmbedx509.a && \
+		ar x $(CURDIR)/third_party/mbedtls/library/libmbedtls.a && \
+		ar x $(CURDIR)/$(SQLITE_LIB))
 	ar rcs $@ $(PAL_OBJS) $(BUILD_DIR)/pal/mbed/*.o
-	@echo "[PAL]  $@ (+mbedcrypto)"
+	@echo "[PAL]  $@ (+mbedtls+sqlite3)"
 
 sysroot-pal: $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT) $(BUILD_DIR)/pal/spid3r_cli_entry.o
 	@echo "[SYSROOT] PAL ready in $(SYSROOT_DIR)/lib"
@@ -537,7 +578,93 @@ $(P8_REDTEAM_ELF): src/os/apps/p8_redteam_test.c $(LIBC_SO) $(CRT1_OBJ)
 	$(CC) -pie -nostdlib -L$(BUILD_DIR) $(CRT1_OBJ) $(BUILD_DIR)/os/apps/p8_redteam_test.o -lc -Wl,-dynamic-linker,/lib/ld-yamos.so -Wl,--hash-style=both -o $@
 	@echo "[PIE]  $@"
 
+$(PG16D_ELF): src/os/services/pg16d/pg16d.c src/os/apps/user.ld $(LIBC_OBJS) $(SQLITE_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -Ithird_party/sqlite3 -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/services/pg16d/pg16d.c $(LIBC_OBJS) $(SQLITE_LIB) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[DB]   $@"
+
+$(MYSQLD_ELF): src/os/services/mysqld/mysqld.c src/os/apps/user.ld $(LIBC_OBJS) $(SQLITE_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -Ithird_party/sqlite3 -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/services/mysqld/mysqld.c $(LIBC_OBJS) $(SQLITE_LIB) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[DB]   $@"
+
+$(YAMWEB_ELF): $(SRC_DIR)/os/apps/yamweb.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMWEBCTL_ELF): $(SRC_DIR)/os/apps/cli/yamwebctl.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMWEB_APP_ELF): $(SRC_DIR)/os/apps/yamweb_app.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(SPID3R_P9_ELF): $(SRC_DIR)/os/apps/spid3r_p9_test.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMFSCTL_ELF): src/os/apps/yamfsctl.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamfsctl.c $(LIBC_OBJS)
+	@echo "[APP]  $@"
+
+$(DB_POSIX_TEST_ELF): ports/db_posix_test.c $(LIBC_SO) $(CRT1_OBJ) $(SQLITE_LIB)
+	@mkdir -p $(dir $@) $(BUILD_DIR)/ports
+	$(CC) $(USER_PIE_CFLAGS) -Ithird_party/sqlite3 -c ports/db_posix_test.c -o $(BUILD_DIR)/ports/db_posix_test.o
+	$(CC) -pie -nostdlib -L$(BUILD_DIR) $(CRT1_OBJ) $(BUILD_DIR)/ports/db_posix_test.o $(SQLITE_LIB) -lc -Wl,-dynamic-linker,/lib/ld-yamos.so -Wl,--hash-style=both -o $@
+	@echo "[PIE]  $@"
+
+$(YAMD_ELF): $(SRC_DIR)/os/apps/yamd.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YPKG3_ELF): $(SRC_DIR)/os/apps/cli/ypkg3.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMCTL_ELF): $(SRC_DIR)/os/apps/cli/yamctl.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(CLOUD_INIT_ELF): $(SRC_DIR)/os/apps/cloud_init.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YSH_ELF): $(SRC_DIR)/os/apps/cli/ysh.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMLOG_ELF): $(SRC_DIR)/os/apps/cli/yamlog.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(SPID3R_P10_ELF): $(SRC_DIR)/os/apps/spid3r_p10_test.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
 $(YAUDIT_ELF): $(SRC_DIR)/os/apps/cli/yaudit.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAM_FUZZ_ELF): fuzz/yam_fuzz.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ fuzz/yam_fuzz.c $(LIBC_OBJS)
+	@echo "[FUZZ] $@"
+
+$(CLOUD_SOAK_ELF): scripts/cloud_soak.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
@@ -643,7 +770,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(SPID3R_P8_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(SPID3R_P8_ELF) $(PG16D_ELF) $(MYSQLD_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -689,6 +816,23 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(YAUDIT_ELF) $(ISO_DIR)/boot/yaudit.elf
 	cp $(P8_REDTEAM_ELF) $(ISO_DIR)/boot/p8-redteam-test.elf
 	cp $(SPID3R_P8_ELF) $(ISO_DIR)/boot/spid3r-p8-test.elf
+	cp $(PG16D_ELF) $(ISO_DIR)/boot/pg16d.elf
+	cp $(MYSQLD_ELF) $(ISO_DIR)/boot/mysqld.elf
+	cp $(YAMWEB_ELF) $(ISO_DIR)/boot/yamweb.elf
+	cp $(YAMWEBCTL_ELF) $(ISO_DIR)/boot/yamwebctl.elf
+	cp $(YAMWEB_APP_ELF) $(ISO_DIR)/boot/yamweb-app.elf
+	cp $(SPID3R_P9_ELF) $(ISO_DIR)/boot/spid3r-p9-test.elf
+	cp $(YAMFSCTL_ELF) $(ISO_DIR)/boot/yamfsctl.elf
+	cp $(DB_POSIX_TEST_ELF) $(ISO_DIR)/boot/db-posix-test.elf
+	cp $(YAMD_ELF) $(ISO_DIR)/boot/yamd.elf
+	cp $(YPKG3_ELF) $(ISO_DIR)/boot/ypkg3.elf
+	cp $(YAMCTL_ELF) $(ISO_DIR)/boot/yamctl.elf
+	cp $(CLOUD_INIT_ELF) $(ISO_DIR)/boot/cloud-init.elf
+	cp $(YSH_ELF) $(ISO_DIR)/boot/ysh.elf
+	cp $(YAMLOG_ELF) $(ISO_DIR)/boot/yamlog.elf
+	cp $(SPID3R_P10_ELF) $(ISO_DIR)/boot/spid3r-p10-test.elf
+	cp $(YAM_FUZZ_ELF) $(ISO_DIR)/boot/yam-fuzz.elf
+	cp $(CLOUD_SOAK_ELF) $(ISO_DIR)/boot/cloud-soak.elf
 	python3 scripts/sign_boot_modules.py --boot-dir $(ISO_DIR)/boot --seed-file tools/ypkg/spid3r-runtime-ed25519.seed --out $(ISO_DIR)/boot/modules.manifest
 	
 	# Copy limine config
@@ -701,12 +845,16 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp limine-git/BOOTX64.EFI $(ISO_DIR)/EFI/BOOT/ 2>/dev/null || true
 	cp limine-git/BOOTIA32.EFI $(ISO_DIR)/EFI/BOOT/ 2>/dev/null || true
 	
+	# Pin deterministic mtimes across ISO staging for bit-for-bit reproducible builds
+	find $(ISO_DIR) -exec touch -h -d @$(SOURCE_DATE_EPOCH) {} + 2>/dev/null || true
+	
 	# Create ISO with xorriso
 	xorriso -as mkisofs \
 		-b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table \
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
+		--modification-date=$(YAMOS_ISO_DT) \
 		$(ISO_DIR) -o $@
 	
 	# Install limine to ISO
@@ -861,6 +1009,34 @@ verify-p7: $(KERNEL_ISO) $(DISK_IMG)
 verify-p8: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase 8 Zero-Trust & Hardening Gate (VT-d IOMMU, SMEP/SMAP/UMIP/KASLR/PIE/W^X, Spid3r Authd/YamSSH/SFTP, mTLS, Audit, Secure Boot)"
 	@python3 scripts/p8_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
+verify-p9: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 9 YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & Database Stack (SQLite3+PG16+MySQL8.4+DbPool+2M SHM+YamFS PIT)"
+	@python3 scripts/p9_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
+verify-p10: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 10 Cloud Ops (/sbin/yamd DAG, /bin/ypkg3 + Atomic A/B Rollback, /bin/yamctl YamPods, Musl DB POSIX, /bin/cloud-init, /bin/ysh, /bin/yamlog)"
+	@python3 scripts/p10_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
+cloud-images: $(KERNEL_ISO)
+	@echo "[CLOUD] Generating reproducible AWS EC2, GCE, Proxmox VE, and KVM VPS images..."
+	@python3 scripts/cloud_images/build_cloud_images.py --epoch $(SOURCE_DATE_EPOCH)
+
+sbom: $(KERNEL_ISO)
+	@echo "[SBOM]  Generating SPDX 2.3 + CycloneDX 1.5 JSON SBOMs + Ed25519 signatures..."
+	@python3 scripts/generate_sbom.py --epoch $(SOURCE_DATE_EPOCH)
+
+verify-reproducible:
+	@echo "[REPRO] Verifying bit-for-bit reproducible rebuilds (SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH))..."
+	@python3 scripts/verify_reproducible.py
+
+soak-24h: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[SOAK]  Running full 24-hour (86400s) cloud soak & chaos battery..."
+	@python3 scripts/p11_probe.py $(KERNEL_ISO) $(DISK_IMG) --soak-secs 86400
+
+verify-p11: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 11 Cloud Certification, Cloud Images, NO_HZ/kvm-clock/virtio-rng, Chaos/Fuzz/Soak, Reproducibility & SBOM Gate"
+	@python3 scripts/p11_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 # Bounded serial-log verification for development/CI. Strict exit propagation
 # (zero || true masking) with JSON + JUnit XML output in build/.

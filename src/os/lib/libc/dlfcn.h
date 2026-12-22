@@ -20,6 +20,7 @@ void *dlopen(const char *file, int mode);
 int   dlclose(void *handle);
 void *dlsym(void *handle, const char *name);
 char *dlerror(void);
+int   dladdr(const void *addr, Dl_info *info);
 int   dladdr1(const void *addr, Dl_info *info, void **extra_info, int flags);
 
 #endif

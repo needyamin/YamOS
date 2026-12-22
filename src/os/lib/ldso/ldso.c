@@ -408,11 +408,20 @@ static const elf64_sym_t *obj_lookup_local_sym(const so_obj_t *obj, const char *
     return NULL;
 }
 
+typedef struct {
+    const char *dli_fname;
+    void       *dli_fbase;
+    const char *dli_sname;
+    void       *dli_saddr;
+} ld_dl_info_t;
+
 /* ---- Forward declarations of runtime exports ---- */
 void *dlopen(const char *file, int mode);
 int   dlclose(void *handle);
 void *dlsym(void *handle, const char *name);
 char *dlerror(void);
+int   dladdr(const void *addr, ld_dl_info_t *info);
+int   dladdr1(const void *addr, ld_dl_info_t *info, void **extra_info, int flags);
 void *__tls_get_addr(tls_index_t *ti);
 void *__yam_ldso_alloc_thread_tls(usize tcb_size, void **out_alloc, usize *out_alloc_sz);
 void  __yam_ldso_free_thread_tls(void *alloc, usize alloc_sz);
@@ -423,6 +432,8 @@ static u64 ldso_builtin_export(const char *name) {
     if (ld_streq(name, "dlclose"))                      return (u64)dlclose;
     if (ld_streq(name, "dlsym"))                        return (u64)dlsym;
     if (ld_streq(name, "dlerror"))                      return (u64)dlerror;
+    if (ld_streq(name, "dladdr"))                       return (u64)dladdr;
+    if (ld_streq(name, "dladdr1"))                      return (u64)dladdr1;
     if (ld_streq(name, "__tls_get_addr"))               return (u64)__tls_get_addr;
     if (ld_streq(name, "__yam_ldso_alloc_thread_tls"))  return (u64)__yam_ldso_alloc_thread_tls;
     if (ld_streq(name, "__yam_ldso_free_thread_tls"))   return (u64)__yam_ldso_free_thread_tls;
@@ -1074,6 +1085,100 @@ char *dlerror(void) {
     if (!g_dlerror_pending) return NULL;
     g_dlerror_pending = 0;
     return g_dlerror_buf;
+}
+
+static int ldso_obj_contains(const so_obj_t *obj, u64 pc, u64 *fbase_out) {
+    u64 min_va = (u64)-1;
+    int hit = 0;
+    for (u16 i = 0; i < obj->phnum; i++) {
+        const elf64_phdr_t *ph = &obj->phdrs[i];
+        if (ph->p_type != PT_LOAD) continue;
+        if (ph->p_vaddr < min_va) min_va = ph->p_vaddr;
+        u64 lo = obj->bias + ph->p_vaddr;
+        u64 hi = lo + ph->p_memsz;
+        if (pc >= lo && pc < hi) hit = 1;
+    }
+    if (hit && fbase_out) {
+        *fbase_out = (min_va == (u64)-1) ? obj->map_base : (obj->bias + min_va);
+    }
+    return hit;
+}
+
+static u32 ldso_obj_sym_count(const so_obj_t *obj) {
+    if (obj->hash && obj->hash[1] > 0) return obj->hash[1];
+    if (obj->gnu_hash && obj->gnu_hash[0] > 0) {
+        u32 nbuckets  = obj->gnu_hash[0];
+        u32 symoffset = obj->gnu_hash[1];
+        u32 bloom_sz  = obj->gnu_hash[2];
+        const u64 *bloom   = (const u64 *)(obj->gnu_hash + 4);
+        const u32 *buckets = (const u32 *)(bloom + bloom_sz);
+        const u32 *chains  = buckets + nbuckets;
+        u32 max_idx = 0;
+        for (u32 b = 0; b < nbuckets; b++) {
+            if (buckets[b] > max_idx) max_idx = buckets[b];
+        }
+        if (max_idx < symoffset) return symoffset;
+        u32 idx = max_idx;
+        while ((chains[idx - symoffset] & 1U) == 0U) idx++;
+        return idx + 1U;
+    }
+    return 0;
+}
+
+int dladdr1(const void *addr, ld_dl_info_t *info, void **extra_info, int flags) {
+    (void)flags;
+    if (extra_info) *extra_info = NULL;
+    if (!addr || !info) return 0;
+
+    u64 pc = (u64)(uintptr_t)addr;
+    ldso_lock();
+    const so_obj_t *match_obj = NULL;
+    u64 match_fbase = 0;
+    for (int i = 0; i < LDSO_MAX_OBJS; i++) {
+        if (!g_objs[i].in_use) continue;
+        if (ldso_obj_contains(&g_objs[i], pc, &match_fbase)) {
+            match_obj = &g_objs[i];
+            break;
+        }
+    }
+    if (!match_obj) {
+        ldso_unlock();
+        return 0;
+    }
+
+    const elf64_sym_t *best_sym = NULL;
+    u64 best_saddr = 0;
+    u32 nsyms = ldso_obj_sym_count(match_obj);
+    if (match_obj->symtab && match_obj->strtab && nsyms > 1) {
+        for (u32 s = 1; s < nsyms; s++) {
+            const elf64_sym_t *sym = &match_obj->symtab[s];
+            if (sym->st_shndx == SHN_UNDEF || sym->st_value == 0) continue;
+            u64 saddr = match_obj->bias + sym->st_value;
+            if (saddr <= pc && saddr >= best_saddr) {
+                best_saddr = saddr;
+                best_sym = sym;
+            }
+        }
+    }
+
+    info->dli_fname = match_obj->name;
+    info->dli_fbase = (void *)(uintptr_t)match_fbase;
+    if (best_sym && (!match_obj->strsz || best_sym->st_name < match_obj->strsz)) {
+        info->dli_sname = match_obj->strtab + best_sym->st_name;
+        info->dli_saddr = (void *)(uintptr_t)best_saddr;
+    } else {
+        info->dli_sname = NULL;
+        info->dli_saddr = NULL;
+    }
+    if (extra_info && flags == 2 /* RTLD_DL_SYMENT */) {
+        *extra_info = (void *)(uintptr_t)best_sym;
+    }
+    ldso_unlock();
+    return 1;
+}
+
+int dladdr(const void *addr, ld_dl_info_t *info) {
+    return dladdr1(addr, info, NULL, 0);
 }
 
 /* ---- Dynamic linker entry called from _dl_start_asm ---- */

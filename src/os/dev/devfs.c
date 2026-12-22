@@ -9,6 +9,7 @@
 #include "../../mem/heap.h"
 #include "../../cpu/cpuid.h"
 #include "../../cpu/tsc.h"
+#include "../../drivers/crypto/virtio_rng.h"
 #include <nexus/types.h>
 
 /* Forward declarations */
@@ -35,6 +36,11 @@ static u32 g_rng_key[8];
 static u32 g_rng_nonce[2];
 static u64 g_rng_counter = 0;
 static bool g_rng_seeded = false;
+static u64 g_rng_reseed_count = 0;
+static u64 g_rng_rdrand_bytes = 0;
+static u64 g_rng_rdseed_bytes = 0;
+static u64 g_rng_virtio_bytes = 0;
+static bool g_rng_health_ok = false;
 
 static inline u32 rng_rotl32(u32 v, int n) {
     return (v << n) | (v >> (32 - n));
@@ -72,13 +78,30 @@ static void rng_chacha20_block(u32 out[16], const u32 key[8], u64 counter, const
 }
 
 static u64 rng_hw_entropy(void) {
+    const cpuid_info_t *ci = cpuid_get_info();
     u64 v = tsc_read() ^ (clock_monotonic_ns() * 0x9E3779B97F4A7C15ULL);
-    if (cpuid_get_info()->has_rdrand) {
+    if (ci->has_rdrand) {
         u64 r = 0;
         unsigned char ok = 0;
         for (int tries = 0; tries < 8; tries++) {
-            __asm__ volatile("rdrand %0; setc %1" : "=r"(r), "=qm"(ok));
-            if (ok) { v ^= r; break; }
+            __asm__ volatile("rdrand %0; setc %1" : "=r"(r), "=qm"(ok) :: "cc");
+            if (ok) {
+                v ^= r;
+                __atomic_fetch_add(&g_rng_rdrand_bytes, sizeof(u64), __ATOMIC_RELAXED);
+                break;
+            }
+        }
+    }
+    if (ci->has_rdseed) {
+        u64 r = 0;
+        unsigned char ok = 0;
+        for (int tries = 0; tries < 8; tries++) {
+            __asm__ volatile("rdseed %0; setc %1" : "=r"(r), "=qm"(ok) :: "cc");
+            if (ok) {
+                v ^= (r * 0xD6E8FEB86659FD93ULL);
+                __atomic_fetch_add(&g_rng_rdseed_bytes, sizeof(u64), __ATOMIC_RELAXED);
+                break;
+            }
         }
     }
     return v;
@@ -98,12 +121,41 @@ static void rng_seed_locked(const u8 *extra, usize len) {
     g_rng_nonce[0] ^= (u32)(n & 0xFFFFFFFFu);
     g_rng_nonce[1] ^= (u32)(n >> 32);
     g_rng_seeded = true;
+    g_rng_reseed_count++;
+    g_rng_health_ok = virtio_rng_present() ? virtio_rng_health_ok() : true;
+}
+
+static void rng_pull_virtio_reseed(void) {
+    if (!virtio_rng_present()) return;
+    u8 hw_seed[32];
+    usize n = virtio_rng_read(hw_seed, sizeof(hw_seed));
+    if (n > 0) {
+        u64 flags = spin_lock_irqsave(&g_rng_lock);
+        rng_seed_locked(hw_seed, n);
+        g_rng_virtio_bytes += n;
+        spin_unlock_irqrestore(&g_rng_lock, flags);
+        memset(hw_seed, 0, sizeof(hw_seed));
+    }
+}
+
+void devfs_rng_get_stats(u64 *reseeds, u64 *virtio_b, u64 *rdrand_b, u64 *rdseed_b, bool *health_ok) {
+    u64 flags = spin_lock_irqsave(&g_rng_lock);
+    if (reseeds) *reseeds = g_rng_reseed_count;
+    if (virtio_b) *virtio_b = g_rng_virtio_bytes;
+    if (rdrand_b) *rdrand_b = g_rng_rdrand_bytes;
+    if (rdseed_b) *rdseed_b = g_rng_rdseed_bytes;
+    if (health_ok) *health_ok = g_rng_seeded && (!virtio_rng_present() || virtio_rng_health_ok()) && g_rng_health_ok;
+    spin_unlock_irqrestore(&g_rng_lock, flags);
 }
 
 static isize devurandom_read(const char *p, void *buf, usize count, usize off) {
     (void)p; (void)off;
     if (!buf) return -1;
     if (count == 0) return 0;
+
+    if (virtio_rng_present() && (__atomic_load_n(&g_rng_counter, __ATOMIC_RELAXED) & 63ULL) == 0) {
+        rng_pull_virtio_reseed();
+    }
 
     u8 *out = (u8 *)buf;
     usize pos = 0;
@@ -225,8 +277,14 @@ isize devfs_write(const char *path, const void *buf, usize count) {
 }
 
 void devfs_init(void) {
+    u8 vrng_seed[64];
+    usize vrng_n = virtio_rng_read(vrng_seed, sizeof(vrng_seed));
     u64 flags = spin_lock_irqsave(&g_rng_lock);
-    rng_seed_locked(NULL, 0);
+    rng_seed_locked(vrng_n > 0 ? vrng_seed : NULL, vrng_n);
+    g_rng_virtio_bytes += vrng_n;
     spin_unlock_irqrestore(&g_rng_lock, flags);
-    kprintf_color(0xFF00FF88, "[DEVFS] /dev ready: null, zero, urandom, random, tty0-5, fb0, console\n");
+    memset(vrng_seed, 0, sizeof(vrng_seed));
+    kprintf_color(0xFF00FF88,
+                  "[DEVFS] /dev ready: null, zero, urandom, random, tty0-5, fb0, console (csprng=%s)\n",
+                  g_rng_health_ok ? "PASS" : "WARN");
 }

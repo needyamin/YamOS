@@ -111,9 +111,8 @@ static void vfs_copy_str(char *dst, usize cap, const char *src) {
     dst[i] = 0;
 }
 
-int vfs_mount_list(vfs_mount_info_t *out, int max) {
+int vfs_mount_list_unlocked(vfs_mount_info_t *out, int max) {
     if (!out || max <= 0) return 0;
-    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     int n = 0;
     for (int i = 0; i < VFS_MAX_MOUNTS && n < max; i++) {
         if (!g_mounts[i].active) continue;
@@ -131,6 +130,13 @@ int vfs_mount_list(vfs_mount_info_t *out, int max) {
         out[n].block_backed = g_mounts[i].block_backed;
         n++;
     }
+    return n;
+}
+
+int vfs_mount_list(vfs_mount_info_t *out, int max) {
+    if (!out || max <= 0) return 0;
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    int n = vfs_mount_list_unlocked(out, max);
     spin_unlock_irqrestore(&g_vfs_lock, vflags);
     return n;
 }
@@ -220,21 +226,39 @@ static void path_normalize(const char *input, char *out, usize cap) {
     }
 }
 
-static void vfs_resolve_path(const char *path, char *out, usize cap) {
+static void vfs_normalize_path(const char *path, char *norm, usize cap) {
     char joined[256];
     task_t *t = sched_current();
     if (!path || !*path) {
-        path_normalize(t && t->cwd[0] ? t->cwd : "/", out, cap);
+        path_normalize(t && t->cwd[0] ? t->cwd : "/", norm, cap);
         return;
     }
     if (is_abs_path(path)) {
-        path_normalize(path, out, cap);
+        path_normalize(path, norm, cap);
         return;
     }
     const char *cwd = (t && t->cwd[0]) ? t->cwd : "/";
     if (strcmp(cwd, "/") == 0) ksnprintf(joined, sizeof(joined), "/%s", path);
     else ksnprintf(joined, sizeof(joined), "%s/%s", cwd, path);
-    path_normalize(joined, out, cap);
+    path_normalize(joined, norm, cap);
+}
+
+static void vfs_resolve_path(const char *path, char *out, usize cap) {
+    char norm[256];
+    task_t *t = sched_current();
+    vfs_normalize_path(path, norm, sizeof(norm));
+    if (t && t->root_dir[0] && strcmp(t->root_dir, "/") != 0) {
+        if (strcmp(norm, "/dev/urandom") == 0 ||
+            strcmp(norm, "/dev/null") == 0 ||
+            strcmp(norm, "/dev/zero") == 0) {
+            ksnprintf(out, cap, "%s", norm);
+            return;
+        }
+        if (strcmp(norm, "/") == 0) ksnprintf(out, cap, "%s", t->root_dir);
+        else ksnprintf(out, cap, "%s%s", t->root_dir, norm);
+        return;
+    }
+    ksnprintf(out, cap, "%s", norm);
 }
 
 /* ---- Forward declarations for devfs/procfs ---- */
@@ -1133,6 +1157,10 @@ static bool procfs_exists(const char *path) {
            strcmp(path, "loadavg") == 0 ||
            strcmp(path, "procs") == 0 ||
            strcmp(path, "net") == 0 ||
+           strcmp(path, "mounts") == 0 ||
+           strcmp(path, "hypervisor") == 0 ||
+           strcmp(path, "timer_stats") == 0 ||
+           strcmp(path, "entropy") == 0 ||
            strcmp(path, "pressure") == 0 ||
            strcmp(path, "pressure/cpu") == 0 ||
            strcmp(path, "pressure/memory") == 0 ||
@@ -1461,7 +1489,7 @@ static int fd_alloc_from(file_t *file, int start) {
         ch->used_count++;
         ch->files[idx] = file;
         ch->flags[idx] = 0;
-        if (start == 0) fs->next_free_hint = found_fd + 1u;
+        if (start <= 3) fs->next_free_hint = found_fd + 1u;
         spin_unlock_irqrestore(&fs->lock, f);
         return (int)found_fd;
     }
@@ -1471,7 +1499,9 @@ static int fd_alloc_from(file_t *file, int start) {
 }
 
 int fd_alloc(file_t *file) {
-    return fd_alloc_from(file, 0);
+    /* Reserve 0/1/2 (stdin/stdout/stderr) so open()/socket()/pipe() never
+     * hijack console stdout/stderr before explicit dup2(). */
+    return fd_alloc_from(file, 3);
 }
 
 file_t *fd_get(int fd) {
@@ -2109,10 +2139,8 @@ int sys_readdir(const char *pathname, u32 index, vfs_dirent_t *out) {
     return rc;
 }
 
-static int sys_stat_unlocked(const char *pathname, yam_stat_t *out) {
-    if (!pathname || !out) return -1;
-    char abs[256];
-    vfs_resolve_path(pathname, abs, sizeof(abs));
+static int sys_stat_abs_unlocked(const char *abs, yam_stat_t *out) {
+    if (!abs || !out) return -1;
 
     if (strcmp(abs, "/") == 0 || mount_has_child(abs)) {
         vfs_fill_stat(out, YAM_S_IFDIR | YAM_S_IRUSR | YAM_S_IWUSR | YAM_S_IXUSR, 0, 1);
@@ -2180,6 +2208,20 @@ static int sys_stat_unlocked(const char *pathname, yam_stat_t *out) {
     return -1;
 }
 
+static int sys_stat_unlocked(const char *pathname, yam_stat_t *out) {
+    if (!pathname || !out) return -1;
+    char abs[256];
+    vfs_resolve_path(pathname, abs, sizeof(abs));
+    return sys_stat_abs_unlocked(abs, out);
+}
+
+static int sys_stat_abs(const char *abs, yam_stat_t *out) {
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    int rc = sys_stat_abs_unlocked(abs, out);
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
+}
+
 int sys_stat(const char *pathname, yam_stat_t *out) {
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     int rc = sys_stat_unlocked(pathname, out);
@@ -2219,7 +2261,7 @@ int sys_fstat(int fd, yam_stat_t *out) {
         vfs_fill_stat(out, YAM_S_IFCHR | YAM_S_IRUSR | YAM_S_IWUSR, 0, (u64)(5000 + fd));
         return 0;
     }
-    return sys_stat(f->path, out);
+    return sys_stat_abs(f->path, out);
 }
 
 int sys_ftruncate(int fd, isize length) {
@@ -2371,7 +2413,7 @@ int sys_chdir(const char *pathname) {
     if (!isdir) return -1;
     task_t *t = sched_current();
     if (!t) return -1;
-    vfs_resolve_path(pathname, t->cwd, sizeof(t->cwd));
+    vfs_normalize_path(pathname, t->cwd, sizeof(t->cwd));
     return 0;
 }
 
@@ -2515,7 +2557,7 @@ file_t *vfs_file_get_for_mmap(int fd, address_space_t **as_out) {
 
     yam_stat_t st;
     usize fsz = 0;
-    if (sys_stat_unlocked(f->path, &st) == 0 && st.size >= 0) {
+    if (sys_stat_abs_unlocked(f->path, &st) == 0 && st.size >= 0) {
         fsz = (usize)st.size;
     }
     address_space_t *as = pagecache_get_file_as(midx, rel,
@@ -2530,13 +2572,12 @@ file_t *vfs_file_get_for_mmap(int fd, address_space_t **as_out) {
     return f;
 }
 
-isize sys_read(int fd, void *buf, usize count) {
-    file_t *f = fd_get(fd);
-    if (!f) return -1;
+static isize vfs_read_at_offset(file_t *f, int fd, void *buf, usize count,
+                                  usize *off_inout, bool advance_off) {
+    if (!f || !off_inout) return -1;
     if (!vfs_check_fd_cap(f, fd, YAM_PERM_READ)) return -1;
-    /* If custom fops, use them (for device files) */
     if (f->fops && f->fops->read) return f->fops->read(f, buf, count);
-    /* Otherwise route through VFS mount */
+
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     const char *rel;
     char relbuf[256];
@@ -2549,12 +2590,13 @@ isize sys_read(int fd, void *buf, usize count) {
             return -1;
         }
         usize fsz = (usize)fi.file_size;
-        if (f->offset >= fsz || count == 0) {
+        usize base_off = *off_inout;
+        if (base_off >= fsz || count == 0) {
             spin_unlock_irqrestore(&g_vfs_lock, vflags);
             return 0;
         }
         usize want = count;
-        if (f->offset + want > fsz) want = fsz - f->offset;
+        if (base_off + want > fsz) want = fsz - base_off;
         address_space_t *as = pagecache_get_file_as(midx, rel,
                                                     vfs_as_readpage, vfs_as_writepage, fsz);
         spin_unlock_irqrestore(&g_vfs_lock, vflags);
@@ -2562,7 +2604,7 @@ isize sys_read(int fd, void *buf, usize count) {
 
         u8 *dst = (u8 *)buf;
         usize done = 0;
-        usize cur_off = f->offset;
+        usize cur_off = base_off;
         while (done < want) {
             u64 pgoff = (u64)(cur_off >> PAGE_SHIFT);
             usize pg_off = cur_off & (PAGE_SIZE - 1);
@@ -2582,45 +2624,36 @@ isize sys_read(int fd, void *buf, usize count) {
             done += chunk;
             cur_off += chunk;
         }
-        f->offset += done;
+        if (advance_off) *off_inout += done;
         pagecache_put_as(as);
         return (isize)done;
     }
 
     isize n = -1;
     if (midx >= 0) {
-        n = vfs_do_read(midx, rel, buf, count, f->offset);
-        if (n > 0) f->offset += (usize)n;
+        n = vfs_do_read(midx, rel, buf, count, *off_inout);
+        if (n > 0 && advance_off) *off_inout += (usize)n;
     }
     spin_unlock_irqrestore(&g_vfs_lock, vflags);
     return n;
 }
 
-isize sys_write(int fd, const void *buf, usize count) {
+isize sys_read(int fd, void *buf, usize count) {
     file_t *f = fd_get(fd);
-    if (!f) {
-        /* fd 1 and 2 are stdout/stderr — write to framebuffer + serial console */
-        if (fd == 1 || fd == 2) {
-            extern void fb_puts_user(const char *s, usize len);
-            if (!buf && count > 0) return -1;
-            const char *ubuf = (const char *)buf;
-            char kbuf[256];
-            bool smap = (read_cr4() & CR4_SMAP) != 0;
-            usize done = 0;
-            while (done < count) {
-                usize chunk = count - done;
-                if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
-                if (smap) __asm__ volatile("stac" ::: "memory");
-                for (usize i = 0; i < chunk; i++) kbuf[i] = ubuf[done + i];
-                if (smap) __asm__ volatile("clac" ::: "memory");
-                fb_puts_user(kbuf, chunk);
-                for (usize i = 0; i < chunk; i++) serial_putchar(kbuf[i]);
-                done += chunk;
-            }
-            return (isize)count;
-        }
-        return -1;
-    }
+    if (!f) return -1;
+    return vfs_read_at_offset(f, fd, buf, count, &f->offset, true);
+}
+
+isize sys_pread64(int fd, void *buf, usize count, u64 offset) {
+    file_t *f = fd_get(fd);
+    if (!f) return -1;
+    usize tmp_off = (usize)offset;
+    return vfs_read_at_offset(f, fd, buf, count, &tmp_off, false);
+}
+
+static isize vfs_write_at_offset(file_t *f, int fd, const void *buf, usize count,
+                                   usize *off_inout, bool advance_off, bool honor_append) {
+    if (!f || !off_inout) return -1;
     if (!vfs_check_fd_cap(f, fd, YAM_PERM_WRITE)) return -1;
     if (f->fops && f->fops->write) return f->fops->write(f, buf, count);
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
@@ -2628,27 +2661,27 @@ isize sys_write(int fd, const void *buf, usize count) {
     char relbuf[256];
     int midx = vfs_find_mount(f->path, &rel, relbuf, sizeof(relbuf));
     if (midx < 0) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -1; }
-    if (f->flags & VFS_O_APPEND) {
+    if (honor_append && (f->flags & VFS_O_APPEND)) {
         yam_stat_t st;
-        if (sys_stat_unlocked(f->path, &st) == 0 && st.size >= 0) f->offset = (usize)st.size;
+        if (sys_stat_abs_unlocked(f->path, &st) == 0 && st.size >= 0) *off_inout = (usize)st.size;
     }
     isize n = -1;
     if (g_mounts[midx].type == FS_RAMFS) {
-        n = ramfs_write((ramfs_t *)g_mounts[midx].priv, rel, buf, count, f->offset);
-        if (n > 0) f->offset += (usize)n;
+        n = ramfs_write((ramfs_t *)g_mounts[midx].priv, rel, buf, count, *off_inout);
+        if (n > 0 && advance_off) *off_inout += (usize)n;
     } else if (g_mounts[midx].type == FS_YAMFS) {
         yamfs_vol_t *yvol = (yamfs_vol_t *)g_mounts[midx].priv;
         vfs_yamfs_select(&g_mounts[midx]);
         bool dio = (f->flags & VFS_O_DIRECT) != 0;
-        n = yvol ? yamfs_write_at(yvol, rel, buf, count, (u64)f->offset, dio) : -1;
+        n = yvol ? yamfs_write_at(yvol, rel, buf, count, (u64)*off_inout, dio) : -1;
         if (n > 0) {
             if (!dio) pagecache_invalidate_file(midx, rel);
-            f->offset += (usize)n;
+            if (advance_off) *off_inout += (usize)n;
         }
     } else if (g_mounts[midx].type == FS_FAT32) {
         fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
         if (vol && vol->mounted) {
-            usize write_off = f->offset;
+            usize write_off = *off_inout;
             isize w = fatfs_write_at(vol, rel, buf, count, write_off);
             if (w >= 0 && (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)) {
                 usize new_end = write_off + (usize)w;
@@ -2675,16 +2708,51 @@ isize sys_write(int fd, const void *buf, usize count) {
                     }
                     pagecache_put_as(as);
                 }
-                f->offset += (usize)w;
+                if (advance_off) *off_inout += (usize)w;
                 n = w;
             }
         }
     } else {
         n = vfs_do_write(midx, rel, buf, count);
-        if (n > 0) f->offset += (usize)n;
+        if (n > 0 && advance_off) *off_inout += (usize)n;
     }
     spin_unlock_irqrestore(&g_vfs_lock, vflags);
     return n;
+}
+
+isize sys_write(int fd, const void *buf, usize count) {
+    file_t *f = fd_get(fd);
+    if (!f) {
+        /* fd 1 and 2 are stdout/stderr — write to framebuffer + serial console */
+        if (fd == 1 || fd == 2) {
+            extern void fb_puts_user(const char *s, usize len);
+            if (!buf && count > 0) return -1;
+            const char *ubuf = (const char *)buf;
+            char kbuf[256];
+            bool smap = (read_cr4() & CR4_SMAP) != 0;
+            usize done = 0;
+            while (done < count) {
+                usize chunk = count - done;
+                if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+                if (smap) __asm__ volatile("stac" ::: "memory");
+                for (usize i = 0; i < chunk; i++) kbuf[i] = ubuf[done + i];
+                if (smap) __asm__ volatile("clac" ::: "memory");
+                fb_puts_user(kbuf, chunk);
+                serial_write_raw_n(kbuf, chunk);
+                done += chunk;
+            }
+            return (isize)count;
+        }
+        return -1;
+    }
+    return vfs_write_at_offset(f, fd, buf, count, &f->offset, true, true);
+}
+
+isize sys_pwrite64(int fd, const void *buf, usize count, u64 offset) {
+    file_t *f = fd_get(fd);
+    if (!f) return -1;
+    usize tmp_off = (usize)offset;
+    return vfs_write_at_offset(f, fd, buf, count, &tmp_off, false, false);
 }
 
 isize sys_lseek(int fd, isize offset, int whence) {
@@ -2758,7 +2826,7 @@ void vfs_init(void) {
 static bool vfs_file_identity(file_t *f, int *midx_out, u64 *ino_out, i64 *sz_out) {
     if (!f || f->mount_idx < 0 || !f->path[0]) return false;
     yam_stat_t st;
-    if (sys_stat(f->path, &st) < 0) return false;
+    if (sys_stat_abs(f->path, &st) < 0) return false;
     if (midx_out) *midx_out = f->mount_idx;
     if (ino_out)  *ino_out  = st.ino;
     if (sz_out)   *sz_out   = st.size;

@@ -19,8 +19,10 @@
 #include "../cpu/security.h"
 #include "../cpu/smp.h"
 #include "../cpu/msr.h"
+#include "../cpu/tsc.h"
 #include "../drivers/timer/pit.h"
 #include "../nexus/graph.h"
+#include "../nexus/ns.h"
 
 static kmem_cache_t *task_cache;
 extern void task_trampoline(void);
@@ -165,7 +167,7 @@ static void sched_queue_deferred_reap(task_t *t) {
     if (!t || t->reap_queued) return;
     t->reap_queued = 1;
     u64 f = spin_lock_irqsave(&deferred_reap_lock);
-    t->wait_next = deferred_reap_head;
+    t->reap_next = deferred_reap_head;
     deferred_reap_head = t;
     spin_unlock_irqrestore(&deferred_reap_lock, f);
 }
@@ -307,7 +309,7 @@ static void sched_reap_detached_dead_task(task_t *t, const char *reason) {
     sched_drop_task_count(t);
     t->state = TASK_DEAD;
     t->reap_queued = 0;
-    t->wait_next = NULL;
+    t->reap_next = NULL;
     __atomic_fetch_add(&lifetime_tasks_reaped, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&lifetime_detached_tasks_reaped, 1, __ATOMIC_RELAXED);
     if (t->id < 24) {
@@ -325,8 +327,8 @@ static void sched_reap_deferred_dead_tasks(void) {
     spin_unlock_irqrestore(&deferred_reap_lock, f);
 
     while (list) {
-        task_t *next = list->wait_next;
-        list->wait_next = NULL;
+        task_t *next = list->reap_next;
+        list->reap_next = NULL;
         list->reap_queued = 0;
         if (list == this_cpu()->current || sched_task_is_active(list)) {
             sched_queue_deferred_reap(list);
@@ -477,13 +479,14 @@ static u32 sched_effective_slice_ticks(runqueue_t *rq, task_t *t) {
     return base;
 }
 
-static u32 sched_pick_cpu_for_task(task_t *t) {
+static u32 sched_pick_cpu_for_task(task_t *t, bool wakeup_hint) {
     u32 sched_cpus = smp_sched_cpu_count();
     if (sched_cpus == 0) sched_cpus = 1;
     if (sched_cpus > MAX_CPUS) sched_cpus = MAX_CPUS;
 
-    /* Prefer an idle allowed CPU first for immediate cache/wakeup distribution */
-    u32 start = t ? (t->cpu % sched_cpus) : 0;
+    /* Consolidate timer/I/O wakeups onto CPU 0 when idle so AP vCPUs stay in
+     * NO_HZ C-state (<1 timer IRQ/s); spread new spawns/forks across all CPUs. */
+    u32 start = wakeup_hint ? 0u : (t ? (t->cpu % sched_cpus) : 0u);
     u32 best_cpu = 0;
     u32 best_score = 0xFFFFFFFFu;
     bool found = false;
@@ -521,7 +524,7 @@ static void sched_wake_cpu_if_idle(u32 target_cpu) {
 }
 
 static void sched_enqueue_task(task_t *t, bool wakeup_hint) {
-    u32 target_cpu = sched_pick_cpu_for_task(t);
+    u32 target_cpu = sched_pick_cpu_for_task(t, wakeup_hint);
     t->cpu = target_cpu;
     runqueue_t *rq = sched_rq(target_cpu);
     if (!rq) rq = &g_bsp_rq;
@@ -570,6 +573,16 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
     }
     if (t->cgroup) t->cgroup_attached = 1;
     t->net_ns_id = t->parent ? t->parent->net_ns_id : 0u;
+    t->pid_ns_id = t->parent ? t->parent->pid_ns_id : 0u;
+    t->vpid = (t->pid_ns_id > 0) ? yam_ns_alloc_vpid(t->pid_ns_id) : 0ULL;
+    t->ipc_ns_id = t->parent ? t->parent->ipc_ns_id : 0u;
+    t->uts_ns_id = t->parent ? t->parent->uts_ns_id : 0u;
+    t->user_ns_id = t->parent ? t->parent->user_ns_id : 0u;
+    if (t->parent && t->parent->root_dir[0]) {
+        strncpy(t->root_dir, t->parent->root_dir, sizeof(t->root_dir) - 1);
+    } else {
+        strncpy(t->root_dir, "/", sizeof(t->root_dir) - 1);
+    }
     t->uid = t->parent ? t->parent->uid : 0u;
     t->gid = t->parent ? t->parent->gid : 0u;
     t->sigaltstack_flags = 2; /* SS_DISABLE */
@@ -646,7 +659,11 @@ void task_exit(void) {
 void sched_exit_current(i32 code) {
     task_t *cur = sched_current();
     if (!cur) return;
+    sched_remove_sleep_waiter(cur);
     futex_exit_robust_list(cur);
+    if (vfs_task_close_fds(cur)) {
+        __atomic_fetch_add(&lifetime_fd_tables_closed, 1, __ATOMIC_RELAXED);
+    }
     cur->exit_code = code;
 
     u64 tf = spin_lock_irqsave(&g_task_tree_lock);
@@ -958,9 +975,12 @@ static void switch_to(task_t *next, bool requeue_cur) {
     if (!next || next == cur) {
         if (next == cur && cur) {
             __atomic_store_n(&cur->state, TASK_RUNNING, __ATOMIC_RELEASE);
+            if (cur != pc->idle) apic_timer_ensure_active(pc->cpu_id);
         }
         return;
     }
+
+    if (next != pc->idle) apic_timer_ensure_active(pc->cpu_id);
 
     /* Wait until any other CPU finishes context_switch away from `next`. */
     while (__atomic_load_n(&next->on_cpu, __ATOMIC_ACQUIRE) != 0) {
@@ -1230,22 +1250,89 @@ void sched_tick(void) {
     if (cur) cur->invol_switches++;
 }
 
-/* LAPIC timer ISR — drives preemption and is the system tick source. The
- * counter lives in pit.c; the LAPIC rate is calibrated against PIT channel 2
- * because IRQ0 is not routed through the IO-APIC by choice (see pit.c). */
+/* LAPIC timer ISR — drives preemption and is the system tick source. In NO_HZ
+ * mode, active CPUs re-arm a 10 ms one-shot while idle CPUs suppress periodic ticks
+ * and wake cleanly at the earliest sleeper deadline or external IRQ/IPI. */
+static volatile u64 g_nohz_cpu0_deadline_tick = 0;
+
 static void timer_isr(interrupt_frame_t *f) {
     (void)f;
-    if (this_cpu()->cpu_id == 0)
-        pit_tick_advance();
+    u32 cpu = this_cpu()->cpu_id;
+    bool was_nohz = apic_cpu_in_nohz(cpu);
+    apic_timer_on_irq(cpu);
+    if (cpu == 0) {
+        if (was_nohz && clock_is_calibrated()) {
+            u64 target = apic_calc_monotonic_ticks();
+            u64 cur_t = pit_get_ticks();
+            if (target <= cur_t) target = cur_t + 1ULL;
+            pit_sync_ticks_at_least(target);
+        } else {
+            pit_tick_advance();
+        }
+    }
     apic_eoi();
     sched_tick();
+    if (!was_nohz) {
+        apic_timer_rearm_active(cpu);
+    }
 }
 void sched_install_timer(void) { idt_register_handler(0x20, timer_isr); }
 void sched_enable(void)        { sched_enabled = 1; }
 
+static u64 sched_next_idle_horizon_ns(u64 *deadline_tick_out) {
+    u64 now = pit_get_ticks();
+    u64 min_wake = now + 125ULL; /* 1.25s max NO_HZ horizon (< 1 IRQ/s) */
+    spin_lock(&sleep_lock);
+    for (task_t *t = sleep_head; t; t = t->wait_next) {
+        if (t->wakeup_tick < min_wake) {
+            min_wake = t->wakeup_tick;
+        }
+    }
+    spin_unlock(&sleep_lock);
+    if (deadline_tick_out) *deadline_tick_out = min_wake;
+    if (min_wake <= now) return 0ULL;
+    return (min_wake - now) * 10000000ULL;
+}
+
+void sched_cpu_idle(void) {
+    sched_yield();
+    cli();
+    percpu_t *pc = this_cpu();
+    u32 cpu = pc->cpu_id;
+    runqueue_t *rq = sched_rq(cpu);
+    if (!rq || __atomic_load_n(&rq->count, __ATOMIC_RELAXED) > 0 ||
+        pc->current != pc->idle) {
+        sti();
+        return;
+    }
+
+    if (!apic_nohz_enabled()) {
+        apic_nohz_record_halt(cpu);
+        __asm__ volatile ("sti; hlt");
+        return;
+    }
+
+    u64 horizon_ns = 1250000000ULL;
+    if (cpu == 0) {
+        u64 dtick = 0;
+        horizon_ns = sched_next_idle_horizon_ns(&dtick);
+        __atomic_store_n(&g_nohz_cpu0_deadline_tick, dtick, __ATOMIC_RELEASE);
+    }
+
+    if (cpu > 0 || horizon_ns > 10000000ULL) {
+        apic_nohz_enter_idle(cpu, horizon_ns);
+        __asm__ volatile ("sti; hlt");
+        bool has_work = (__atomic_load_n(&rq->count, __ATOMIC_RELAXED) > 0);
+        apic_nohz_exit_idle(cpu, has_work);
+    } else {
+        apic_nohz_record_halt(cpu);
+        __asm__ volatile ("sti; hlt");
+    }
+}
+
 void sched_start(void) {
     sched_enabled = 1; sti();
-    for (;;) { sched_yield(); hlt(); }
+    for (;;) { sched_cpu_idle(); }
 }
 
 static void sleep_remove_locked(task_t *t) {
@@ -1267,6 +1354,11 @@ void sched_add_sleep_waiter(task_t *t, u64 deadline_tick) {
     t->wait_next = sleep_head;
     sleep_head = t;
     spin_unlock_irqrestore(&sleep_lock, f);
+    if (percpu_is_ready() && percpu_current_id() != 0 &&
+        apic_cpu_in_nohz(0) &&
+        deadline_tick < __atomic_load_n(&g_nohz_cpu0_deadline_tick, __ATOMIC_ACQUIRE)) {
+        apic_send_ipi(percpu_get(0)->apic_id, APIC_VEC_RESCHED);
+    }
 }
 
 void sched_remove_sleep_waiter(task_t *t) {
@@ -1319,6 +1411,11 @@ void sched_sleep_until(u64 deadline_tick) {
     cur->wakeup_tick = deadline_tick;
     cur->wait_next = sleep_head; sleep_head = cur;
     spin_unlock(&sleep_lock);
+
+    if (pc->cpu_id != 0 && apic_cpu_in_nohz(0) &&
+        deadline_tick < __atomic_load_n(&g_nohz_cpu0_deadline_tick, __ATOMIC_ACQUIRE)) {
+        apic_send_ipi(percpu_get(0)->apic_id, APIC_VEC_RESCHED);
+    }
 
     sched_park_blocked(true);
 }
@@ -1380,6 +1477,9 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     }
     child->cgroup_attached = 1;
     child->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
+    if (parent->pid_ns_id > 0) {
+        child->vpid = yam_ns_alloc_vpid(parent->pid_ns_id);
+    }
     child->parent = NULL;
     child->children_head = NULL;
     child->children_tail = NULL;
@@ -1404,6 +1504,7 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     child->graph_node = TASK_GRAPH_NODE_INVALID;
     child->next = NULL;
     child->wait_next = NULL;
+    child->reap_next = NULL;
     child->tls_base = parent->tls_base;
     child->thread_group = 0;
     child->robust_list_head = 0;
@@ -1474,7 +1575,7 @@ i64 sys_fork(u64 syscall_resume_rsp) {
     __atomic_fetch_add(&lifetime_tasks_created, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&lifetime_processes_forked, 1, __ATOMIC_RELAXED);
 
-    return (i64)child->id;
+    return (parent->pid_ns_id > 0 && child->vpid > 0) ? (i64)child->vpid : (i64)child->id;
 }
 
 i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
@@ -1487,7 +1588,17 @@ i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
 
         u64 tf = spin_lock_irqsave(&g_task_tree_lock);
         if (pid > 0) {
-            task_t *child = sched_find_by_pid_locked((u64)pid);
+            task_t *child = NULL;
+            if (cur->pid_ns_id > 0) {
+                for (task_t *c = cur->children_head; c; c = c->sibling_next) {
+                    if (c->pid_ns_id == cur->pid_ns_id && c->vpid == (u64)pid) {
+                        child = c;
+                        break;
+                    }
+                }
+            } else {
+                child = sched_find_by_pid_locked((u64)pid);
+            }
             if (child && child->parent == cur &&
                 (child->state == TASK_ZOMBIE || child->state == TASK_DEAD)) {
                 wait_status = (child->exit_code & 0xFF) << 8;
@@ -1518,7 +1629,8 @@ i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
                 __asm__ volatile ("pause");
             }
             if (status) *status = wait_status;
-            i64 ret = (i64)reaped->id;
+            i64 ret = (cur->pid_ns_id > 0 && reaped->pid_ns_id == cur->pid_ns_id && reaped->vpid > 0)
+                      ? (i64)reaped->vpid : (i64)reaped->id;
             sched_drop_task_count(reaped);
             bool owns_address_space = (reaped->mm != NULL);
             __atomic_fetch_add(&lifetime_tasks_reaped, 1, __ATOMIC_RELAXED);
@@ -1545,7 +1657,21 @@ i64 sys_kill(u64 pid, u32 sig) {
         return -1;
     }
     u64 tf = spin_lock_irqsave(&g_task_tree_lock);
-    task_t *t = sched_find_by_pid_locked(pid);
+    task_t *t = NULL;
+    if (cur && cur->pid_ns_id > 0) {
+        t = sched_find_by_pid_locked(pid);
+        if (!t || t->pid_ns_id != cur->pid_ns_id || t->vpid != pid) {
+            /* Scan container children/tasks when virtual PID != global ID */
+            t = NULL;
+            for (u32 b = 0; b < PID_HASH_BUCKETS && !t; b++) {
+                for (task_t *it = g_pid_hash[b]; it; it = it->pid_hash_next) {
+                    if (it->pid_ns_id == cur->pid_ns_id && it->vpid == pid) { t = it; break; }
+                }
+            }
+        }
+    } else {
+        t = sched_find_by_pid_locked(pid);
+    }
     if (t) {
         __atomic_fetch_or(&t->signal_pending, (1u << sig), __ATOMIC_ACQ_REL);
         t->need_resched = 1;
@@ -1553,6 +1679,7 @@ i64 sys_kill(u64 pid, u32 sig) {
     spin_unlock_irqrestore(&g_task_tree_lock, tf);
     if (!t) return -1;
     if (t->state == TASK_BLOCKED && (sig == SIGKILL || t->sig_handlers[sig] != NULL)) {
+        sched_remove_sleep_waiter(t);
         sched_unblock(t);
     }
     return 0;
@@ -1687,6 +1814,9 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     }
     child->cgroup_attached = 1;
     child->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
+    if (parent->pid_ns_id > 0) {
+        child->vpid = yam_ns_alloc_vpid(parent->pid_ns_id);
+    }
     child->parent = NULL;
     child->children_head = NULL;
     child->children_tail = NULL;
@@ -1722,6 +1852,7 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
     child->graph_node = TASK_GRAPH_NODE_INVALID;
     child->next = NULL;
     child->wait_next = NULL;
+    child->reap_next = NULL;
 
     /* Give it a name */
     if (name) {

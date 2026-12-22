@@ -1,0 +1,257 @@
+// ============================================================================
+// YamOS Phase 10 — /bin/yamctl: Daemonless YamPods Container Runtime
+// Features:
+//   - Kernel Namespaces (PID, Mount/chroot, Net veth+podbr0, IPC SHM, UTS, User)
+//   - O(1) YamFS CoW snapshots/clones for instant layered pod rootfs
+//   - Cgroup v2 memory/cpu/pids quotas + YamGraph capability subgraphs
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_spawn_pod(cmd: string, ns_flags: int, root_dir: string, hostname: string,
+                                ifname: string, ip_cidr: string, cg_id: int, drop_caps_mask: int,
+                                log_path: string) -> int;
+extern fn yam_pal_p10_exec_in_pod(ns_id: int, cmd: string) -> int;
+extern fn yam_pal_p10_last_output() -> string;
+extern fn yam_pal_p10_waitpid_status(pid: int) -> int;
+extern fn yam_pal_p10_yamfs_ctl(op: int, vol: string, name1: string, name2: string) -> int;
+extern fn yam_pal_p10_copy_file(src: string, dst: string) -> int;
+extern fn yam_pal_p10_unlink(path: string) -> int;
+extern fn yam_pal_p10_cgroup_destroy(cg_id: int) -> int;
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == name { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv { if a == name { return true; } }
+    return false;
+}
+
+fn join_after_dashdash(argv: list) -> string {
+    let out = "";
+    let seen = false;
+    for a in argv {
+        if seen {
+            if out != "" { out = out + " "; }
+            out = out + a;
+        } elif a == "--" {
+            seen = true;
+        }
+    }
+    return out;
+}
+
+fn provision_pod_rootfs(root_dir: string, cmd: string) {
+    let _d0 = dir_create("/mnt");
+    let _d1 = dir_create("/mnt/yamfs");
+    let _d2 = dir_create("/mnt/yamfs/pods");
+    let _d3 = dir_create(root_dir);
+    let _d4 = dir_create(root_dir + "/bin");
+    let _d5 = dir_create(root_dir + "/lib");
+    let _d6 = dir_create(root_dir + "/tmp");
+    let _d7 = dir_create(root_dir + "/etc");
+    let _d8 = dir_create(root_dir + "/var");
+
+    // Stage dynamic linker, libc.so & requested binary (NEVER copy /etc/yamos/shadow)
+    let _c1 = yam_pal_p10_copy_file("/lib/ld-yamos.so", root_dir + "/lib/ld-yamos.so");
+    let _c2 = yam_pal_p10_copy_file("/lib/libc.so", root_dir + "/lib/libc.so");
+
+    let parts = cmd.trim().split(" ");
+    if parts.len() >= 1 && parts[0].starts_with("/bin/") {
+        let _cb = yam_pal_p10_copy_file(parts[0], root_dir + parts[0]);
+    }
+    if parts.len() >= 1 && parts[0] == "/bin/ysh" {
+        let _c4 = yam_pal_p10_copy_file("/bin/spid3r-p10-test", root_dir + "/bin/spid3r-p10-test");
+    }
+    let _w = write_file(root_dir + "/etc/pod.info", "isolated=true\n");
+}
+
+fn cmd_image(argv: list) -> int {
+    if argv.len() < 3 { eprint("usage: yamctl image build <snap_name> [--vol /mnt/yamfs]\n"); return 2; }
+    let snap = argv[2];
+    let vol  = flag_val(argv, "--vol", "/mnt/yamfs");
+    let rc   = yam_pal_p10_yamfs_ctl(2 /* YAMFS_CTL_SNAP_CREATE */, vol, snap, "");
+    println("YAMPOD IMAGE snap=" + snap + " vol=" + vol + " rc=" + string(rc));
+    return if rc == 0 { 0 } else { 1 };
+}
+
+fn cmd_run(argv: list) -> int {
+    let name      = flag_val(argv, "--name", "pod0");
+    let host      = flag_val(argv, "--hostname", name);
+    let ip_cidr   = flag_val(argv, "--ip", "10.42.0.2/24");
+    let base_snap = flag_val(argv, "--base-snap", "");
+    let mem_kb    = parse_int(flag_val(argv, "--mem-kb", "65536"), 65536);
+    let cpu_us    = parse_int(flag_val(argv, "--cpu-us", "80000"), 80000);
+    let pids_max  = parse_int(flag_val(argv, "--pids", "32"), 32);
+    let caps_drop = parse_int(flag_val(argv, "--caps-drop", "34"), 34); // Drop SHADOW (1<<1=2) + MMIO (1<<5=32)
+    let wait_flag = has_flag(argv, "--wait");
+    let cmd       = join_after_dashdash(argv);
+    if cmd == "" { cmd = "/bin/spid3r-p10-test"; }
+
+    let root_dir  = flag_val(argv, "--rootfs", "/mnt/yamfs/pods/" + name);
+    if base_snap != "" {
+        let _cl = yam_pal_p10_yamfs_ctl(3 /* YAMFS_CTL_SNAP_CLONE */, "/mnt/yamfs", base_snap, "pod_" + name);
+    }
+    provision_pod_rootfs(root_dir, cmd);
+
+    let _d1 = dir_create("/var");
+    let _d2 = dir_create("/var/lib");
+    let _d3 = dir_create("/var/lib/yampods");
+    let _d4 = dir_create("/var/log");
+    let _d5 = dir_create("/var/log/yampods");
+
+    let cg = yamos_cgroup_create("pod." + name, 0);
+    if cg > 0 {
+        let mem_b = mem_kb * 1024;
+        let _lim = yamos_cgroup_set_limits(cg, mem_b / 2, mem_b, cpu_us, 100000, pids_max, 0);
+    }
+
+    // All 6 namespace bits: PID(1) | MNT(2) | NET(4) | IPC(8) | UTS(16) | USER(32) = 63
+    let log_path = "/var/log/yampods/" + name + ".log";
+    let _wl = write_file(log_path, "");
+    let pid = yam_pal_p10_spawn_pod(cmd, 63, root_dir, host, "eth0", ip_cidr, cg, caps_drop, log_path);
+    if pid <= 0 {
+        eprint("yamctl: spawn_pod failed\n");
+        return 1;
+    }
+
+    let hs = yam_pal_p10_last_output().trim().split("|");
+    let ns_id = if hs.len() >= 1 { parse_int(hs[0], 0) } else { 0 };
+    let vpid  = if hs.len() >= 2 { parse_int(hs[1], 1) } else { 1 };
+
+    let meta = map(
+        "name", name,
+        "pid", pid,
+        "ns_id", ns_id,
+        "vpid", vpid,
+        "cg_id", cg,
+        "rootfs", root_dir,
+        "hostname", host,
+        "ip", ip_cidr,
+        "cmd", cmd,
+        "log", log_path,
+        "status", "running"
+    );
+    let _wm = write_file("/var/lib/yampods/" + name + ".json", json_stringify(meta));
+
+    if wait_flag {
+        let exit_code = 124;
+        let tries = 0;
+        while tries < 500 {
+            let wr = yam_pal_p10_waitpid_status(pid);
+            if wr > 0 {
+                exit_code = (wr >> 8) & 255;
+                meta["status"] = "exited(" + string(exit_code) + ")";
+                let _wm2 = write_file("/var/lib/yampods/" + name + ".json", json_stringify(meta));
+                break;
+            }
+            let _s = yamos_sleep_ms(20);
+            tries = tries + 1;
+        }
+        println("YAMPOD RUN name=" + name + " pid=" + string(pid) + " ns=" + string(ns_id) +
+                " vpid=" + string(vpid) + " cg=" + string(cg) + " exit=" + string(exit_code));
+        return exit_code;
+    }
+
+    println("YAMPOD STARTED name=" + name + " pid=" + string(pid) + " ns=" + string(ns_id) +
+            " vpid=" + string(vpid) + " cg=" + string(cg) + " ip=" + ip_cidr);
+    return 0;
+}
+
+fn cmd_ps(argv: list) -> int {
+    let pods = [];
+    let dr = list_dir("/var/lib/yampods");
+    if dr.is_ok() {
+        for f in dr.unwrap() {
+            if f.ends_with(".json") {
+                let rr = read_file("/var/lib/yampods/" + f);
+                if rr.is_ok() { pods.push(json_parse(rr.unwrap())); }
+            }
+        }
+    }
+    if has_flag(argv, "--json") {
+        println(json_stringify(pods));
+        return 0;
+    }
+    for p in pods {
+        println("POD " + string(p["name"]) + " ns=" + string(p["ns_id"]) + " pid=" + string(p["pid"]) +
+                " vpid=" + string(p["vpid"]) + " ip=" + string(p["ip"]) + " status=" + string(p["status"]));
+    }
+    return 0;
+}
+
+fn cmd_exec(argv: list) -> int {
+    if argv.len() < 3 { eprint("usage: yamctl exec <pod> -- <cmd...>\n"); return 2; }
+    let name = argv[1];
+    let cmd  = join_after_dashdash(argv);
+    let rr = read_file("/var/lib/yampods/" + name + ".json");
+    if rr.is_err() { eprint("yamctl: unknown pod\n"); return 1; }
+    let meta = json_parse(rr.unwrap());
+    let eparts = cmd.trim().split(" ");
+    if eparts.len() >= 1 && eparts[0].starts_with("/bin/") {
+        let _ec = yam_pal_p10_copy_file(eparts[0], string(meta["rootfs"]) + eparts[0]);
+    }
+    let rc = yam_pal_p10_exec_in_pod(int(meta["ns_id"]), cmd);
+    print(yam_pal_p10_last_output());
+    return rc;
+}
+
+fn cmd_logs(argv: list) -> int {
+    if argv.len() < 2 { return 2; }
+    let rr = read_file("/var/log/yampods/" + argv[1] + ".log");
+    if rr.is_ok() { print(rr.unwrap()); }
+    return 0;
+}
+
+fn cmd_rm(argv: list) -> int {
+    if argv.len() < 2 { return 2; }
+    let name = argv[1];
+    let mp = "/var/lib/yampods/" + name + ".json";
+    let rr = read_file(mp);
+    if rr.is_ok() {
+        let meta = json_parse(rr.unwrap());
+        let pid = int(meta["pid"]);
+        let cg  = int(meta["cg_id"]);
+        if pid > 0 { let _k = yamos_kill(pid, 9); }
+        if cg > 0  { let _d = yam_pal_p10_cgroup_destroy(cg); }
+        let _u = yam_pal_p10_unlink(mp);
+    }
+    println("YAMPOD REMOVED " + name);
+    return 0;
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("usage: yamctl <image|run|ps|exec|logs|rm> [options]");
+        return 0;
+    }
+    let sub = argv[0];
+    if sub == "image" { return cmd_image(argv); }
+    if sub == "run"   { return cmd_run(argv); }
+    if sub == "ps"    { return cmd_ps(argv); }
+    if sub == "exec"  { return cmd_exec(argv); }
+    if sub == "logs"  { return cmd_logs(argv); }
+    if sub == "rm"    { return cmd_rm(argv); }
+    eprint("yamctl: unknown command\n");
+    return 2;
+}

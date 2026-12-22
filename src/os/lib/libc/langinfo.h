@@ -2,6 +2,7 @@
 #define _LIBC_LANGINFO_H
 
 #include "nl_types.h"
+#include "locale.h"
 
 #define CODESET 1
 #define RADIXCHAR 2
@@ -19,6 +20,11 @@ static inline char *nl_langinfo(nl_item item) {
         case THOUSEP: return "";
         default: return "";
     }
+}
+
+static inline char *nl_langinfo_l(nl_item item, locale_t loc) {
+    (void)loc;
+    return nl_langinfo(item);
 }
 
 #endif

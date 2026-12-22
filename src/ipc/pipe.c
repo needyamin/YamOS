@@ -49,7 +49,7 @@ static isize pipe_read(file_t *file, void *buf, usize count) {
             return 0;  /* EOF */
         }
         spin_unlock_irqrestore(&p->lock, flags);
-        wq_sleep(&p->readers);
+        sched_yield();
         flags = spin_lock_irqsave(&p->lock);
     }
 
@@ -95,7 +95,7 @@ static isize pipe_write(file_t *file, const void *buf, usize count) {
             return -1;  /* Broken pipe */
         }
         spin_unlock_irqrestore(&p->lock, flags);
-        wq_sleep(&p->writers);
+        sched_yield();
         flags = spin_lock_irqsave(&p->lock);
     }
 

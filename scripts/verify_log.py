@@ -30,7 +30,7 @@ REQUIRED_PATTERNS = [
     "[AUTHD] auth_channel ready",
     "[YAMSSH] SSHv2 server listening on 0.0.0.0:22",
     "[MTLS-ADMIN] mutual-TLS admin API listening on 0.0.0.0:8443",
-    "System ready - 10/11 services started",
+    "System ready - 10/15 services started",
     "httpd: serving /status on port",
     "dhcpd: leased",
     "TLS",

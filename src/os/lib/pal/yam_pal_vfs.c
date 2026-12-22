@@ -324,7 +324,17 @@ int stat64(const char *path, struct linux_stat64 *st) {
 }
 
 int lstat64(const char *path, struct linux_stat64 *st) {
-    return stat64(path, st);
+    if (!path || !st) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    yam_stat_t yst;
+    if ((int64_t)syscall2(SYS_LSTAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst) < 0) {
+        *__errno_location() = PAL_ENOENT;
+        return -1;
+    }
+    fill_linux_stat64(st, &yst);
+    return 0;
 }
 
 int fstat64(int fd, struct linux_stat64 *st) {
@@ -370,11 +380,25 @@ int fsync(int fd) {
         *__errno_location() = PAL_EBADF;
         return -1;
     }
+    int rc = (int)syscall1(SYS_FSYNC, (uint64_t)fd);
+    if (rc < 0) {
+        *__errno_location() = PAL_EIO;
+        return -1;
+    }
     return 0;
 }
 
 int fdatasync(int fd) {
-    return fsync(fd);
+    if (fd < 0) {
+        *__errno_location() = PAL_EBADF;
+        return -1;
+    }
+    int rc = (int)syscall1(SYS_FDATASYNC, (uint64_t)fd);
+    if (rc < 0) {
+        *__errno_location() = PAL_EIO;
+        return -1;
+    }
+    return 0;
 }
 
 int mkdir(const char *path, uint32_t mode) {
@@ -384,7 +408,12 @@ int mkdir(const char *path, uint32_t mode) {
     }
     int rc = (int)syscall2(SYS_MKDIR, (uint64_t)(uintptr_t)path, mode);
     if (rc < 0) {
-        *__errno_location() = PAL_EIO;
+        yam_stat_t yst;
+        if ((int64_t)syscall2(SYS_STAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst) == 0) {
+            *__errno_location() = PAL_EEXIST;
+        } else {
+            *__errno_location() = PAL_ENOENT;
+        }
         return -1;
     }
     return 0;
@@ -684,32 +713,72 @@ char *realpath(const char *path, char *resolved_path) {
 }
 
 int64_t readlink(const char *path, char *buf, size_t bufsiz) {
-    (void)path; (void)buf; (void)bufsiz;
-    *__errno_location() = PAL_EINVAL;
-    return -1;
+    if (!path || !buf) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    int64_t rc = (int64_t)syscall3(SYS_READLINK, (uint64_t)(uintptr_t)path,
+                                   (uint64_t)(uintptr_t)buf, (uint64_t)bufsiz);
+    if (rc < 0) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    return rc;
 }
 
 int symlink(const char *target, const char *linkpath) {
-    (void)target; (void)linkpath;
-    *__errno_location() = PAL_ENOSYS;
-    return -1;
+    if (!target || !linkpath) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    int rc = (int)syscall2(SYS_SYMLINK, (uint64_t)(uintptr_t)target, (uint64_t)(uintptr_t)linkpath);
+    if (rc < 0) {
+        *__errno_location() = PAL_EEXIST;
+        return -1;
+    }
+    return 0;
 }
 
 int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags) {
-    (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; (void)flags;
-    *__errno_location() = PAL_ENOSYS;
-    return -1;
+    (void)olddirfd; (void)newdirfd; (void)flags;
+    if (!oldpath || !newpath) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    int rc = (int)syscall2(SYS_LINK, (uint64_t)(uintptr_t)oldpath, (uint64_t)(uintptr_t)newpath);
+    if (rc < 0) {
+        *__errno_location() = PAL_ENOENT;
+        return -1;
+    }
+    return 0;
 }
 
-int chmod(const char *path, uint32_t mode) { (void)path; (void)mode; return 0; }
+int chmod(const char *path, uint32_t mode) {
+    if (!path) { *__errno_location() = PAL_EFAULT; return -1; }
+    int rc = (int)syscall2(SYS_CHMOD, (uint64_t)(uintptr_t)path, (uint64_t)mode);
+    if (rc < 0) { *__errno_location() = PAL_ENOENT; return -1; }
+    return 0;
+}
 int fchmod(int fd, uint32_t mode) { (void)fd; (void)mode; return 0; }
 int fchmodat(int dirfd, const char *path, uint32_t mode, int flags) {
-    (void)dirfd; (void)path; (void)mode; (void)flags; return 0;
+    (void)dirfd; (void)flags; return chmod(path, mode);
 }
-int chown(const char *path, uint32_t owner, uint32_t group) { (void)path; (void)owner; (void)group; return 0; }
+int chown(const char *path, uint32_t owner, uint32_t group) {
+    if (!path) { *__errno_location() = PAL_EFAULT; return -1; }
+    int rc = (int)syscall3(SYS_CHOWN, (uint64_t)(uintptr_t)path, (uint64_t)owner, (uint64_t)group);
+    if (rc < 0) { *__errno_location() = PAL_ENOENT; return -1; }
+    return 0;
+}
 int fchown(int fd, uint32_t owner, uint32_t group) { (void)fd; (void)owner; (void)group; return 0; }
-int lchown(const char *path, uint32_t owner, uint32_t group) { (void)path; (void)owner; (void)group; return 0; }
-int flock(int fd, int op) { (void)fd; (void)op; return 0; }
+int lchown(const char *path, uint32_t owner, uint32_t group) { return chown(path, owner, group); }
+int flock(int fd, int op) {
+    int rc = (int)syscall2(SYS_FLOCK, (uint64_t)fd, (uint64_t)op);
+    if (rc < 0) {
+        *__errno_location() = (rc == -PAL_EAGAIN) ? PAL_EAGAIN : PAL_EBADF;
+        return -1;
+    }
+    return 0;
+}
 int futimens(int fd, const void *times) { (void)fd; (void)times; return 0; }
 int utimensat(int dirfd, const char *path, const void *times, int flags) {
     (void)dirfd; (void)path; (void)times; (void)flags; return 0;

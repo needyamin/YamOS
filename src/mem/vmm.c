@@ -1295,6 +1295,18 @@ static bool handle_cow_fault_mm_locked(mm_struct_t *mm, u64 fault_addr) {
 
     if (v && !(v->prot & PROT_WRITE)) return false;
 
+    if (v && (v->flags & VMA_FLAG_SHARED)) {
+        u64 phys = vmm_virt_to_phys(pml4, page_addr) & ~0xFFFULL;
+        if (!phys) return false;
+        u64 new_flags = (flags & ~VMM_FLAG_COW) | VMM_FLAG_WRITE;
+        vmm_update_flags_noshot(pml4, page_addr, new_flags);
+        vmm_shootdown_mm_page(mm, page_addr);
+        page_t *pg = pmm_get_page(phys);
+        if (pg && v->mapping) pagecache_mark_dirty(v->mapping, pg);
+        __atomic_fetch_add(&g_stat_demand_faults, 1, __ATOMIC_RELAXED);
+        return true;
+    }
+
     /* Check if this is a 2 MiB huge page CoW fault */
     u64 p4i = pml4_index(page_addr);
     u64 p3i = pdpt_index(page_addr);
@@ -1821,6 +1833,62 @@ u64 vmm_map_shared_phys(mm_struct_t *mm, u64 phys_base, usize pages) {
     return vaddr;
 }
 
+u64 vmm_map_shm_pages(mm_struct_t *mm, const u64 *phys_list, usize chunk_count,
+                      bool hugepage, u32 prot) {
+    if (!mm || !phys_list || chunk_count == 0) return 0;
+    u64 align = hugepage ? HUGE_PAGE_SIZE : PAGE_SIZE;
+    usize size = chunk_count * (usize)align;
+    vma_t *vma = (vma_t *)kmalloc(sizeof(vma_t));
+    if (!vma) return 0;
+    memset(vma, 0, sizeof(*vma));
+
+    vmm_mm_lock(mm);
+    if (mm->mmap_next == 0) mm->mmap_next = MMAP_BASE;
+    u64 vaddr = align_up_u64(mm->mmap_next, align);
+    for (;;) {
+        if (vaddr + size <= vaddr || vaddr + size >= VMM_SIGTRAMP_VADDR) {
+            vmm_mm_unlock(mm);
+            kfree(vma);
+            return 0;
+        }
+        const vma_t *ov = vma_find_overlap_locked(mm, vaddr, vaddr + size);
+        if (!ov) break;
+        vaddr = align_up_u64(ov->end, align);
+    }
+    mm->mmap_next = vaddr + size;
+
+    vma->start = vaddr;
+    vma->end   = vaddr + size;
+    vma->flags = MAP_SHARED | VMA_FLAG_SHARED | VMA_FLAG_READ |
+                 ((prot & PROT_WRITE) ? VMA_FLAG_WRITE : 0) |
+                 (hugepage ? VMA_FLAG_HUGEPAGE : 0);
+    vma->prot  = prot | PROT_READ;
+    vma->next  = mm->vma_head;
+    mm->vma_head = vma;
+    mm->vma_count++;
+
+    u64 pflags = VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_DONT_FREE |
+                 ((prot & PROT_WRITE) ? VMM_FLAG_WRITE : 0) |
+                 (!(prot & PROT_EXEC) ? VMM_FLAG_NX : 0);
+
+    for (usize i = 0; i < chunk_count; i++) {
+        u64 va = vaddr + (u64)i * align;
+        bool ok = hugepage
+                      ? vmm_map_huge_page_noshot_mm(mm, mm->pml4, va, phys_list[i], pflags)
+                      : vmm_map_page_noshot_mm(mm, mm->pml4, va, phys_list[i], pflags);
+        if (!ok) {
+            usize mapped_4k = (usize)i * (hugepage ? 512u : 1u);
+            unmap_range_batched_locked(mm, vaddr, mapped_4k);
+            vma_remove_range_locked(mm, vaddr, vaddr + size);
+            vmm_mm_unlock(mm);
+            return 0;
+        }
+    }
+    vmm_shootdown_mm_range(mm, vaddr, vaddr + size, false);
+    vmm_mm_unlock(mm);
+    return vaddr;
+}
+
 int sys_munmap(void *addr, usize length) {
     if (!addr || length == 0) return -1;
     u64 vaddr = (u64)addr & ~0xFFFULL;
@@ -1835,6 +1903,35 @@ int sys_munmap(void *addr, usize length) {
     unmap_range_batched_locked(mm, vaddr, pages);
     vma_remove_range_locked(mm, vaddr, vaddr + size);
     vmm_mm_unlock(mm);
+    return 0;
+}
+
+int sys_msync(void *addr, usize length, int flags) {
+    (void)flags;
+    if (!addr || length == 0) return 0;
+    u64 vaddr = (u64)addr & ~0xFFFULL;
+    u64 end = align_up_u64((u64)addr + length, PAGE_SIZE);
+    task_t *t = sched_current();
+    if (!t || !t->mm) return -1;
+    mm_struct_t *mm = t->mm;
+
+    address_space_t *targets[8];
+    int n_targets = 0;
+    vmm_mm_lock(mm);
+    for (vma_t *v = mm->vma_head; v && n_targets < 8; v = v->next) {
+        if (v->end <= vaddr || v->start >= end) continue;
+        if (v->mapping && (v->flags & VMA_FLAG_SHARED)) {
+            targets[n_targets++] = pagecache_get_as(v->mapping);
+        }
+    }
+    vmm_mm_unlock(mm);
+
+    for (int i = 0; i < n_targets; i++) {
+        if (targets[i]) {
+            (void)pagecache_writeback_as(targets[i]);
+            pagecache_put_as(targets[i]);
+        }
+    }
     return 0;
 }
 

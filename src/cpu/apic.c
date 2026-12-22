@@ -5,9 +5,13 @@
 #include "idt.h"
 #include "msr.h"
 #include "percpu.h"
+#include "tsc.h"
+#include "smp.h"
 #include "../sched/sched.h"
 #include "../mem/vmm.h"
+#include "../drivers/timer/pit.h"
 #include "../lib/kprintf.h"
+#include "../lib/string.h"
 
 /* APIC MMIO sits in reserved phys; map it explicitly.
  * We try a few high virtual windows and verify translation, because a window
@@ -50,11 +54,24 @@ static volatile u8 *mmio_map(u64 phys, u64 hhdm) {
 #define LAPIC_TIMER_INIT 0x380
 #define LAPIC_TIMER_CUR  0x390
 #define LAPIC_TIMER_DIV  0x3E0
+#define MSR_IA32_TSC_DEADLINE 0x6E0u
+#define APIC_MAX_CPUS    256u
 
 static volatile u8 *g_lapic = NULL;
 static volatile u8 *g_ioapic = NULL;
 static u32 g_ticks_per_ms = 0;
 static bool g_x2apic_enabled = false;
+static bool g_nohz_enabled = false;
+static u32 g_timer_hz = 100;
+static u64 g_nohz_tick_ns = 10000000ULL;
+static u64 g_tick_base_ns = 0;
+static volatile u8  g_cpu_in_nohz[APIC_MAX_CPUS];
+static volatile u8  g_timer_armed[APIC_MAX_CPUS];
+static volatile u64 g_nohz_enter_ns[APIC_MAX_CPUS];
+static volatile u64 g_timer_irqs[APIC_MAX_CPUS];
+static volatile u64 g_cstate_halts[APIC_MAX_CPUS];
+static volatile u64 g_nohz_idle_entries[APIC_MAX_CPUS];
+static volatile u64 g_nohz_suppressed_ticks[APIC_MAX_CPUS];
 
 static u32 lapic_read(u32 r) {
     if (g_x2apic_enabled) return (u32)rdmsr(0x800u + (r >> 4));
@@ -244,26 +261,175 @@ static void calibrate(void) {
         g_ticks_per_ms = 100000;
 }
 
+static bool apic_use_tsc_deadline(void) {
+    return tsc_deadline_available() && clock_tsc_hz() > 0;
+}
+
+static void apic_timer_arm_oneshot_ns(u32 cpu_id, u64 delta_ns) {
+    if (!apic_active()) return;
+    if (delta_ns < 500000ULL) delta_ns = 500000ULL;
+    if (cpu_id < APIC_MAX_CPUS) {
+        __atomic_store_n(&g_timer_armed[cpu_id], 1, __ATOMIC_RELEASE);
+    }
+    if (apic_use_tsc_deadline()) {
+        u64 dtsc = (u64)(((__uint128_t)delta_ns * clock_tsc_hz()) / 1000000000ULL);
+        if (dtsc < 1000ULL) dtsc = 1000ULL;
+        lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (2u << 17));
+        wrmsr(MSR_IA32_TSC_DEADLINE, tsc_read() + dtsc);
+        return;
+    }
+    u32 tpm = __atomic_load_n(&g_ticks_per_ms, __ATOMIC_ACQUIRE);
+    if (tpm == 0) tpm = 100000;
+    u64 cnt = ((u64)tpm * delta_ns) / 1000000ULL;
+    if (cnt < 100ULL) cnt = 100ULL;
+    if (cnt > 0xFFFFFFFFULL) cnt = 0xFFFFFFFFULL;
+    lapic_write(LAPIC_TIMER_DIV, 0x3);
+    lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER); /* one-shot, unmasked */
+    lapic_write(LAPIC_TIMER_INIT, (u32)cnt);
+}
+
+static void apic_timer_disarm(u32 cpu_id) {
+    if (!apic_active()) return;
+    if (cpu_id < APIC_MAX_CPUS) {
+        __atomic_store_n(&g_timer_armed[cpu_id], 0, __ATOMIC_RELEASE);
+    }
+    if (apic_use_tsc_deadline()) {
+        wrmsr(MSR_IA32_TSC_DEADLINE, 0ULL);
+        lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (2u << 17) | (1u << 16));
+    } else {
+        lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (1u << 16));
+        lapic_write(LAPIC_TIMER_INIT, 0u);
+    }
+}
+
 void apic_timer_start(u32 hz) {
     if (!apic_active()) return;
     if (g_ticks_per_ms == 0) calibrate();
+    if (hz == 0) hz = 100;
+    g_timer_hz = hz;
+    g_nohz_tick_ns = 1000000000ULL / (u64)hz;
+    g_tick_base_ns = clock_is_calibrated() ? clock_monotonic_ns() : 0ULL;
+    g_nohz_enabled = true;
 
-    u32 count = (g_ticks_per_ms * 1000) / hz;
-    lapic_write(LAPIC_TIMER_DIV, 0x3);
-    lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (1 << 17));   /* periodic */
-    lapic_write(LAPIC_TIMER_INIT, count);
+    apic_timer_arm_oneshot_ns(percpu_current_id(), g_nohz_tick_ns);
 
     kprintf_color(0xFF00FF88, "[APIC] timer %u Hz (%u ticks/ms)\n", hz, g_ticks_per_ms);
+    kprintf_color(0xFF00FF88, "[NO_HZ] tickless idle enabled (mode=%s)\n", apic_timer_mode_name());
 }
 
 void apic_timer_start_ap(u32 hz) {
     if (!apic_active()) return;
     u32 tpm = __atomic_load_n(&g_ticks_per_ms, __ATOMIC_ACQUIRE);
     if (tpm == 0) tpm = 100000;
-    u32 count = (tpm * 1000) / hz;
-    lapic_write(LAPIC_TIMER_DIV, 0x3);
-    lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (1 << 17));
-    lapic_write(LAPIC_TIMER_INIT, count);
+    u64 tick_ns = (hz > 0) ? (1000000000ULL / (u64)hz) : g_nohz_tick_ns;
+    apic_timer_arm_oneshot_ns(percpu_current_id(), tick_ns);
+}
+
+void apic_timer_on_irq(u32 cpu_id) {
+    if (cpu_id < APIC_MAX_CPUS) {
+        __atomic_store_n(&g_timer_armed[cpu_id], 0, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_timer_irqs[cpu_id], 1ULL, __ATOMIC_RELAXED);
+    }
+}
+
+void apic_timer_rearm_active(u32 cpu_id) {
+    if (!g_nohz_enabled) return;
+    apic_timer_arm_oneshot_ns(cpu_id, g_nohz_tick_ns);
+}
+
+void apic_timer_ensure_active(u32 cpu_id) {
+    if (!g_nohz_enabled || cpu_id >= APIC_MAX_CPUS) return;
+    if (__atomic_load_n(&g_timer_armed[cpu_id], __ATOMIC_ACQUIRE) == 0) {
+        apic_timer_arm_oneshot_ns(cpu_id, g_nohz_tick_ns);
+    }
+}
+
+bool apic_cpu_in_nohz(u32 cpu_id) {
+    if (cpu_id >= APIC_MAX_CPUS) return false;
+    return __atomic_load_n(&g_cpu_in_nohz[cpu_id], __ATOMIC_ACQUIRE) != 0;
+}
+
+bool apic_nohz_enabled(void) {
+    return g_nohz_enabled;
+}
+
+const char *apic_timer_mode_name(void) {
+    return apic_use_tsc_deadline() ? "tsc-deadline" : "lapic-oneshot";
+}
+
+u64 apic_calc_monotonic_ticks(void) {
+    if (!clock_is_calibrated()) return pit_get_ticks();
+    u64 now = clock_monotonic_ns();
+    if (now <= g_tick_base_ns) return 0ULL;
+    return (now - g_tick_base_ns) / (g_nohz_tick_ns ? g_nohz_tick_ns : 10000000ULL);
+}
+
+void apic_nohz_record_halt(u32 cpu_id) {
+    if (cpu_id < APIC_MAX_CPUS) {
+        __atomic_fetch_add(&g_cstate_halts[cpu_id], 1ULL, __ATOMIC_RELAXED);
+    }
+}
+
+void apic_nohz_enter_idle(u32 cpu_id, u64 horizon_ns) {
+    if (cpu_id >= APIC_MAX_CPUS) return;
+    __atomic_store_n(&g_cpu_in_nohz[cpu_id], 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_nohz_idle_entries[cpu_id], 1ULL, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_cstate_halts[cpu_id], 1ULL, __ATOMIC_RELAXED);
+    g_nohz_enter_ns[cpu_id] = clock_is_calibrated() ? clock_monotonic_ns() : 0ULL;
+
+    if (cpu_id > 0) {
+        /* Idle APs stop periodic timer ticks entirely until woken by IPI/IRQ. */
+        apic_timer_disarm(cpu_id);
+    } else {
+        apic_timer_arm_oneshot_ns(cpu_id, horizon_ns);
+    }
+}
+
+void apic_nohz_exit_idle(u32 cpu_id, bool has_work) {
+    if (cpu_id >= APIC_MAX_CPUS) return;
+    u8 was = __atomic_exchange_n(&g_cpu_in_nohz[cpu_id], 0, __ATOMIC_ACQ_REL);
+    if (was && clock_is_calibrated() && g_nohz_enter_ns[cpu_id] > 0) {
+        u64 now = clock_monotonic_ns();
+        if (now > g_nohz_enter_ns[cpu_id]) {
+            u64 slept_ticks = (now - g_nohz_enter_ns[cpu_id]) / g_nohz_tick_ns;
+            if (slept_ticks > 1ULL) {
+                __atomic_fetch_add(&g_nohz_suppressed_ticks[cpu_id],
+                                   slept_ticks - 1ULL, __ATOMIC_RELAXED);
+            }
+        }
+    }
+    if (cpu_id == 0 && clock_is_calibrated()) {
+        pit_sync_ticks_at_least(apic_calc_monotonic_ticks());
+    }
+    if (has_work) {
+        apic_timer_arm_oneshot_ns(cpu_id, g_nohz_tick_ns);
+    }
+}
+
+void apic_timer_get_stats(apic_timer_stats_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->nohz_enabled = g_nohz_enabled;
+    out->tsc_deadline = apic_use_tsc_deadline();
+    out->tick_hz = g_timer_hz;
+    u32 n = smp_cpu_count();
+    if (n == 0) n = 1;
+    if (n > APIC_MAX_CPUS) n = APIC_MAX_CPUS;
+    for (u32 c = 0; c < n; c++) {
+        u64 irqs = __atomic_load_n(&g_timer_irqs[c], __ATOMIC_RELAXED);
+        u64 hlts = __atomic_load_n(&g_cstate_halts[c], __ATOMIC_RELAXED);
+        u64 ents = __atomic_load_n(&g_nohz_idle_entries[c], __ATOMIC_RELAXED);
+        u64 supp = __atomic_load_n(&g_nohz_suppressed_ticks[c], __ATOMIC_RELAXED);
+        out->total_timer_irqs += irqs;
+        out->total_cstate_halts += hlts;
+        out->total_nohz_idle_entries += ents;
+        out->total_suppressed_ticks += supp;
+        if (c < 16) {
+            out->per_cpu_timer_irqs[c] = irqs;
+            out->per_cpu_halts[c] = hlts;
+            out->per_cpu_suppressed[c] = supp;
+        }
+    }
 }
 
 /* ---- IO-APIC ---- */

@@ -72,9 +72,13 @@ __attribute__((noreturn)) void abort(void) {
 
 int getpid(void) { return (int)syscall0(SYS_GETPID); }
 int getppid(void) { return (int)syscall0(SYS_GETPPID); }
-uint32_t getuid(void) { return 0; }
-uint32_t geteuid(void) { return 0; }
-int setuid(uint32_t uid) { (void)uid; return 0; }
+uint32_t getuid(void) { return (uint32_t)syscall0(SYS_GETUID); }
+uint32_t geteuid(void) { return (uint32_t)syscall0(SYS_GETUID); }
+int setuid(uint32_t uid) {
+    int rc = (int)syscall2(SYS_SETUID, (uint64_t)uid, (uint64_t)-1);
+    if (rc < 0) { *__errno_location() = PAL_EPERM; return -1; }
+    return 0;
+}
 int setgid(uint32_t gid) { (void)gid; return 0; }
 int setgroups(size_t size, const uint32_t *list) { (void)size; (void)list; return 0; }
 int setpgid(int pid, int pgid) { (void)pid; (void)pgid; return 0; }
@@ -368,14 +372,16 @@ struct pal_msghdr {
     int msg_flags;
 };
 int64_t sendmsg(int sockfd, const struct pal_msghdr *msg, int flags) {
-    (void)flags;
-    if (!msg) return -1;
-    return writev(sockfd, msg->msg_iov, (int)msg->msg_iovlen);
+    if (!msg) { *__errno_location() = PAL_EINVAL; return -1; }
+    int64_t rc = (int64_t)syscall3(SYS_SENDMSG, (uint64_t)sockfd, (uint64_t)(uintptr_t)msg, (uint64_t)flags);
+    if (rc < 0) { *__errno_location() = (int)(-rc); return -1; }
+    return rc;
 }
 int64_t recvmsg(int sockfd, struct pal_msghdr *msg, int flags) {
-    (void)flags;
-    if (!msg) return -1;
-    return readv(sockfd, msg->msg_iov, (int)msg->msg_iovlen);
+    if (!msg) { *__errno_location() = PAL_EINVAL; return -1; }
+    int64_t rc = (int64_t)syscall3(SYS_RECVMSG, (uint64_t)sockfd, (uint64_t)(uintptr_t)msg, (uint64_t)flags);
+    if (rc < 0) { *__errno_location() = (int)(-rc); return -1; }
+    return rc;
 }
 int shutdown(int sockfd, int how) {
     int rc = (int)syscall2(SYS_SHUTDOWN, (uint64_t)sockfd, (uint64_t)how);
@@ -404,7 +410,13 @@ int setsockopt(int sockfd, int lvl, int opt, const void *val, uint32_t len) {
     if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
     return 0;
 }
-int socketpair(int domain, int type, int protocol, int sv[2]) { (void)domain; (void)type; (void)protocol; (void)sv; *__errno_location() = PAL_ENOSYS; return -1; }
+int socketpair(int domain, int type, int protocol, int sv[2]) {
+    if (!sv) { *__errno_location() = PAL_EINVAL; return -1; }
+    int rc = (int)syscall4(SYS_SOCKETPAIR, (uint64_t)domain, (uint64_t)type,
+                           (uint64_t)protocol, (uint64_t)(uintptr_t)sv);
+    if (rc < 0) { *__errno_location() = -rc; return -1; }
+    return 0;
+}
 int getaddrinfo(const char *node, const char *service, const void *hints, void **res) {
     (void)node; (void)service; (void)hints; if (res) *res = NULL; return -2;
 }

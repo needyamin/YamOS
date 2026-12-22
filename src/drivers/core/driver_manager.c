@@ -138,6 +138,20 @@ void driver_manager_init(void) {
         .match_vendor_device = true,
     });
     driver_register_pci((kernel_driver_t){
+        .name = "virtio-rng",
+        .subsystem = "crypto",
+        .vendor_id = 0x1AF4,
+        .device_id = 0x1005,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
+        .name = "virtio-rng-modern",
+        .subsystem = "crypto",
+        .vendor_id = 0x1AF4,
+        .device_id = 0x1044,
+        .match_vendor_device = true,
+    });
+    driver_register_pci((kernel_driver_t){
         .name = "nvme",
         .subsystem = "block",
         .class_id = 0x01,

@@ -13,6 +13,7 @@
 #include "../mem/vmm.h"
 #include "../drivers/timer/pit.h"
 #include "../cpu/tsc.h"
+#include "../sched/sched.h"
 
 #define TCP_MAX_SOCKETS     131072
 #define TCP_CHUNK_SHIFT     10
@@ -51,6 +52,7 @@ typedef struct tcp_sock {
     bool          nodelay;
     bool          waiting_syn_ack;
     bool          waiting_fin_ack;
+    bool          fin_pending;
     bool          shut_rd;
     bool          shut_wr;
     u8            state;
@@ -72,6 +74,7 @@ typedef struct tcp_sock {
     u32           snd_isn;
     u32           rcv_nxt;
     u32           rcv_isn;
+    u32           fin_seq;
     u32           snd_wnd;
     u32           ts_recent;
     u64           last_tx_ms;
@@ -844,6 +847,8 @@ int tcp_accept(int fd) {
             return cfd;
         }
         spin_unlock_irqrestore(&g_tcp_lock, f);
+        task_t *ct = sched_current();
+        if (ct && __atomic_load_n(&ct->signal_pending, __ATOMIC_ACQUIRE) != 0) return -1;
         if ((spin % 1000u) == 0) net_poll();
         net_coop_yield(spin);
     }
@@ -1227,7 +1232,10 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
     u32 notify_ev = 0;
 
     /* Data delivery (in-order + out-of-order SACK generation) */
-    if (data_len > 0 && s->state == SOCK_STATE_ESTABLISHED) {
+    bool deliver_fin_now = false;
+    if (data_len > 0 && (s->state == SOCK_STATE_ESTABLISHED ||
+                         s->state == SOCK_STATE_FIN_WAIT1 ||
+                         s->state == SOCK_STATE_FIN_WAIT2)) {
         if (seq == s->rcv_nxt) {
             if (tcp_ensure_recv_buf(s)) {
                 const u8 *src = (const u8 *)data;
@@ -1240,6 +1248,10 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
                 }
                 s->rcv_nxt += copied;
                 if (copied > 0) notify_ev |= TCP_EVT_IN;
+                if ((flags & TCP_FIN) && copied == (u32)data_len) {
+                    s->fin_pending = true;
+                    s->fin_seq = s->rcv_nxt;
+                }
                 /* Clear SACK blocks covered by rcv_nxt */
                 u8 keep = 0;
                 for (u8 b = 0; b < s->rx_sack_cnt; b++) {
@@ -1257,23 +1269,41 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
                 s->rx_sack[s->rx_sack_cnt].end = end;
                 s->rx_sack_cnt++;
             }
+            if (flags & TCP_FIN) {
+                s->fin_pending = true;
+                s->fin_seq = end;
+            }
         }
-        spin_unlock_irqrestore(&g_tcp_lock, f);
-        tcp_send_segment(s, TCP_ACK, NULL, 0);
-        if (notify_ev) tcp_emit_notify(fd, notify_ev);
-        return;
+        if (s->fin_pending && s->rcv_nxt == s->fin_seq) {
+            deliver_fin_now = true;
+        } else {
+            spin_unlock_irqrestore(&g_tcp_lock, f);
+            tcp_send_segment(s, TCP_ACK, NULL, 0);
+            if (notify_ev) tcp_emit_notify(fd, notify_ev);
+            return;
+        }
     }
 
-    /* FIN */
-    if (flags & TCP_FIN) {
-        s->rcv_nxt++;
-        if (s->state == SOCK_STATE_ESTABLISHED) {
-            s->state = SOCK_STATE_CLOSE_WAIT;
-            notify_ev |= (TCP_EVT_IN | TCP_EVT_HUP);
-        } else if (s->state == SOCK_STATE_FIN_WAIT2) {
-            s->state = SOCK_STATE_CLOSED;
-            s->active = false;
-            notify_ev |= TCP_EVT_HUP;
+    /* FIN (process only once all preceding stream bytes up to seq have arrived) */
+    if ((flags & TCP_FIN) || deliver_fin_now) {
+        u32 expected_fin = deliver_fin_now ? s->fin_seq : (seq + (u32)data_len);
+        if (expected_fin == s->rcv_nxt) {
+            s->fin_pending = false;
+            s->rcv_nxt++;
+            if (s->state == SOCK_STATE_ESTABLISHED) {
+                s->state = SOCK_STATE_CLOSE_WAIT;
+                notify_ev |= (TCP_EVT_IN | TCP_EVT_HUP);
+            } else if (s->state == SOCK_STATE_FIN_WAIT1) {
+                s->state = SOCK_STATE_CLOSING;
+                notify_ev |= TCP_EVT_HUP;
+            } else if (s->state == SOCK_STATE_FIN_WAIT2) {
+                s->state = SOCK_STATE_CLOSED;
+                s->active = false;
+                notify_ev |= TCP_EVT_HUP;
+            }
+        } else if ((i32)(expected_fin - s->rcv_nxt) > 0) {
+            s->fin_pending = true;
+            s->fin_seq = expected_fin;
         }
         spin_unlock_irqrestore(&g_tcp_lock, f);
         tcp_send_segment(s, TCP_ACK, NULL, 0);

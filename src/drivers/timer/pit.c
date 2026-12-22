@@ -36,7 +36,17 @@ static u32 g_pit_hz = 100;
 
 /* Called from the LAPIC timer ISR once per tick. */
 void pit_tick_advance(void) {
-    g_ticks++;
+    __atomic_fetch_add(&g_ticks, 1ULL, __ATOMIC_RELAXED);
+}
+
+void pit_sync_ticks_at_least(u64 target_ticks) {
+    u64 cur = __atomic_load_n(&g_ticks, __ATOMIC_ACQUIRE);
+    while (target_ticks > cur) {
+        if (__atomic_compare_exchange_n(&g_ticks, &cur, target_ticks, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+    }
 }
 
 void pit_init(u32 frequency_hz) {

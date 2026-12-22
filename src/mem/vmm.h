@@ -158,6 +158,7 @@ void *sys_mmap(void *addr, usize length, u32 prot, u32 flags, int fd, usize offs
 int   sys_munmap(void *addr, usize length);
 int   sys_mprotect(void *addr, usize length, u32 prot);
 int   sys_madvise(void *addr, usize length, u32 advice);
+int   sys_msync(void *addr, usize length, int flags);
 u64   sys_brk(u64 new_brk);
 void  vmm_destroy_task_vmas(struct task *t);
 void  vmm_get_stats(u64 *zero_faults, u64 *cow_faults, u64 *huge_faults,
@@ -204,5 +205,6 @@ void *vmm_alloc_kernel_stack(usize usable_size);
 void  vmm_free_kernel_stack(void *stack, usize usable_size);
 bool  vmm_clone_task_vmas(struct task *dst, const struct task *src);
 u64   vmm_map_shared_phys(mm_struct_t *mm, u64 phys_base, usize pages);
+u64   vmm_map_shm_pages(mm_struct_t *mm, const u64 *phys_list, usize chunk_count, bool hugepage, u32 prot);
 
 #endif /* _MEM_VMM_H */

@@ -306,6 +306,7 @@ static void bucket_refill(int idx) {
         stride = 2 * sizeof(bucket_hdr_t);
 
     usize page_alloc = PAGE_SIZE;
+    if (page_alloc < stride) page_alloc = align_up(stride * 4u, PAGE_SIZE);
     u64 hf = spin_lock_irqsave(&heap_lock);
     void *block = heap_alloc_raw(page_alloc);
     spin_unlock_irqrestore(&heap_lock, hf);

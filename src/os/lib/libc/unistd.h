@@ -83,6 +83,22 @@ static inline pid_t getpid(void) {
 static inline pid_t getppid(void) {
     return (pid_t)syscall0(SYS_GETPPID);
 }
+static inline uid_t getuid(void) {
+    return (uid_t)syscall0(SYS_GETUID);
+}
+static inline uid_t geteuid(void) {
+    return (uid_t)syscall0(SYS_GETUID);
+}
+static inline ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
+    ssize_t n = (ssize_t)syscall4(SYS_PREAD64, (u64)fd, (u64)buf, (u64)count, (u64)offset);
+    if (n < 0) { errno = EBADF; return -1; }
+    return n;
+}
+static inline ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset) {
+    ssize_t n = (ssize_t)syscall4(SYS_PWRITE64, (u64)fd, (u64)buf, (u64)count, (u64)offset);
+    if (n < 0) { errno = EBADF; return -1; }
+    return n;
+}
 static inline void _exit(int status) {
     syscall1(SYS_EXIT, (u64)status);
     __builtin_unreachable();
@@ -134,6 +150,9 @@ char   *getcwd(char *buf, size_t size);
 int     chdir(const char *path);
 int     access(const char *path, int mode);
 int     isatty(int fd);
+int     gethostname(char *name, size_t len);
+int     sethostname(const char *name, size_t len);
+int     truncate(const char *path, off_t length);
 static inline int dup(int fd) {
     return (int)syscall1(SYS_DUP, (u64)fd);
 }
@@ -220,7 +239,7 @@ static inline int unlinkat(int dirfd, const char *path, int flags) {
     if (rc < 0) errno = ENOENT;
     return rc;
 }
-static inline int rmdir(const char *path) { (void)path; errno = ENOSYS; return -1; }
+static inline int rmdir(const char *path) { return unlink(path); }
 static inline mode_t umask(mode_t mask) { (void)mask; return 0; }
 static inline long sysconf(int name) {
     if (name == _SC_PAGESIZE || name == _SC_PAGE_SIZE) return 4096;

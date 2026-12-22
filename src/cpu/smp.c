@@ -7,6 +7,7 @@
 #include "apic.h"
 #include "msr.h"
 #include "security.h"
+#include "tsc.h"
 #include "../lib/kprintf.h"
 #include "../mem/vmm.h"
 #include "../sched/sched.h"
@@ -56,7 +57,8 @@ static void ap_trampoline(struct limine_smp_info *info) {
         __asm__ volatile ("pause");
     }
 
-    /* 7. Activate AP scheduling + per-AP preemption timer */
+    /* 7. Activate AP scheduling + kvm-clock + per-AP tickless preemption timer */
+    kvmclock_init_ap(cpu_id);
     sched_init_ap(cpu_id);
     apic_timer_start_ap(100);
     __atomic_fetch_add(&g_smp_sched_cpu_count, 1, __ATOMIC_ACQ_REL);
@@ -65,8 +67,7 @@ static void ap_trampoline(struct limine_smp_info *info) {
                   cpu_id, apic_id);
 
     for (;;) {
-        sched_yield();
-        __asm__ volatile ("sti; hlt");
+        sched_cpu_idle();
     }
 }
 

@@ -3,6 +3,7 @@
 
 #include <nexus/types.h>
 #include "../sys/types.h"
+#include "../unistd.h"
 #include "../errno.h"
 
 struct iovec {
@@ -10,31 +11,10 @@ struct iovec {
     size_t iov_len;
 };
 
-static inline ssize_t readv(int fd, const struct iovec *iov, int iovcnt) {
-    (void)fd;
-    (void)iov;
-    (void)iovcnt;
-    errno = ENOSYS;
-    return -1;
-}
-
-static inline ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
-    (void)fd;
-    (void)iov;
-    (void)iovcnt;
-    errno = ENOSYS;
-    return -1;
-}
-
-static inline ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset) {
-    (void)offset;
-    return readv(fd, iov, iovcnt);
-}
-
-static inline ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset) {
-    (void)offset;
-    return writev(fd, iov, iovcnt);
-}
+ssize_t readv(int fd, const struct iovec *iov, int iovcnt);
+ssize_t writev(int fd, const struct iovec *iov, int iovcnt);
+ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset);
+ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset);
 
 static inline ssize_t process_vm_readv(pid_t pid, const struct iovec *local_iov,
         unsigned long liovcnt, const struct iovec *remote_iov,

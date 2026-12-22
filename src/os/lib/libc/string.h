@@ -19,6 +19,7 @@ char *strchr(const char *s, int c);
 char *strrchr(const char *s, int c);
 char *strstr(const char *haystack, const char *needle);
 char *strpbrk(const char *s, const char *accept);
+usize strspn(const char *s, const char *accept);
 usize strcspn(const char *s, const char *reject);
 int strcmp(const char *s1, const char *s2);
 int strncmp(const char *s1, const char *s2, usize n);
