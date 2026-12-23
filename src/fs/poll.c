@@ -21,6 +21,18 @@ extern i64 uaccess_copy_safe(void *dst, const void *src, u64 len, u64 *fixup_slo
 
 #define POLL_BATCH_SIZE 256u
 
+static int poll_mul_ok(usize a, usize b, usize *out) {
+    if (a != 0 && b > (usize)-1 / a) return -1;
+    if (out) *out = a * b;
+    return 0;
+}
+
+static int poll_user_range_ok(u64 addr, usize len) {
+    if (len == 0) return 1;
+    if (!addr || addr < 0x1000ULL || addr >= 0x0000800000000000ULL) return 0;
+    return (u64)len <= 0x0000800000000000ULL - addr;
+}
+
 static int poll_copy_from_user(void *dst, const void *usrc, usize len) {
     u64 addr = (u64)(uintptr_t)usrc;
     if (!usrc || len == 0 || addr < 0x1000ULL || addr + len <= addr ||
@@ -56,6 +68,11 @@ static int poll_copy_to_user(void *udst, const void *src, usize len) {
 int sys_poll(pollfd_t *fds, u32 nfds, i64 timeout_ms) {
     if (nfds > 0 && !fds) return -1;
     if (nfds > 1048576u) return -22;
+    if (nfds > 0) {
+        usize total_bytes = 0;
+        if (poll_mul_ok((usize)nfds, sizeof(pollfd_t), &total_bytes) != 0) return -22;
+        if (!poll_user_range_ok((u64)(uintptr_t)fds, total_bytes)) return -14;
+    }
 
     u64 deadline_ns = 0;
     if (timeout_ms > 0) {
@@ -70,8 +87,10 @@ int sys_poll(pollfd_t *fds, u32 nfds, i64 timeout_ms) {
             pollfd_t batch[POLL_BATCH_SIZE];
             u32 chunk = nfds - base;
             if (chunk > POLL_BATCH_SIZE) chunk = POLL_BATCH_SIZE;
+            usize chunk_bytes = 0;
+            if (poll_mul_ok((usize)chunk, sizeof(pollfd_t), &chunk_bytes) != 0) return -22;
 
-            if (poll_copy_from_user(batch, fds + base, (usize)chunk * sizeof(pollfd_t)) != 0) {
+            if (poll_copy_from_user(batch, fds + base, chunk_bytes) != 0) {
                 return -14;
             }
 
@@ -108,7 +127,7 @@ int sys_poll(pollfd_t *fds, u32 nfds, i64 timeout_ms) {
                 vfs_file_release(f);
             }
 
-            if (poll_copy_to_user(fds + base, batch, (usize)chunk * sizeof(pollfd_t)) != 0) {
+            if (poll_copy_to_user(fds + base, batch, chunk_bytes) != 0) {
                 return -14;
             }
         }
@@ -471,6 +490,7 @@ int sys_epoll_ctl(int epfd, int op, int fd, const epoll_event_t *event_u) {
     epoll_event_t ev = {0, 0};
     if (op != EPOLL_CTL_DEL) {
         if (!event_u) return -22;
+        if (!poll_user_range_ok((u64)(uintptr_t)event_u, sizeof(ev))) return -14;
         if (poll_copy_from_user(&ev, event_u, sizeof(ev)) != 0) return -14;
     }
 
@@ -719,7 +739,9 @@ int sys_epoll_wait(int epfd, epoll_event_t *events_u, int maxevents, int timeout
         }
 
         if (n > 0) {
-            if (poll_copy_to_user(events_u, kout, (usize)n * sizeof(epoll_event_t)) != 0) {
+            usize out_bytes = 0;
+            if (poll_mul_ok((usize)n, sizeof(epoll_event_t), &out_bytes) != 0) return -22;
+            if (poll_copy_to_user(events_u, kout, out_bytes) != 0) {
                 return -14;
             }
             return n;

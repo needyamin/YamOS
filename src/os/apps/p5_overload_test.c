@@ -3,8 +3,10 @@
 #include "string.h"
 #include "unistd.h"
 #include "fcntl.h"
+#include "errno.h"
 #include "time.h"
 #include "sys/mman.h"
+#include "sys/resource.h"
 #include "../libyam/syscall.h"
 #include "../libyam/ipc.h"
 
@@ -380,7 +382,7 @@ static int test_cgroup_psi(void) {
         return 11;
     }
 
-    /* 3e. Verify PSI telemetry via syscall & /proc/pressure/* */
+    /* 3e. Verify PSI telemetry via syscall & /proc/pressure/{cpu,memory,io} */
     yam_psi_info_t psi;
     if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_PSI, (u64)(usize)&psi, 0) != 0 ||
         psi.cpu_some_us == 0 || psi.mem_some_us == 0) {
@@ -409,6 +411,112 @@ static int test_cgroup_psi(void) {
     return 0;
 }
 
+/* ---- 4. Phase 3 t5: Uniform cgroup v2 + RLIMIT across fork/mmap/brk/FD ---- */
+
+static int test_limits_uniform(void) {
+    i64 cg = (i64)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE, (u64)(usize)"limit_cg", 0);
+    if (cg <= 0) {
+        printf("P5_LIMITS FAIL cgroup create\n");
+        return 1;
+    }
+    yam_cgroup_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.mem_limit = 4ULL * 1024 * 1024;
+    cfg.mem_high = 2ULL * 1024 * 1024;
+    cfg.pid_max = 8;
+    if (syscall3(SYS_CGROUP_CTL, YAM_CG_SET_LIMITS, (u64)cg, (u64)(usize)&cfg) != 0) {
+        syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg, 0);
+        return 2;
+    }
+
+    /* Child 1: RLIMIT_NOFILE/AS/DATA inside the cgroup */
+    pid_t c1 = y_fork();
+    if (c1 < 0) {
+        syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg, 0);
+        return 3;
+    }
+    if (c1 == 0) {
+        syscall3(SYS_CGROUP_CTL, YAM_CG_ATTACH, (u64)cg, (u64)y_getpid());
+        struct rlimit rl;
+        rl.rlim_cur = 4;
+        rl.rlim_max = 4;
+        if (setrlimit(RLIMIT_NOFILE, &rl) != 0) _exit(10);
+        int f1 = open("/etc/motd", O_RDONLY);
+        if (f1 < 0) _exit(11);
+        int f2 = open("/etc/motd", O_RDONLY);
+        if (f2 >= 0) _exit(12);
+        if (errno != EMFILE) _exit(13);
+        close(f1);
+
+        rl.rlim_cur = 32ULL * 1024 * 1024;
+        rl.rlim_max = 32ULL * 1024 * 1024;
+        if (setrlimit(RLIMIT_AS, &rl) != 0) _exit(14);
+        void *big = mmap(NULL, 64ULL * 1024 * 1024, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (big != MAP_FAILED) _exit(15);
+
+        rl.rlim_cur = 64ULL * 1024;
+        rl.rlim_max = 64ULL * 1024;
+        if (setrlimit(RLIMIT_DATA, &rl) != 0) _exit(16);
+        u64 b0 = syscall1(SYS_BRK, 0);
+        u64 b1 = syscall1(SYS_BRK, b0 + 1024 * 1024);
+        if (b1 != b0) _exit(17);
+        _exit(0);
+    }
+    i32 st1 = -1;
+    y_waitpid(c1, &st1, 0);
+    if (st1 != 0) {
+        printf("P5_LIMITS FAIL child1 status=0x%x\n", st1);
+        syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg, 0);
+        return 4;
+    }
+
+    /* Child 2: cgroup mem_limit=4MiB enforced on brk/mmap fault paths */
+    yam_cgroup_stats_t st_before;
+    memset(&st_before, 0, sizeof(st_before));
+    syscall3(SYS_CGROUP_CTL, YAM_CG_GET_STATS, (u64)cg, (u64)(usize)&st_before);
+
+    pid_t c2 = y_fork();
+    if (c2 < 0) {
+        syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg, 0);
+        return 5;
+    }
+    if (c2 == 0) {
+        syscall3(SYS_CGROUP_CTL, YAM_CG_ATTACH, (u64)cg, (u64)y_getpid());
+        u64 b0 = syscall1(SYS_BRK, 0);
+        u64 b1 = syscall1(SYS_BRK, b0 + 8ULL * 1024 * 1024);
+        if (b1 > b0) {
+            volatile u8 *p = (volatile u8 *)(usize)b0;
+            for (u64 off = 0; off < (b1 - b0); off += 4096) p[off] = 0x5A;
+        }
+        volatile u8 *m = (volatile u8 *)mmap(NULL, 8ULL * 1024 * 1024,
+                                             PROT_READ | PROT_WRITE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m != MAP_FAILED && m) {
+            for (usize off = 0; off < 8ULL * 1024 * 1024; off += 4096) m[off] = 0xA5;
+        }
+        _exit(20);
+    }
+    i32 st2 = 0;
+    y_waitpid(c2, &st2, 0);
+    yam_cgroup_stats_t st_after;
+    memset(&st_after, 0, sizeof(st_after));
+    syscall3(SYS_CGROUP_CTL, YAM_CG_GET_STATS, (u64)cg, (u64)(usize)&st_after);
+    syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg, 0);
+
+    if (st2 == 0) {
+        printf("P5_LIMITS FAIL cgroup child not contained status=0x%x\n", st2);
+        return 6;
+    }
+    if (st_after.oom_kills <= st_before.oom_kills) {
+        printf("P5_LIMITS FAIL cgroup oom_kills=%u\n", st_after.oom_kills);
+        return 7;
+    }
+    printf("P5_LIMITS PASS rlimit_nofile=EMFILE rlimit_as=ok rlimit_data=ok "
+           "cgroup_mem=ok cgroup_oom=%u\n", st_after.oom_kills);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int run_all = (argc <= 1);
     const char *mode = (argc > 1) ? argv[1] : "--all";
@@ -425,6 +533,10 @@ int main(int argc, char **argv) {
     }
     if (run_all || strcmp(mode, "--cgroup-psi") == 0) {
         rc = test_cgroup_psi();
+        if (rc != 0) return rc;
+    }
+    if (run_all || strcmp(mode, "--limits") == 0) {
+        rc = test_limits_uniform();
         if (rc != 0) return rc;
     }
     return 0;

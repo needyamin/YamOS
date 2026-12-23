@@ -6,6 +6,10 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "tools", "ci"))
+from verify_vendor_lock import verify_lock, DEFAULT_LOCK
+
+EXPECTED_ARTIFACTS = 16
 
 
 def sha256_file(path: str) -> str:
@@ -36,6 +40,17 @@ def snapshot_hashes() -> dict[str, str]:
 
 def main() -> int:
     epoch = os.environ.get("SOURCE_DATE_EPOCH", "1766400000")
+    # Phase 5: pin third_party sources before measuring build reproducibility.
+    vlock = os.path.join(REPO, DEFAULT_LOCK)
+    if not os.path.isfile(vlock):
+        print(f"[REPRO] FAIL: missing vendor lockfile {vlock}", file=sys.stderr)
+        return 1
+    vok, vres, verrs = verify_lock(vlock, REPO, check_git=True)
+    if not vok:
+        for e in verrs:
+            print(f"[REPRO] VENDOR LOCK ERROR: {e}", file=sys.stderr)
+        return 1
+    print(f"[REPRO] Vendor lock verified: {len(vres)}/{len(vres)} trees match {DEFAULT_LOCK}", flush=True)
     env = dict(os.environ)
     env["SOURCE_DATE_EPOCH"] = epoch
 
@@ -68,6 +83,14 @@ def main() -> int:
         print(f"[REPRO] FAIL: {len(mismatches)} mismatch(es):", file=sys.stderr)
         for k, a, b in mismatches:
             print(f"  {k}: {a} != {b}", file=sys.stderr)
+        return 1
+
+    if len(h1) != EXPECTED_ARTIFACTS:
+        print(
+            f"[REPRO] FAIL: expected {EXPECTED_ARTIFACTS} reproducible artifacts, found {len(h1)}: "
+            + ", ".join(sorted(h1.keys())),
+            file=sys.stderr,
+        )
         return 1
 
     print(f"[REPRO] PASS: {len(h1)}/{len(h1)} artifacts bit-for-bit identical (yamkernel.elf={h1['build/yamkernel.elf'][:16]}..., yamkernel.iso={h1['build/yamkernel.iso'][:16]}...)")

@@ -10,7 +10,7 @@ address, and the FADT fields needed to power the machine off.
 checksum, and follows XSDT (64-bit, preferred) or RSDT (32-bit fallback) to
 find `FACP` — the FADT — and `APIC` / `HPET`.
 
-`acpi_info_t` (in `src/cpu/acpi.h`) records what was found:
+`acpi_info_t` (in `src/arch/x86_64/acpi.h`) records what was found:
 
 ```c
 u32  rsdt_addr;      bool has_fadt;

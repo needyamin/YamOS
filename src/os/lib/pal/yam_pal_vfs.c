@@ -4,6 +4,7 @@
 #include <stdarg.h>
 
 #include "../libyam/syscall.h"
+#include "../libyam/posix.h"
 
 #define PAL_EPERM        1
 #define PAL_ENOENT       2
@@ -61,7 +62,7 @@ char *strncpy(char *dst, const char *src, size_t n);
 #define YAM_O_TRUNC    0x0200
 #define YAM_O_APPEND   0x0400
 #define YAM_O_NONBLOCK 0x0800
-#define YAM_O_NOFOLLOW 0x1000
+/* YAM_O_NOFOLLOW / YAM_O_DIRECTORY / YAM_O_CLOEXEC come from libyam/syscall.h */
 
 #define LINUX_AT_FDCWD      (-100)
 #define LINUX_AT_REMOVEDIR  0x200
@@ -113,6 +114,8 @@ static uint32_t translate_linux_open_flags(int flags) {
     if (flags & LINUX_O_APPEND)   y |= YAM_O_APPEND;
     if (flags & LINUX_O_NONBLOCK) y |= YAM_O_NONBLOCK;
     if (flags & LINUX_O_NOFOLLOW) y |= YAM_O_NOFOLLOW;
+    if (flags & LINUX_O_DIRECTORY) y |= YAM_O_DIRECTORY;
+    if (flags & LINUX_O_CLOEXEC) y |= YAM_O_CLOEXEC;
     return y;
 }
 
@@ -133,19 +136,24 @@ static void fill_linux_stat64(struct linux_stat64 *dst, const yam_stat_t *src) {
     dst->st_ctime = src->ctime;
 }
 
+static int pal_errno_from_rc(int64_t rc) {
+    int err = (int)(-rc);
+    if (err <= 0 || err > 133) err = PAL_EIO;
+    return err;
+}
+
 int open64(const char *path, int oflag, ...) {
     if (!path) {
         *__errno_location() = PAL_EFAULT;
         return -1;
     }
     uint32_t yf = translate_linux_open_flags(oflag);
-    int fd = (int)syscall2(SYS_OPEN, (uint64_t)(uintptr_t)path, yf);
-    if (fd < 0) {
-        *__errno_location() = (oflag & LINUX_O_CREAT) && (oflag & LINUX_O_EXCL)
-                                  ? PAL_EEXIST
-                                  : PAL_ENOENT;
+    int64_t rc = (int64_t)syscall2(SYS_OPEN, (uint64_t)(uintptr_t)path, yf);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
+    int fd = (int)rc;
     if (oflag & LINUX_O_CLOEXEC) {
         syscall3(SYS_FCNTL, (uint64_t)fd, 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
     }
@@ -171,11 +179,12 @@ int openat64(int dirfd, const char *path, int oflag, ...) {
         return -1;
     }
     uint32_t yf = translate_linux_open_flags(oflag);
-    int fd = (int)syscall3(SYS_OPENAT, (uint64_t)dirfd, (uint64_t)(uintptr_t)path, yf);
-    if (fd < 0) {
-        *__errno_location() = PAL_ENOENT;
+    int64_t rc = (int64_t)syscall3(SYS_OPENAT, (uint64_t)dirfd, (uint64_t)(uintptr_t)path, yf);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
+    int fd = (int)rc;
     if (oflag & LINUX_O_CLOEXEC) {
         syscall3(SYS_FCNTL, (uint64_t)fd, 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
     }
@@ -315,8 +324,9 @@ int stat64(const char *path, struct linux_stat64 *st) {
         return -1;
     }
     yam_stat_t yst;
-    if ((int64_t)syscall2(SYS_STAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst) < 0) {
-        *__errno_location() = PAL_ENOENT;
+    int64_t rc = (int64_t)syscall2(SYS_STAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     fill_linux_stat64(st, &yst);
@@ -329,8 +339,9 @@ int lstat64(const char *path, struct linux_stat64 *st) {
         return -1;
     }
     yam_stat_t yst;
-    if ((int64_t)syscall2(SYS_LSTAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst) < 0) {
-        *__errno_location() = PAL_ENOENT;
+    int64_t rc = (int64_t)syscall2(SYS_LSTAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     fill_linux_stat64(st, &yst);
@@ -357,9 +368,10 @@ int fstatat64(int dirfd, const char *path, struct linux_stat64 *st, int flags) {
         return -1;
     }
     yam_stat_t yst;
-    if ((int64_t)syscall4(SYS_FSTATAT, (uint64_t)dirfd, (uint64_t)(uintptr_t)path,
-                          (uint64_t)(uintptr_t)&yst, (uint64_t)flags) < 0) {
-        *__errno_location() = PAL_ENOENT;
+    int64_t rc = (int64_t)syscall4(SYS_FSTATAT, (uint64_t)dirfd, (uint64_t)(uintptr_t)path,
+                                   (uint64_t)(uintptr_t)&yst, (uint64_t)flags);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     fill_linux_stat64(st, &yst);
@@ -367,9 +379,9 @@ int fstatat64(int dirfd, const char *path, struct linux_stat64 *st, int flags) {
 }
 
 int ftruncate64(int fd, int64_t length) {
-    int rc = (int)syscall2(SYS_FTRUNCATE, (uint64_t)fd, (uint64_t)length);
+    int64_t rc = (int64_t)syscall2(SYS_FTRUNCATE, (uint64_t)fd, (uint64_t)length);
     if (rc < 0) {
-        *__errno_location() = PAL_EINVAL;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -406,14 +418,9 @@ int mkdir(const char *path, uint32_t mode) {
         *__errno_location() = PAL_EFAULT;
         return -1;
     }
-    int rc = (int)syscall2(SYS_MKDIR, (uint64_t)(uintptr_t)path, mode);
+    int64_t rc = (int64_t)syscall2(SYS_MKDIR, (uint64_t)(uintptr_t)path, mode);
     if (rc < 0) {
-        yam_stat_t yst;
-        if ((int64_t)syscall2(SYS_STAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&yst) == 0) {
-            *__errno_location() = PAL_EEXIST;
-        } else {
-            *__errno_location() = PAL_ENOENT;
-        }
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -428,9 +435,9 @@ int unlink(const char *path) {
         *__errno_location() = PAL_EFAULT;
         return -1;
     }
-    int rc = (int)syscall1(SYS_UNLINK, (uint64_t)(uintptr_t)path);
+    int64_t rc = (int64_t)syscall1(SYS_UNLINK, (uint64_t)(uintptr_t)path);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -445,9 +452,9 @@ int unlinkat(int dirfd, const char *path, int flags) {
         /* YamOS unlink handles directories too if empty, or translate path */
         flags = 0;
     }
-    int rc = (int)syscall3(SYS_UNLINKAT, (uint64_t)dirfd, (uint64_t)(uintptr_t)path, (uint64_t)flags);
+    int64_t rc = (int64_t)syscall3(SYS_UNLINKAT, (uint64_t)dirfd, (uint64_t)(uintptr_t)path, (uint64_t)flags);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -458,19 +465,19 @@ int rename(const char *oldpath, const char *newpath) {
         *__errno_location() = PAL_EFAULT;
         return -1;
     }
-    int rc = (int)syscall2(SYS_RENAME, (uint64_t)(uintptr_t)oldpath, (uint64_t)(uintptr_t)newpath);
+    int64_t rc = (int64_t)syscall2(SYS_RENAME, (uint64_t)(uintptr_t)oldpath, (uint64_t)(uintptr_t)newpath);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
 }
 
 int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
-    int rc = (int)syscall4(SYS_RENAMEAT, (uint64_t)olddirfd, (uint64_t)(uintptr_t)oldpath,
-                           (uint64_t)newdirfd, (uint64_t)(uintptr_t)newpath);
+    int64_t rc = (int64_t)syscall4(SYS_RENAMEAT, (uint64_t)olddirfd, (uint64_t)(uintptr_t)oldpath,
+                                   (uint64_t)newdirfd, (uint64_t)(uintptr_t)newpath);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -481,9 +488,9 @@ int chdir(const char *path) {
         *__errno_location() = PAL_EFAULT;
         return -1;
     }
-    int rc = (int)syscall1(SYS_CHDIR, (uint64_t)(uintptr_t)path);
+    int64_t rc = (int64_t)syscall1(SYS_CHDIR, (uint64_t)(uintptr_t)path);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -559,6 +566,25 @@ int fcntl(int fd, int cmd, ...) {
 }
 
 int ioctl(int fd, unsigned long request, ...) {
+    if (request == YAM_TCGETS || request == YAM_TCSETS || request == YAM_TCSETSW ||
+        request == YAM_TCSETSF || request == YAM_TIOCGWINSZ ||
+        request == YAM_TIOCSWINSZ || request == YAM_TIOCGPGRP ||
+        request == YAM_TIOCSPGRP || request == YAM_TIOCSCTTY ||
+        request == YAM_TIOCNOTTY || request == YAM_FIONREAD) {
+        va_list ap;
+        va_start(ap, request);
+        void *arg = va_arg(ap, void *);
+        va_end(ap);
+        long rc = (long)syscall3(SYS_IOCTL, (uint64_t)(int64_t)fd,
+                                 (uint64_t)request, (uint64_t)(uintptr_t)arg);
+        if (rc < 0) {
+            int err = (int)(-rc);
+            if (err <= 0 || err > 133) err = PAL_EIO;
+            *__errno_location() = err;
+            return -1;
+        }
+        return (int)rc;
+    }
     if (request == 0x5421UL /* FIONBIO */) {
         va_list ap;
         va_start(ap, request);
@@ -575,6 +601,22 @@ int ioctl(int fd, unsigned long request, ...) {
     }
     if (request == 0x5450UL /* FIONCLEX */) {
         return (fcntl(fd, 2 /* F_SETFD */, 0) < 0) ? -1 : 0;
+    }
+    if (request == (unsigned long)YAM_FBIO_QUERY) {
+        va_list ap;
+        va_start(ap, request);
+        void *arg = va_arg(ap, void *);
+        va_end(ap);
+        int64_t rc = (int64_t)syscall3(SYS_FB_CTL, (uint64_t)(int64_t)fd,
+                                       (uint64_t)YAM_FB_OP_QUERY,
+                                       (uint64_t)(uintptr_t)arg);
+        if (rc < 0) {
+            int err = (int)(-rc);
+            if (err <= 0 || err > 133) err = PAL_EIO;
+            *__errno_location() = err;
+            return -1;
+        }
+        return 0;
     }
     *__errno_location() = PAL_ENOTTY;
     return -1;
@@ -596,6 +638,10 @@ int poll(struct pal_pollfd *fds, unsigned long nfds, int timeout) {
 }
 
 int isatty(int fd) {
+    long rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_IS_MASTER, (uint64_t)(int64_t)fd, 0, 0);
+    if (rc == 1) return 1;
+    rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_IS_SLAVE, (uint64_t)(int64_t)fd, 0, 0);
+    if (rc == 1) return 1;
     return (fd >= 0 && fd <= 2) ? 1 : 0;
 }
 
@@ -705,8 +751,9 @@ char *realpath(const char *path, char *resolved_path) {
     }
     struct linux_stat64 st;
     if (stat64(out, &st) < 0) {
+        int saved = *__errno_location();
         if (!resolved_path) free(out);
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = saved;
         return NULL;
     }
     return out;
@@ -720,7 +767,7 @@ int64_t readlink(const char *path, char *buf, size_t bufsiz) {
     int64_t rc = (int64_t)syscall3(SYS_READLINK, (uint64_t)(uintptr_t)path,
                                    (uint64_t)(uintptr_t)buf, (uint64_t)bufsiz);
     if (rc < 0) {
-        *__errno_location() = PAL_EINVAL;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return rc;
@@ -731,9 +778,9 @@ int symlink(const char *target, const char *linkpath) {
         *__errno_location() = PAL_EINVAL;
         return -1;
     }
-    int rc = (int)syscall2(SYS_SYMLINK, (uint64_t)(uintptr_t)target, (uint64_t)(uintptr_t)linkpath);
+    int64_t rc = (int64_t)syscall2(SYS_SYMLINK, (uint64_t)(uintptr_t)target, (uint64_t)(uintptr_t)linkpath);
     if (rc < 0) {
-        *__errno_location() = PAL_EEXIST;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -745,9 +792,9 @@ int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
         *__errno_location() = PAL_EINVAL;
         return -1;
     }
-    int rc = (int)syscall2(SYS_LINK, (uint64_t)(uintptr_t)oldpath, (uint64_t)(uintptr_t)newpath);
+    int64_t rc = (int64_t)syscall2(SYS_LINK, (uint64_t)(uintptr_t)oldpath, (uint64_t)(uintptr_t)newpath);
     if (rc < 0) {
-        *__errno_location() = PAL_ENOENT;
+        *__errno_location() = pal_errno_from_rc(rc);
         return -1;
     }
     return 0;
@@ -755,8 +802,8 @@ int linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
 
 int chmod(const char *path, uint32_t mode) {
     if (!path) { *__errno_location() = PAL_EFAULT; return -1; }
-    int rc = (int)syscall2(SYS_CHMOD, (uint64_t)(uintptr_t)path, (uint64_t)mode);
-    if (rc < 0) { *__errno_location() = PAL_ENOENT; return -1; }
+    int64_t rc = (int64_t)syscall2(SYS_CHMOD, (uint64_t)(uintptr_t)path, (uint64_t)mode);
+    if (rc < 0) { *__errno_location() = pal_errno_from_rc(rc); return -1; }
     return 0;
 }
 int fchmod(int fd, uint32_t mode) { (void)fd; (void)mode; return 0; }
@@ -765,8 +812,8 @@ int fchmodat(int dirfd, const char *path, uint32_t mode, int flags) {
 }
 int chown(const char *path, uint32_t owner, uint32_t group) {
     if (!path) { *__errno_location() = PAL_EFAULT; return -1; }
-    int rc = (int)syscall3(SYS_CHOWN, (uint64_t)(uintptr_t)path, (uint64_t)owner, (uint64_t)group);
-    if (rc < 0) { *__errno_location() = PAL_ENOENT; return -1; }
+    int64_t rc = (int64_t)syscall3(SYS_CHOWN, (uint64_t)(uintptr_t)path, (uint64_t)owner, (uint64_t)group);
+    if (rc < 0) { *__errno_location() = pal_errno_from_rc(rc); return -1; }
     return 0;
 }
 int fchown(int fd, uint32_t owner, uint32_t group) { (void)fd; (void)owner; (void)group; return 0; }

@@ -4,6 +4,7 @@
 import "yamos";
 
 extern fn yam_pal_p10_ns_sethostname(hostname: string) -> int;
+extern fn yam_pal_account_set(user: string, password: string, admin: int, must_change: int) -> int;
 
 fn str_find(s: string, sub: string) -> int {
     let sl = s.len();
@@ -156,10 +157,28 @@ fn run_nocloud(dir_p: string) -> int {
         elif l.starts_with("ssh-authorized-key:") { key = l.slice(19, l.len()).trim(); }
     }
     let ur = read_file(dir_p + "/user-data");
+    let prov_user = "";
+    let prov_pw = "";
     if ur.is_ok() {
         for raw in ur.unwrap().split("\n") {
             let l = raw.trim();
             if key == "" && l.starts_with("- ssh-") { key = l.slice(2, l.len()).trim(); }
+            if l.starts_with("- name:") { prov_user = l.slice(7, l.len()).trim(); }
+            elif l.starts_with("name:") { prov_user = l.slice(5, l.len()).trim(); }
+            elif l.starts_with("plain_text_passwd:") { prov_pw = l.slice(18, l.len()).trim(); }
+            elif l.starts_with("password:") { prov_pw = l.slice(9, l.len()).trim(); }
+            elif l.starts_with("passwd:") { prov_pw = l.slice(7, l.len()).trim(); }
+        }
+    }
+    if prov_user != "" && prov_pw != "" {
+        // P2-T6: provision accounts explicitly via authd; force rotation on first login.
+        let prc = yam_pal_account_set(prov_user, prov_pw, 1, 1);
+        if prc == 0 {
+            let _dh = dir_create("/home");
+            let _du = dir_create("/home/" + prov_user);
+            println("[CLOUD_INIT] provisioned account " + prov_user + " (must_change=1)");
+        } else {
+            eprint("[CLOUD_INIT] account provisioning failed for " + prov_user + "\n");
         }
     }
     if hn == "" { hn = "yamos-nocloud"; }

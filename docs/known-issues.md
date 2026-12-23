@@ -5,7 +5,10 @@ current, verified against the tree, and sorted by how likely it is to bite you.
 
 This project has a rule against describing behaviour the boot log does not show.
 Where the log does show something that is not true, that is listed here as a
-defect, not as a feature.
+defect, not as a feature. For the complete `-ENOSYS` stub inventory see
+[stub-contract.md](stub-contract.md); version, syscall, service-manifest, and
+doc parity are enforced by `tools/ci/check_kernel_contracts.py`
+(`make check-contracts`).
 
 ## Broken hardware paths
 
@@ -51,7 +54,7 @@ resolved GSI, which is exactly 100 Hz.
   HPET MMIO 100 MHz counter fallback on `qemu64`), and `ping` reports
   microsecond-precision RTT (`time=X.YYYms`).
 
-Affects `src/cpu/acpi.c` (type 2 parsing), `src/cpu/apic.c`
+Affects `src/arch/x86_64/acpi.c` (type 2 parsing), `src/arch/x86_64/apic.c`
 (`ioapic_set_isa_irq`), `src/kernel/main.c`.
 
 ## Build system traps
@@ -133,6 +136,21 @@ reused. See [drivers.md](drivers.md) for the current inventory.
 - Multi-worker `EPOLL_CTL_DEL` (`src/fs/poll.c`) removes shared TCP watches from `direct_watches` and verifies both `ep_idx` and `watch_idx` before clearing `g_tcp_ep_chunks`.
 - Blocking `tcp_recv()` loops `1,000,000` spins before returning `0`; long-lived HTTP/ACME upstream clients (`yamweb.matrix`) switch upstream FDs to non-blocking mode and parse `Content-Length` cleanly.
 
+### Resolved: live OVMF Secure Boot enforcement in CI
+
+`Dockerfile` bundles OVMF Secure Boot firmware (`OVMF_CODE.secboot.fd` + matching `OVMF_VARS.fd`), `swtpm`, `tpm2-tools` and `virt-firmware`. `scripts/enroll_ovmf_vars.py` enrolls the repository-generated `PK`/`KEK`/`db` certificates into an OVMF vars flash image (`build/uefi_sb/OVMF_VARS.enrolled.fd`), and `scripts/p8_probe.py` boots the PE/COFF-signed ISO under `-machine q35,smm=on` to prove the signed image reaches the shell while unsigned EFI images, tampered EFI images and tampered boot modules are rejected. Artifact-level PE32+ Authenticode/ESL rejection checks (`scripts/uefi_secureboot.py`) still run as well.
+
+### Resolved: release signing keys externalized with rotation/revocation
+
+Private release signing seeds are no longer committed to the repository; `tools/ci/scan_secrets.py` (`make check-secrets`, wired into `make verify-p8`) fails on any tracked private key material. `scripts/ensure_signing_keys.py` resolves the active keys from environment/KMS (`YAMOS_SIGNING_SEED_ED25519`, `YAMOS_SIGNING_ECDSA_KEY`, `YAMOS_KMS_DIR`) or materialises ephemeral development keys under `build/keys/` (gitignored). `src/security/keyring.c` supports multiple key IDs plus revocation lists and runs a key-rotation/revocation drill at boot; volume-key access control and zeroization are covered by the same keyring drill.
+
+### Resolved: per-task seccomp-lite sandbox, volume AEAD and TPM 2.0 measured boot
+
+- **Seccomp-lite (`src/security/seccomp.c`, `SYS_SECCOMP_CTL` 159)**: sealable per-task 256-bit syscall allow bitmap plus `ALLOW`/`ERRNO`/`KILL`/`AUDIT` rules, inherited across `fork`/`execve` under `no_new_privs`, with `SYS_IOPORT_*`, `SYS_MAP_MMIO`, `SYS_PCI_CONFIG_READ`, `SYS_JIT_CAP`, `SYS_BOOT_CTL`, `SYS_NS_CTL` and `SYS_KEYRING_CTL` promoted to lethal `KILL` rules for confined services. `init.c` installs sealed service profiles on `authd`, `yamssh`, `yamweb`/`yamweb-app` and `mtls-admin` at spawn; the allowlists include the IPC/audit/capability-drop calls those daemons actually use while denying control-plane and driver calls with `-EPERM`.
+- **Volume AEAD (`src/crypto/chacha20poly1305.c`, `src/drivers/block/block.c`, `src/fs/yamfs/yamfs.c`)**: RFC 8439 ChaCha20-Poly1305 per-sector authenticated encryption with detached tags in a reserved device tail, tamper detection (`-EIO` + LBA log), passphrase/iterated-SHA-256 KDF, sealed-key wrap/unwrap, keyring access-controlled volume keys, and key zeroization on lock/unmount; self-tests cover RFC vector, tamper, wrong-key remount and plaintext-at-rest absence.
+- **TPM 2.0 (`src/drivers/crypto/tpm2.c`, ACPI `TPM2` table)**: CRB/TIS driver, PCR 12–15 measured boot (kernel text/rodata, signed boot manifest, cmdline, YamBoot mode), in-memory binary event log, hardware PCR verification and TPM2_Quote bound to an Ed25519-signed attestation quote; exercised against QEMU `swtpm` by `make verify-p8`.
+- **Live OVMF Secure Boot**: `scripts/uefi_secureboot.py` now emits real Authenticode `SpcIndirectDataContent` CMS (`1.3.6.1.4.1.311.2.1.4`) in an 8-byte-aligned `WIN_CERTIFICATE` table, so OVMF firmware accepts the signed `BOOTX64.EFI` while rejecting unsigned, tampered and rogue-signed images.
+
 ## Remaining Architectural & Environment Limitations
 
 ### Cloud Certification CI Environment Notes (TCG vs KVM, Bounded Soak, Offline Cloud Images)
@@ -141,17 +159,21 @@ reused. See [drivers.md](drivers.md) for the current inventory.
 - **Bounded CI soak vs. 24-hour soak**: `make verify-p11` runs a bounded 8-second CI soak (`/bin/cloud-soak --soak-secs 8`, `126` iterations, `max_stw_us=3163`), while `make soak-24h` / `/bin/cloud-soak --duration 86400` provides the full 24-hour certification profile.
 - **Cloud image verification scope**: `make cloud-images` builds and locally boot-verifies `ec2-nitro` (`.raw`/`.vmdk` on NVMe), `gce` (`.tar.gz` sparse `disk.raw` on VirtIO-SCSI), `proxmox` (`.qcow2` on VirtIO-SCSI), and `kvm` (`.qcow2` + `yamos-nocloud-seed.iso` on VirtIO-Blk) in QEMU; live cloud account uploads (`aws ec2 import-image`, `gcloud compute images import`) require external credentials and are not executed in offline Docker CI.
 
+### Multi-arch ports are bootstrap kernels (AArch64 / RISC-V 64)
+
+`src/arch/aarch64/` and `src/arch/riscv64/` are real, bootable freestanding
+kernels for QEMU `virt` — device tree parsing, MMU (4-level 4 KiB / Sv39),
+GICv3 + ARM generic timer / SBI timer with a 100 Hz IRQ tick, serial shell and
+PSCI/SBI poweroff — verified by `make verify-arch` (27 checks). They are **not**
+the full YamOS kernel yet: the scheduler, VFS/YamFS, networking, services and
+ring-3 userland are x86_64-only, and the ports do not yet drive virtio devices,
+SMP bring-up (`CPU_ON`/HSM) or a PLIC/PCIe interrupt path. `make verify-arch`
+also asserts the x86_64 arch HAL boundary (`src/arch/arch.h` vtable +
+`src/arch/x86_64/arch_x86_64.c` binding in `main.c`).
+
 ### YamWeb HTTP Throughput Measurement Environment
 
 `make verify-p9` verifies zero-downtime `SCM_RIGHTS` worker reloads (`ok=36 errs=0`, `0` 5xx/timeouts across `gen=1 -> gen=2`) under QEMU TCG software emulation (`36.5 req/s` in `verify-p9`); bare-metal `50k+` RPS / `10 Gbps` NIC saturation benchmarks require non-emulated hardware or KVM execution outside the CPU-bound container.
-
-### UEFI Secure Boot live OVMF boot in build container
-
-`scripts/uefi_secureboot.py` generates PK/KEK/DB X.509 + `.esl` blobs and exercises PE32+ Authenticode signing + unsigned/tampered/rogue rejection on `BOOTX64.EFI`, while inside `yamos-build:latest` `OVMF_CODE.fd` is absent (`ovmf_present=False`), so live OVMF firmware enforcement is not exercised in CI.
-
-### `ypkg` ECDSA development key alongside Ed25519 `YAMOSYPKG3`
-
-`YAMOSYPKG3` manifests enforce Ed25519 signatures against the pinned boot/ypkg keyring (`P8-6`), while `tools/ypkg/dev-signing-key.pem` (ECDSA P-256) remains in the tree for reproducible `YAMOSYPKG2` dev packaging; production builds must rotate both keys out-of-tree.
 
 ### Resolved: `sys_rename()` uses atomic `f_rename()` & zero-copy FAT32 I/O
 
@@ -191,6 +213,48 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 - `make verify-log` runs `scripts/verify_log.py` with zero `|| true` masking and
   emits JSON + JUnit XML reports in `build/report-*.{json,xml}`.
 
+### Resolved: strict CI gates, vendor lock, QEMU matrix & corpus fuzzing
+
+- `tools/ci/run_gates.py` wraps `verify-log` through `verify-p11`, the hardware
+  matrix, fuzz gate, static analyzer, vendor lock, reproducibility, and SBOM
+  checks; it fails on non-zero exits, zero assertions, missing reports/markers,
+  failed assertions, or unexpected skips, and emits `build/gate_report.{json,xml}`.
+- `vendor.lock.json` pins mbedTLS, SQLite3, FatFs, and Limine refs/commits plus
+  `sha256-tree-v1` tree hashes; `tools/ci/verify_vendor_lock.py` is enforced by
+  `make check-vendor-lock`, `make sbom`, and `make verify-reproducible`.
+- `scripts/verify_matrix.py` boots the ISO across BIOS/UEFI (OVMF pflash or
+  `-bios`), SMP 1/2/4/8, 256 MiB/2 GiB RAM, and virtio-blk/virtio-scsi/NVMe x
+  virtio-net/e1000 cells, checking CPU/RAM/block/NIC/DHCP/services/clean logs.
+- `fuzz/corpus/*` (checked in) feeds path/symlink traversal, YamFS superblock/
+  B+tree block, TCP option/SACK, DNS/DHCP, and YamFilter rule harnesses in
+  `/bin/yam-fuzz`; `scripts/fuzz_probe.py` (`make verify-fuzz`) asserts every
+  harness executes cases with zero crashes and a clean boot log. The ISO staging
+  rules in `Makefile` no longer mask missing Limine files, `touch`, or
+  `bios-install` failures with `|| true`.
+- `tools/ci/check_static_analysis.py` runs GCC `-fanalyzer` over kernel sources
+  and `tools/ci/check_inline_asm.py` audits inline assembly; both emit reports
+  consumed by the strict gate runner.
+
+### Resolved: POSIX & Linux compatibility surface (PTY, inotify, pidfd, dlopen)
+
+- **Pseudo-terminals & job control**: `/dev/ptmx` + `/dev/pts/N` (16 PTYs, master/slave ring buffers, canonical/raw `termios`, `TIOCGWINSZ`/`TIOCSWINSZ`, `FIONBIO`, foreground pgroup + `VINTR`/`VQUIT`/`VSUSP` signal delivery, `SIGTSTP`/`SIGCONT` stop/resume) in `src/os/dev/pty.c`, exposed through `SYS_IOCTL`, `SYS_PTY_CTL`, and `SYS_JOB_CTL`.
+- **inotify + epoll**: `inotify_init1`/`inotify_add_watch`/`inotify_rm_watch` backed by VFS hooks (CREATE/MODIFY/CLOSE_WRITE/MOVED_FROM/MOVED_TO/DELETE/ATTRIB/IGNORED + `IN_Q_OVERFLOW`) and epoll readiness notification (`src/fs/inotify.c`).
+- **pidfd & posix_spawn**: `pidfd_open`/`pidfd_send_signal`/`pidfd_getpid` with PID-reuse revalidation and epoll exit notification (`src/sched/pidfd.c`), plus `posix_spawn`/`posix_spawnp`/`pidfd_spawn*` with `addopen`/`addclose`/`adddup2`/`addchdir_np` actions and signal/pgroup attributes.
+- **Runtime `dlopen`/`system()`/`popen()`**: refcounted `dlopen`/`dlsym`/`dlclose` in `ld-yamos.so` (verified by a repeated load/unload cycle of `/lib/libyamplug.so`), and `system()`/`popen()` implemented via `/bin/ysh -c`.
+- **Opt-in Linux ABI**: static Linux x86_64 ELFs detected via `ELFOSABI_LINUX`/`.note.ABI-tag` dispatch through `ABI_PERSONALITY_LINUX` in `src/cpu/syscall.c`; curated `/bin/linux-smoke` and `/bin/linux-fs` fixtures pass. `make verify-posix` runs the `/bin/posix-conformance` suite (7 checks + clean serial boot) and emits `build/report-posix_probe.json`.
+
+### Resolved: dual-stack networking, protocols & scale (verify-p9-gate)
+
+- **IPv6 loopback ICMPv6/TCP stack exhaustion**: `ipv6_send` and `ipv6_receive_if` each carried 1600-byte stack scratch buffers; a loopback echo or TCP handshake nests two send/receive cycles and overflowed the 16 KiB kernel stack into the guard page (`CR2` in `0xffffe100...`). Split wire transmit into a `noinline` `ipv6_tx_wire()` helper, shrank stack buffers to 768 bytes with heap fallback, and reduced `tcp_send_raw{,_v6}` scratch buffers likewise.
+- **IPv6 address formatting**: `ipv6_addr_format` emitted `'0' + 10..15` instead of hex letters `a`–`f`; fixed digit conversion (uppercase output matches RFC 5952 test vectors).
+- **ICMPv6 checksum byte order**: `ipv6_checksum` returns the checksum in network byte order (suitable for direct struct assignment in UDP/TCP headers), but `icmpv6_send` and the selftest stored its bytes swapped; fixed both stores.
+- **WireGuard**: BLAKE2s keyed-mode parameter block placed `key_length` in the wrong byte (`^ keylen` instead of `^ (keylen << 8)`), breaking all keyed hashes and the Noise_IK handshake; `wg_hs_consume_resp` verified `mac1` against the responder's key instead of the initiator's static key (`hs->s_pub`). Both fixed; handshake/transport/replay self-test now passes (`mask=127`).
+- **HTTP/3 QPACK**: request/response encoders emitted a spurious extra index byte after the literal-with-name-reference prefix (and split static indices into two bytes), so parsers read garbage field values; encoders now use the single-byte static-name-ref prefix (`0x51`/`0x50`/`0x59`/`0x5F`) and `h3_parse_response` matches `0x59`.
+- **Wasm mini-interpreter**: execution started at the raw code-section body (including the locals declaration) instead of `m.code`, function result was never captured on `end`, parameter locals were not counted (`local.get 0` returned 0), and the OOB self-test module declared wrong code-section/body lengths.
+- **Metrics trace selftest**: exact `delta == CAP+40` equality was fragile against incidental demand-paging trace events; relaxed to `>= CAP+40` while still asserting `head < CAP`.
+- **ACPI SRAT/SLIT**: Memory Affinity entries read `base`/`length` at offsets 4/12 instead of 8/16 (producing garbage node memory sizes and `pmm_numa_selftest ok=1`); fixed. QEMU 8.2 only emits SLIT when explicit node distances are given, so `scripts/p9_gate_probe.py` passes `-numa dist,...` for the NUMA boot.
+- **VLAN / TCP CC / metrics / LA57**: verified by `src/os/apps/p9_gate_test.c` (`P9_GATE PASS 7/7`) and `scripts/p9_gate_probe.py` (`make verify-p9-gate`, 20/20 checks).
+
 ### Resolved: Chroot `f->path` statting, `kmalloc(4096)` bucket refill & `SIGKILL` signal delivery
 
 - **Chroot double-prefixing on open FDs**: `sys_fstat()`, `vfs_file_get_for_mmap()`, `vfs_write_at_offset()`, and `vfs_file_identity()` previously passed host-canonical `f->path` back into `sys_stat()`/`sys_stat_unlocked()`, prepending `task_t.root_dir` a second time inside jailed `YamPods`. Routed through `sys_stat_abs()` / `sys_stat_abs_unlocked()`.
@@ -217,9 +281,9 @@ the routing is verifiable; other lines have no such check. Treat an
 ## Not implemented at all
 
 - **Client certificates on port 2323 `telnetd` (historical).** `telnetd` is disabled by default (`services.conf`); authenticated remote management uses `/bin/yamssh` (port `22`) and `/bin/mtls-admin` (port `8443` with `MBEDTLS_SSL_VERIFY_REQUIRED`).
-- **Swap and journaling.** Anonymous `mmap` pages demand-fault on `#PF`, but there is no swap-out or page replacement.
-- **Full ACPI AML (`_S5`) interpreter.** Poweroff uses FADT `PM1a_CNT_BLK` / DSDT scan rather than a full ACPICA AML evaluator.
-- **USB, I2C, SPI, SATA/AHCI.** No drivers at all (deleted during truth-pass cleanup). Storage targets PCIe NVMe and VirtIO (blk/scsi); there is no path to a USB stick, an SMBus device, or a SATA disk.
+- **Swap and journaling.** Anonymous swap-out/in to `zram0` (LZ4-lite, integer-only) plus optional disk swap and MGLRU page aging are implemented in `src/mem/swap.c`, `src/drivers/block/zram.c`, `src/mem/reclaim.c` and `src/mem/vmm.c`. ext4 read/write support including JBD2 journal replay/ordered writes lives in `src/fs/ext4/`; `make verify-p8-hw` mounts a host `mke2fs` image rw and validates it with `e2fsck -fn`.
+- **ACPI AML scope.** Poweroff still uses FADT `PM1a_CNT_BLK` / DSDT scan. A bounded AML interpreter (`src/arch/x86_64/acpi_power.c`, step budget `AML_MAX_STEPS`) evaluates thermal zones (`_TMP`/`_CRT`), battery devices (`_HID` PNP0C0A, `_BIF`/`_BST`) and the power button, but it is not a full ACPICA evaluator.
+- **USB, I2C, SPI, SATA/AHCI.** `src/drivers/block/ahci.c` binds PCI `01:06:01` AHCI HBAs (DMA command list/FIS, READ/WRITE DMA EXT, hotplug poll), `src/drivers/usb/xhci.c` implements xHCI rings with USB Mass Storage BOT and boot HID keyboard/mouse plus hotplug/surprise removal, and `src/drivers/bus/{i2c,spi,gpio}.c` provide capability-gated frameworks with a simulated controller for machines without physical buses. Gate: `make verify-p8-hw` (q35 AHCI + xHCI + monitor-driven unplug/replug).
 
 ## Environment constraints
 

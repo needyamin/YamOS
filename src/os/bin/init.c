@@ -10,6 +10,9 @@
 #include "../../fs/vfs.h"
 #include "../../fs/elf.h"
 #include "../../fs/initrd.h"
+#include "../../fs/bcache.h"
+#include "../../drivers/block/block.h"
+#include "../../mem/reclaim.h"
 #include "../../drivers/timer/pit.h"
 #include "../../net/net.h"
 #include "../services/installer/installer.h"
@@ -79,31 +82,183 @@ static void init_clock_probe_task(void *arg);
 static void init_boot_probes_task(void *arg);
 
 static service_t g_services[] = {
-    { "authd",       init_authd_task,       true,  false },
-    { "net-init",    init_net_task,         true,  false },
-    { "dhcpd",       init_dhcpd_task,       true,  false },
-    { "syslog",      init_syslog_task,      true,  false },
-    { "cron",        init_cron_task,        true,  false },
-    { "httpd",       init_httpd_task,       true,  false },
-    { "telnetd",     init_telnetd_task,     false, false },
-    { "yamssh",      init_yamssh_task,      true,  false },
-    { "mtls-admin",  init_mtls_admin_task,  true,  false },
-    { "pg16d",       init_pg16d_task,       false, false },
-    { "mysqld",      init_mysqld_task,      false, false },
-    { "yamweb-app",  init_yamweb_app_task,  false, false },
-    { "yamweb",      init_yamweb_task,      false, false },
-    { "shell",       init_shell_task,       true,  false },
-    { "boot-probes", init_boot_probes_task, true,  false },
+#define YAM_SERVICE(name, fn, autostart) { name, fn, autostart, false },
+#include "services_manifest.def"
+#undef YAM_SERVICE
 };
 
 #define SERVICE_COUNT (sizeof(g_services)/sizeof(g_services[0]))
 static u64 g_service_task_id[SERVICE_COUNT];
 
+/* ---- Phase 4 t1/t2: supervision metadata, restart policy, readiness ----
+ * The manifest keeps its 3-argument YAM_SERVICE(name, fn, autostart) form for
+ * the contract checker; restart/critical/readiness policy lives in this table
+ * keyed by service name. */
+#define SERVICE_RESTART_NEVER      0
+#define SERVICE_RESTART_ON_FAILURE 1
+#define SERVICE_RESTART_ALWAYS     2
+
+#define SERVICE_BACKOFF_BASE_MS    100u
+#define SERVICE_BACKOFF_MAX_MS     2000u
+#define SERVICE_QUARANTINE_AFTER   5u
+#define SERVICE_STABLE_MS          10000u
+
+/* Syslog destination (Phase 4 t3/t4: rotation + flush on shutdown). */
+#define SYSLOG_PATH        "/var/log/messages"
+#define SYSLOG_DIR         "/var/log"
+#define SYSLOG_ROTATE_AT   (32u * 1024u)
+#define SYSLOG_INTERVAL_MS 2000u
+
+typedef struct {
+    const char *name;
+    u8   restart_policy;
+    bool critical;
+    u16  ready_port;   /* 0 = process/IPC readiness probe */
+    bool daemon;       /* wrapper spawns a user ELF child */
+} service_policy_t;
+
+static const service_policy_t g_service_policy[] = {
+    { "authd",       SERVICE_RESTART_ALWAYS,     true,  0,    true  },
+    { "net-init",    SERVICE_RESTART_NEVER,      false, 0,    false },
+    { "dhcpd",       SERVICE_RESTART_NEVER,      false, 0,    false },
+    { "syslog",      SERVICE_RESTART_ALWAYS,     true,  0,    false },
+    { "cron",        SERVICE_RESTART_ALWAYS,     false, 0,    false },
+    { "httpd",       SERVICE_RESTART_ALWAYS,     true,  80,   false },
+    { "telnetd",     SERVICE_RESTART_ON_FAILURE, false, 2324, false },
+    { "yamssh",      SERVICE_RESTART_ALWAYS,     true,  22,   true  },
+    { "mtls-admin",  SERVICE_RESTART_ALWAYS,     true,  8443, true  },
+    { "pg16d",       SERVICE_RESTART_ON_FAILURE, false, 5432, true  },
+    { "mysqld",      SERVICE_RESTART_ON_FAILURE, false, 3306, true  },
+    { "yamweb-app",  SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
+    { "yamweb",      SERVICE_RESTART_ON_FAILURE, false, 443,  true  },
+    { "shell",       SERVICE_RESTART_NEVER,      true,  0,    false },
+    { "boot-probes", SERVICE_RESTART_NEVER,      false, 0,    false },
+};
+
+static bool g_service_desired[SERVICE_COUNT];
+static bool g_service_enabled[SERVICE_COUNT];
+static bool g_service_skipped[SERVICE_COUNT];
+static bool g_service_quarantined[SERVICE_COUNT];
+static u64  g_service_child_pid[SERVICE_COUNT];
+static u64  g_service_start_ms[SERVICE_COUNT];
+static u64  g_service_next_restart_ms[SERVICE_COUNT];
+static u32  g_service_restarts[SERVICE_COUNT];
+static u32  g_service_fail_count[SERVICE_COUNT];
+static i32  g_service_last_exit[SERVICE_COUNT];
+static i32  g_service_last_signal[SERVICE_COUNT];
+
+static const service_policy_t *service_policy_for(usize idx) {
+    static const service_policy_t fallback = {
+        "", SERVICE_RESTART_ON_FAILURE, false, 0, false
+    };
+    const char *name = g_services[idx].name;
+    for (usize i = 0; i < sizeof(g_service_policy) / sizeof(g_service_policy[0]); i++) {
+        if (strcmp(g_service_policy[i].name, name) == 0) return &g_service_policy[i];
+    }
+    return &fallback;
+}
+
+static void service_trampoline(void *arg);
+
+static int service_spawn_slot(usize idx) {
+    task_t *t = sched_spawn(g_services[idx].name, service_trampoline,
+                            (void *)idx, 1);
+    if (!t) {
+        klog_event("[ WARN ]", "service %s: spawn failed", g_services[idx].name);
+        return -5;
+    }
+    g_services[idx].running = true;
+    g_service_task_id[idx] = t->id;
+    g_service_start_ms[idx] = pit_uptime_ms();
+    return 0;
+}
+
+/* Distinguish "process spawned" from "service actually ready": port probes for
+ * network daemons, the auth_channel graph node for authd, child PID for other
+ * user daemons, and task liveness for kernel services. */
+static const char *service_readiness(usize idx) {
+    const service_policy_t *pol = service_policy_for(idx);
+    if (!g_services[idx].running) return "n/a";
+    if (strcmp(g_services[idx].name, "authd") == 0) {
+        return yamgraph_find_node_by_name("auth_channel") != 0 ? "ready" : "pending";
+    }
+    if (pol->ready_port) {
+        net_sock_info_t snaps[16];
+        int n = net_tcp_snapshot(snaps, 16);
+        for (int i = 0; i < n; i++) {
+            if (snaps[i].listening && snaps[i].local_port == pol->ready_port)
+                return "ready";
+        }
+        return "pending";
+    }
+    if (pol->daemon)
+        return g_service_child_pid[idx] != 0 ? "ready" : "pending";
+    return "ready";
+}
+
+/* Called from the PID-1 idle loop: restart dead supervised services with
+ * exponential backoff and quarantine crash loops. */
+static void service_supervise_tick(void) {
+    u64 now = pit_uptime_ms();
+    for (usize i = 0; i < SERVICE_COUNT; i++) {
+        const service_policy_t *pol = service_policy_for(i);
+        if (g_services[i].running) {
+            if (g_service_fail_count[i] > 0 && g_service_start_ms[i] &&
+                now >= g_service_start_ms[i] &&
+                now - g_service_start_ms[i] >= SERVICE_STABLE_MS) {
+                g_service_fail_count[i] = 0;
+            }
+            continue;
+        }
+        if (!g_service_desired[i] || g_service_quarantined[i]) continue;
+        if (pol->restart_policy == SERVICE_RESTART_NEVER) {
+            g_service_desired[i] = false;
+            continue;
+        }
+        bool failed = (g_service_last_exit[i] != 0) || (g_service_last_signal[i] != 0);
+        if (pol->restart_policy == SERVICE_RESTART_ON_FAILURE && !failed) {
+            g_service_desired[i] = false;
+            continue;
+        }
+        if (now < g_service_next_restart_ms[i]) continue;
+
+        if (g_service_fail_count[i] >= SERVICE_QUARANTINE_AFTER) {
+            g_service_quarantined[i] = true;
+            klog_event("[ WARN ]", "service %s quarantined after %u restarts%s",
+                       g_services[i].name, (unsigned)g_service_fail_count[i],
+                       pol->critical ? " (critical service)" : "");
+            continue;
+        }
+
+        g_service_fail_count[i]++;
+        u32 shift = g_service_fail_count[i] - 1;
+        if (shift > 5) shift = 5;
+        u64 backoff = (u64)SERVICE_BACKOFF_BASE_MS << shift;
+        if (backoff > SERVICE_BACKOFF_MAX_MS) backoff = SERVICE_BACKOFF_MAX_MS;
+        g_service_next_restart_ms[i] = now + backoff;
+
+        g_service_restarts[i]++;
+        if (service_spawn_slot(i) == 0) {
+            klog_event("[ INFO ]", "service %s restarted (attempt %u, pid %lu, backoff %lums)",
+                       g_services[i].name, (unsigned)g_service_fail_count[i],
+                       (unsigned long)g_service_task_id[i], (unsigned long)backoff);
+        } else {
+            g_service_fail_count[i]++;
+        }
+    }
+}
+
 /* Services run through this trampoline so `running` reflects reality: the flag
  * clears when the task returns instead of staying stale forever. */
 static void service_trampoline(void *arg) {
     usize idx = (usize)arg;
-    g_services[idx].fn(NULL);
+    g_services[idx].fn((void *)idx);
+    const service_policy_t *pol = service_policy_for(idx);
+    if (!pol->daemon) {
+        /* Kernel services that return exited cleanly (code 0). */
+        g_service_last_exit[idx] = 0;
+        g_service_last_signal[idx] = 0;
+    }
     g_services[idx].running = false;
     g_service_task_id[idx] = 0;
     task_exit();
@@ -117,11 +272,62 @@ bool yam_service_get(int index, yam_service_info_t *out) {
     if (!out || index < 0 || index >= (int)SERVICE_COUNT) return false;
     out->autostart = g_services[index].autostart;
     out->running   = g_services[index].running;
-    out->enabled   = yam_service_cfg_enabled(g_services[index].name, g_services[index].autostart);
+    out->enabled   = g_service_enabled[index];
     usize n = strlen(g_services[index].name);
     if (n >= YAM_SERVICE_NAME_MAX) n = YAM_SERVICE_NAME_MAX - 1;
     memcpy(out->name, g_services[index].name, n);
     out->name[n] = 0;
+    return true;
+}
+
+/* Phase 4 t2: machine-readable status for /proc/services. Must not touch the
+ * VFS (procfs reads run under the VFS lock), so enabled state comes from the
+ * cached g_service_enabled[] snapshot. */
+bool yam_service_status(int index, yam_service_status_t *out) {
+    if (!out || index < 0 || index >= (int)SERVICE_COUNT) return false;
+    memset(out, 0, sizeof(*out));
+    const service_policy_t *pol = service_policy_for((usize)index);
+
+    usize n = strlen(g_services[index].name);
+    if (n >= YAM_SERVICE_NAME_MAX) n = YAM_SERVICE_NAME_MAX - 1;
+    memcpy(out->name, g_services[index].name, n);
+    out->name[n] = 0;
+
+    out->autostart = g_services[index].autostart;
+    out->enabled   = g_service_enabled[index];
+    out->critical  = pol->critical;
+    out->restarts  = g_service_restarts[index];
+    out->last_exit_code = g_service_last_exit[index];
+    out->last_signal    = g_service_last_signal[index];
+    out->pid = g_service_child_pid[index] ? g_service_child_pid[index]
+                                          : g_service_task_id[index];
+
+    const char *policy = pol->restart_policy == SERVICE_RESTART_ALWAYS ? "always" :
+                         pol->restart_policy == SERVICE_RESTART_ON_FAILURE ? "on-failure" :
+                         "never";
+    strncpy(out->policy, policy, sizeof(out->policy) - 1);
+    strncpy(out->readiness, service_readiness((usize)index), sizeof(out->readiness) - 1);
+
+    const char *state = "stopped";
+    const char *skipped = "-";
+    if (g_service_quarantined[index]) {
+        state = "quarantined";
+        skipped = "quarantined";
+    } else if (g_services[index].running) {
+        state = "running";
+    } else if (g_service_skipped[index]) {
+        state = "skipped";
+        skipped = "disabled";
+    } else if (g_service_desired[index]) {
+        bool failed = (g_service_last_exit[index] != 0) ||
+                      (g_service_last_signal[index] != 0);
+        if (failed || pol->restart_policy == SERVICE_RESTART_ALWAYS)
+            state = "failed";
+        else
+            state = "stopped";
+    }
+    strncpy(out->state, state, sizeof(out->state) - 1);
+    strncpy(out->skipped_reason, skipped, sizeof(out->skipped_reason) - 1);
     return true;
 }
 
@@ -137,17 +343,19 @@ int yam_service_start(const char *name) {
     if (idx < 0) return -1;
     if (g_services[idx].running) return -2;
 
-    task_t *t = sched_spawn(g_services[idx].name, service_trampoline,
-                            (void *)(usize)idx, 1);
-    if (!t) {
-        klog_event("[ FAIL ]", "service %s: spawn failed", g_services[idx].name);
-        return -5;
-    }
-    g_services[idx].running = true;
-    g_service_task_id[idx] = t->id;
+    g_service_quarantined[idx] = false;
+    g_service_fail_count[idx] = 0;
+    g_service_last_exit[idx] = 0;
+    g_service_last_signal[idx] = 0;
+    g_service_next_restart_ms[idx] = 0;
+
+    if (service_spawn_slot((usize)idx) < 0) return -5;
+    g_service_desired[idx] = true;
+    g_service_skipped[idx] = false;
+    g_service_enabled[idx] = true;
     yam_service_cfg_set(g_services[idx].name, true);
     klog_event("[  OK  ]", "service %s started (pid %lu)", g_services[idx].name,
-               (unsigned long)t->id);
+               (unsigned long)g_service_task_id[idx]);
     return 0;
 }
 
@@ -156,15 +364,18 @@ int yam_service_stop(const char *name) {
     if (idx < 0) return -1;
     /* The console cannot stop the console. */
     if (strcmp(g_services[idx].name, "shell") == 0) return -4;
+    g_service_desired[idx] = false;
+    g_service_enabled[idx] = false;
+    yam_service_cfg_set(g_services[idx].name, false);
     if (!g_services[idx].running) {
-        yam_service_cfg_set(g_services[idx].name, false);
         klog_event("[ INFO ]", "service %s already stopped", g_services[idx].name);
         return -3;
     }
 
+    u64 cpid = g_service_child_pid[idx];
+    if (cpid) sched_kill_task(cpid);
     u64 id = g_service_task_id[idx];
     if (id) sched_kill_task(id);
-    yam_service_cfg_set(g_services[idx].name, false);
     klog_event("[ INFO ]", "service %s stopped", g_services[idx].name);
     /* Kernel services are cooperative: the flag is cleared by the trampoline
      * if the task actually exits, so `service status` never lies. */
@@ -177,12 +388,74 @@ int yam_service_restart(const char *name) {
     if (strcmp(g_services[idx].name, "shell") == 0) return -4;
     klog_event("[ INFO ]", "service %s restarting", g_services[idx].name);
     if (g_services[idx].running) {
+        u64 cpid = g_service_child_pid[idx];
+        if (cpid) sched_kill_task(cpid);
         u64 id = g_service_task_id[idx];
         if (id) sched_kill_task(id);
         g_services[idx].running = false;
         g_service_task_id[idx] = 0;
     }
+    g_service_quarantined[idx] = false;
+    g_service_fail_count[idx] = 0;
     return yam_service_start(name);
+}
+
+/* Phase 4 t4: ordered graceful shutdown.
+ *
+ * 1. Disarm the supervisor so nothing restarts during teardown.
+ * 2. Stop supervised services in reverse manifest (dependency) order:
+ *    SIGTERM first, bounded wait, then SIGKILL. The console ("shell") is
+ *    skipped because the caller is executing inside it.
+ * 3. Flush syslog + audit, sync YamFS/VFS and the unified buffer cache, then
+ *    flush every block driver. A second sync persists the final log flush.
+ * 4. Emit a machine-readable [SHUTDOWN] marker with the remaining dirty count.
+ *
+ * Returns the number of services stopped. The caller performs the actual
+ * ACPI S5 poweroff or clean reset. */
+int yam_service_shutdown_all(void) {
+    int stopped = 0;
+    for (usize i = 0; i < SERVICE_COUNT; i++) g_service_desired[i] = false;
+
+    for (int i = (int)SERVICE_COUNT - 1; i >= 0; i--) {
+        if (strcmp(g_services[i].name, "shell") == 0) continue;
+        u64 cpid = g_service_child_pid[i];
+        u64 tid = g_service_task_id[i];
+        if (!g_services[i].running && !cpid && !tid) continue;
+
+        if (cpid) sched_send_signal(cpid, SIGTERM);
+        if (tid) sched_send_signal(tid, SIGTERM);
+        for (int w = 0; w < 8; w++) {
+            if (!g_services[i].running && g_service_child_pid[i] == 0) break;
+            task_sleep_ms(10);
+        }
+        cpid = g_service_child_pid[i];
+        if (cpid) sched_kill_task(cpid);
+        tid = g_service_task_id[i];
+        if (tid) sched_kill_task(tid);
+        g_service_child_pid[i] = 0;
+        g_service_task_id[i] = 0;
+        g_services[i].running = false;
+        stopped++;
+    }
+
+    /* First pass: flush filesystems and write back all dirty pages. */
+    int sync_rc = vfs_sync_all();
+    int bc_rc = bcache_sync_all();
+
+    /* Persist the final syslog/audit entries, then sync again so the log
+     * writes themselves are on disk before power is cut. */
+    (void)klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT);
+    (void)audit_flush();
+    (void)vfs_sync_all();
+    (void)bcache_sync_all();
+
+    pagecache_stats_t pcs;
+    memset(&pcs, 0, sizeof(pcs));
+    pagecache_get_stats(&pcs);
+    klog_event("[SHUTDOWN]",
+               "ordered stop complete: services=%d sync=%d bcache=%d dirty_pages=%lu",
+               stopped, sync_rc, bc_rc, (unsigned long)pcs.dirty_pages);
+    return stopped;
 }
 
 /* ---- Service implementations ---- */
@@ -197,52 +470,75 @@ static void init_httpd_task(void *arg) {
 }
 
 /* Stage A: the remote console. Shares the single console session, so it stays
- * behind an explicit service that the operator can stop. */
-static void init_spawn_daemon(const char *path) {
+ * behind an explicit service that the operator can stop. The child PID is
+ * tracked in the service slot so stop/shutdown can terminate the real daemon
+ * and the supervisor can observe its exit status. */
+static u32 init_seccomp_profile_for(const char *path) {
+    if (!path) return 0;
+    if (strstr(path, "authd"))      return YAM_SECCOMP_PROFILE_AUTHD;
+    if (strstr(path, "yamssh"))     return YAM_SECCOMP_PROFILE_YAMSSH;
+    if (strstr(path, "yamweb"))     return YAM_SECCOMP_PROFILE_YAMWEB;
+    if (strstr(path, "mtls-admin")) return YAM_SECCOMP_PROFILE_MTLS_ADMIN;
+    return 0;
+}
+
+static void init_spawn_daemon(const char *path, usize idx) {
     const char *argv[] = { path, NULL };
     const char *envp[] = { "PATH=/bin:/usr/local/bin", NULL };
+    /* Confine the service image: the one-shot profile is applied to the
+     * child task inside sched_spawn before it can execute a syscall. */
+    task_t *self = sched_current();
+    if (self) self->spawn_seccomp_profile = init_seccomp_profile_for(path);
     i64 pid = elf_spawn_resolved_argv_envp(path, 1, argv, envp);
+    if (self) self->spawn_seccomp_profile = 0;
     if (pid < 0) {
-        klog_event("[ FAIL ]", "service daemon spawn failed: %s", path);
+        klog_event("[ WARN ]", "service daemon spawn failed: %s", path);
+        if (idx < SERVICE_COUNT) {
+            g_service_last_exit[idx] = 127;
+            g_service_last_signal[idx] = 0;
+        }
         return;
     }
+    if (idx < SERVICE_COUNT) g_service_child_pid[idx] = (u64)pid;
     i32 st = 0;
-    sched_waitpid(pid, &st, 0);
+    i64 reaped = sched_waitpid(pid, &st, 0);
+    if (idx < SERVICE_COUNT) {
+        g_service_child_pid[idx] = 0;
+        if (reaped == pid) {
+            int code = (st >> 8) & 0xFF;
+            g_service_last_exit[idx] = code;
+            g_service_last_signal[idx] =
+                (code >= 128 && code < 160) ? (code - 128) : 0;
+        }
+    }
 }
 
 static void init_authd_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/authd");
+    init_spawn_daemon("/bin/authd", (usize)arg);
 }
 
 static void init_yamssh_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/yamssh");
+    init_spawn_daemon("/bin/yamssh", (usize)arg);
 }
 
 static void init_mtls_admin_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/mtls-admin");
+    init_spawn_daemon("/bin/mtls-admin", (usize)arg);
 }
 
 static void init_pg16d_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/pg16d");
+    init_spawn_daemon("/bin/pg16d", (usize)arg);
 }
 
 static void init_mysqld_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/mysqld");
+    init_spawn_daemon("/bin/mysqld", (usize)arg);
 }
 
 static void init_yamweb_app_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/yamweb-app");
+    init_spawn_daemon("/bin/yamweb-app", (usize)arg);
 }
 
 static void init_yamweb_task(void *arg) {
-    (void)arg;
-    init_spawn_daemon("/bin/yamweb");
+    init_spawn_daemon("/bin/yamweb", (usize)arg);
 }
 
 static void init_telnetd_task(void *arg) {
@@ -332,11 +628,6 @@ static void init_dhcpd_task(void *arg) {
  * boot story by the time this task starts. The flusher is append-only and
  * rotates by size, which keeps the FAT32 write cost proportional to what has
  * actually been logged since the last drain. */
-#define SYSLOG_PATH        "/var/log/messages"
-#define SYSLOG_DIR         "/var/log"
-#define SYSLOG_ROTATE_AT   (32u * 1024u)
-#define SYSLOG_INTERVAL_MS 2000u
-
 static void init_syslog_task(void *arg) {
     (void)arg;
 
@@ -346,21 +637,33 @@ static void init_syslog_task(void *arg) {
     klog_event("[  OK  ]", "syslog: logging to %s (rotate at %lu bytes)",
                SYSLOG_PATH, (unsigned long)SYSLOG_ROTATE_AT);
 
-    /* First drain: everything logged since power-on. */
+    /* First drain: everything logged since power-on. A full volume is reported
+     * once and retried on the next tick; the flusher never blocks callers. */
+    bool warned = false;
     int n = klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT);
-    if (n < 0)
-        klog_event("[ FAIL ]", "syslog: cannot write %s", SYSLOG_PATH);
-    else
+    if (n < 0) {
+        warned = true;
+        klog_event("[ WARN ]", "syslog: cannot write %s (errno=%d), will retry",
+                   SYSLOG_PATH, -n);
+    } else {
         klog_event("[ INFO ]", "syslog: flushed %d bytes to %s", n, SYSLOG_PATH);
+    }
     (void)audit_flush();
 
     for (;;) {
         task_sleep_ms(SYSLOG_INTERVAL_MS);
-        /* A failure here (disk gone, read-only volume) is reported once per
-         * pass through klog_event only when it actually failed, so a broken
-         * volume does not spam the ring it is supposed to be draining. */
-        if (klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT) < 0)
-            klog_event("[ FAIL ]", "syslog: flush to %s failed", SYSLOG_PATH);
+        /* Rate-limit failure reporting to once per episode so a full or
+         * read-only volume does not spam the ring it is supposed to drain. */
+        int r = klog_flush_file(SYSLOG_PATH, SYSLOG_ROTATE_AT);
+        if (r < 0) {
+            if (!warned) {
+                warned = true;
+                klog_event("[ WARN ]", "syslog: flush to %s failed (errno=%d), will retry",
+                           SYSLOG_PATH, -r);
+            }
+        } else {
+            warned = false;
+        }
         (void)audit_flush();
     }
 }
@@ -386,6 +689,21 @@ typedef struct {
     u32  interval_s;
     u64  last_run_ms;
 } cron_entry_t;
+
+/* Strict program-path validation: absolute, bounded, no traversal, no
+ * whitespace/control characters. */
+static bool cron_valid_path(const char *p) {
+    if (!p || p[0] != '/') return false;
+    usize len = strlen(p);
+    if (len < 2 || len >= 128) return false;
+    if (strstr(p, "/../") || (len >= 3 && strcmp(p + len - 3, "/..") == 0))
+        return false;
+    for (usize i = 0; i < len; i++) {
+        u8 c = (u8)p[i];
+        if (c < 0x20 || c == 0x7F || c == ' ' || c == '\t') return false;
+    }
+    return true;
+}
 
 static int cron_load(cron_entry_t *out, int max) {
     int fd = sys_open(CRON_PATH, 0);
@@ -414,20 +732,42 @@ static int cron_load(cron_entry_t *out, int max) {
         if (*line && *line != '#') {
             char *sp = line;
             while (*sp && *sp != ' ' && *sp != '\t') sp++;
-            if (*sp) {
+            if (!*sp) {
+                klog_event("[ WARN ]", "cron: rejected malformed entry: %s", line);
+            } else {
                 *sp++ = 0;
                 while (*sp == ' ' || *sp == '\t') sp++;
-                u32 interval = 0;
-                for (char *d = line; *d >= '0' && *d <= '9'; d++)
-                    interval = interval * 10 + (u32)(*d - '0');
-                if (interval > 0 && *sp) {
-                    usize i = 0;
-                    for (; i + 1 < sizeof(out[count].path) && sp[i]; i++)
-                        out[count].path[i] = sp[i];
-                    out[count].path[i] = 0;
-                    out[count].interval_s = interval;
-                    out[count].last_run_ms = 0;
-                    count++;
+                bool digits_ok = (line[0] != 0);
+                u64 interval = 0;
+                for (char *d = line; *d; d++) {
+                    if (*d < '0' || *d > '9') { digits_ok = false; break; }
+                    interval = interval * 10 + (u64)(*d - '0');
+                    if (interval > 86400) { digits_ok = false; break; }
+                }
+                if (!digits_ok || interval == 0) {
+                    klog_event("[ WARN ]", "cron: rejected invalid interval '%s'", line);
+                } else if (!cron_valid_path(sp)) {
+                    klog_event("[ WARN ]", "cron: rejected invalid program path '%s'", sp);
+                } else {
+                    bool dup = false;
+                    for (int j = 0; j < count; j++) {
+                        if (out[j].interval_s == (u32)interval &&
+                            strcmp(out[j].path, sp) == 0) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (dup) {
+                        klog_event("[ INFO ]", "cron: duplicate job %s skipped", sp);
+                    } else {
+                        usize i = 0;
+                        for (; i + 1 < sizeof(out[count].path) && sp[i]; i++)
+                            out[count].path[i] = sp[i];
+                        out[count].path[i] = 0;
+                        out[count].interval_s = (u32)interval;
+                        out[count].last_run_ms = 0;
+                        count++;
+                    }
                 }
             }
         }
@@ -455,6 +795,8 @@ static void init_cron_task(void *arg) {
         task_sleep_ms(CRON_TICK_MS);
         if (n <= 0) continue;
 
+        /* Jobs are serialized: this loop runs one program at a time and waits
+         * for it to exit before considering the next due entry. */
         u64 now = pit_uptime_ms();
         for (int i = 0; i < n; i++) {
             if (entries[i].last_run_ms != 0 &&
@@ -469,15 +811,23 @@ static void init_cron_task(void *arg) {
             };
             klog_event("[ INFO ]", "cron: running %s (every %us)",
                        entries[i].path, entries[i].interval_s);
+            char audit_msg[160];
+            ksnprintf(audit_msg, sizeof(audit_msg), "exec %s interval=%us",
+                      entries[i].path, (unsigned)entries[i].interval_s);
+            audit_log("CRON", 1, 0, audit_msg);
             i64 pid = elf_spawn_resolved_argv_envp(entries[i].path, 1, argv, envp);
             if (pid < 0) {
-                klog_event("[ FAIL ]", "cron: cannot exec %s", entries[i].path);
+                klog_event("[ WARN ]", "cron: cannot exec %s", entries[i].path);
+                audit_log("CRON", 1, 0, "exec failed: cannot spawn");
                 continue;
             }
             i32 status = 0;
             sched_waitpid(pid, &status, 0);
             klog_event("[ INFO ]", "cron: %s exited status=0x%x",
                        entries[i].path, status);
+            ksnprintf(audit_msg, sizeof(audit_msg), "exit %s status=0x%x",
+                      entries[i].path, (unsigned)status);
+            audit_log("CRON", 1, 0, audit_msg);
         }
     }
 }
@@ -840,18 +1190,28 @@ void init_task(void *arg) {
     yam_ab_boot_init();
 
     /* Start autostart services (authd starts first and creates auth_channel + /etc/yamos/shadow) */
+    /* Cache persisted policy first so /proc/services never has to read the VFS
+     * while procfs holds the VFS lock. */
+    for (usize i = 0; i < SERVICE_COUNT; i++)
+        g_service_enabled[i] = yam_service_cfg_enabled(g_services[i].name,
+                                                       g_services[i].autostart);
+
     int started = 0;
+    int skipped = 0;
+    int failed = 0;
     for (usize i = 0; i < SERVICE_COUNT; i++) {
-        bool want = yam_service_cfg_enabled(g_services[i].name, g_services[i].autostart);
+        bool want = g_service_enabled[i];
         if (!want) {
+            skipped++;
+            g_service_skipped[i] = true;
+            g_service_desired[i] = false;
             kprintf_color(0xFF888888, "[ SKIP ] %s (disabled in services.conf)\n",
                           g_services[i].name);
             continue;
         }
-        task_t *t = sched_spawn(g_services[i].name, service_trampoline, (void *)i, 1);
-        if (t) {
-            g_services[i].running = true;
-            g_service_task_id[i] = t->id;
+        g_service_desired[i] = true;
+        g_service_skipped[i] = false;
+        if (service_spawn_slot(i) == 0) {
             started++;
             kprintf_color(0xFF00FF88, "[  OK  ] Started %s\n", g_services[i].name);
             if (strcmp(g_services[i].name, "authd") == 0) {
@@ -861,28 +1221,32 @@ void init_task(void *arg) {
                 }
             }
         } else {
+            failed++;
+            g_service_desired[i] = false;
             kprintf_color(0xFFFF3333, "[ FAIL ] Failed to start %s\n", g_services[i].name);
         }
     }
 
     if (!yam_accounts_exist()) {
-        if (yam_account_set("root", "password", true))
-            kprintf_color(0xFFFFAA44,
-                          "[ WARN ] accounts: seeded root with the DEFAULT password "
-                          "'password' - change it with `passwd`\n");
-        else
-            kprintf_color(0xFFFF3333, "[ FAIL ] accounts: cannot write %s\n", YAM_CFG_PASSWD);
+        /* P2-T6: no unconditional default credentials. authd provisions either
+         * a locked root, an explicit CI test-seed root, or NoCloud/setup users. */
+        kprintf_color(0xFFFFAA44,
+                      "[ WARN ] accounts: none provisioned - run `setup <host> <user> <pw>` "
+                      "or provision via NoCloud user-data (default password disabled)\n");
     } else {
         yam_account_t acct[8];
         int n = yam_account_list(acct, 8);
         kprintf_color(0xFF00FF88, "[  OK  ] accounts: %d user(s) in %s\n", n, YAM_CFG_PASSWD);
     }
 
+    kprintf_color(0xFF00FF88, "[INIT] Services manifest: started=%d skipped=%d failed=%d total=%lu\n",
+                  started, skipped, failed, (u64)SERVICE_COUNT);
     kprintf_color(0xFF00FF88, "[INIT] System ready - %d/%lu services started\n",
                   started, (u64)SERVICE_COUNT);
 
-    /* Idle loop — PID 1 must never exit */
+    /* Idle loop — PID 1 must never exit. Also runs the service supervisor. */
     for (;;) {
+        service_supervise_tick();
         task_sleep_ms(50);
     }
 }

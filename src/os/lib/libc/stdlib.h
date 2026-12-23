@@ -25,6 +25,10 @@ int    unsetenv(const char *name);
 char  *realpath(const char *path, char *resolved_path);
 int    atexit(void (*func)(void));
 int    system(const char *command);
+int    posix_openpt(int flags);
+int    grantpt(int fd);
+int    unlockpt(int fd);
+char  *ptsname(int fd);
 
 void   qsort(void *base, usize nmemb, usize size,
              int (*compar)(const void *, const void *));

@@ -48,7 +48,7 @@ typedef struct tls_block {
     struct tls_block  *self;          /* offset 0: must be first */
     void             **dtv;           /* offset 8: dynamic thread vector */
     u64                tid;           /* kernel thread id */
-    void              *specific[PTHREAD_KEYS_MAX_IMPL]; /* pthread_key values */
+    int                err_no;        /* offset 24: per-thread errno */
     int                cancelled;
     int                detached;
     void              *stack_base;
@@ -57,6 +57,7 @@ typedef struct tls_block {
     void              *tls_alloc;
     size_t             tls_alloc_size;
     struct tls_block  *next;
+    void              *specific[PTHREAD_KEYS_MAX_IMPL]; /* pthread_key values */
 } tls_block_t;
 
 __attribute__((weak)) void *__yam_ldso_alloc_thread_tls(usize tcb_size, void **out_alloc, usize *out_alloc_sz);
@@ -130,6 +131,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     for (int i = 0; i < PTHREAD_KEYS_MAX_IMPL; i++) tls->specific[i] = NULL;
     tls->self           = tls;
     tls->tid            = 0;
+    tls->err_no         = 0;
     tls->cancelled      = 0;
     tls->detached       = 0;
     tls->stack_base     = stack;

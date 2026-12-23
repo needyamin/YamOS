@@ -13,10 +13,18 @@
 net_interface_t g_net_iface = {0};
 static u16 g_ip_id = 0;
 static net_filter_hook_t g_filter_hook = NULL;
+static net_filter_hook6_t g_filter_hook6 = NULL;
 
 void net_set_filter_hook(net_filter_hook_t fn) {
     g_filter_hook = fn;
 }
+
+void net_set_filter_hook6(net_filter_hook6_t fn) {
+    g_filter_hook6 = fn;
+}
+
+net_filter_hook_t net_get_filter_hook(void) { return g_filter_hook; }
+net_filter_hook6_t net_get_filter_hook6(void) { return g_filter_hook6; }
 
 u16 net_checksum(const void *data, usize len) {
     const u16 *p = (const u16 *)(const void *)data;
@@ -219,7 +227,10 @@ void ip_send_ex(u32 ns_id, u32 src_ip, u32 dst_ip, u8 proto, const void *payload
     }
 
     u8 dst_mac[6];
-    if (dst_ip == 0xFFFFFFFFu || next_hop == 0xFFFFFFFFu) {
+    if (out_if && out_if->kind == NET_IF_WIREGUARD) {
+        /* Tunnel interfaces encapsulate raw IP; no ARP resolution. */
+        memset(dst_mac, 0, 6);
+    } else if (dst_ip == 0xFFFFFFFFu || next_hop == 0xFFFFFFFFu) {
         memset(dst_mac, 0xFF, 6);
     } else if ((dst_ip & 0xF0000000u) == 0xE0000000u) {
         dst_mac[0] = 0x01; dst_mac[1] = 0x00; dst_mac[2] = 0x5E;

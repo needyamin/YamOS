@@ -8,12 +8,14 @@
  * Copyright (C) 2026  
  * ============================================================================ */
 
+#include "metrics.h"
 #include <nexus/types.h>
 #include <nexus/panic.h>
 #include <limine.h>
 #include <yamos_version.h>
 
 #include "cpu/gdt.h"
+#include "arch/arch.h"
 #include "cpu/idt.h"
 #include "cpu/cpuid.h"
 #include "cpu/security.h"
@@ -28,6 +30,7 @@
 #include "mem/vmm.h"
 #include "mem/heap.h"
 #include "mem/reclaim.h"
+#include "mem/swap.h"
 #include "drivers/serial/serial.h"
 #include "drivers/video/framebuffer.h"
 #include "drivers/timer/pit.h"
@@ -49,11 +52,17 @@
 #include "nexus/channel.h"
 #include "nexus/ns.h"
 #include "drivers/bus/pci.h"
+#include "drivers/bus/i2c.h"
+#include "drivers/bus/spi.h"
+#include "drivers/bus/gpio.h"
+#include "fs/ext4/ext4.h"
 #include "drivers/core/driver_manager.h"
 #include "drivers/block/block.h"
 #include "drivers/block/virtio_blk.h"
 #include "drivers/block/virtio_scsi.h"
 #include "drivers/block/nvme.h"
+#include "drivers/block/ahci.h"
+#include "drivers/usb/xhci.h"
 #include "drivers/crypto/virtio_rng.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/input/evdev.h"
@@ -69,6 +78,10 @@
 #include "drivers/iommu/iommu.h"
 #include "security/audit.h"
 #include "security/keyring.h"
+#include "security/seccomp.h"
+#include "crypto/chacha20poly1305.h"
+#include "drivers/crypto/tpm2.h"
+#include "fs/yamfs/yamfs.h"
 #include "os/services/ypkg/ypkg.h"
 
 extern void ssp_init(void);
@@ -158,9 +171,28 @@ static void register_extra_boot_module(const char *path, void *addr, usize size)
         if (*p == '/') base = p + 1;
     }
     usize blen = strlen(base);
-    if (blen < 4) return;
     boot_initrd_mod_t *m = &g_extra_boot_mods[g_extra_boot_mod_count];
     memset(m, 0, sizeof(*m));
+    /* Phase 10 t1: install media payload. The installer copies these to the
+     * target ESP; they are not pinned by modules.manifest (only .elf/.so
+     * modules are verified there). */
+    const char *special = NULL;
+    if (strcmp(base, "yamkernel.elf") == 0) special = "/boot/yamkernel.elf";
+    else if (strcmp(base, "limine.conf") == 0) special = "/boot/limine/limine.conf";
+    else if (strcmp(base, "limine-bios.sys") == 0) special = "/boot/limine/limine-bios.sys";
+    else if (strcmp(base, "BOOTX64.EFI") == 0) special = "/boot/limine/BOOTX64.EFI";
+    else if (strcmp(base, "modules.manifest") == 0) special = "/boot/modules.manifest";
+    if (special) {
+        usize sl = strlen(special);
+        if (sl + 1 > sizeof(m->initrd_path)) return;
+        memcpy(m->initrd_path, special, sl + 1);
+        m->addr = addr;
+        m->size = size;
+        g_extra_boot_mod_count++;
+        KINFO("MODULE", "    -> queued %s @ %p", m->initrd_path, addr);
+        return;
+    }
+    if (blen < 4) return;
     if (blen > 3 && strcmp(base + blen - 3, ".so") == 0) {
         if (5 + blen >= sizeof(m->initrd_path)) return;
         memcpy(m->initrd_path, "/lib/", 5);
@@ -217,6 +249,9 @@ static void print_banner(void) {
  * Kernel Main
  * ============================================================================ */
 
+static const void *g_boot_manifest = NULL;
+static usize g_boot_manifest_len = 0;
+
 static int sb_hex_nib(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -238,6 +273,8 @@ static bool sb_verify_boot_modules(struct limine_module_response *resp) {
         KERR("SEC-BOOT", "/boot/modules.manifest missing or invalid size");
         return false;
     }
+    g_boot_manifest = mf->address;
+    g_boot_manifest_len = (usize)mf->size;
 
     static char mtxt[32769];
     memcpy(mtxt, mf->address, mf->size);
@@ -270,6 +307,11 @@ static bool sb_verify_boot_modules(struct limine_module_response *resp) {
             if (*p == '/') base = p + 1;
         }
         usize blen = strlen(base);
+        /* Phase 10 t1: the install media exposes a copy of the running kernel
+         * as a module so the installer can deploy it to the target ESP. The
+         * kernel image is the root of trust here (it is what verifies this
+         * manifest), so it is not pinned inside the manifest itself. */
+        if (strcmp(base, "yamkernel.elf") == 0) continue;
         if (!((blen > 4 && strcmp(base + blen - 4, ".elf") == 0) ||
               (blen > 3 && strcmp(base + blen - 3, ".so") == 0))) {
             continue;
@@ -385,6 +427,12 @@ void kernel_main(void) {
     /* ---- Print boot banner (goes to serial since fb text is off) ---- */
     KINFO("BOOT", "--- Kernel Init Phases ---");
     print_banner();
+    {
+        const arch_hal_t *hal = arch_hal();
+        kprintf_color(0xFF00FF88, "[ARCH] HAL active: %s (page=%u shift=%u phys_bits=%u virt_bits=%u)\n",
+                      hal->name, hal->page_size, hal->page_shift,
+                      hal->phys_bits, hal->virt_bits);
+    }
 
     /* ---- Phase 4: CPU Setup ---- */
     KINFO("INIT", "Phase 1: CPU Setup");
@@ -433,7 +481,19 @@ void kernel_main(void) {
     kprintf_color(0xFFFFDD00, "\n=== Phase 2b: ACPI / APIC / SMP ===\n");
     acpi_init(rsdp_request.response ? rsdp_request.response->address : NULL,
               hhdm_offset);
+    metrics_init();
+    acpi_power_init();
     KTRACE("INIT", "ACPI OK");
+    tpm2_init();
+    {
+        const char *kcmd = "";
+        if (kfile_request.response && kfile_request.response->kernel_file &&
+            kfile_request.response->kernel_file->cmdline) {
+            kcmd = kfile_request.response->kernel_file->cmdline;
+        }
+        tpm2_measure_boot(g_boot_manifest, g_boot_manifest_len, kcmd,
+                          yamboot_boot_mode());
+    }
     apic_init(hhdm_offset);
     KTRACE("INIT", "APIC OK");
     ioapic_init(hhdm_offset);
@@ -482,6 +542,7 @@ void kernel_main(void) {
     kprintf_self_test();
     ksyms_self_test();
     clock_self_test();
+    syscall_abi_selftest();
     pmm_self_test();
     reclaim_self_test();
     yamgraph_self_test();
@@ -493,6 +554,11 @@ void kernel_main(void) {
     ypkg_self_test();
     audit_init();
     audit_self_test();
+    seccomp_init();
+    yam_chacha20poly1305_self_test();
+    block_crypto_self_test();
+    yamfs_crypto_self_test();
+    tpm2_self_test();
     {
         extern i64 spid3r_kernel_selftest(i64 scratch_addr);
         volatile u64 sp_scratch = 0;
@@ -522,6 +588,15 @@ void kernel_main(void) {
         pci_init();
         driver_manager_init();
         driver_bind_pci_inventory();
+        /* Phase 8 t5: low-speed bus frameworks + ext4 interop banner */
+        i2c_init();
+        spi_init();
+        gpio_init();
+        i2c_self_test();
+        spi_self_test();
+        gpio_self_test();
+        ext4_init();
+        ext4_self_test();
         iommu_init();
         iommu_self_test();
         virtio_rng_init();
@@ -529,6 +604,13 @@ void kernel_main(void) {
         virtio_blk_init_all();
         virtio_scsi_init_all();
         nvme_init_all();
+        /* Phase 8 t4: PCI AHCI SATA + USB 3.0 xHCI storage/HID */
+        ahci_init_all();
+        xhci_init_all();
+        /* Phase 8 t1: zram0 compressed swap device + swap core self-test */
+        swap_init();
+        zram_self_test();
+        swap_self_test();
         block_dump();
         bcache_init();
         vfs_init();
@@ -544,6 +626,7 @@ void kernel_main(void) {
     /* ---- Phase 10: Multitasking & Services ---- */
     KINFO("INIT", "Phase 6: Scheduler & Core Services");
     sched_init();
+    seccomp_self_test();
     sched_install_timer();
     pagecache_start_daemon();
     cgroup_init();

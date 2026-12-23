@@ -198,7 +198,18 @@ void kdebug_hexdump(const char *tag, const void *addr, u32 len) {
     const u8 *p = (const u8 *)addr;
     const char *hex = "0123456789abcdef";
 
-    KINFO(tag, "hexdump at %p, %u bytes:", addr, len);
+    if (kdebug_should_log(KDEBUG_INFO)) {
+        u64 f = spin_lock_irqsave(&g_debug_lock);
+        serial_write(level_prefix[KDEBUG_INFO]);
+        serial_write(" [");
+        serial_write(tag);
+        serial_write("] hexdump at ");
+        serial_put_hex((u64)addr, 16);
+        serial_write(", ");
+        serial_put_u64(len);
+        serial_write(" bytes:\r\n");
+        spin_unlock_irqrestore(&g_debug_lock, f);
+    }
 
     for (u32 off = 0; off < len; off += 16) {
         /* Offset */

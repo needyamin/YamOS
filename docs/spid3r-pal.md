@@ -25,7 +25,7 @@ This subsystem connects the Spid3r compiler toolchain (`x86_64-unknown-yamos`) t
 
 ## Ring-3 XSAVE/AVX2 Context Switching & `/dev/urandom`
 
-- `src/cpu/cpuid.{h,c}`, `src/cpu/security.c`, `src/sched/context.asm`, `src/sched/sched.{h,c}`: Probes CPUID for `XSAVE`/`XSAVEOPT`/`AVX`/`AVX2`/`RDRAND`, enables `CR4.OSXSAVE` and `XCR0` (`[SEC] AVX2 & XSAVE enabled` on Haswell, `[SEC] FXSAVE enabled` fallback on `qemu64`), and saves/restores 64-byte aligned per-task FPU/SSE/AVX buffers across context switches and `sched_fork`.
+- `src/arch/x86_64/cpuid.{h,c}`, `src/arch/x86_64/security.c`, `src/sched/context.asm`, `src/sched/sched.{h,c}`: Probes CPUID for `XSAVE`/`XSAVEOPT`/`AVX`/`AVX2`/`RDRAND`, enables `CR4.OSXSAVE` and `XCR0` (`[SEC] AVX2 & XSAVE enabled` on Haswell, `[SEC] FXSAVE enabled` fallback on `qemu64`), and saves/restores 64-byte aligned per-task FPU/SSE/AVX buffers across context switches and `sched_fork`.
 - `src/os/dev/devfs.c`: Provides a spinlock-guarded ChaCha20 `/dev/urandom` & `/dev/random` CSPRNG seeded from `tsc_read()`, `clock_monotonic_ns()`, and `RDRAND`.
 
 ## Build & Verification

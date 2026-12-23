@@ -61,6 +61,12 @@ typedef struct {
     u64 misses;
     u64 evictions;
     u64 writebacks;
+    /* Phase 8 t1: MGLRU + PSI/page-cache telemetry */
+    u64 mglru_aged;
+    u64 mglru_evictions;
+    u64 mglru_gen_pages[4];
+    u64 hit_rate_permille;
+    u64 fragmentation_pct;
 } pagecache_stats_t;
 
 void             pagecache_init(void);
@@ -85,6 +91,7 @@ void             pagecache_invalidate_as(address_space_t *as);
 void             pagecache_invalidate_file(int mount_idx, const char *path);
 
 u64              reclaim_shrink(u64 target_pages);
+u64              mglru_age(void);
 void             pagecache_get_stats(pagecache_stats_t *out);
 void             reclaim_self_test(void);
 

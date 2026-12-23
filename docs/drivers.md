@@ -12,21 +12,28 @@ enumeration in boot step 9 — see [architecture.md](architecture.md#boot-order)
 
 `pci_init()` enumerates, then `driver_manager_init()` plus
 `driver_bind_pci_inventory()` match drivers to the inventory. Four built-in
-records remain: `e1000`, `vga-framebuffer`, `virtio-blk`, `virtio-blk-modern`.
+records remain: `e1000`, `vga-framebuffer`, `virtio-blk`, `virtio-blk-modern`,
+`nvme`, `ahci`, `xhci`.
 
 **Port-I/O inline asm must use the `"d"` (DX) constraint, never `"Nd"`.** binutils
 2.39+ rejects immediates above 255, so `"Nd"` fails to assemble on any port
 number that is not tiny. This bit `pci.c` and `nexus/types.h`.
 
-### There is no I2C, SPI or USB layer
+### Low-speed buses and USB
 
-`src/drivers/bus/api.c` and `src/drivers/usb/` were deleted during the truth-pass cleanup
-(2026-12-13). The I2C/SPI entry points printed `[BUS] I2C core ready` /
-`[BUS] SPI core ready` from empty functions and their transfer calls discarded
-every argument; the USB stack scanned for an xHCI controller that never exists
-and reported `[XHCI] No XHCI controller found` on every boot. Neither is on the
-target hardware list, so the tree no longer pretends. Git history keeps both if
-they are ever wanted back.
+`src/drivers/bus/{i2c,spi,gpio}.c` implement controller-registration frameworks
+with capability-gated `SYS_BUS_CTL` and `/dev/i2c0`, `/dev/spi0`, `/dev/gpio0`
+ioctls. A built-in simulated EEPROM controller keeps the I2C path exercisable
+on QEMU machines without a physical SMBus.
+
+`src/drivers/usb/xhci.c` drives USB 3.0 xHCI controllers (PCI `0C:03:30`):
+command/transfer/event rings, root-port reset and enumeration, control
+transfers, USB Mass Storage Bulk-Only Transport (SCSI INQUIRY / READ CAPACITY /
+READ(10) / WRITE(10)) exposed as `usb0`, and boot-protocol HID keyboard/mouse
+feeding evdev and the console keyboard buffer. `SYS_BUS_CTL HOTPLUG_POLL`
+services HID interrupt transfers and attaches/detaches devices without
+panicking. Verified by `make verify-p8-hw` (qemu-xhci + usb-storage + usb-kbd,
+with monitor-driven unplug/replug).
 
 ## Block storage
 
@@ -48,10 +55,13 @@ with:
 logged as `modern PCI transport not enabled yet` — it is not driven. Enabling
 that transport was added later in [cloud-storage-yamfs.md](cloud-storage-yamfs.md).
 
-**There is no SATA/AHCI driver.** `ahci.c` was deleted during the truth-pass cleanup: it had
-never bound a controller, because every QEMU line puts the disk on virtio-blk.
-If real SATA hardware matters later, it comes back from git with a probe that
-actually attaches a controller.
+**SATA/AHCI.** `src/drivers/block/ahci.c` binds PCI
+`01:06:01` AHCI HBAs, resets the controller, walks the implemented-port bitmap,
+programs per-port command list / FIS receive / command-table DMA memory, issues
+ATA IDENTIFY DEVICE, READ/WRITE DMA EXT and FLUSH CACHE EXT, and registers each
+SATA disk as `ahci0`, `ahci1`, ... `ahci_hotplug_poll()` handles attach and
+surprise removal (I/O on a detached port fails cleanly with `-1`). Verified on
+q35 with `ide-hd` attached to the built-in ich9-ahci in `make verify-p8-hw`.
 
 `block_dump()` prints the inventory at boot, and `mounts` in the shell shows
 which device backs which mount.

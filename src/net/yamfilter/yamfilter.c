@@ -2,6 +2,7 @@
  * YamKernel — YamFilter Stateful Firewall, Conntrack, NAT & DDoS Limiter
  * ============================================================================ */
 #include "net/yamfilter/yamfilter.h"
+#include <nexus/errno.h>
 #include "net/net.h"
 #include "cpu/msr.h"
 #include "cpu/security.h"
@@ -180,13 +181,38 @@ static void yfw_recompute_l3_l4_csum(ip_hdr_t *ip, usize ip_len, usize ihl) {
     }
 }
 
+static bool yfw_v6_prefix_match(const u8 *addr, const u8 *net, u8 prefix) {
+    if (prefix == 0 || !addr || !net) return true;
+    if (prefix > 128) prefix = 128;
+    u32 full = prefix / 8u;
+    u32 rem = prefix % 8u;
+    if (full && memcmp(addr, net, full) != 0) return false;
+    if (rem) {
+        u8 mask = (u8)(0xFFu << (8u - rem));
+        if ((addr[full] & mask) != (net[full] & mask)) return false;
+    }
+    return true;
+}
+
 static int yamfilter_eval_internal(int yfw_dir, bool if_is_lo, u32 src_ip, u32 dst_ip,
                                    u16 src_port, u16 dst_port, u8 proto,
-                                   ip_hdr_t *ip_mut, usize ip_len, usize ihl) {
+                                   ip_hdr_t *ip_mut, usize ip_len, usize ihl,
+                                   u16 vlan_id, u8 family,
+                                   const u8 *src_v6, const u8 *dst_v6) {
     u64 now_ms = pit_uptime_ms();
     g_packets_inspected++;
 
-    if (yamfilter_k_spoof_check((i64)yfw_dir, if_is_lo ? 1 : 0, (i64)src_ip) != 0) {
+    if (family == 6) {
+        /* IPv6 anti-spoof: reject ::1 / multicast source from non-loopback ingress */
+        if (src_v6 && !if_is_lo && yfw_dir == YFW_DIR_IN) {
+            static const u8 lo6[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+            if (memcmp(src_v6, lo6, 16) == 0 || src_v6[0] == 0xFF) {
+                g_packets_spoof_dropped++;
+                g_packets_dropped++;
+                return NET_FILTER_DROP;
+            }
+        }
+    } else if (yamfilter_k_spoof_check((i64)yfw_dir, if_is_lo ? 1 : 0, (i64)src_ip) != 0) {
         g_packets_spoof_dropped++;
         g_packets_dropped++;
         return NET_FILTER_DROP;
@@ -216,6 +242,18 @@ static int yamfilter_eval_internal(int yfw_dir, bool if_is_lo, u32 src_ip, u32 d
 
     for (u32 i = 0; i < g_yfw_rule_count; i++) {
         yam_yfw_rule_t *r = &g_yfw_rules[i];
+        /* Phase 9 t1/t2: VLAN ID, address-family and IPv6 prefix matching.
+         * Checked before the Spid3r engine so non-matching extended rules do
+         * not accumulate hit counters. */
+        if (r->vlan_id != 0xFFFFu && r->vlan_id != vlan_id) continue;
+        if (r->family != 0 && r->family != family) continue;
+        if (family == 6) {
+            if (r->src_mask || r->dst_mask) continue; /* IPv4-only rule */
+            if (!yfw_v6_prefix_match(src_v6, r->src_v6, r->src_v6_prefix)) continue;
+            if (!yfw_v6_prefix_match(dst_v6, r->dst_v6, r->dst_v6_prefix)) continue;
+        } else if (family == 4 && (r->src_v6_prefix || r->dst_v6_prefix)) {
+            continue; /* IPv6-only rule */
+        }
         i64 act = yamfilter_k_eval_rule((i64)(uintptr_t)r, (i64)yfw_dir,
                                         (i64)proto, (i64)src_ip, (i64)dst_ip, (i64)dst_port);
         if (act < 0) continue;
@@ -281,11 +319,40 @@ static int yamfilter_hook(net_if_t *nif, int dir, ip_hdr_t *ip, usize ip_len) {
     else if (dir == NET_FILTER_DIR_FWD) yfw_dir = YFW_DIR_FWD;
 
     bool is_lo = nif && (nif->kind == NET_IF_LOOPBACK);
+    u16 vlan_id = (nif && nif->kind == NET_IF_VLAN) ? nif->vlan_id : 0u;
 
     u64 irq_flags = spin_lock_irqsave(&g_yfw_lock);
     int res = yamfilter_eval_internal(yfw_dir, is_lo, src_ip, dst_ip,
                                       src_port, dst_port, ip->protocol,
-                                      ip, ip_len, ihl);
+                                      ip, ip_len, ihl, vlan_id, 4, NULL, NULL);
+    spin_unlock_irqrestore(&g_yfw_lock, irq_flags);
+    return res;
+}
+
+/* Phase 9 t1: IPv6 YamFilter hook. The header layout is parsed directly so
+ * this file stays independent of the IPv6 transport implementation. */
+static int yamfilter_hook6(net_if_t *nif, int dir, void *ip6_hdr, usize ip_len) {
+    if (!ip6_hdr || ip_len < 40) return NET_FILTER_ACCEPT;
+    const u8 *h = (const u8 *)ip6_hdr;
+    if ((h[0] >> 4) != 6) return NET_FILTER_ACCEPT;
+    const u8 *src_v6 = h + 8;
+    const u8 *dst_v6 = h + 24;
+    u8 next = h[6];
+    u16 src_port = 0, dst_port = 0;
+    if ((next == IP_PROTO_TCP || next == IP_PROTO_UDP) && ip_len >= 44) {
+        src_port = (u16)(((u16)h[40] << 8) | h[41]);
+        dst_port = (u16)(((u16)h[42] << 8) | h[43]);
+    }
+    int yfw_dir = YFW_DIR_IN;
+    if (dir == NET_FILTER_DIR_OUT) yfw_dir = YFW_DIR_OUT;
+    else if (dir == NET_FILTER_DIR_FWD) yfw_dir = YFW_DIR_FWD;
+    bool is_lo = nif && (nif->kind == NET_IF_LOOPBACK);
+    u16 vlan_id = (nif && nif->kind == NET_IF_VLAN) ? nif->vlan_id : 0u;
+
+    u64 irq_flags = spin_lock_irqsave(&g_yfw_lock);
+    int res = yamfilter_eval_internal(yfw_dir, is_lo, 0, 0, src_port, dst_port,
+                                      next, NULL, ip_len, 40, vlan_id, 6,
+                                      src_v6, dst_v6);
     spin_unlock_irqrestore(&g_yfw_lock, irq_flags);
     return res;
 }
@@ -311,10 +378,12 @@ void yamfilter_init(void) {
     pod_nat.proto = 0;
     pod_nat.src_ip = 0x0AF40000u;   /* 10.244.0.0 */
     pod_nat.src_mask = 0xFFFF0000u; /* /16 */
+    pod_nat.vlan_id = 0xFFFFu;      /* match any VLAN (untagged or tagged) */
     g_yfw_rules[g_yfw_rule_count++] = pod_nat;
 
     spin_unlock_irqrestore(&g_yfw_lock, irq_flags);
     net_set_filter_hook(yamfilter_hook);
+    net_set_filter_hook6(yamfilter_hook6);
     kprintf("[YFW] YamFilter Spid3r firewall/conntrack/NAT active (rules=%u, ct_cap=%u)\n",
             g_yfw_rule_count, YFW_CT_CAP);
 }
@@ -393,11 +462,14 @@ int yamfilter_list_rules(yam_yfw_rule_t *out, int max) {
 
 int yamfilter_test_packet(const yam_yfw_rule_t *pkt_desc, bool if_is_lo) {
     if (!pkt_desc) return -22;
+    u8 family = pkt_desc->family == 6 ? 6 : 4;
     u64 irq_flags = spin_lock_irqsave(&g_yfw_lock);
     int dir = pkt_desc->dir ? (int)pkt_desc->dir : YFW_DIR_IN;
     int res = yamfilter_eval_internal(dir, if_is_lo, pkt_desc->src_ip, pkt_desc->dst_ip,
                                       (u16)(pkt_desc->burst & 0xFFFFu), pkt_desc->dst_port,
-                                      pkt_desc->proto, NULL, 64, 20);
+                                      pkt_desc->proto, NULL, 64, 20,
+                                      pkt_desc->vlan_id, family,
+                                      pkt_desc->src_v6, pkt_desc->dst_v6);
     spin_unlock_irqrestore(&g_yfw_lock, irq_flags);
     return res;
 }
@@ -422,7 +494,7 @@ i64 sys_yfw_ctl_user(u32 op, u64 arg_ptr, u64 a2, usize a3) {
         if (arg_ptr && yfw_copy_to_user(arg_ptr, &karg, sizeof(karg)) != 0) return -14;
         return 0;
     case YFW_CTL_LIST_RULES: {
-        if (!a2 || a3 == 0) return -22;
+        if (!a2 || a3 == 0) return -EINVAL;
         int cap = (int)(a3 / sizeof(yam_yfw_rule_t));
         if (cap > YFW_MAX_RULES) cap = YFW_MAX_RULES;
         yam_yfw_rule_t tmp[YFW_MAX_RULES];
@@ -438,6 +510,6 @@ i64 sys_yfw_ctl_user(u32 op, u64 arg_ptr, u64 a2, usize a3) {
         yamfilter_set_nat_ip(karg.nat_ext_ip);
         return 0;
     default:
-        return -22;
+        return -EOPNOTSUPP;
     }
 }

@@ -5,6 +5,7 @@
  * cryptographic SYN cookies, and sharded SO_REUSEPORT accept queues.
  * ============================================================================ */
 #include "net.h"
+#include "ipv6.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
@@ -43,6 +44,8 @@ typedef struct {
     u32 end;
 } tcp_sack_blk_t;
 
+typedef struct tcp_cc_ops tcp_cc_ops_t;
+
 typedef struct tcp_sock {
     bool          active;
     bool          listening;
@@ -65,6 +68,9 @@ typedef struct tcp_sock {
     u32           net_ns_id;
     u32           local_ip;
     u32           remote_ip;
+    bool          is_v6;              /* Phase 9 t1: AF_INET6 socket */
+    u8            local_v6[16];
+    u8            remote_v6[16];
     u16           local_port;
     u16           remote_port;
     u16           mss;
@@ -92,6 +98,27 @@ typedef struct tcp_sock {
     u32           dup_acks;
     u32           last_ack_seen;
 
+    /* Phase 9 t4: pluggable congestion control + integer BBRv2 state */
+    const tcp_cc_ops_t *cc;
+    u8            cc_id;
+    u64           cc_adjusts;
+    u32           bbr_btl_bw;        /* bottleneck bandwidth estimate, bytes/sec */
+    u32           bbr_bw_lo;         /* windowed min of btl_bw (startup exit) */
+    u32           bbr_min_rtt_ms;    /* 0 = unset */
+    u64           bbr_min_rtt_stamp_ms;
+    u32           bbr_pacing_rate;   /* bytes/sec, 0 = unpaced */
+    u32           bbr_pacing_gain;   /* x1000 */
+    u32           bbr_cwnd_gain;     /* x1000 */
+    u8            bbr_mode;          /* 0 startup, 1 drain, 2 probe_bw, 3 probe_rtt */
+    u8            bbr_cycle_idx;
+    u8            bbr_full_bw_cnt;
+    u8            bbr_reserved;
+    u64           bbr_cycle_start_ms;
+    u64           bbr_round_start_ms;
+    u32           bbr_prior_cwnd;
+    u32           bbr_delivered;
+    u32           bbr_round_delivered;
+
     /* Lazy-allocated RX/TX ring buffers (zero buffer RAM for idle keep-alives) */
     u8           *recv_buf;
     u32           recv_cap;
@@ -108,6 +135,9 @@ typedef struct tcp_sock {
     u16           accept_tail;
     u16           accept_count;
     u16           backlog;
+    u16           syn_pending;
+    i32           listen_fd;
+    u64           rcv_timeout_ms;
 
     /* O(1) 4-tuple hash bucket chain & free-list link */
     i32           hash_next;
@@ -175,16 +205,32 @@ static inline u32 tcp_hash_4tuple(u32 remote_ip, u16 remote_port, u16 local_port
     return h & TCP_HASH_MASK;
 }
 
+/* Fold a 16-byte IPv6 remote address + ports into the same bucket space. */
+static inline u32 tcp_hash_v6(const u8 remote_v6[16], u16 remote_port, u16 local_port) {
+    u32 fold = 0;
+    for (int i = 0; i < 16; i += 4) {
+        u32 w = ((u32)remote_v6[i] << 24) | ((u32)remote_v6[i + 1] << 16) |
+                ((u32)remote_v6[i + 2] << 8) | remote_v6[i + 3];
+        fold ^= w;
+    }
+    return tcp_hash_4tuple(fold ^ 0x6A564900u, remote_port, local_port);
+}
+
+static inline u32 tcp_sock_hash_key(const tcp_sock_t *s) {
+    return s->is_v6 ? tcp_hash_v6(s->remote_v6, s->remote_port, s->local_port)
+                    : tcp_hash_4tuple(s->remote_ip, s->remote_port, s->local_port);
+}
+
 static void tcp_hash_insert(int fd, tcp_sock_t *s) {
     if (!g_tcp_hash_heads || s->listening) return;
-    u32 b = tcp_hash_4tuple(s->remote_ip, s->remote_port, s->local_port);
+    u32 b = tcp_sock_hash_key(s);
     s->hash_next = g_tcp_hash_heads[b];
     g_tcp_hash_heads[b] = fd;
 }
 
 static void tcp_hash_remove(int fd, tcp_sock_t *s) {
     if (!g_tcp_hash_heads || s->listening) return;
-    u32 b = tcp_hash_4tuple(s->remote_ip, s->remote_port, s->local_port);
+    u32 b = tcp_sock_hash_key(s);
     i32 cur = g_tcp_hash_heads[b];
     i32 prev = -1;
     while (cur >= 0) {
@@ -210,10 +256,28 @@ static int tcp_find_sock_fd(u32 remote_ip, u16 remote_port, u16 local_port) {
     while (cur >= 0) {
         tcp_sock_t *s = tcp_slot(cur);
         if (!s) break;
-        if (s->active && !s->listening &&
+        if (s->active && !s->listening && !s->is_v6 &&
             s->local_port  == local_port &&
             s->remote_ip   == remote_ip &&
             s->remote_port == remote_port) {
+            return cur;
+        }
+        cur = s->hash_next;
+    }
+    return -1;
+}
+
+static int tcp_find_sock_fd_v6(const u8 remote_v6[16], u16 remote_port, u16 local_port) {
+    if (!g_tcp_hash_heads) return -1;
+    u32 b = tcp_hash_v6(remote_v6, remote_port, local_port);
+    i32 cur = g_tcp_hash_heads[b];
+    while (cur >= 0) {
+        tcp_sock_t *s = tcp_slot(cur);
+        if (!s) break;
+        if (s->active && !s->listening && s->is_v6 &&
+            s->local_port  == local_port &&
+            s->remote_port == remote_port &&
+            memcmp(s->remote_v6, remote_v6, 16) == 0) {
             return cur;
         }
         cur = s->hash_next;
@@ -242,13 +306,14 @@ static void tcp_unregister_listener(int fd) {
     }
 }
 
-static int tcp_find_listener_fd(u16 local_port, u32 src_ip, u16 src_port) {
+static int tcp_find_listener_fd(u16 local_port, u32 src_ip, u16 src_port, bool want_v6) {
     int matches[16];
     int mcnt = 0;
     for (u32 i = 0; i < g_listen_cnt && mcnt < 16; i++) {
         int lfd = g_listen_fds[i];
         tcp_sock_t *ls = tcp_slot(lfd);
-        if (ls && ls->active && ls->listening && ls->local_port == local_port) {
+        if (ls && ls->active && ls->listening && ls->local_port == local_port &&
+            ls->is_v6 == want_v6) {
             matches[mcnt++] = lfd;
         }
     }
@@ -373,10 +438,11 @@ typedef struct {
     u8   sack_cnt;
 } tcp_opts_t;
 
-static void tcp_parse_options(const tcp_hdr_t *tcp, tcp_opts_t *out) {
+static void tcp_parse_options(const tcp_hdr_t *tcp, usize pkt_len, tcp_opts_t *out) {
     memset(out, 0, sizeof(*out));
+    if (!tcp || pkt_len < sizeof(tcp_hdr_t)) return;
     usize hdr_len = (usize)(tcp->data_offset >> 4) * 4u;
-    if (hdr_len <= sizeof(tcp_hdr_t)) return;
+    if (hdr_len <= sizeof(tcp_hdr_t) || hdr_len > pkt_len) return;
     const u8 *opt = (const u8 *)tcp + sizeof(tcp_hdr_t);
     usize rem = hdr_len - sizeof(tcp_hdr_t);
     usize i = 0;
@@ -425,13 +491,42 @@ static void tcp_parse_options(const tcp_hdr_t *tcp, tcp_opts_t *out) {
     }
 }
 
+/* Phase 5 fuzz harness entry point: parse an untrusted TCP header + options
+ * buffer from the corpus, enforcing data_offset bounds against the actual
+ * supplied length before touching the option bytes. A short blob that cannot
+ * hold a TCP header is treated as a raw option-byte corpus entry and wrapped
+ * in a synthetic header so option/SACK framing is exercised either way. */
+int tcp_fuzz_options(const u8 *pkt, usize len) {
+    if (!pkt || len == 0) return -1;
+    if (len >= sizeof(tcp_hdr_t)) {
+        const tcp_hdr_t *tcp = (const tcp_hdr_t *)pkt;
+        usize hdr_len = (usize)(tcp->data_offset >> 4) * 4u;
+        if (hdr_len >= sizeof(tcp_hdr_t) && hdr_len <= len) {
+            tcp_opts_t opts;
+            tcp_parse_options(tcp, len, &opts);
+            return 0;
+        }
+    }
+    usize opt_len = len > 40u ? 40u : len;
+    usize padded = (opt_len + 3u) & ~3u;
+    u8 buf[sizeof(tcp_hdr_t) + 40];
+    memset(buf, 0, sizeof(buf));
+    tcp_hdr_t *hdr = (tcp_hdr_t *)buf;
+    memcpy(buf + sizeof(tcp_hdr_t), pkt, opt_len);
+    for (usize i = opt_len; i < padded; i++) buf[sizeof(tcp_hdr_t) + i] = TCP_OPT_EOL;
+    hdr->data_offset = (u8)(((sizeof(tcp_hdr_t) + padded) / 4u) << 4);
+    tcp_opts_t opts;
+    tcp_parse_options(hdr, sizeof(tcp_hdr_t) + padded, &opts);
+    return 0;
+}
+
 static void tcp_send_raw(u32 ns_id, u32 src_ip, u32 dst_ip, u16 src_port, u16 dst_port,
                          u32 seq, u32 ack, u8 flags, u16 window,
                          const u8 *opts, usize opt_len, const void *data, usize data_len) {
     usize pad = (4u - (opt_len & 3u)) & 3u;
     usize hdr_len = sizeof(tcp_hdr_t) + opt_len + pad;
     usize tcp_len = hdr_len + data_len;
-    u8 stack_buf[1600];
+    u8 stack_buf[768];
     u8 *buf = (tcp_len <= sizeof(stack_buf)) ? stack_buf : (u8 *)kmalloc(tcp_len);
     if (!buf) return;
 
@@ -453,6 +548,38 @@ static void tcp_send_raw(u32 ns_id, u32 src_ip, u32 dst_ip, u16 src_port, u16 ds
     u32 eff_src = src_ip ? src_ip : g_net_iface.ip_addr;
     h->checksum = tcp_checksum(eff_src, dst_ip, h, tcp_len);
     ip_send_ex(ns_id, eff_src, dst_ip, IP_PROTO_TCP, buf, tcp_len);
+    if (buf != stack_buf) kfree(buf);
+}
+
+/* Phase 9 t1: IPv6 TCP segment transmission with RFC 8200 pseudo-header csum. */
+static void tcp_send_raw_v6(u32 ns_id, const u8 src[16], const u8 dst[16],
+                            u16 src_port, u16 dst_port,
+                            u32 seq, u32 ack, u8 flags, u16 window,
+                            const u8 *opts, usize opt_len, const void *data, usize data_len) {
+    usize pad = (4u - (opt_len & 3u)) & 3u;
+    usize hdr_len = sizeof(tcp_hdr_t) + opt_len + pad;
+    usize tcp_len = hdr_len + data_len;
+    u8 stack_buf[768];
+    u8 *buf = (tcp_len <= sizeof(stack_buf)) ? stack_buf : (u8 *)kmalloc(tcp_len);
+    if (!buf) return;
+
+    tcp_hdr_t *h = (tcp_hdr_t *)buf;
+    h->src_port    = htons(src_port);
+    h->dst_port    = htons(dst_port);
+    h->seq         = htonl(seq);
+    h->ack         = (flags & TCP_ACK) ? htonl(ack) : 0;
+    h->data_offset = (u8)((hdr_len / 4u) << 4);
+    h->flags       = flags;
+    h->window      = htons(window);
+    h->checksum    = 0;
+    h->urgent      = 0;
+
+    if (opt_len > 0 && opts) memcpy(buf + sizeof(tcp_hdr_t), opts, opt_len);
+    if (pad > 0) memset(buf + sizeof(tcp_hdr_t) + opt_len, TCP_OPT_NOP, pad);
+    if (data && data_len) memcpy(buf + hdr_len, data, data_len);
+
+    h->checksum = ipv6_checksum(src, dst, IPV6_NEXT_TCP, buf, tcp_len);
+    ipv6_send(ns_id, src, dst, IPV6_NEXT_TCP, buf, tcp_len);
     if (buf != stack_buf) kfree(buf);
 }
 
@@ -499,17 +626,32 @@ static void tcp_send_segment(tcp_sock_t *s, u8 flags, const void *data, usize da
         }
     }
 
-    u32 eff_src = s->local_ip ? s->local_ip : g_net_iface.ip_addr;
-    if ((s->remote_ip & 0xFF000000u) == 0x7F000000u && eff_src == 0) eff_src = 0x7F000001u;
-
-    tcp_send_raw(s->net_ns_id, eff_src, s->remote_ip, s->local_port, s->remote_port,
-                 s->snd_nxt, s->rcv_nxt, flags, tcp_advertised_window(s),
-                 opts, olen, data, data_len);
-
+    /* Advance sequence numbers BEFORE sending so synchronous loopback
+     * dispatch and SMP wakeups never observe a stale snd_nxt. */
+    u32 seg_seq = s->snd_nxt;
     if (data_len) s->snd_nxt += (u32)data_len;
     if (flags & TCP_SYN) s->snd_nxt++;
     if (flags & TCP_FIN) s->snd_nxt++;
     s->last_tx_ms = pit_uptime_ms();
+
+    if (s->is_v6) {
+        u8 eff_src6[16];
+        if (!ipv6_addr_is_unspecified(s->local_v6)) {
+            memcpy(eff_src6, s->local_v6, 16);
+        } else {
+            ipv6_pick_src(s->net_ns_id, s->remote_v6, eff_src6, NULL);
+        }
+        tcp_send_raw_v6(s->net_ns_id, eff_src6, s->remote_v6, s->local_port, s->remote_port,
+                        seg_seq, s->rcv_nxt, flags, tcp_advertised_window(s),
+                        opts, olen, data, data_len);
+    } else {
+        u32 eff_src = s->local_ip ? s->local_ip : g_net_iface.ip_addr;
+        if ((s->remote_ip & 0xFF000000u) == 0x7F000000u && eff_src == 0) eff_src = 0x7F000001u;
+
+        tcp_send_raw(s->net_ns_id, eff_src, s->remote_ip, s->local_port, s->remote_port,
+                     seg_seq, s->rcv_nxt, flags, tcp_advertised_window(s),
+                     opts, olen, data, data_len);
+    }
 }
 
 static void tcp_send_reset(u32 ns_id, u32 local_ip, u32 dst_ip, u16 dst_port, u16 src_port,
@@ -520,6 +662,34 @@ static void tcp_send_reset(u32 ns_id, u32 local_ip, u32 dst_ip, u16 dst_port, u1
     tcp_send_raw(ns_id, local_ip, dst_ip, dst_port, src_port, rseq, rack, rflg, 0, NULL, 0, NULL, 0);
     g_tcp_stats.rst_sent++;
 }
+
+static void tcp_send_reset_v6(u32 ns_id, const u8 local_v6[16], const u8 dst_v6[16],
+                              u16 dst_port, u16 src_port,
+                              u32 seq, u32 ack_num, u8 in_flags) {
+    u32 rseq = (in_flags & TCP_ACK) ? ack_num : 0;
+    u32 rack = (in_flags & TCP_ACK) ? 0 : (seq + 1);
+    u8  rflg = (in_flags & TCP_ACK) ? TCP_RST : (TCP_RST | TCP_ACK);
+    tcp_send_raw_v6(ns_id, local_v6, dst_v6, dst_port, src_port, rseq, rack, rflg, 0, NULL, 0, NULL, 0);
+    g_tcp_stats.rst_sent++;
+}
+
+/* ---- Pluggable Congestion Control Framework (Phase 9 t4) ----
+ *
+ * Each algorithm implements tcp_cc_ops_t and is selected per-socket through
+ * setsockopt(TCP_CONGESTION) or globally via SYS_NET_CTL YAM_NET_CTL_TCP_CC.
+ * CUBIC (RFC 8312) stays the default; BBRv2 is a pure-integer bandwidth/RTT
+ * prober with pacing. No floating point anywhere. */
+
+typedef struct tcp_cc_ops {
+    const char *name;
+    u8          id;
+    void (*init)(tcp_sock_t *s);
+    void (*on_ack)(tcp_sock_t *s, u32 acked_bytes, u32 rtt_ms, u32 now_ms);
+    void (*on_loss)(tcp_sock_t *s, u32 now_ms);
+    u32  (*pacing_rate)(const tcp_sock_t *s);
+} tcp_cc_ops_t;
+
+static void tcp_cc_bind(tcp_sock_t *s, const tcp_cc_ops_t *ops);
 
 /* ---- CUBIC Congestion Control (RFC 8312 Integer Implementation) ---- */
 
@@ -533,10 +703,22 @@ static void tcp_cubic_init(tcp_sock_t *s) {
     s->srtt_ms = 50;
     s->rttvar_ms = 25;
     s->rto_ms = 200;
+    s->k_cubic_ms = 0;
+    s->bbr_pacing_rate = 0;
 }
 
-static void tcp_cubic_on_ack(tcp_sock_t *s, u32 acked_bytes) {
+static void tcp_cubic_on_ack(tcp_sock_t *s, u32 acked_bytes, u32 rtt_ms, u32 now_ms) {
     if (acked_bytes == 0) return;
+    if (rtt_ms == 0) rtt_ms = 1;
+    /* Integer SRTT/RTTVAR smoothing (alpha=1/8, beta=1/4) */
+    if (s->srtt_ms == 0) s->srtt_ms = rtt_ms;
+    else s->srtt_ms = (s->srtt_ms * 7u + rtt_ms) >> 3;
+    u32 diff = s->srtt_ms > rtt_ms ? s->srtt_ms - rtt_ms : rtt_ms - s->srtt_ms;
+    s->rttvar_ms = (s->rttvar_ms * 3u + diff) >> 2;
+    s->rto_ms = s->srtt_ms + 4u * s->rttvar_ms;
+    if (s->rto_ms < 200u) s->rto_ms = 200u;
+    if (s->rto_ms > 60000u) s->rto_ms = 60000u;
+
     u32 mss = s->mss ? s->mss : TCP_DEFAULT_MSS;
     if (s->cwnd < s->ssthresh) {
         s->cwnd += acked_bytes;
@@ -544,9 +726,9 @@ static void tcp_cubic_on_ack(tcp_sock_t *s, u32 acked_bytes) {
         return;
     }
 
-    u64 now_ms = pit_uptime_ms();
+    u64 now64 = now_ms ? (u64)now_ms : pit_uptime_ms();
     if (s->epoch_start_ms == 0) {
-        s->epoch_start_ms = now_ms;
+        s->epoch_start_ms = now64;
         if (s->cwnd < s->w_max) {
             u64 diff_segs = (s->w_max - s->cwnd) / mss;
             /* K = cbrt((W_max - cwnd) / C), C=0.4 -> *2500 for ms^3 scale */
@@ -556,7 +738,7 @@ static void tcp_cubic_on_ack(tcp_sock_t *s, u32 acked_bytes) {
         }
     }
 
-    u64 t_ms = now_ms - s->epoch_start_ms;
+    u64 t_ms = now64 - s->epoch_start_ms;
     i64 dt = (i64)t_ms - (i64)s->k_cubic_ms;
     i64 dt_abs = dt < 0 ? -dt : dt;
     /* C * (dt / 1000)^3 * mss, with C = 0.4 */
@@ -574,9 +756,11 @@ static void tcp_cubic_on_ack(tcp_sock_t *s, u32 acked_bytes) {
     }
     if (s->cwnd > TCP_MAX_BUF_CAP * 4u) s->cwnd = TCP_MAX_BUF_CAP * 4u;
     g_tcp_stats.cubic_adjusts++;
+    s->cc_adjusts++;
 }
 
-static void tcp_cubic_on_loss(tcp_sock_t *s) {
+static void tcp_cubic_on_loss(tcp_sock_t *s, u32 now_ms) {
+    (void)now_ms;
     u32 mss = s->mss ? s->mss : TCP_DEFAULT_MSS;
     s->epoch_start_ms = 0;
     s->w_last_max = s->w_max;
@@ -585,6 +769,268 @@ static void tcp_cubic_on_loss(tcp_sock_t *s) {
     if (s->ssthresh < 2u * mss) s->ssthresh = 2u * mss;
     s->cwnd = s->ssthresh;
     g_tcp_stats.cubic_adjusts++;
+    s->cc_adjusts++;
+}
+
+static u32 tcp_cubic_pacing_rate(const tcp_sock_t *s) {
+    (void)s;
+    return 0; /* CUBIC is ACK-clocked, unpaced */
+}
+
+static const tcp_cc_ops_t tcp_cc_cubic_ops = {
+    .name = "cubic",
+    .id = TCP_CC_CUBIC,
+    .init = tcp_cubic_init,
+    .on_ack = tcp_cubic_on_ack,
+    .on_loss = tcp_cubic_on_loss,
+    .pacing_rate = tcp_cubic_pacing_rate,
+};
+
+/* ---- BBRv2-style integer congestion control (bandwidth/RTT probing + pacing) ----
+ *
+ * Gains are fixed point x1000. State machine:
+ *   STARTUP  : pacing_gain 2.77, cwnd_gain 2.0, exponential cwnd growth until
+ *              the max-filtered bottleneck bandwidth stops growing (<25%/round
+ *              for 3 rounds) or loss occurs.
+ *   DRAIN    : pacing_gain 0.35 until inflight <= BDP, then PROBE_BW.
+ *   PROBE_BW : 8-round pacing gain cycle [1.25, 0.75, 1, 1, 1, 1, 1, 1],
+ *              cwnd = max(4*mss, 2*BDP) where BDP = btl_bw * min_rtt.
+ *   PROBE_RTT: after 10 s without a fresh min-RTT sample, drain cwnd to
+ *              4*mss for 200 ms to re-measure RTprop, then restore. */
+
+#define BBR_GAIN_STARTUP   2770u
+#define BBR_GAIN_DRAIN      350u
+#define BBR_CWND_GAIN      2000u
+#define BBR_PROBE_RTT_MS    200u
+#define BBR_RTROP_WINDOW_MS 10000u
+
+static const u16 g_bbr_cycle_gain[8] = { 1250, 750, 1000, 1000, 1000, 1000, 1000, 1000 };
+
+static u32 tcp_bbr_bdp(const tcp_sock_t *s) {
+    u32 min_rtt = s->bbr_min_rtt_ms ? s->bbr_min_rtt_ms : 1u;
+    u64 bdp = (u64)s->bbr_btl_bw * (u64)min_rtt / 1000ULL;
+    if (bdp > 0xFFFFFFFFULL) bdp = 0xFFFFFFFFULL;
+    return (u32)bdp;
+}
+
+static void tcp_bbr_update_pacing(tcp_sock_t *s) {
+    if (s->bbr_btl_bw == 0) {
+        s->bbr_pacing_rate = 0;
+        return;
+    }
+    u64 rate = (u64)s->bbr_btl_bw * (u64)s->bbr_pacing_gain / 1000ULL;
+    u32 floor_rate = (u32)(s->mss ? s->mss : TCP_DEFAULT_MSS) * 4u;
+    if (rate < floor_rate) rate = floor_rate;
+    if (rate > 0xFFFFFFFFULL) rate = 0xFFFFFFFFULL;
+    s->bbr_pacing_rate = (u32)rate;
+}
+
+static void tcp_bbr_set_mode(tcp_sock_t *s, u8 mode, u32 now_ms) {
+    s->bbr_mode = mode;
+    s->bbr_cycle_start_ms = now_ms;
+    s->bbr_cycle_idx = 0;
+    if (mode == 0) { /* STARTUP */
+        s->bbr_pacing_gain = BBR_GAIN_STARTUP;
+        s->bbr_cwnd_gain = BBR_CWND_GAIN;
+    } else if (mode == 1) { /* DRAIN */
+        s->bbr_pacing_gain = BBR_GAIN_DRAIN;
+        s->bbr_cwnd_gain = BBR_CWND_GAIN;
+    } else if (mode == 2) { /* PROBE_BW */
+        s->bbr_pacing_gain = g_bbr_cycle_gain[0];
+        s->bbr_cwnd_gain = BBR_CWND_GAIN;
+    } else { /* PROBE_RTT */
+        s->bbr_pacing_gain = 1000u;
+        s->bbr_cwnd_gain = 1000u;
+    }
+    tcp_bbr_update_pacing(s);
+}
+
+static void tcp_bbr_init(tcp_sock_t *s) {
+    u32 mss = s->mss ? s->mss : TCP_DEFAULT_MSS;
+    s->cwnd = 10u * mss;
+    s->ssthresh = 0x400000u;
+    s->srtt_ms = 0;
+    s->rttvar_ms = 0;
+    s->rto_ms = 200;
+    s->w_max = s->cwnd;
+    s->w_last_max = s->cwnd;
+    s->epoch_start_ms = 0;
+    s->k_cubic_ms = 0;
+    s->bbr_btl_bw = 0;
+    s->bbr_bw_lo = 0;
+    s->bbr_min_rtt_ms = 0;
+    s->bbr_min_rtt_stamp_ms = 0;
+    s->bbr_pacing_rate = 0;
+    s->bbr_prior_cwnd = 0;
+    s->bbr_delivered = 0;
+    s->bbr_round_delivered = 0;
+    s->bbr_full_bw_cnt = 0;
+    u32 now = (u32)pit_uptime_ms();
+    s->bbr_round_start_ms = now;
+    tcp_bbr_set_mode(s, 0, now);
+}
+
+static void tcp_bbr_on_ack(tcp_sock_t *s, u32 acked_bytes, u32 rtt_ms, u32 now_ms) {
+    if (acked_bytes == 0) return;
+    if (rtt_ms == 0) rtt_ms = 1;
+    if (now_ms == 0) now_ms = (u32)pit_uptime_ms();
+
+    /* RTT tracking: SRTT + 10 s windowed RTprop min filter */
+    if (s->srtt_ms == 0) s->srtt_ms = rtt_ms;
+    else s->srtt_ms = (s->srtt_ms * 7u + rtt_ms) >> 3;
+    u32 diff = s->srtt_ms > rtt_ms ? s->srtt_ms - rtt_ms : rtt_ms - s->srtt_ms;
+    s->rttvar_ms = (s->rttvar_ms * 3u + diff) >> 2;
+    s->rto_ms = s->srtt_ms + 4u * s->rttvar_ms;
+    if (s->rto_ms < 200u) s->rto_ms = 200u;
+
+    if (s->bbr_min_rtt_ms == 0 || rtt_ms <= s->bbr_min_rtt_ms ||
+        (u64)(now_ms - (u32)s->bbr_min_rtt_stamp_ms) > BBR_RTROP_WINDOW_MS) {
+        s->bbr_min_rtt_ms = rtt_ms;
+        s->bbr_min_rtt_stamp_ms = now_ms;
+    }
+
+    u32 mss = s->mss ? s->mss : TCP_DEFAULT_MSS;
+
+    /* Delivery-rate sample: bytes acknowledged over the sampled RTT */
+    s->bbr_delivered += acked_bytes;
+    s->bbr_round_delivered += acked_bytes;
+    u64 bw64 = ((u64)acked_bytes * 1000ULL) / (u64)rtt_ms;
+    if (bw64 > 0xFFFFFFFFULL) bw64 = 0xFFFFFFFFULL;
+    u32 bw = (u32)bw64;
+
+    /* Max-filter the bottleneck bandwidth (windowed) */
+    if (bw > s->bbr_btl_bw) {
+        /* Growth check for STARTUP exit: >25% growth resets the plateau count */
+        if (s->bbr_btl_bw > 0 && (u64)bw * 4ULL > (u64)s->bbr_btl_bw * 5ULL) {
+            s->bbr_full_bw_cnt = 0;
+        }
+        s->bbr_btl_bw = bw;
+        s->bbr_bw_lo = bw;
+    } else if (s->bbr_mode == 2 || s->bbr_mode == 3) {
+        /* Probe phases let the max filter decay one notch per ACK burst */
+        if (s->bbr_full_bw_cnt >= 4) {
+            s->bbr_btl_bw = s->bbr_btl_bw - (s->bbr_btl_bw >> 4); /* *15/16 */
+            s->bbr_full_bw_cnt = 0;
+        } else {
+            s->bbr_full_bw_cnt++;
+        }
+    }
+
+    /* Round boundary: one round ~ min_rtt (min 1 ms) */
+    u32 round_len = s->bbr_min_rtt_ms ? s->bbr_min_rtt_ms : 1u;
+    if ((u32)(now_ms - (u32)s->bbr_round_start_ms) >= round_len) {
+        s->bbr_round_start_ms = now_ms;
+        s->bbr_round_delivered = 0;
+
+        if (s->bbr_mode == 0) { /* STARTUP */
+            if (s->bbr_full_bw_cnt >= 3) {
+                tcp_bbr_set_mode(s, 1, now_ms); /* plateau -> DRAIN */
+            } else {
+                s->bbr_full_bw_cnt++;
+            }
+        } else if (s->bbr_mode == 1) { /* DRAIN */
+            u32 inflight = s->snd_nxt - s->snd_una;
+            if (inflight <= tcp_bbr_bdp(s)) {
+                tcp_bbr_set_mode(s, 2, now_ms); /* -> PROBE_BW */
+            }
+        } else if (s->bbr_mode == 2) { /* PROBE_BW */
+            s->bbr_cycle_idx = (u8)((s->bbr_cycle_idx + 1u) & 7u);
+            s->bbr_pacing_gain = g_bbr_cycle_gain[s->bbr_cycle_idx];
+            s->bbr_cycle_start_ms = now_ms;
+            s->bbr_cwnd_gain = BBR_CWND_GAIN;
+            tcp_bbr_update_pacing(s);
+        } else { /* PROBE_RTT */
+            if ((u32)(now_ms - (u32)s->bbr_cycle_start_ms) >= BBR_PROBE_RTT_MS) {
+                s->cwnd = s->bbr_prior_cwnd ? s->bbr_prior_cwnd : 10u * mss;
+                tcp_bbr_set_mode(s, 2, now_ms);
+            }
+        }
+    }
+
+    /* PROBE_RTT trigger: no fresh RTprop sample for 10 s */
+    if (s->bbr_mode != 3 &&
+        (u64)(now_ms - (u32)s->bbr_min_rtt_stamp_ms) > BBR_RTROP_WINDOW_MS) {
+        s->bbr_prior_cwnd = s->cwnd;
+        tcp_bbr_set_mode(s, 3, now_ms);
+        s->bbr_min_rtt_stamp_ms = now_ms;
+    }
+
+    /* cwnd: STARTUP slow-start; steady-state tracks cwnd_gain * BDP */
+    if (s->bbr_mode == 0) {
+        s->cwnd += acked_bytes;
+        u32 cap = tcp_bbr_bdp(s) * BBR_CWND_GAIN / 1000u;
+        if (s->bbr_btl_bw == 0) cap = TCP_MAX_BUF_CAP * 4u;
+        if (cap < 4u * mss) cap = 4u * mss;
+        if (s->cwnd > cap) s->cwnd = cap;
+    } else if (s->bbr_mode == 3) {
+        s->cwnd = 4u * mss;
+    } else {
+        u32 target = tcp_bbr_bdp(s) * s->bbr_cwnd_gain / 1000u;
+        if (target < 4u * mss) target = 4u * mss;
+        if (s->cwnd < target) {
+            u32 inc = (target - s->cwnd) / 4u;
+            if (inc < 1u) inc = 1u;
+            s->cwnd += inc;
+            if (s->cwnd > target) s->cwnd = target;
+        } else if (s->cwnd > target) {
+            s->cwnd = target;
+        }
+    }
+    if (s->cwnd > TCP_MAX_BUF_CAP * 4u) s->cwnd = TCP_MAX_BUF_CAP * 4u;
+    if (s->cwnd < 2u * mss) s->cwnd = 2u * mss;
+
+    s->ssthresh = s->cwnd;
+    tcp_bbr_update_pacing(s);
+    g_tcp_stats.bbr_adjusts++;
+    s->cc_adjusts++;
+}
+
+static void tcp_bbr_on_loss(tcp_sock_t *s, u32 now_ms) {
+    u32 mss = s->mss ? s->mss : TCP_DEFAULT_MSS;
+    if (now_ms == 0) now_ms = (u32)pit_uptime_ms();
+    /* BBRv2 loss response: multiplicative cwnd cut (beta = 0.7) + pacing cut */
+    s->cwnd = (s->cwnd * 700u) / 1000u;
+    if (s->cwnd < 2u * mss) s->cwnd = 2u * mss;
+    s->ssthresh = s->cwnd;
+    if (s->bbr_btl_bw > 0) {
+        s->bbr_btl_bw = (s->bbr_btl_bw * 850u) / 1000u;
+        s->bbr_bw_lo = s->bbr_btl_bw;
+    }
+    if (s->bbr_mode == 0) tcp_bbr_set_mode(s, 1, now_ms);
+    else tcp_bbr_update_pacing(s);
+    g_tcp_stats.bbr_adjusts++;
+    s->cc_adjusts++;
+}
+
+static u32 tcp_bbr_pacing_rate(const tcp_sock_t *s) {
+    return s->bbr_pacing_rate;
+}
+
+static const tcp_cc_ops_t tcp_cc_bbr2_ops = {
+    .name = "bbr2",
+    .id = TCP_CC_BBR2,
+    .init = tcp_bbr_init,
+    .on_ack = tcp_bbr_on_ack,
+    .on_loss = tcp_bbr_on_loss,
+    .pacing_rate = tcp_bbr_pacing_rate,
+};
+
+static const tcp_cc_ops_t *g_default_cc = &tcp_cc_cubic_ops;
+
+static void tcp_cc_bind(tcp_sock_t *s, const tcp_cc_ops_t *ops) {
+    if (!s) return;
+    if (!ops) ops = g_default_cc ? g_default_cc : &tcp_cc_cubic_ops;
+    s->cc = ops;
+    s->cc_id = ops->id;
+    s->cc_adjusts = 0;
+    if (ops->init) ops->init(s);
+}
+
+static const tcp_cc_ops_t *tcp_cc_by_name(const char *name) {
+    if (!name) return NULL;
+    if (strcmp(name, "cubic") == 0) return &tcp_cc_cubic_ops;
+    if (strcmp(name, "bbr2") == 0 || strcmp(name, "bbr") == 0) return &tcp_cc_bbr2_ops;
+    return NULL;
 }
 
 /* ---- Socket Allocation & Cleanup ---- */
@@ -639,9 +1085,10 @@ static int tcp_alloc_slot_locked(void) {
     s->local_ip = g_net_iface.ip_addr;
     s->mss = TCP_DEFAULT_MSS;
     s->recv_cap = TCP_DEFAULT_RECV;
+    s->listen_fd = -1;
     s->hash_next = -1;
     s->free_next = -1;
-    tcp_cubic_init(s);
+    tcp_cc_bind(s, g_default_cc);
 
     g_active_count++;
     g_tcp_stats.active_sockets = g_active_count;
@@ -650,6 +1097,11 @@ static int tcp_alloc_slot_locked(void) {
 
 static void tcp_free_slot_locked(int fd, tcp_sock_t *s) {
     if (!s || !s->active) return;
+    if (s->listen_fd >= 0) {
+        tcp_sock_t *ls = tcp_slot(s->listen_fd);
+        if (ls && ls->active && ls->syn_pending > 0) ls->syn_pending--;
+        s->listen_fd = -1;
+    }
     tcp_hash_remove(fd, s);
     if (s->listening) tcp_unregister_listener(fd);
     if (s->recv_buf) {
@@ -709,6 +1161,11 @@ void tcp_set_nodelay(int fd, bool enable) {
     if (s) s->nodelay = enable;
 }
 
+void tcp_set_rcv_timeout(int fd, u64 timeout_ms) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (s) s->rcv_timeout_ms = timeout_ms;
+}
+
 int tcp_set_bufsize(int fd, bool is_send, u32 bytes) {
     (void)is_send;
     tcp_sock_t *s = tcp_slot(fd);
@@ -740,6 +1197,110 @@ int tcp_get_local(int fd, u32 *ip_out, u16 *port_out) {
     if (!s || !s->active) return -1;
     if (ip_out) *ip_out = s->local_ip ? s->local_ip : g_net_iface.ip_addr;
     if (port_out) *port_out = s->local_port;
+    return 0;
+}
+
+/* ---- Phase 9 t1: IPv6 socket entry points ---- */
+
+int tcp_socket_v6(void) {
+    int fd = tcp_socket();
+    if (fd >= 0) {
+        tcp_sock_t *s = tcp_slot(fd);
+        if (s) s->is_v6 = true;
+    }
+    return fd;
+}
+
+int tcp_set_v6(int fd) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active) return -1;
+    s->is_v6 = true;
+    return 0;
+}
+
+bool tcp_is_v6(int fd) {
+    tcp_sock_t *s = tcp_slot(fd);
+    return s && s->active && s->is_v6;
+}
+
+int tcp_bind_v6(int fd, const u8 addr[16], u16 port) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active) return -1;
+    s->is_v6 = true;
+    s->local_port = port;
+    if (addr) memcpy(s->local_v6, addr, 16);
+    else memset(s->local_v6, 0, 16);
+    return 0;
+}
+
+int tcp_get_peer_v6(int fd, u8 ip_out[16], u16 *port_out) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active || !s->is_v6) return -1;
+    if (ip_out) memcpy(ip_out, s->remote_v6, 16);
+    if (port_out) *port_out = s->remote_port;
+    return 0;
+}
+
+int tcp_get_local_v6(int fd, u8 ip_out[16], u16 *port_out) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active || !s->is_v6) return -1;
+    if (ip_out) memcpy(ip_out, s->local_v6, 16);
+    if (port_out) *port_out = s->local_port;
+    return 0;
+}
+
+int tcp_listen_v6(int fd, u16 port) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active) return -1;
+    s->is_v6 = true;
+    return tcp_listen(fd, port);
+}
+
+int tcp_connect_v6(int fd, const u8 dst[16], u16 dst_port) {
+    u64 f = spin_lock_irqsave(&g_tcp_lock);
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active) {
+        spin_unlock_irqrestore(&g_tcp_lock, f);
+        return -1;
+    }
+    s->is_v6 = true;
+    if (s->local_port == 0) {
+        s->local_port = g_ephemeral_port++;
+        if (g_ephemeral_port == 0) g_ephemeral_port = 32768;
+    }
+    memcpy(s->remote_v6, dst, 16);
+    if (ipv6_addr_is_loopback(dst) || ipv6_is_local_addr(s->net_ns_id, dst)) {
+        u8 lo6[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+        memcpy(s->local_v6, lo6, 16);
+    } else if (ipv6_addr_is_unspecified(s->local_v6)) {
+        ipv6_pick_src(s->net_ns_id, dst, s->local_v6, NULL);
+    }
+    s->remote_ip = 0;
+    s->local_ip = 0;
+    s->remote_port = dst_port;
+    s->snd_isn     = g_tcp_isn_counter;
+    g_tcp_isn_counter += 64521u;
+    s->snd_una     = s->snd_isn;
+    s->snd_nxt     = s->snd_isn;
+    s->state       = SOCK_STATE_SYN_SENT;
+    s->waiting_syn_ack = true;
+    tcp_hash_insert(fd, s);
+    bool nonblock = s->nonblocking;
+    spin_unlock_irqrestore(&g_tcp_lock, f);
+
+    tcp_send_segment(s, TCP_SYN, NULL, 0);
+
+    if (nonblock) return -EINPROGRESS;
+    for (int i = 0; i < 8000000 && s->waiting_syn_ack; i++) {
+        if ((i % 100) == 0) net_poll();
+        net_coop_yield((u32)i);
+    }
+    if (s->state != SOCK_STATE_ESTABLISHED) {
+        char buf[48];
+        ipv6_addr_format(dst, buf, sizeof(buf));
+        kprintf("[TCPv6] connect timeout/fail dst=%s:%u state=%u\n", buf, dst_port, s->state);
+        return -1;
+    }
     return 0;
 }
 
@@ -870,6 +1431,21 @@ int tcp_send(int fd, const void *data, usize len) {
         u8 flg = (sent + chunk >= len) ? (TCP_PSH | TCP_ACK) : TCP_ACK;
         tcp_send_segment(s, flg, p + sent, chunk);
         sent += chunk;
+        /* Phase 9 t4: BBR pacing — space segments by chunk / pacing_rate. */
+        if (sent < len && s->cc && s->cc->pacing_rate) {
+            u32 rate = s->cc->pacing_rate(s);
+            if (rate > 0) {
+                u32 gap_ms = (u32)(((u64)chunk * 1000ULL) / (u64)rate);
+                if (gap_ms > 4u) gap_ms = 4u; /* bounded so bursts stay responsive */
+                if (gap_ms > 0) {
+                    u64 until = pit_uptime_ms() + (u64)gap_ms;
+                    for (u32 spin = 0; pit_uptime_ms() < until; spin++) {
+                        if ((spin & 0x3Fu) == 0) net_poll();
+                        net_coop_yield(spin);
+                    }
+                }
+            }
+        }
     }
     return (int)sent;
 }
@@ -884,6 +1460,21 @@ int tcp_recv(int fd, void *buf, usize max_len) {
         if (tcp_recv_used(s) == 0) {
             if (tcp_peer_closed(fd)) return 0;
             return -EAGAIN;
+        }
+    } else if (s->rcv_timeout_ms > 0) {
+        u64 start_ms = pit_uptime_ms();
+        for (u32 spin = 0; ; spin++) {
+            if (tcp_recv_used(s) > 0) break;
+            if (s->state == SOCK_STATE_CLOSE_WAIT || s->state == SOCK_STATE_CLOSED || s->shut_rd || !s->active) {
+                return 0;
+            }
+            if ((pit_uptime_ms() - start_ms) >= s->rcv_timeout_ms) {
+                return -EAGAIN;
+            }
+            task_t *ct = sched_current();
+            if (ct && __atomic_load_n(&ct->signal_pending, __ATOMIC_ACQUIRE) != 0) return -1;
+            if ((spin % 1000u) == 0) net_poll();
+            net_coop_yield(spin);
         }
     } else {
         for (int i = 0; i < 1000000; i++) {
@@ -998,10 +1589,11 @@ void tcp_timer_tick(void) {
 
 /* ---- Receive State Machine ---- */
 
-void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
-                 const void *data, usize data_len) {
-    u32 src_ip   = ntohl(ip->src_ip);
-    u32 dst_ip   = ntohl(ip->dst_ip);
+static void tcp_receive_core(u32 src_ip, u32 dst_ip,
+                             const u8 *src_v6, const u8 *dst_v6,
+                             const tcp_hdr_t *tcp,
+                             const void *data, usize data_len) {
+    const bool v6 = (src_v6 != NULL && dst_v6 != NULL);
     u16 src_port = ntohs(tcp->src_port);
     u16 dst_port = ntohs(tcp->dst_port);
     u8  flags    = tcp->flags;
@@ -1009,10 +1601,12 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
     u32 ack_num  = ntohl(tcp->ack);
 
     tcp_opts_t opts;
-    tcp_parse_options(tcp, &opts);
+    usize tcp_seg_len = (usize)((const u8 *)data - (const u8 *)tcp) + data_len;
+    tcp_parse_options(tcp, tcp_seg_len, &opts);
 
     u64 f = spin_lock_irqsave(&g_tcp_lock);
-    int fd = tcp_find_sock_fd(src_ip, src_port, dst_port);
+    int fd = v6 ? tcp_find_sock_fd_v6(src_v6, src_port, dst_port)
+                : tcp_find_sock_fd(src_ip, src_port, dst_port);
     tcp_sock_t *s = (fd >= 0) ? tcp_slot(fd) : NULL;
 
     /* Retransmitted SYN for half-open socket */
@@ -1026,18 +1620,23 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
 
     /* Inbound SYN to listener */
     if ((flags & TCP_SYN) && !(flags & TCP_ACK) && !s) {
-        int lfd = tcp_find_listener_fd(dst_port, src_ip, src_port);
+        int lfd = tcp_find_listener_fd(dst_port, src_ip, src_port, v6);
         tcp_sock_t *ls = (lfd >= 0) ? tcp_slot(lfd) : NULL;
         if (!ls) {
             spin_unlock_irqrestore(&g_tcp_lock, f);
-            kprintf("[TCP] no listener for port %u (SYN from %u.%u.%u.%u:%u)\n",
-                    dst_port, (src_ip>>24)&0xFF, (src_ip>>16)&0xFF, (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
-            tcp_send_reset(net_current_ns(), dst_ip, src_ip, src_port, dst_port, seq, ack_num, flags);
+            if (v6) {
+                kprintf("[TCPv6] no listener for port %u (SYN)\n", dst_port);
+                tcp_send_reset_v6(net_current_ns(), dst_v6, src_v6, src_port, dst_port, seq, ack_num, flags);
+            } else {
+                kprintf("[TCP] no listener for port %u (SYN from %u.%u.%u.%u:%u)\n",
+                        dst_port, (src_ip>>24)&0xFF, (src_ip>>16)&0xFF, (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
+                tcp_send_reset(net_current_ns(), dst_ip, src_ip, src_port, dst_port, seq, ack_num, flags);
+            }
             return;
         }
 
         /* Stateless SYN cookie path when under flood pressure or forced */
-        bool use_cookie = g_syncookies_force || (ls->accept_count >= (TCP_ACCEPT_Q_CAP / 2));
+        bool use_cookie = g_syncookies_force || ((ls->accept_count + ls->syn_pending) >= (TCP_ACCEPT_Q_CAP / 2));
         if (use_cookie) {
             u16 mss = opts.has_mss ? opts.mss : TCP_DEFAULT_MSS;
             u8 m_idx = tcp_encode_mss_idx(mss);
@@ -1056,9 +1655,15 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
             sopts[solen++] = TCP_OPT_NOP;
             sopts[solen++] = TCP_OPT_WSCALE; sopts[solen++] = 3;
             sopts[solen++] = TCP_LOCAL_WSCALE;
-            tcp_send_raw(ns_id, dst_ip, src_ip, dst_port, src_port,
-                         cookie_seq, seq + 1, TCP_SYN | TCP_ACK,
-                         65535u, sopts, solen, NULL, 0);
+            if (v6) {
+                tcp_send_raw_v6(ns_id, dst_v6, src_v6, dst_port, src_port,
+                                cookie_seq, seq + 1, TCP_SYN | TCP_ACK,
+                                65535u, sopts, solen, NULL, 0);
+            } else {
+                tcp_send_raw(ns_id, dst_ip, src_ip, dst_port, src_port,
+                             cookie_seq, seq + 1, TCP_SYN | TCP_ACK,
+                             65535u, sopts, solen, NULL, 0);
+            }
             return;
         }
 
@@ -1075,12 +1680,18 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
         ns->local_port  = dst_port;
         ns->remote_ip   = src_ip;
         ns->remote_port = src_port;
+        if (v6) {
+            ns->is_v6 = true;
+            memcpy(ns->local_v6, dst_v6, 16);
+            memcpy(ns->remote_v6, src_v6, 16);
+        }
         ns->rcv_isn     = seq;
         ns->rcv_nxt     = seq + 1;
         ns->snd_isn     = g_tcp_isn_counter;
         g_tcp_isn_counter += 64521u;
         ns->snd_una     = ns->snd_isn;
         ns->snd_nxt     = ns->snd_isn;
+        ns->listen_fd   = lfd;
         ns->state       = SOCK_STATE_SYN_RCVD;
         if (opts.has_mss && opts.mss >= 536 && opts.mss <= 8960) ns->mss = opts.mss;
         if (opts.has_wscale) {
@@ -1093,23 +1704,19 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
             ns->ts_ok = true;
             ns->ts_recent = opts.ts_val;
         }
+        /* Accepted children inherit the listener's congestion-control algorithm */
+        if (ls->cc && ls->cc != g_default_cc) tcp_cc_bind(ns, ls->cc);
         tcp_hash_insert(new_fd, ns);
-
-        if (ls->accept_count < TCP_ACCEPT_Q_CAP && ls->accept_queue) {
-            ls->accept_queue[ls->accept_head] = new_fd;
-            ls->accept_head = (u16)((ls->accept_head + 1u) % TCP_ACCEPT_Q_CAP);
-            ls->accept_count++;
-        }
+        ls->syn_pending++;
         spin_unlock_irqrestore(&g_tcp_lock, f);
 
         tcp_send_segment(ns, TCP_SYN | TCP_ACK, NULL, 0);
-        tcp_emit_notify(lfd, TCP_EVT_IN);
         return;
     }
 
     /* Check for stateless SYN cookie ACK completion when no socket exists */
     if (!s && (flags & TCP_ACK) && !(flags & (TCP_SYN | TCP_RST))) {
-        int lfd = tcp_find_listener_fd(dst_port, src_ip, src_port);
+        int lfd = tcp_find_listener_fd(dst_port, src_ip, src_port, v6);
         tcp_sock_t *ls = (lfd >= 0) ? tcp_slot(lfd) : NULL;
         u16 cmss = TCP_DEFAULT_MSS;
         u8 cwscale = 0;
@@ -1124,6 +1731,11 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
                 ns->local_port  = dst_port;
                 ns->remote_ip   = src_ip;
                 ns->remote_port = src_port;
+                if (v6) {
+                    ns->is_v6 = true;
+                    memcpy(ns->local_v6, dst_v6, 16);
+                    memcpy(ns->remote_v6, src_v6, 16);
+                }
                 ns->rcv_isn     = seq - 1u;
                 ns->rcv_nxt     = seq;
                 ns->snd_isn     = ack_num - 1u;
@@ -1153,8 +1765,10 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
 
     if (!s) {
         spin_unlock_irqrestore(&g_tcp_lock, f);
-        if (!(flags & TCP_RST))
-            tcp_send_reset(net_current_ns(), dst_ip, src_ip, src_port, dst_port, seq, ack_num, flags);
+        if (!(flags & TCP_RST)) {
+            if (v6) tcp_send_reset_v6(net_current_ns(), dst_v6, src_v6, src_port, dst_port, seq, ack_num, flags);
+            else tcp_send_reset(net_current_ns(), dst_ip, src_ip, src_port, dst_port, seq, ack_num, flags);
+        }
         return;
     }
 
@@ -1193,24 +1807,34 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
 
         tcp_send_segment(s, TCP_ACK, NULL, 0);
         tcp_emit_notify(fd, TCP_EVT_OUT);
-        kprintf_color(0xFF00FF88, "[TCP] Connected to %u.%u.%u.%u:%u\n",
-                      (src_ip>>24)&0xFF, (src_ip>>16)&0xFF,
-                      (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
+        if (!v6) {
+            kprintf_color(0xFF00FF88, "[TCP] Connected to %u.%u.%u.%u:%u\n",
+                          (src_ip>>24)&0xFF, (src_ip>>16)&0xFF,
+                          (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
+        }
         return;
     }
 
+    int notify_accept_lfd = -1;
+
     /* ACK + CUBIC + SACK handling */
-    if (flags & TCP_ACK) {
+    if ((flags & TCP_ACK) && !(flags & TCP_RST)) {
         s->snd_wnd = (u32)ntohs(tcp->window) << (s->wscale_ok ? s->snd_wscale : 0);
         if ((i32)(ack_num - s->snd_una) > 0) {
             u32 acked = ack_num - s->snd_una;
             s->snd_una = ack_num;
             s->dup_acks = 0;
-            tcp_cubic_on_ack(s, acked);
+            u32 now_ms = (u32)pit_uptime_ms();
+            u32 rtt_ms = 0;
+            if (s->last_tx_ms > 0 && (u64)now_ms >= s->last_tx_ms) {
+                u64 d = (u64)now_ms - s->last_tx_ms;
+                rtt_ms = (u32)(d > 60000ULL ? 60000ULL : (d ? d : 1ULL));
+            }
+            if (s->cc && s->cc->on_ack) s->cc->on_ack(s, acked, rtt_ms, now_ms);
         } else if (ack_num == s->last_ack_seen && data_len == 0 && s->snd_una < s->snd_nxt) {
             s->dup_acks++;
             if (s->dup_acks == 3) {
-                tcp_cubic_on_loss(s);
+                if (s->cc && s->cc->on_loss) s->cc->on_loss(s, (u32)pit_uptime_ms());
             }
         }
         s->last_ack_seen = ack_num;
@@ -1221,6 +1845,27 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
 
         if (s->state == SOCK_STATE_SYN_RCVD) {
             s->state = SOCK_STATE_ESTABLISHED;
+            if (s->listen_fd >= 0) {
+                int lfd = s->listen_fd;
+                s->listen_fd = -1;
+                tcp_sock_t *ls = tcp_slot(lfd);
+                if (ls && ls->active && ls->listening) {
+                    if (ls->syn_pending > 0) ls->syn_pending--;
+                    if (ls->accept_count < TCP_ACCEPT_Q_CAP && ls->accept_queue) {
+                        ls->accept_queue[ls->accept_head] = fd;
+                        ls->accept_head = (u16)((ls->accept_head + 1u) % TCP_ACCEPT_Q_CAP);
+                        ls->accept_count++;
+                        notify_accept_lfd = lfd;
+                    }
+                } else {
+                    spin_unlock_irqrestore(&g_tcp_lock, f);
+                    tcp_send_segment(s, TCP_RST | TCP_ACK, NULL, 0);
+                    u64 f2 = spin_lock_irqsave(&g_tcp_lock);
+                    if (s->active) tcp_free_slot_locked(fd, s);
+                    spin_unlock_irqrestore(&g_tcp_lock, f2);
+                    return;
+                }
+            }
         } else if (s->state == SOCK_STATE_FIN_WAIT1) {
             s->state = SOCK_STATE_FIN_WAIT2;
         } else if (s->state == SOCK_STATE_LAST_ACK) {
@@ -1279,6 +1924,7 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
         } else {
             spin_unlock_irqrestore(&g_tcp_lock, f);
             tcp_send_segment(s, TCP_ACK, NULL, 0);
+            if (notify_accept_lfd >= 0) tcp_emit_notify(notify_accept_lfd, TCP_EVT_IN);
             if (notify_ev) tcp_emit_notify(fd, notify_ev);
             return;
         }
@@ -1307,21 +1953,145 @@ void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
         }
         spin_unlock_irqrestore(&g_tcp_lock, f);
         tcp_send_segment(s, TCP_ACK, NULL, 0);
+        if (notify_accept_lfd >= 0) tcp_emit_notify(notify_accept_lfd, TCP_EVT_IN);
         if (notify_ev) tcp_emit_notify(fd, notify_ev);
         return;
     }
 
     /* RST */
     if (flags & TCP_RST) {
+        s->waiting_syn_ack = false;
+        if (s->listen_fd >= 0) {
+            tcp_free_slot_locked(fd, s);
+            spin_unlock_irqrestore(&g_tcp_lock, f);
+            return;
+        }
         s->state = SOCK_STATE_CLOSED;
         s->active = false;
-        s->waiting_syn_ack = false;
         spin_unlock_irqrestore(&g_tcp_lock, f);
+        if (notify_accept_lfd >= 0) tcp_emit_notify(notify_accept_lfd, TCP_EVT_IN);
         tcp_emit_notify(fd, TCP_EVT_ERR | TCP_EVT_HUP);
         return;
     }
 
     spin_unlock_irqrestore(&g_tcp_lock, f);
+    if (notify_accept_lfd >= 0) tcp_emit_notify(notify_accept_lfd, TCP_EVT_IN);
+}
+
+void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp,
+                 const void *data, usize data_len) {
+    tcp_receive_core(ntohl(ip->src_ip), ntohl(ip->dst_ip), NULL, NULL,
+                     tcp, data, data_len);
+}
+
+void tcp_receive_v6(const u8 src[16], const u8 dst[16], const tcp_hdr_t *tcp,
+                    const void *data, usize data_len) {
+    tcp_receive_core(0, 0, src, dst, tcp, data, data_len);
+}
+
+/* ---- Congestion Control Public API (Phase 9 t4) ---- */
+
+int tcp_set_congestion(int fd, const char *name) {
+    const tcp_cc_ops_t *ops = tcp_cc_by_name(name);
+    if (!ops) return -EINVAL;
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active) return -EBADF;
+    tcp_cc_bind(s, ops);
+    g_tcp_stats.cc_switches++;
+    return 0;
+}
+
+int tcp_get_congestion(int fd, char *name, usize cap) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active) return -EBADF;
+    const char *n = (s->cc && s->cc->name) ? s->cc->name : "cubic";
+    if (name && cap > 0) {
+        usize i = 0;
+        for (; i + 1 < cap && n[i]; i++) name[i] = n[i];
+        name[i] = '\0';
+    }
+    return 0;
+}
+
+int tcp_set_default_congestion(const char *name) {
+    const tcp_cc_ops_t *ops = tcp_cc_by_name(name);
+    if (!ops) return -EINVAL;
+    g_default_cc = ops;
+    g_tcp_stats.cc_switches++;
+    return 0;
+}
+
+const char *tcp_default_congestion_name(void) {
+    return (g_default_cc && g_default_cc->name) ? g_default_cc->name : "cubic";
+}
+
+int tcp_default_congestion_id(void) {
+    return g_default_cc ? (int)g_default_cc->id : TCP_CC_CUBIC;
+}
+
+int tcp_get_cc_info(int fd, tcp_cc_info_t *out) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !s->active || !out) return -EBADF;
+    memset(out, 0, sizeof(*out));
+    out->cc_id = s->cc ? s->cc->id : (u8)TCP_CC_CUBIC;
+    out->cc_mode = s->bbr_mode;
+    out->cc_state = s->state;
+    out->cwnd = s->cwnd;
+    out->ssthresh = s->ssthresh;
+    out->pacing_rate = s->bbr_pacing_rate;
+    out->btl_bw = s->bbr_btl_bw;
+    out->min_rtt_ms = s->bbr_min_rtt_ms;
+    out->srtt_ms = s->srtt_ms;
+    out->pacing_gain = s->bbr_pacing_gain;
+    out->cwnd_gain = s->bbr_cwnd_gain;
+    out->cc_adjusts = s->cc_adjusts;
+    return 0;
+}
+
+int tcp_cc_selftest(u64 *out_cwnd, u64 *out_pacing, u64 *out_btl_bw, u64 *out_mode) {
+    /* Deterministic model check: run BBRv2 and CUBIC over a synthetic ACK
+     * train (20 ms RTT, 2 MSS per ACK) and verify state transitions and
+     * integer math invariants without touching the network. */
+    tcp_sock_t *s = (tcp_sock_t *)kmalloc(sizeof(tcp_sock_t));
+    if (!s) return -1;
+    memset(s, 0, sizeof(*s));
+    s->active = true;
+    s->mss = TCP_DEFAULT_MSS;
+    tcp_cc_bind(s, &tcp_cc_bbr2_ops);
+    u32 mss = s->mss;
+    u32 now = 1000u;
+    bool saw_pacing = false;
+    for (int i = 0; i < 60; i++) {
+        now += 20u;
+        s->snd_una = s->snd_nxt; /* fully acked */
+        tcp_bbr_on_ack(s, mss * 2u, 20u, now);
+        if (s->bbr_pacing_rate > 0) saw_pacing = true;
+        s->snd_nxt += mss * 2u; /* simulate inflight */
+    }
+    bool ok = saw_pacing && s->bbr_btl_bw > 0 && s->cwnd >= 4u * mss &&
+              (s->bbr_mode == 1 || s->bbr_mode == 2) &&
+              s->bbr_pacing_rate >= s->bbr_btl_bw / 4u;
+    u32 cwnd_before_loss = s->cwnd;
+    tcp_bbr_on_loss(s, now + 20u);
+    if (s->cwnd >= cwnd_before_loss || s->cwnd < 2u * mss) ok = false;
+    if (s->bbr_btl_bw == 0) ok = false;
+    /* CUBIC sanity: slow-start growth doubles cwnd per RTT */
+    tcp_sock_t *c = (tcp_sock_t *)kmalloc(sizeof(tcp_sock_t));
+    if (!c) { kfree(s); return -1; }
+    memset(c, 0, sizeof(*c));
+    c->active = true;
+    c->mss = TCP_DEFAULT_MSS;
+    tcp_cc_bind(c, &tcp_cc_cubic_ops);
+    u32 c0 = c->cwnd;
+    tcp_cubic_on_ack(c, mss, 20u, 100u);
+    if (c->cwnd <= c0) ok = false;
+    if (out_cwnd) *out_cwnd = s->cwnd;
+    if (out_pacing) *out_pacing = s->bbr_pacing_rate;
+    if (out_btl_bw) *out_btl_bw = s->bbr_btl_bw;
+    if (out_mode) *out_mode = s->bbr_mode;
+    kfree(c);
+    kfree(s);
+    return ok ? 0 : -1;
 }
 
 /* ---- Introspection & Telemetry ---- */

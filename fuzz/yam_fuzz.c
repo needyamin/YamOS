@@ -1,7 +1,9 @@
 /* ============================================================================
- * YamOS Phase 11 — /bin/yam-fuzz: Syscall & Network/YamFS Chaos Fuzzer
+ * YamOS Phase 11/Phase 5 — /bin/yam-fuzz: Syscall, Network & Corpus Fuzzer
  * Exercises invalid pointers, boundary FDs, overflowing sizes, malformed
- * datagrams, socket reset storms, and PMM/FD leak invariance.
+ * datagrams, socket reset storms, and PMM/FD leak invariance, plus corpus-
+ * backed harnesses for path/symlink traversal, YamFS B+tree/superblock
+ * corruption, TCP option/SACK framing, DNS/DHCP packets, and YamFilter rules.
  * ============================================================================ */
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,11 +12,11 @@
 #include "../src/os/lib/libyam/syscall.h"
 
 typedef struct {
-    u64 total_kb;
-    u64 free_kb;
-    u64 cached_kb;
-    u64 available_kb;
-} mem_snap_t;
+    const u8 *data;
+    usize len;
+} fuzz_blob_t;
+
+#include "../build/fuzz/fuzz_corpus.inc"
 
 static u64 rng_state = 0x59414D46555A5A31ULL;
 
@@ -45,6 +47,109 @@ static u64 probe_free_kb(void) {
         p++;
     }
     return val;
+}
+
+/* ---- Corpus harness 1: path / symlink traversal -------------------------- */
+static int fuzz_run_paths(void) {
+    int cases = 0;
+    char lbuf[256];
+    char stbuf[160];
+    const char *link = "/tmp/fz_lnk";
+    for (usize i = 0; i < fuzz_corpus_paths_count; i++) {
+        const char *p = fuzz_corpus_paths[i];
+        long fd = syscall2(SYS_OPEN, (u64)p, 0);
+        if (fd >= 0) (void)syscall1(SYS_CLOSE, (u64)fd);
+        (void)syscall2(SYS_STAT, (u64)p, (u64)stbuf);
+        (void)syscall2(SYS_LSTAT, (u64)p, (u64)stbuf);
+        (void)syscall3(SYS_READLINK, (u64)p, (u64)lbuf, sizeof(lbuf));
+        cases += 4;
+
+        /* Symlink resolution / loop / traversal through an attacker target */
+        (void)syscall1(SYS_UNLINK, (u64)link);
+        if (syscall2(SYS_SYMLINK, (u64)p, (u64)link) == 0) {
+            long lfd = syscall2(SYS_OPEN, (u64)link, 0);
+            if (lfd >= 0) (void)syscall1(SYS_CLOSE, (u64)lfd);
+            (void)syscall3(SYS_READLINK, (u64)link, (u64)lbuf, sizeof(lbuf));
+            (void)syscall1(SYS_UNLINK, (u64)link);
+            cases += 2;
+        }
+        cases++;
+    }
+    return cases;
+}
+
+/* ---- Corpus harness 2: YamFS superblock / B+tree node corruption -------- */
+static int fuzz_run_yamfs(void) {
+    int cases = 0;
+    for (usize i = 0; i < fuzz_corpus_yamfs_blocks_count; i++) {
+        const fuzz_blob_t *b = &fuzz_corpus_yamfs_blocks[i];
+        yamfs_ctl_arg_t arg;
+        memset(&arg, 0, sizeof(arg));
+        long rc = syscall4(SYS_YAMFS_CTL, YAMFS_CTL_FUZZ_PARSE,
+                           (u64)&arg, (u64)b->data, (u64)b->len);
+        if (rc > 0) cases++;
+    }
+    return cases;
+}
+
+/* ---- Corpus harness 3: TCP options/SACK, DNS and DHCP parsers ----------- */
+static int fuzz_run_net_parsers(int *tcp_out, int *dns_out, int *dhcp_out) {
+    int tcp = 0, dns = 0, dhcp = 0;
+    for (usize i = 0; i < fuzz_corpus_tcp_opts_count; i++) {
+        const fuzz_blob_t *b = &fuzz_corpus_tcp_opts[i];
+        yam_net_ctl_arg_t a;
+        memset(&a, 0, sizeof(a));
+        a.u1 = 1u;
+        a.u2 = (u32)(u64)b->data;
+        a.u3 = (u32)b->len;
+        if (syscall2(SYS_NET_CTL, YAM_NET_CTL_FUZZ_PARSER, (u64)&a) == 0) tcp++;
+    }
+    for (usize i = 0; i < fuzz_corpus_dns_pkts_count; i++) {
+        const fuzz_blob_t *b = &fuzz_corpus_dns_pkts[i];
+        yam_net_ctl_arg_t a;
+        memset(&a, 0, sizeof(a));
+        a.u1 = 2u;
+        a.u2 = (u32)(u64)b->data;
+        a.u3 = (u32)b->len;
+        if (syscall2(SYS_NET_CTL, YAM_NET_CTL_FUZZ_PARSER, (u64)&a) == 0) dns++;
+    }
+    for (usize i = 0; i < fuzz_corpus_dhcp_pkts_count; i++) {
+        const fuzz_blob_t *b = &fuzz_corpus_dhcp_pkts[i];
+        yam_net_ctl_arg_t a;
+        memset(&a, 0, sizeof(a));
+        a.u1 = 3u;
+        a.u2 = (u32)(u64)b->data;
+        a.u3 = (u32)b->len;
+        if (syscall2(SYS_NET_CTL, YAM_NET_CTL_FUZZ_PARSER, (u64)&a) == 0) dhcp++;
+    }
+    if (tcp_out) *tcp_out = tcp;
+    if (dns_out) *dns_out = dns;
+    if (dhcp_out) *dhcp_out = dhcp;
+    return tcp + dns + dhcp;
+}
+
+/* ---- Corpus harness 4: YamFilter rule descriptors ------------------------ */
+static int fuzz_run_yfw(void) {
+    int cases = 0;
+    for (usize i = 0; i < fuzz_corpus_yfw_rules_count; i++) {
+        const u32 *r = fuzz_corpus_yfw_rules[i];
+        yam_yfw_ctl_arg_t arg;
+        memset(&arg, 0, sizeof(arg));
+        arg.rule.action    = (u8)r[0];
+        arg.rule.dir       = (u8)r[1];
+        arg.rule.proto     = (u8)r[2];
+        arg.rule.src_ip    = r[3];
+        arg.rule.src_mask  = r[4];
+        arg.rule.dst_ip    = r[5];
+        arg.rule.dst_mask  = r[6];
+        arg.rule.dst_port  = (u16)r[7];
+        arg.rule.burst     = r[8];
+        arg.rule.rate_pps  = (u16)r[8];
+        arg.rule.flags     = (u8)r[9];
+        (void)syscall3(SYS_YFW_CTL, YFW_CTL_TEST_PKT, (u64)&arg, (u64)(r[9] & 1u));
+        cases++;
+    }
+    return cases;
 }
 
 static int fuzz_syscalls(int iters) {
@@ -140,27 +245,8 @@ static int fuzz_network_and_storage(int rounds) {
     }
 
     /* Check YamFilter counters remain sane */
-    typedef struct {
-        u32 op;
-        u32 action;
-        u32 dir;
-        u32 proto;
-        u32 src_ip;
-        u32 src_mask;
-        u16 dst_port;
-        u16 _pad;
-        u64 rate_pps;
-        u64 inspected;
-        u64 dropped;
-        u64 ratelimited;
-        u64 spoof_dropped;
-        u64 masqueraded;
-        u32 conntrack;
-        u32 rule_count;
-    } yfw_ctl_arg_t;
-    yfw_ctl_arg_t yfw;
+    yam_yfw_ctl_arg_t yfw;
     memset(&yfw, 0, sizeof(yfw));
-    yfw.op = 0; /* stats */
     (void)syscall1(SYS_YFW_CTL, (u64)&yfw);
 
     return pkts;
@@ -168,25 +254,57 @@ static int fuzz_network_and_storage(int rounds) {
 
 int main(int argc, char **argv) {
     int iters = 128;
-    for (int i = 1; i + 1 < argc; i++) {
-        if (strcmp(argv[i], "--iters") == 0) {
+    int corpus_only = 0;
+    int run_corpus = 1;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
             iters = atoi(argv[i + 1]);
             if (iters < 1) iters = 1;
+            i++;
+        } else if (strcmp(argv[i], "--corpus-only") == 0) {
+            corpus_only = 1;
+        } else if (strcmp(argv[i], "--no-corpus") == 0) {
+            run_corpus = 0;
         }
     }
 
     u64 free_before = probe_free_kb();
-    int sc = fuzz_syscalls(iters);
-    if (sc < 0) {
-        printf("FUZZ_SYSCALL FAIL fd_leak\n");
-        return 1;
+    int sc = 0, np = 0;
+    if (!corpus_only) {
+        sc = fuzz_syscalls(iters);
+        if (sc < 0) {
+            printf("FUZZ_SYSCALL FAIL fd_leak\n");
+            return 1;
+        }
+        np = fuzz_network_and_storage(iters / 2 > 0 ? iters / 2 : 16);
     }
-    int np = fuzz_network_and_storage(iters / 2 > 0 ? iters / 2 : 16);
+
+    if (run_corpus) {
+        int paths = fuzz_run_paths();
+        int yamfs = fuzz_run_yamfs();
+        int tcp = 0, dns = 0, dhcp = 0;
+        int net_total = fuzz_run_net_parsers(&tcp, &dns, &dhcp);
+        int yfw = fuzz_run_yfw();
+        int total = paths + yamfs + net_total + yfw;
+        printf("FUZZ_PATHS PASS cases=%d\n", paths);
+        printf("FUZZ_YAMFS PASS blocks=%d\n", yamfs);
+        printf("FUZZ_NET_PARSERS PASS tcp=%d dns=%d dhcp=%d\n", tcp, dns, dhcp);
+        printf("FUZZ_YFW PASS rules=%d\n", yfw);
+        printf("FUZZ_CORPUS PASS total=%d paths=%d yamfs=%d tcp=%d dns=%d dhcp=%d yfw=%d\n",
+               total, paths, yamfs, tcp, dns, dhcp, yfw);
+        if (paths == 0 || yamfs == 0 || tcp == 0 || dns == 0 || dhcp == 0 || yfw == 0) {
+            printf("FUZZ_CORPUS FAIL zero_cases\n");
+            return 1;
+        }
+    }
+
     u64 free_after = probe_free_kb();
     long delta_kb = (long)free_before - (long)free_after;
 
-    printf("FUZZ_SYSCALL PASS cases=%d crashes=0 free_delta_kb=%ld\n", sc, delta_kb);
-    printf("FUZZ_NET PASS pkts=%d errors_handled=ok crashes=0\n", np);
+    if (!corpus_only) {
+        printf("FUZZ_SYSCALL PASS cases=%d crashes=0 free_delta_kb=%ld\n", sc, delta_kb);
+        printf("FUZZ_NET PASS pkts=%d errors_handled=ok crashes=0\n", np);
+    }
     printf("YAM_FUZZ PASS\n");
     return 0;
 }

@@ -145,6 +145,7 @@ fn parse_shadow_rows() -> list {
             m["hash"] = cols[2];
             m["totp"] = cols[3];
             m["sshkey"] = cols[4];
+            m["must_change"] = if cols.len() >= 6 { cols[5] } else { "0" };
             rows.push(m);
         }
     }
@@ -154,9 +155,10 @@ fn parse_shadow_rows() -> list {
 fn save_shadow_rows(rows: list) -> bool {
     let _d = dir_create("/etc");
     let _d2 = dir_create("/etc/yamos");
-    let out = "# YamOS shadow (authd only): name:argon2id_salt:argon2id_hash:totp_hex:ssh_ed25519_hex\n";
+    let out = "# YamOS shadow (authd only): name:argon2id_salt:argon2id_hash:totp_hex:ssh_ed25519_hex:must_change\n";
     for r in rows {
-        out = out + r["name"] + ":" + r["salt"] + ":" + r["hash"] + ":" + r["totp"] + ":" + r["sshkey"] + "\n";
+        let mc = if r["must_change"] == null { "0" } else { r["must_change"] };
+        out = out + r["name"] + ":" + r["salt"] + ":" + r["hash"] + ":" + r["totp"] + ":" + r["sshkey"] + ":" + mc + "\n";
     }
     let wr = write_file(SHADOW_PATH, out);
     return wr.is_ok();
@@ -177,7 +179,7 @@ fn next_free_uid(rows: list) -> int {
     return max_u + 1;
 }
 
-fn upsert_account(user: string, password: string, admin_flag: string) -> string {
+fn upsert_account(user: string, password: string, admin_flag: string, must_change: string) -> string {
     if user == "" || password == "" {
         return "ERR|empty user or password";
     }
@@ -242,6 +244,7 @@ fn upsert_account(user: string, password: string, admin_flag: string) -> string 
     srec["hash"] = tag;
     srec["totp"] = prev_totp;
     srec["sshkey"] = prev_ssh;
+    srec["must_change"] = must_change;
     new_srows.push(srec);
 
     if not save_shadow_rows(new_srows) || not save_passwd_rows(new_prows) {
@@ -279,8 +282,55 @@ fn ensure_bootstrap_accounts() {
         }
     }
     if not have_root {
-        let _res = upsert_account("root", "password", "1");
-        println("[AUTHD] Seeded Argon2id shadow entry for root -> " + SHADOW_PATH);
+        // P2-T6: never seed an unconditional default password. Accounts must be
+        // provisioned explicitly: interactive `setup`, NoCloud user-data, or an
+        // explicit CI test-seed config file (`root=<password>`).
+        let seed_pw = "";
+        let seed_raw = read_text_or_empty("/etc/yamos/test-seed");
+        for ln in seed_raw.split("\n") {
+            let l = ln.trim();
+            if l.starts_with("root=") {
+                seed_pw = l.slice(5, l.len()).trim();
+            } elif l.starts_with("root_password=") {
+                seed_pw = l.slice(14, l.len()).trim();
+            }
+        }
+        if seed_pw != "" {
+            let _res = upsert_account("root", seed_pw, "1", "0");
+            println("[AUTHD] Seeded root from explicit CI test-seed config -> " + SHADOW_PATH);
+        } else {
+            // Unprovisioned root is locked with an impossible hash ("!").
+            let have_root_p = false;
+            for r in prows {
+                if r["name"] == "root" {
+                    have_root_p = true;
+                }
+            }
+            if not have_root_p {
+                let rp = map();
+                rp["name"] = "root";
+                rp["salt"] = "x";
+                rp["hash"] = "x";
+                rp["uid"] = "0";
+                rp["gid"] = "0";
+                rp["home"] = "/root";
+                rp["admin"] = "1";
+                prows.push(rp);
+            }
+            let rs = map();
+            rs["name"] = "root";
+            rs["salt"] = "-";
+            rs["hash"] = "!";
+            rs["totp"] = "-";
+            rs["sshkey"] = "-";
+            rs["must_change"] = "0";
+            srows.push(rs);
+            if not save_shadow_rows(srows) || not save_passwd_rows(prows) {
+                println("[AUTHD] WARN: failed to persist locked root account");
+            } else {
+                println("[AUTHD] root account LOCKED (unprovisioned): run `setup` or provision via NoCloud user-data");
+            }
+        }
     } else {
         // Ensure /etc/yamos/passwd never leaks legacy salt/hash fields
         let dirty = false;
@@ -314,13 +364,17 @@ fn handle_request(body: string) -> string {
             let _a = yamos_audit_log("AUTH_FAIL", "unknown user=" + user);
             return "ERR|invalid credentials";
         }
+        if sr[0]["hash"] == "!" || sr[0]["salt"] == "-" {
+            let _a = yamos_audit_log("AUTH_FAIL", "locked account user=" + user);
+            return "ERR|account locked";
+        }
         let got = hash_argon2id(pass, sr[0]["salt"]);
         if not secure_compare(got, sr[0]["hash"]) {
             let _a = yamos_audit_log("AUTH_FAIL", "bad password user=" + user);
             return "ERR|invalid credentials";
         }
         let _a = yamos_audit_log("AUTH_OK", "password verified user=" + user);
-        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
     }
 
     if op == "VERIFY_TOTP" && parts.len() >= 4 {
@@ -333,17 +387,22 @@ fn handle_request(body: string) -> string {
             let _a = yamos_audit_log("AUTH_FAIL", "totp unknown user=" + user);
             return "ERR|invalid credentials";
         }
+        if sr[0]["hash"] == "!" || sr[0]["salt"] == "-" {
+            let _a = yamos_audit_log("AUTH_FAIL", "locked account totp user=" + user);
+            return "ERR|account locked";
+        }
         let got = hash_argon2id(pass, sr[0]["salt"]);
         if not secure_compare(got, sr[0]["hash"]) || not verify_totp_code(sr[0]["totp"], code) {
             let _a = yamos_audit_log("AUTH_FAIL", "bad password/totp user=" + user);
             return "ERR|invalid credentials";
         }
         let _a = yamos_audit_log("AUTH_OK", "password+totp verified user=" + user);
-        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
     }
 
     if op == "SET" && parts.len() >= 4 {
-        return upsert_account(parts[1], parts[2], parts[3]);
+        let mc = if parts.len() >= 5 { parts[4] } else { "0" };
+        return upsert_account(parts[1], parts[2], parts[3], mc);
     }
 
     if op == "DEL" && parts.len() >= 2 {
@@ -384,6 +443,7 @@ fn handle_request(body: string) -> string {
                 m["hash"] = r["hash"];
                 m["totp"] = if sec_hex == "" { "-" } else { sec_hex };
                 m["sshkey"] = r["sshkey"];
+                m["must_change"] = r["must_change"];
                 new_rows.push(m);
                 updated = true;
             } else {
@@ -414,6 +474,7 @@ fn handle_request(body: string) -> string {
                 m["hash"] = r["hash"];
                 m["totp"] = r["totp"];
                 m["sshkey"] = pk_hex;
+                m["must_change"] = r["must_change"];
                 new_rows.push(m);
                 updated = true;
             } else {
@@ -447,7 +508,7 @@ fn handle_request(body: string) -> string {
             return "ERR|bad signature";
         }
         let _a = yamos_audit_log("AUTH_OK", "ssh ed25519 verified user=" + user);
-        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
     }
 
     if op == "SSHKEY_BUF" && parts.len() >= 3 {
@@ -482,7 +543,7 @@ fn handle_request(body: string) -> string {
             return "ERR|bad signature";
         }
         let _a = yamos_audit_log("AUTH_OK", "ssh ed25519 verified user=" + user);
-        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"];
+        return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
     }
 
     if op == "GET_TOTP_CODE" && parts.len() >= 2 {

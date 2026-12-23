@@ -647,3 +647,60 @@ const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t s
     outbuf[hdr_len] = '\0';
     return outbuf;
 }
+
+/* ---- Phase 2 (P2-T6): credential provisioning via authd (NoCloud user-data) ---- */
+static void pal_buf_append(char *dst, size_t cap, size_t *pos, const char *s) {
+    while (s && *s && *pos + 1 < cap) dst[(*pos)++] = *s++;
+    dst[*pos] = '\0';
+}
+
+static void pal_buf_append_u64(char *dst, size_t cap, size_t *pos, uint64_t v) {
+    char tmp[24];
+    int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0 && n < 20) {
+        tmp[n++] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    }
+    while (n > 0 && *pos + 1 < cap) dst[(*pos)++] = tmp[--n];
+    dst[*pos] = '\0';
+}
+
+int64_t yam_pal_account_set(const char *user, const char *password, int64_t admin, int64_t must_change) {
+    if (!user || !user[0] || !password || !password[0]) return -1;
+    int64_t auth_chan = yam_pal_channel_lookup("auth_channel");
+    if (auth_chan <= 0) return -1;
+
+    char rname[48];
+    size_t rp = 0;
+    pal_buf_append(rname, sizeof(rname), &rp, "prov_rep_");
+    pal_buf_append_u64(rname, sizeof(rname), &rp, (uint64_t)(int64_t)yam_pal_getpid());
+    int64_t rep = yam_pal_channel_create(rname, auth_chan);
+    if (rep <= 0) return -1;
+
+    char wire[512];
+    size_t wp = 0;
+    pal_buf_append_u64(wire, sizeof(wire), &wp, (uint64_t)rep);
+    pal_buf_append(wire, sizeof(wire), &wp, "|SET|");
+    pal_buf_append(wire, sizeof(wire), &wp, user);
+    pal_buf_append(wire, sizeof(wire), &wp, "|");
+    pal_buf_append(wire, sizeof(wire), &wp, password);
+    pal_buf_append(wire, sizeof(wire), &wp, admin ? "|1|" : "|0|");
+    pal_buf_append(wire, sizeof(wire), &wp, must_change ? "1" : "0");
+
+    if (yam_pal_channel_send(auth_chan, 1, wire) != 0) {
+        for (size_t i = 0; i < wp; i++) wire[i] = 0;
+        return -1;
+    }
+    int64_t rc = -1;
+    for (int spin = 0; spin < 400; spin++) {
+        const char *reply = yam_pal_channel_recv_str(rep);
+        if (reply && reply[0]) {
+            rc = (reply[0] == 'O' && reply[1] == 'K') ? 0 : -1;
+            break;
+        }
+        syscall1(SYS_SLEEPMS, 10);
+    }
+    for (size_t i = 0; i < wp; i++) wire[i] = 0;
+    return rc;
+}

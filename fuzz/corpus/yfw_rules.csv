@@ -1,0 +1,8 @@
+# action,dir,proto,src_ip,src_mask,dst_ip,dst_mask,dst_port,burst,flags
+0,1,6,0x0a000001,0xffffff00,0x0a000002,0xffffffff,80,0,0
+1,1,17,0,0,0,0,53,0,0
+2,2,6,0x7f000001,0xffffffff,0x7f000001,0xffffffff,443,100,0
+3,3,1,0x0a000000,0xff000000,0x0a000100,0xffffff00,0,0,0
+0,0,0,0,0,0,0,0,0,0
+1,99,255,0xffffffff,0xffffffff,0xffffffff,0xffffffff,65535,65535,255
+2,1,6,0x01020304,0,0,0,22,0,1

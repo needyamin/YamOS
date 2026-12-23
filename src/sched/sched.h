@@ -7,6 +7,7 @@
 #include "../kernel/api/syscall.h"
 #include "../lib/spinlock.h"
 #include "rbtree.h"
+#include "../security/seccomp.h"
 
 #define SCHED_PRIO_LEVELS 4
 #define SCHED_STACK_SIZE  (16 * 1024)
@@ -31,7 +32,17 @@ typedef enum {
 #define SIGCONT  18
 #define SIGTERM  15
 #define SIGCHLD  20
+#define SIGINT   2
+#define SIGQUIT  3
+#define SIGTSTP  22
+#define SIGTTIN  21
+#define SIGTTOU  23
+#define SIGWINCH 28
 #define SIG_MAX  32
+
+/* Per-task ABI personality (Phase 6: opt-in Linux translation) */
+#define TASK_PERS_NATIVE 0u
+#define TASK_PERS_LINUX  1u
 #define TASK_GRAPH_NODE_INVALID ((u32)~0u)
 
 /* AI scheduling hints */
@@ -115,8 +126,13 @@ typedef struct task {
     char          root_dir[256];
     u32           uid;
     u32           gid;
+    /* Phase 6: POSIX job control + ABI personality */
+    u64           pgid;
+    u64           sid;
+    u32           personality;
     u64           jit_cap_edge;
     u64           syscall_rip;
+    u32           syscall_nr;        /* last syscall number issued (Phase 4 t2 diag) */
     u32           sec_flags;
     u8            cap_enforced;      /* 1 = YamGraph mandatory reference monitor active */
     u8            cap_profile;       /* yam_cap_profile_t */
@@ -125,6 +141,11 @@ typedef struct task {
     u64           cap_epoch;         /* Epoch when cap_cache was last refreshed */
 
 #define TASK_SEC_NO_JIT (1u << 0)
+
+    /* Phase 7 t3: seccomp-lite syscall sandbox policy (inherited on fork/exec) */
+    task_seccomp_t seccomp;
+    /* One-shot: profile installed on the next child created by sched_spawn */
+    u32           spawn_seccomp_profile;
 
     /* Thread group & POSIX robustness / signals */
     u64           tls_base;      /* FS base for thread-local storage */
@@ -233,6 +254,10 @@ void    sched_exit_group(i32 code);
 void    sched_record_mm_destroy(bool had_vmas);
 i64     sys_kill(u64 pid, u32 sig);
 void    sched_kill_task(u64 id);
+void    sched_send_signal(u64 id, u32 sig);
+int     sched_send_signal_pgrp(u64 pgid, u32 sig);
+void    sched_signal_pgrp(u64 pgid, u32 sig);
+i64     sched_job_ctl(u32 op, u64 a1, u64 a2);
 
 /* Kernel threads */
 task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg, u64 tls_base);
@@ -249,6 +274,7 @@ void    sched_set_ai_hint(task_t *t, u8 hint);
 u64     sched_task_count(void);
 void    sched_print_stats(void);
 void    sched_get_info(sched_info_t *out);
+void    sched_get_balance_stats(u64 *checks, u64 *migrations);
 usize   sched_format_procs(char *buf, usize cap);
 
 /* ASM */

@@ -8,8 +8,6 @@
 #include "errno.h"
 #include "../libyam/syscall.h"
 
-extern int errno;
-
 /* ---- Memory allocation (uses SYS_MMAP syscall) ---- */
 
 /* Thread-safe allocator backed by initial static arena + SYS_MMAP overflow */
@@ -354,9 +352,29 @@ int atexit(void (*func)(void)) {
 }
 
 int system(const char *command) {
-    (void)command;
-    errno = ENOSYS;
-    return -1;
+    if (!command) return 1; /* shell is available */
+    long pid = (long)syscall0(SYS_FORK);
+    if (pid < 0) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (pid == 0) {
+        char *argv[4];
+        argv[0] = (char *)"/bin/ysh";
+        argv[1] = (char *)"-c";
+        argv[2] = (char *)command;
+        argv[3] = NULL;
+        syscall3(SYS_EXECVE, (u64)(usize)"/bin/ysh", (u64)(usize)argv, 0);
+        syscall1(SYS_EXIT, 127);
+        for (;;) { }
+    }
+    int st = 0;
+    long w = (long)syscall3(SYS_WAITPID, (u64)pid, (u64)(usize)&st, 0);
+    if (w < 0) {
+        errno = ECHILD;
+        return -1;
+    }
+    return (int)((st >> 8) & 0xff);
 }
 
 /* ---- qsort (non-recursive introsort simplified as insertion sort for small N) ---- */

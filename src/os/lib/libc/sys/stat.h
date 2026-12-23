@@ -49,9 +49,13 @@ int fstat(int fd, struct stat *st);
 int lstat(const char *path, struct stat *st);
 static inline int fstatat(int dirfd, const char *path, struct stat *st, int flags) {
     yam_stat_t yst;
-    int rc = (int)syscall4(SYS_FSTATAT, (u64)dirfd, (u64)path, (u64)&yst, (u64)flags);
-    if (rc < 0 || !st) {
-        errno = ENOENT;
+    long rc = (long)syscall4(SYS_FSTATAT, (u64)dirfd, (u64)path, (u64)&yst, (u64)flags);
+    if (rc < 0) {
+        __yam_errno_ret(rc);
+        return -1;
+    }
+    if (!st) {
+        errno = EFAULT;
         return -1;
     }
     st->st_dev = yst.dev;
@@ -76,9 +80,7 @@ static inline int faccessat(int dirfd, const char *path, int mode, int flags) {
 }
 static inline int fchmod(int fd, mode_t mode) { (void)fd; (void)mode; return 0; }
 static inline int chmod(const char *path, mode_t mode) {
-    int rc = (int)syscall2(SYS_CHMOD, (u64)path, (u64)mode);
-    if (rc < 0) errno = ENOENT;
-    return rc;
+    return (int)__yam_errno_ret((long)syscall2(SYS_CHMOD, (u64)path, (u64)mode));
 }
 static inline int lchmod(const char *path, mode_t mode) { (void)path; (void)mode; return 0; }
 static inline int fchmodat(int dirfd, const char *path, mode_t mode, int flags) {

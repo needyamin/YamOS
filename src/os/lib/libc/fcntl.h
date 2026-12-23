@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include "../libyam/syscall.h"
+#include "errno.h"
 
 #define O_RDONLY   0x0000
 #define O_WRONLY   0x0001
@@ -13,7 +14,9 @@
 #define O_APPEND   0x0400
 #define O_NONBLOCK 0x0800
 #define O_NOFOLLOW 0x1000
+#define O_DIRECTORY 0x2000
 #define O_DIRECT   0x4000
+#define O_CLOEXEC  0x8000
 
 #define F_GETFD 1
 #define F_SETFD 2
@@ -43,7 +46,7 @@ struct flock {
 };
 
 static inline int flock(int fd, int operation) {
-    return (int)syscall2(SYS_FLOCK, (u64)fd, (u64)operation);
+    return (int)__yam_errno_ret((long)syscall2(SYS_FLOCK, (u64)fd, (u64)operation));
 }
 
 static inline int fcntl(int fd, int cmd, ...) {
@@ -56,7 +59,7 @@ static inline int fcntl(int fd, int cmd, ...) {
         arg = (u64)va_arg(ap, void *);
     }
     va_end(ap);
-    return (int)syscall3(SYS_FCNTL, (u64)fd, (u64)cmd, arg);
+    return (int)__yam_errno_ret((long)syscall3(SYS_FCNTL, (u64)fd, (u64)cmd, arg));
 }
 
 #endif

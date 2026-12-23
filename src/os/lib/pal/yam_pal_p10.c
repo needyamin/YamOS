@@ -629,6 +629,8 @@ int64_t yam_pal_p10_copy_file(const char *src, const char *dst) {
     free(buf);
     close(sfd);
     close(dfd);
+    /* Ensure copied binaries/libraries carry execute permission for exec DAC. */
+    (void)syscall2(SYS_CHMOD, (u64)(uintptr_t)dst, 0755u);
     return total;
 }
 

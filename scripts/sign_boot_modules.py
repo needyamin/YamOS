@@ -7,16 +7,21 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sign_runtime_manifest import ed25519_pubkey, ed25519_sign, ed25519_verify
+from ensure_signing_keys import ensure_ed25519
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--boot-dir", required=True)
-    ap.add_argument("--seed-file", required=True)
+    ap.add_argument("--seed-file", default=None,
+                    help="Ed25519 seed file (default: build/keys/ via ensure_signing_keys.py)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
-    seed_hex = open(args.seed_file, "r", encoding="utf-8").read().strip()
+    seed_file = args.seed_file
+    if not seed_file:
+        seed_file, _, _ = ensure_ed25519(verbose=False)
+    seed_hex = open(seed_file, "r", encoding="utf-8").read().strip()
     seed = bytes.fromhex(seed_hex)
     if len(seed) != 32:
         raise ValueError("seed must be 32 bytes")

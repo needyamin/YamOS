@@ -12,6 +12,11 @@
 #define ETH_ALEN         6
 #define ETH_TYPE_IP   0x0800
 #define ETH_TYPE_ARP  0x0806
+#define ETH_TYPE_IPV6 0x86DD
+#define ETH_TYPE_VLAN 0x8100   /* IEEE 802.1Q Customer VLAN tag */
+#define VLAN_HLEN     4u
+#define VLAN_VID_MAX  4094u
+#define VLAN_VID_NONE 0xFFFFu  /* "not a VLAN interface" / wildcard in rules */
 
 /* ---- IP Protocol Numbers ---- */
 #define IP_PROTO_ICMP    1
@@ -67,6 +72,8 @@ typedef enum {
     NET_IF_NIC      = 1,
     NET_IF_BRIDGE   = 2,
     NET_IF_VETH     = 3,
+    NET_IF_VLAN     = 4,
+    NET_IF_WIREGUARD = 5,
 } net_if_kind_t;
 
 struct net_if;
@@ -89,6 +96,9 @@ typedef struct net_if {
     u16  tx_queues;
     u32  bridge_id;     /* 0 if not enslaved, else bridge net_if_t.id */
     u32  peer_if_id;    /* 0 if not veth, else peer net_if_t.id */
+    u32  parent_if_id;  /* Phase 9 t2: VLAN parent net_if_t.id (0 if none) */
+    u16  vlan_id;       /* Phase 9 t2: VLAN VID (1..4094) or VLAN_VID_NONE */
+    u16  vlan_pcp;      /* Phase 9 t2: 802.1p priority (0..7) */
     u64  rx_packets;
     u64  rx_bytes;
     u64  rx_errors;
@@ -257,6 +267,17 @@ int  net_veth_create_pair(const char *name_a, u32 ns_a, u32 ip_a, u8 pfx_a,
                           const char *name_b, u32 ns_b, u32 ip_b, u8 pfx_b);
 void net_if_tx(net_if_t *nif, u16 qid, const void *buf, usize len);
 
+/* ---- Phase 9 t3: WireGuard-compatible tunnel interfaces (wg0) ---- */
+void wireguard_init(void);
+void wireguard_poll(void);
+
+/* ---- Phase 9 t2: IEEE 802.1Q VLAN virtual interfaces ---- */
+int  net_vlan_create(u32 parent_if_id, u16 vid, const char *name_override);
+int  net_vlan_delete(u32 if_id);
+int  net_vlan_snapshot(net_if_t *out, int max);
+void net_vlan_get_stats(u64 *tagged_tx, u64 *stripped_rx, u64 *unknown_drops);
+int  net_vlan_selftest(u64 *out_tx, u64 *out_rx, u64 *out_drop);
+
 /* ---- NAPI & Toeplitz RSS ---- */
 u32  net_rss_hash_ipv4(u32 src_ip, u32 dst_ip, u16 src_port, u16 dst_port, u8 proto);
 u16  net_rss_select_queue(const void *eth_frame, usize len, u16 num_queues);
@@ -267,6 +288,24 @@ void net_napi_register(net_napi_t *n);
 void net_napi_schedule(net_napi_t *n);
 int  net_napi_poll_all(void);
 int  net_napi_stats(net_napi_t *out, int max);
+
+/* ---- Phase 10 t4: NIC Hardware Compatibility List probe ---- */
+typedef struct {
+    char name[16];
+    char devices[48];
+    u16  vendor;
+    u32  speed_mbps;
+    u16  max_queues;
+    u16  bound;
+    u16  link_up;
+    u16  rx_queues;
+    u16  tx_queues;
+    u16  support;      /* 0 = datapath, 1 = identify baseline */
+    u8   mac[6];
+} net_hcl_info_t;
+int  net_hcl_count(void);
+int  net_hcl_get(u32 idx, net_hcl_info_t *out);
+const char *net_bound_driver(void);
 
 /* ---- ARP API ---- */
 bool arp_lookup(u32 ip, u8 mac_out[6]);
@@ -282,7 +321,11 @@ void arp_handle_if(net_if_t *nif, const void *buf, usize len);
 #define NET_FILTER_ACCEPT  0
 #define NET_FILTER_DROP    1
 typedef int (*net_filter_hook_t)(net_if_t *nif, int dir, ip_hdr_t *ip, usize ip_len);
+typedef int (*net_filter_hook6_t)(net_if_t *nif, int dir, void *ip6_hdr, usize ip_len);
 void net_set_filter_hook(net_filter_hook_t fn);
+void net_set_filter_hook6(net_filter_hook6_t fn);
+net_filter_hook_t net_get_filter_hook(void);
+net_filter_hook6_t net_get_filter_hook6(void);
 
 void ip_send(u32 dst_ip, u8 proto, const void *payload, usize payload_len);
 void ip_send_ex(u32 ns_id, u32 src_ip, u32 dst_ip, u8 proto, const void *payload, usize payload_len);
@@ -308,6 +351,15 @@ bool udp_is_nonblock(int fd);
 void udp_register_callback(u16 port, udp_callback_t cb);
 void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usize len);
 
+/* Phase 9 t1: IPv6 (AF_INET6) UDP sockets */
+int  udp_socket_v6(void);
+int  udp_set_v6(int fd);
+int  udp_bind_v6(int fd, const u8 addr[16], u16 port);
+int  udp_sendto_v6(int fd, const void *data, usize len, const u8 dst[16], u16 dst_port);
+int  udp_recvfrom_v6(int fd, void *buf, usize max_len, u8 src_out[16],
+                     u16 *src_port_out, bool nonblock);
+bool udp_is_v6(int fd);
+
 /* ---- TCP API ---- */
 int  tcp_socket(void);
 int  tcp_socket_nonblock(void);
@@ -317,6 +369,7 @@ void tcp_set_reuseport(int fd, bool enable);
 void tcp_set_reuseaddr(int fd, bool enable);
 void tcp_set_nodelay(int fd, bool enable);
 int  tcp_set_bufsize(int fd, bool is_send, u32 bytes);
+void tcp_set_rcv_timeout(int fd, u64 timeout_ms);
 int  tcp_get_peer(int fd, u32 *ip_out, u16 *port_out);
 int  tcp_get_local(int fd, u32 *ip_out, u16 *port_out);
 int  tcp_bind(int fd, u32 local_ip, u16 port);
@@ -335,6 +388,18 @@ int  tcp_close(int fd);
 void tcp_timer_tick(void);
 void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp, const void *data, usize data_len);
 
+/* Phase 9 t1: IPv6 (AF_INET6) TCP sockets */
+int  tcp_socket_v6(void);
+int  tcp_set_v6(int fd);
+bool tcp_is_v6(int fd);
+int  tcp_bind_v6(int fd, const u8 addr[16], u16 port);
+int  tcp_connect_v6(int fd, const u8 dst[16], u16 dst_port);
+int  tcp_get_peer_v6(int fd, u8 ip_out[16], u16 *port_out);
+int  tcp_get_local_v6(int fd, u8 ip_out[16], u16 *port_out);
+int  tcp_listen_v6(int fd, u16 port);
+/* Returns the IPv6 address the stack would use to reach dst on the route's iface. */
+void ipv6_pick_src(u32 ns_id, const u8 dst[16], u8 src_out[16], u32 *out_if_id);
+
 /* TCP Phase 7 telemetry & tuning */
 typedef struct {
     u64 active_sockets;
@@ -348,11 +413,38 @@ typedef struct {
     u64 cubic_adjusts;
     u64 reuseport_dispatches;
     u64 rst_sent;
+    u64 bbr_adjusts;
+    u64 cc_switches;
 } tcp_stats_t;
 void tcp_get_stats(tcp_stats_t *out);
 void tcp_set_syncookies_force(bool force);
 bool tcp_get_syncookies_force(void);
 void tcp_register_notify_hook(void (*fn)(int tcp_fd, u32 events));
+
+/* Phase 9 t4: pluggable TCP congestion control + integer BBRv2 pacing */
+typedef struct {
+    u8   cc_id;         /* TCP_CC_CUBIC / TCP_CC_BBR2 */
+    u8   cc_mode;       /* BBR mode: 0 startup, 1 drain, 2 probe_bw, 3 probe_rtt */
+    u8   cc_state;      /* socket state */
+    u8   reserved;
+    u32  cwnd;
+    u32  ssthresh;
+    u32  pacing_rate;   /* bytes/sec (0 = unpaced) */
+    u32  btl_bw;        /* estimated bottleneck bandwidth, bytes/sec */
+    u32  min_rtt_ms;
+    u32  srtt_ms;
+    u32  pacing_gain;   /* x1000 */
+    u32  cwnd_gain;     /* x1000 */
+    u64  cc_adjusts;
+} tcp_cc_info_t;
+
+int  tcp_set_congestion(int fd, const char *name);
+int  tcp_get_congestion(int fd, char *name, usize cap);
+int  tcp_set_default_congestion(const char *name);
+const char *tcp_default_congestion_name(void);
+int  tcp_default_congestion_id(void);
+int  tcp_get_cc_info(int fd, tcp_cc_info_t *out);
+int  tcp_cc_selftest(u64 *out_cwnd, u64 *out_pacing, u64 *out_btl_bw, u64 *out_mode);
 
 /* ---- DHCP API ---- */
 void dhcp_start(void);
@@ -392,5 +484,10 @@ const char *net_sock_state_name(u8 state);
 u8   net_prefix_from_mask(u32 mask);
 u32  net_mask_from_prefix(u8 prefix);
 const char *net_proto_name(u8 proto);
+
+/* Phase 5 corpus fuzz entry points (bounds-checked parsers, no state leak). */
+int tcp_fuzz_options(const u8 *pkt, usize len);
+int dns_fuzz_packet(const void *data, usize len);
+int dhcp_fuzz_packet(const void *data, usize len);
 
 #endif

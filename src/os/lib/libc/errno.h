@@ -54,5 +54,16 @@
 #define ECONNRESET 104 /* Connection reset by peer */
 #define ENETUNREACH 101 /* Network unreachable */
 
-/* Per-task errno — accessed via syscall */
-extern int errno;
+/* Per-thread errno — backed by the TLS control block (%fs:0 + 24). */
+int *__errno_location(void);
+#define errno (*__errno_location())
+
+/* Normalize a raw kernel return value: negative values are -errno. */
+static inline long __yam_errno_ret(long rc) {
+    if (rc < 0) {
+        long e = -rc;
+        if (e <= 0 || e >= 4096) e = EIO;
+        errno = (int)e;
+    }
+    return rc;
+}

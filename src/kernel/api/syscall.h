@@ -39,7 +39,7 @@
 /* Privileged Driver Syscalls (OS Level) */
 #define SYS_IOPORT_READ       30
 #define SYS_IOPORT_WRITE      31
-#define SYS_IRQ_SUBSCRIBE     32
+#define SYS_IRQ_SUBSCRIBE     32 /* Unsupported: explicitly returns -ENOSYS */
 #define SYS_MAP_MMIO          33
 #define SYS_PCI_CONFIG_READ   34
 
@@ -94,7 +94,7 @@
 #define SYS_SIGPROCMASK       90
 #define SYS_SIGRETURN         91
 
-/* Touchscreen (new in v0.3.0) */
+/* Touchscreen (unsupported: explicitly return -ENOSYS) */
 #define SYS_TOUCH_CALIBRATE   56
 #define SYS_TOUCH_GET_SLOTS   57
 #define SYS_GESTURE_CONFIG    58
@@ -171,7 +171,254 @@
 #define SYS_UNAME             150
 #define SYS_BOOT_CTL          151
 
-#define SYS_MAX               152
+/* Phase 4: /dev/fb0 GOP/Limine framebuffer control */
+#define SYS_FB_CTL            152
+
+/* Phase 6: POSIX & Linux compatibility surface */
+#define SYS_IOCTL             153
+#define SYS_PTY_CTL           154
+#define SYS_INOTIFY_CTL       155
+#define SYS_PIDFD_CTL         156
+#define SYS_PERSONALITY       157
+#define SYS_JOB_CTL           158
+
+/* Phase 7: production security (seccomp, keyring lifecycle, TPM2) */
+#define SYS_SECCOMP_CTL       159
+#define SYS_METRICS_CTL       166   /* Phase 9 t6: /proc/metrics histograms + trace ring + arch probes */
+#define SYS_KEYRING_CTL       160
+#define SYS_TPM_CTL           161
+
+/* Phase 8: swap/zram reclaim, bus frameworks, ACPI thermal/power, ext4 interop */
+#define SYS_SWAP_CTL          162
+#define SYS_BUS_CTL           163
+#define SYS_ACPI_CTL          164
+#define SYS_EXT4_CTL          165
+
+/* Phase 10 t1: disk installer control plane (TUI + unattended answer file) */
+#define SYS_INSTALLER_CTL     168
+#define SYS_MAX               169
+
+#ifndef YAM_INSTALLER_CTL_ABI_DEFINED
+#define YAM_INSTALLER_CTL_ABI_DEFINED
+#define YAM_INSTALLER_OP_DISKS        1u
+#define YAM_INSTALLER_OP_BLK_READ     2u
+#define YAM_INSTALLER_OP_BLK_WRITE    3u
+#define YAM_INSTALLER_OP_BLK_FLUSH    4u
+#define YAM_INSTALLER_OP_FAT32_MKFS   5u
+#define YAM_INSTALLER_OP_YAMFS_MKFS   6u
+#define YAM_INSTALLER_OP_UNMOUNT      7u
+#define YAM_INSTALLER_OP_SET_ACCOUNT  8u
+#define YAM_INSTALLER_OP_TTY_GETC     9u
+#define YAM_INSTALLER_OP_READ_SECRET  10u  /* root-only: read /etc/yamos/{shadow,passwd} for target */
+
+#define YAM_INSTALLER_MAX_IO_BYTES    65536u
+
+typedef struct {
+    char name[32];
+    u64  sectors;
+    u32  sector_size;
+    u32  writable;
+    u32  kind;
+    u32  _pad;
+} yam_installer_disk_t;
+
+typedef struct {
+    char dev[32];
+    char name[64];    /* mount point / user */
+    char name2[64];   /* passphrase / password */
+    u64  lba;
+    u64  count;
+    u64  out1;
+    u64  out2;
+    u64  out3;
+    u64  out4;
+    u32  index;
+    u32  flags;       /* YAMFS_MKFS: bit0 = ChaCha20-Poly1305 volume encryption */
+    char outstr[128];
+} yam_installer_ctl_arg_t;
+#endif
+
+/* ---- Phase 6 ABI ---- */
+#ifndef YAM_TERMIOS_DEFINED
+#define YAM_TERMIOS_DEFINED
+#define YAM_NCCS              19
+#define YAM_VINTR             0
+#define YAM_VQUIT             1
+#define YAM_VERASE            2
+#define YAM_VKILL             3
+#define YAM_VEOF              4
+#define YAM_VTIME             5
+#define YAM_VMIN              6
+#define YAM_VSWTC             7
+#define YAM_VSTART            8
+#define YAM_VSTOP             9
+#define YAM_VSUSP             10
+#define YAM_VEOL              11
+#define YAM_VREPRINT          12
+#define YAM_VDISCARD          13
+#define YAM_VWERASE           14
+#define YAM_VLNEXT            15
+#define YAM_VEOL2             16
+
+#define YAM_IGNBRK            0x0001u
+#define YAM_BRKINT            0x0002u
+#define YAM_IGNPAR            0x0004u
+#define YAM_PARMRK            0x0008u
+#define YAM_INPCK             0x0010u
+#define YAM_ISTRIP            0x0020u
+#define YAM_INLCR             0x0040u
+#define YAM_IGNCR             0x0080u
+#define YAM_ICRNL             0x0100u
+#define YAM_IXON              0x0400u
+#define YAM_IXANY             0x0800u
+#define YAM_IXOFF             0x1000u
+
+#define YAM_OPOST             0x0001u
+#define YAM_ONLCR             0x0004u
+#define YAM_OCRNL             0x0008u
+#define YAM_ONOCR             0x0010u
+#define YAM_ONLRET            0x0020u
+
+#define YAM_CSIZE             0x0030u
+#define YAM_CS5               0x0000u
+#define YAM_CS6               0x0010u
+#define YAM_CS7               0x0020u
+#define YAM_CS8               0x0030u
+#define YAM_CSTOPB            0x0040u
+#define YAM_CREAD             0x0080u
+#define YAM_PARENB            0x0100u
+#define YAM_PARODD            0x0200u
+#define YAM_HUPCL             0x0400u
+#define YAM_CLOCAL            0x0800u
+#define YAM_B38400            0x000Fu
+
+#define YAM_ISIG              0x0001u
+#define YAM_ICANON            0x0002u
+#define YAM_ECHO              0x0008u
+#define YAM_ECHOE             0x0010u
+#define YAM_ECHOK             0x0020u
+#define YAM_ECHONL            0x0040u
+#define YAM_NOFLSH            0x0080u
+#define YAM_TOSTOP            0x0100u
+#define YAM_ECHOCTL           0x0200u
+#define YAM_ECHOPRT           0x0400u
+#define YAM_ECHOKE            0x0800u
+#define YAM_FLUSHO            0x1000u
+#define YAM_PENDIN            0x2000u
+#define YAM_IEXTEN            0x8000u
+
+typedef struct {
+    u32 c_iflag;
+    u32 c_oflag;
+    u32 c_cflag;
+    u32 c_lflag;
+    u8  c_line;
+    u8  c_cc[YAM_NCCS];
+    u8  _pad[2];
+    u32 c_ispeed;
+    u32 c_ospeed;
+} yam_termios_t;
+
+typedef struct {
+    u16 ws_row;
+    u16 ws_col;
+    u16 ws_xpixel;
+    u16 ws_ypixel;
+} yam_winsize_t;
+
+#define YAM_TCGETS            0x5401UL
+#define YAM_TCSETS            0x5402UL
+#define YAM_TCSETSW           0x5403UL
+#define YAM_TCSETSF           0x5404UL
+#define YAM_TIOCSCTTY         0x540EUL
+#define YAM_TIOCGPGRP         0x540FUL
+#define YAM_TIOCSPGRP         0x5410UL
+#define YAM_TIOCGWINSZ        0x5413UL
+#define YAM_TIOCSWINSZ        0x5414UL
+#define YAM_FIONREAD          0x541BUL
+#define YAM_TIOCNOTTY         0x5422UL
+#define YAM_FIONBIO           0x5421UL
+#define YAM_FIOCLEX           0x5451UL
+#define YAM_FIONCLEX          0x5450UL
+#endif
+
+#ifndef YAM_PTY_CTL_DEFINED
+#define YAM_PTY_CTL_DEFINED
+#define YAM_PTY_OPEN_MASTER   1u
+#define YAM_PTY_OPEN_SLAVE    2u
+#define YAM_PTY_GRANT         3u
+#define YAM_PTY_UNLOCK        4u
+#define YAM_PTY_PTSNAME       5u
+#define YAM_PTY_IS_MASTER     6u
+#define YAM_PTY_IS_SLAVE      7u
+#define YAM_PTY_MAX           16u
+#endif
+
+#ifndef YAM_INOTIFY_ABI_DEFINED
+#define YAM_INOTIFY_ABI_DEFINED
+#define YAM_IN_ACCESS         0x00000001u
+#define YAM_IN_MODIFY         0x00000002u
+#define YAM_IN_ATTRIB         0x00000004u
+#define YAM_IN_CLOSE_WRITE    0x00000008u
+#define YAM_IN_CLOSE_NOWRITE  0x00000010u
+#define YAM_IN_OPEN           0x00000020u
+#define YAM_IN_MOVED_FROM     0x00000040u
+#define YAM_IN_MOVED_TO       0x00000080u
+#define YAM_IN_CREATE         0x00000100u
+#define YAM_IN_DELETE         0x00000200u
+#define YAM_IN_DELETE_SELF    0x00000400u
+#define YAM_IN_MOVE_SELF      0x00000800u
+#define YAM_IN_UNMOUNT        0x00002000u
+#define YAM_IN_Q_OVERFLOW     0x00004000u
+#define YAM_IN_IGNORED        0x00008000u
+#define YAM_IN_ONLYDIR        0x01000000u
+#define YAM_IN_DONT_FOLLOW    0x02000000u
+#define YAM_IN_EXCL_UNLINK    0x04000000u
+#define YAM_IN_MASK_ADD       0x20000000u
+#define YAM_IN_ISDIR          0x40000000u
+#define YAM_IN_ONESHOT        0x80000000u
+#define YAM_IN_ALL_EVENTS     0x00000FFFu
+#define YAM_IN_NONBLOCK       0x00000800u
+#define YAM_IN_CLOEXEC        0x00080000u
+
+#define YAM_INOTIFY_CTL_INIT       1u
+#define YAM_INOTIFY_CTL_ADD_WATCH  2u
+#define YAM_INOTIFY_CTL_RM_WATCH   3u
+
+typedef struct {
+    i32 wd;
+    u32 mask;
+    u32 cookie;
+    u32 len;
+} yam_inotify_event_t;
+#endif
+
+#ifndef YAM_PIDFD_ABI_DEFINED
+#define YAM_PIDFD_ABI_DEFINED
+#define YAM_PIDFD_CTL_OPEN        1u
+#define YAM_PIDFD_CTL_SEND_SIGNAL 2u
+#define YAM_PIDFD_CTL_GETPID      3u
+#define YAM_PIDFD_NONBLOCK        0x00000800u
+#define YAM_PIDFD_CLOEXEC         0x00080000u
+#endif
+
+#ifndef YAM_JOB_CTL_DEFINED
+#define YAM_JOB_CTL_DEFINED
+#define YAM_JOB_SETPGID       1u
+#define YAM_JOB_GETPGRP       2u
+#define YAM_JOB_SETSID        3u
+#define YAM_JOB_GETSID        4u
+#define YAM_JOB_SETPGID_TASK  5u
+#endif
+
+#ifndef YAM_PERSONALITY_DEFINED
+#define YAM_PERSONALITY_DEFINED
+#define YAM_PERSONA_NATIVE    0u
+#define YAM_PERSONA_LINUX     0x0008u
+#define YAM_PERSONA_MASK      0x0008u
+#define YAM_PERSONALITY_GET   0u
+#define YAM_PERSONALITY_SET   1u
+#endif
 
 #define YAM_CAP_OP_QUERY      0u
 #define YAM_CAP_OP_DROP       1u
@@ -210,6 +457,17 @@
 #define YAM_PRESSURE_OP_POLL      2u
 #define YAM_PRESSURE_OP_INJECT    3u
 #define YAM_PRESSURE_OP_PSI       4u
+#define YAM_PRESSURE_OP_FAIL_INJECT 5u
+#define YAM_PRESSURE_OP_FAIL_STATS  6u
+#endif
+
+#ifndef YAM_FAIL_INJECT_STATS_T_DEFINED
+#define YAM_FAIL_INJECT_STATS_T_DEFINED
+typedef struct {
+    u64 fired;
+    u32 remaining;
+    u32 reserved;
+} yam_fail_inject_stats_t;
 #endif
 
 #define YAM_JIT_CAP_QUERY     0
@@ -219,7 +477,10 @@
 
 #define YAM_KEYRING_FLAG_PINNED 1u
 
+#define YAM_RLIMIT_DATA       2
+#define YAM_RLIMIT_NPROC      6
 #define YAM_RLIMIT_NOFILE     7
+#define YAM_RLIMIT_AS         9
 
 #ifndef YAM_ARCH_PRCTL_DEFINED
 #define YAM_ARCH_PRCTL_DEFINED
@@ -259,6 +520,7 @@ typedef struct {
 #define FUTEX_WAKE             1
 #define FUTEX_REQUEUE          3
 #define FUTEX_CMP_REQUEUE      4
+#define FUTEX_WAKE_OP          5
 #define FUTEX_WAIT_BITSET      9
 #define FUTEX_WAKE_BITSET      10
 #define FUTEX_PRIVATE_FLAG     128
@@ -268,6 +530,23 @@ typedef struct {
 #define FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFU
 #define FUTEX_OWNER_DIED       0x40000000U
 #define FUTEX_TID_MASK         0x3FFFFFFFU
+
+/* FUTEX_WAKE_OP encoded op (val3): [op:4][cmp:4][oparg:12][cmparg:12] */
+#define FUTEX_OP_SET           0
+#define FUTEX_OP_ADD           1
+#define FUTEX_OP_OR            2
+#define FUTEX_OP_ANDN          3
+#define FUTEX_OP_XOR           4
+#define FUTEX_OP_OPARG_SHIFT   8
+#define FUTEX_OP_CMP_EQ        0
+#define FUTEX_OP_CMP_NE        1
+#define FUTEX_OP_CMP_LT        2
+#define FUTEX_OP_CMP_LE        3
+#define FUTEX_OP_CMP_GT        4
+#define FUTEX_OP_CMP_GE        5
+#define FUTEX_OP(op, oparg, cmp, cmparg) \
+    ((((u32)(op) & 0xFu) << 28) | (((u32)(cmp) & 0xFu) << 24) | \
+     (((u32)(oparg) & 0xFFFu) << 12) | ((u32)(cmparg) & 0xFFFu))
 
 typedef struct {
     u64 next;
@@ -572,13 +851,24 @@ typedef struct {
 #define YAM_S_IFDIR 0040000
 #define YAM_S_IFCHR 0020000
 #define YAM_S_IFREG 0100000
+#define YAM_S_ISUID 04000
+#define YAM_S_ISGID 02000
 #define YAM_S_IRUSR 0400
 #define YAM_S_IWUSR 0200
 #define YAM_S_IXUSR 0100
+#define YAM_S_IRGRP 0040
+#define YAM_S_IWGRP 0020
+#define YAM_S_IXGRP 0010
+#define YAM_S_IROTH 0004
+#define YAM_S_IWOTH 0002
+#define YAM_S_IXOTH 0001
 
 #ifndef YAM_POSIX_LOCK_DEFINED
 #define YAM_POSIX_LOCK_DEFINED
+#define YAM_O_NOFOLLOW  0x1000u
+#define YAM_O_DIRECTORY 0x2000u
 #define YAM_O_DIRECT    0x4000u
+#define YAM_O_CLOEXEC   0x8000u
 #define YAM_F_RDLCK     0
 #define YAM_F_WRLCK     1
 #define YAM_F_UNLCK     2
@@ -608,6 +898,17 @@ typedef struct {
 #define YAMFS_CTL_CORRUPT_TEST   7u
 #define YAMFS_CTL_MKFS           8u
 #define YAMFS_CTL_SYNC           9u
+#define YAMFS_CTL_FUZZ_PARSE     10u
+/* Phase 8 t2: multi-device YamFS pools (mirror / RAID-Z1), scrub & hot rebuild */
+#define YAMFS_CTL_POOL_FORMAT    11u
+#define YAMFS_CTL_POOL_MOUNT     12u
+#define YAMFS_CTL_POOL_SCRUB     13u
+#define YAMFS_CTL_POOL_REBUILD   14u
+#define YAMFS_CTL_POOL_INFO      15u
+#define YAMFS_CTL_POOL_OFFLINE   16u
+#define YAMFS_CTL_POOL_MAX_DEVS  4u
+#define YAMFS_POOL_MODE_MIRROR   1u
+#define YAMFS_POOL_MODE_RAIDZ    2u
 
 typedef struct {
     char volume[64];
@@ -623,6 +924,14 @@ typedef struct {
     u64  lz4_saved_bytes;
     u32  snap_count;
     u32  active_sb_slot;
+    u32  pool_mode;
+    u32  pool_members;
+    u32  pool_online;
+    u32  _pool_pad;
+    u64  pool_degraded_reads;
+    u64  pool_repairs;
+    u64  pool_errors;
+    char pool_dev[YAMFS_CTL_POOL_MAX_DEVS][32];
 } yamfs_ctl_arg_t;
 #endif
 
@@ -747,6 +1056,27 @@ typedef struct {
 #define YAM_NET_CTL_NAPI_STATS       15u
 #define YAM_NET_CTL_LO_PING          16u
 #define YAM_NET_CTL_IF_SET_ADDR      17u
+#define YAM_NET_CTL_FUZZ_PARSER      18u
+#define YAM_NET_CTL_TCP_CC           19u   /* Phase 9 t4: pluggable CC / BBRv2 */
+#define YAM_NET_CTL_VLAN_CREATE      20u   /* Phase 9 t2: 802.1Q VLAN sub-iface */
+#define YAM_NET_CTL_VLAN_DEL         21u
+#define YAM_NET_CTL_VLAN_SELFTEST    22u
+#define YAM_NET_CTL_VLAN_STATS       23u
+#define YAM_NET_CTL_VLAN_LIST        24u
+#define YAM_NET_CTL_IPV6_ADDR_ADD    25u   /* Phase 9 t1: IPv6 control plane */
+#define YAM_NET_CTL_IPV6_ADDR_GET    26u
+#define YAM_NET_CTL_IPV6_PING        27u
+#define YAM_NET_CTL_IPV6_SELFTEST    28u
+#define YAM_NET_CTL_IPV6_NDP_COUNT   29u
+#define YAM_NET_CTL_IPV6_ROUTE_ADD   30u
+#define YAM_NET_CTL_IPV6_DHCP_START  31u
+#define YAM_NET_CTL_WG_CONFIG        32u   /* Phase 9 t3: WireGuard wg0 */
+#define YAM_NET_CTL_WG_ADD_PEER      33u
+#define YAM_NET_CTL_WG_HANDSHAKE     34u
+#define YAM_NET_CTL_WG_SELFTEST      35u
+#define YAM_NET_CTL_WG_STATS         36u
+#define YAM_NET_CTL_HCL_COUNT        37u   /* Phase 10 t4: NIC HCL catalog */
+#define YAM_NET_CTL_HCL_GET          38u
 
 typedef struct {
     char name[24];
@@ -765,7 +1095,39 @@ typedef struct {
     u64  out6;
     u64  out7;
     u64  out8;
+    char outstr[48];   /* Phase 9: textual result (e.g. IPv6 address) */
+    u8   addr[16];     /* Phase 9: binary address result (IPv6) */
+    /* Phase 9 t3: WireGuard control plane */
+    u8   wg_privkey[32];
+    u8   wg_peer[32];
+    u8   wg_psk[32];
+    u32  wg_allowed_ip;
+    u32  wg_allowed_mask;
+    u32  wg_endpoint_ip;
+    u16  wg_endpoint_port;
+    u16  wg_flags;
 } yam_net_ctl_arg_t;
+
+/* SYS_METRICS_CTL operations (Phase 9 t6) */
+#define YAM_METRICS_CTL_SELFTEST 0u
+#define YAM_METRICS_CTL_RESET    1u
+#define YAM_METRICS_CTL_TRACE    2u
+#define YAM_METRICS_CTL_INFO     3u
+#define YAM_METRICS_CTL_LA57     4u
+#define YAM_METRICS_CTL_NUMA     5u
+typedef struct {
+    u32 op;
+    u32 kind;
+    u32 arg;
+    u32 reserved;
+    u64 value;
+    u64 out1;
+    u64 out2;
+    u64 out3;
+    u64 out4;
+    u64 out5;
+    u64 out6;
+} yam_metrics_ctl_arg_t;
 
 /* ---- SYS_YFW_CTL operations (YamFilter) ---- */
 #define YFW_ACT_ALLOW      0u
@@ -801,6 +1163,15 @@ typedef struct {
     u32 burst;
     u64 hits;
     u64 drops;
+    /* Phase 9: VLAN + IPv6 matching (appended; Spid3r engine offsets 0..47 unchanged) */
+    u16 vlan_id;        /* 0xFFFF = any, 0 = untagged, 1..4094 = 802.1Q VID */
+    u16 reserved0;
+    u8  family;         /* 0 = any/IPv4, 4 = IPv4, 6 = IPv6 */
+    u8  src_v6_prefix;  /* 0..128 */
+    u8  dst_v6_prefix;  /* 0..128 */
+    u8  reserved1;
+    u8  src_v6[16];
+    u8  dst_v6[16];
 } yam_yfw_rule_t;
 
 typedef struct {
@@ -945,6 +1316,323 @@ typedef struct {
 
 #endif /* YAM_PHASE10_ABI_DEFINED */
 
+/* Phase 4: /dev/fb0 framebuffer control ABI */
+#ifndef YAM_PHASE4_FB_DEFINED
+#define YAM_PHASE4_FB_DEFINED
+#define YAM_FB_OP_QUERY       1u
+#define YAM_FBIO_QUERY        0x59464251ul
+typedef struct {
+    u64 width;
+    u64 height;
+    u64 pitch;      /* bytes per scanline */
+    u32 bpp;
+    u32 reserved;
+    u64 size;       /* total framebuffer byte size (pitch * height) */
+} yam_fb_info_t;
+#endif
+
+
+#ifndef YAM_PHASE7_SEC_ABI_DEFINED
+#define YAM_PHASE7_SEC_ABI_DEFINED
+
+/* ---- Phase 7 t3: seccomp-lite syscall sandbox (SYS_SECCOMP_CTL) ---- */
+#define YAM_SECCOMP_ACT_ALLOW 0u
+#define YAM_SECCOMP_ACT_ERRNO 1u
+#define YAM_SECCOMP_ACT_KILL  2u
+#define YAM_SECCOMP_ACT_AUDIT 3u
+
+#define YAM_SECCOMP_OP_SET           1u
+#define YAM_SECCOMP_OP_GET           2u
+#define YAM_SECCOMP_OP_APPLY_PROFILE 3u
+#define YAM_SECCOMP_OP_SEAL          4u
+#define YAM_SECCOMP_OP_NO_NEW_PRIVS  5u
+#define YAM_SECCOMP_OP_STATS         6u
+
+#define YAM_SECCOMP_FLAG_NNP   1u
+#define YAM_SECCOMP_FLAG_SEAL  2u
+
+#define YAM_SECCOMP_NR_MAX     256
+#define YAM_SECCOMP_MAX_RULES  16
+
+#define YAM_SECCOMP_PROFILE_NONE       0u
+#define YAM_SECCOMP_PROFILE_STRICT     1u
+#define YAM_SECCOMP_PROFILE_AUTHD      2u
+#define YAM_SECCOMP_PROFILE_YAMSSH     3u
+#define YAM_SECCOMP_PROFILE_YAMWEB     4u
+#define YAM_SECCOMP_PROFILE_MTLS_ADMIN 5u
+
+typedef struct {
+    u32 nr;
+    u32 action;
+    i32 err;
+    u32 _pad;
+} yam_seccomp_rule_t;
+
+typedef struct {
+    u32 active;
+    u32 sealed;
+    u32 default_act;
+    u32 no_new_privs;
+    u32 rule_count;
+    u32 generation;
+    u32 profile;
+    u32 _pad;
+    u64 allowed;
+    u64 denied;
+    u64 killed;
+    u64 audited;
+} yam_seccomp_info_t;
+
+/* ---- Phase 7 t2/t4: keyring lifecycle & volume keys (SYS_KEYRING_CTL) ---- */
+#define YAM_KEYRING_CTL_VERIFY_ID   1u
+#define YAM_KEYRING_CTL_ADD_KEY     2u
+#define YAM_KEYRING_CTL_ROTATE      3u
+#define YAM_KEYRING_CTL_REVOKE      4u
+#define YAM_KEYRING_CTL_LIST        5u
+#define YAM_KEYRING_CTL_COUNT       6u
+#define YAM_KEYRING_CTL_VOL_SET     7u
+#define YAM_KEYRING_CTL_VOL_GET     8u
+#define YAM_KEYRING_CTL_VOL_ZEROIZE 9u
+#define YAM_KEYRING_CTL_VOL_STATUS  10u
+#define YAM_KEYRING_CTL_GENERATION  11u
+
+#define YAM_KEYRING_KEYNAME_MAX     24
+
+typedef struct {
+    u32 id;
+    char name[YAM_KEYRING_KEYNAME_MAX];
+    u8  pubkey[32];
+    u32 generation;
+    u32 active;
+    u32 revoked;
+    u32 builtin;
+    u32 _pad;
+} yam_keyring_key_desc_t;
+
+/* ---- Phase 7 t5: TPM 2.0 measured boot & attestation (SYS_TPM_CTL) ---- */
+#define YAM_TPM_CTL_STATUS        1u
+#define YAM_TPM_CTL_PCR_READ      2u
+#define YAM_TPM_CTL_QUOTE         3u
+#define YAM_TPM_CTL_EVENT_LOG     4u
+#define YAM_TPM_CTL_ATTEST_VERIFY 5u
+#define YAM_TPM_CTL_SELFTEST      6u
+
+#define YAM_TPM_MAX_PCRS          24
+#define YAM_TPM_EVENT_MAX         32
+#define YAM_TPM_QUOTE_NONCE_BYTES 32
+
+typedef struct {
+    u32 present;
+    u32 version;      /* 0 = none, 2 = TPM 2.0 */
+    u32 iface;        /* 1 = CRB, 0 = TIS */
+    u32 pcr_count;
+    u32 event_count;
+    u32 measured;
+    u64 base_addr;
+} yam_tpm_status_t;
+
+typedef struct {
+    u32 index;
+    u32 _pad;
+    u8  digest[32];
+} yam_tpm_pcr_t;
+
+typedef struct {
+    u8  kind;          /* 1 = kernel, 2 = boot manifest, 3 = cmdline */
+    u8  _pad[3];
+    u32 pcr;
+    u32 data_len;
+    u8  digest[32];
+} yam_tpm_event_t;
+
+typedef struct {
+    u32 pcr_index;
+    u32 _pad;
+    u8  nonce[YAM_TPM_QUOTE_NONCE_BYTES];
+    u8  pcr_digest[32];
+    u8  signature[64];
+    u8  pubkey[32];
+} yam_tpm_quote_t;
+
+#endif /* YAM_PHASE7_SEC_ABI_DEFINED */
+
+/* ---- Phase 8 ABI: swap/zram, low-speed buses, ACPI power/thermal, ext4 ---- */
+#ifndef YAM_PHASE8_STORAGE_ABI_DEFINED
+#define YAM_PHASE8_STORAGE_ABI_DEFINED
+
+#define YAM_SWAP_CTL_INFO          1u
+#define YAM_SWAP_CTL_ENABLE_DISK   2u
+#define YAM_SWAP_CTL_DISABLE_DISK  3u
+#define YAM_SWAP_CTL_RECLAIM       4u
+#define YAM_SWAP_CTL_SELFTEST      5u
+
+typedef struct {
+    u64 zram_slots_total;
+    u64 zram_slots_used;
+    u64 disk_slots_total;
+    u64 disk_slots_used;
+    u64 swap_out_pages;
+    u64 swap_in_pages;
+    u64 swap_out_failures;
+    u64 swap_in_failures;
+    u64 bytes_out;
+    u64 bytes_in;
+    u64 oom_avoided;
+    u64 fork_shared_entries;
+    u64 zram_pages_stored;
+    u64 zram_pages_loaded;
+    u64 zram_bytes_in;
+    u64 zram_bytes_stored;
+    u64 zram_compressions;
+    u64 zram_raw_fallbacks;
+    u64 zram_decompress_errors;
+    u64 vmm_swap_out;
+    u64 vmm_swap_in;
+    u64 mglru_aged;
+    u64 mglru_evictions;
+    u64 mglru_gen_pages[4];
+    u64 pagecache_cached;
+    u64 pagecache_hits;
+    u64 pagecache_misses;
+    u64 pagecache_evictions;
+    u64 pagecache_hit_permille;
+    u64 pagecache_frag_pct;
+} yam_swap_info_t;
+
+#define YAM_BUS_I2C                0u
+#define YAM_BUS_SPI                1u
+#define YAM_BUS_GPIO               2u
+#define YAM_BUS_CTL_INFO           1u
+#define YAM_BUS_CTL_I2C_XFER       2u
+#define YAM_BUS_CTL_SPI_XFER       3u
+#define YAM_BUS_CTL_GPIO_GET       4u
+#define YAM_BUS_CTL_GPIO_SET       5u
+#define YAM_BUS_CTL_SELFTEST       6u
+/* Phase 8 t4: AHCI/xHCI hotplug scan + storage/HID telemetry */
+#define YAM_BUS_CTL_HOTPLUG_POLL   7u
+#define YAM_BUS_CTL_STORAGE_INFO   8u
+
+/* Capability-gated /dev/i2c0, /dev/spi0, /dev/gpio0, /dev/acpi ioctl commands */
+#define YAM_BUSIO_INFO             0x4201u
+#define YAM_BUSIO_I2C_XFER         0x4202u
+#define YAM_BUSIO_SPI_XFER         0x4203u
+#define YAM_BUSIO_GPIO_GET         0x4204u
+#define YAM_BUSIO_GPIO_SET         0x4205u
+#define YAM_ACPIIO_INFO            0x4301u
+#define YAM_ACPIIO_THERMAL         0x4302u
+#define YAM_ACPIIO_BATTERY         0x4303u
+#define YAM_ACPIIO_POWER_BUTTON    0x4304u
+
+typedef struct {
+    u32 kind;       /* YAM_BUS_* */
+    u32 index;      /* controller index */
+    u32 addr;       /* I2C 7-bit address / SPI device / GPIO pin */
+    u32 flags;      /* I2C: 1=read, 0=write; SPI: mode bits */
+    u32 len;
+    u32 rc;
+    u64 value;
+    u8  data[64];
+} yam_bus_arg_t;
+
+typedef struct {
+    u32 kind;       /* YAM_BUS_I2C/SPI/GPIO */
+    u32 index;
+    u32 present;
+    u32 caps;
+    u32 base_addr;
+    u32 irq;
+    char name[32];
+} yam_bus_info_t;
+
+typedef struct {
+    u32 ahci_ctrls;
+    u32 ahci_ports;
+    u32 ahci_devices;
+    u32 ahci_online;
+    u64 ahci_io_count;
+    u64 ahci_errors;
+    u64 ahci_hotplug_events;
+    u32 xhci_ctrls;
+    u32 xhci_ports;
+    u32 xhci_devices;
+    u32 xhci_online;
+    u32 xhci_hid;
+    u32 xhci_msc;
+    u32 _pad;
+    u64 xhci_io_count;
+    u64 xhci_errors;
+    u64 xhci_hotplug_events;
+} yam_storage_info_t;
+
+#define YAM_ACPI_CTL_INFO          1u
+#define YAM_ACPI_CTL_THERMAL       2u
+#define YAM_ACPI_CTL_BATTERY       3u
+#define YAM_ACPI_CTL_POWER_BUTTON  4u
+#define YAM_ACPI_CTL_AML_SELFTEST  5u
+
+#define YAM_ACPI_MAX_THERMAL       8u
+#define YAM_ACPI_MAX_BATTERY       4u
+
+typedef struct {
+    u32 thermal_count;
+    u32 battery_count;
+    u32 power_button_pending;
+    u32 power_events;
+    u32 has_fadt;
+    u32 has_ec;
+    u32 aml_tables;
+    u32 aml_ops;
+    u32 power_button_gpe;
+    u32 _pad;
+    u64 pm1a_evt_blk;
+    u64 aml_steps_max;
+} yam_acpi_info_t;
+
+typedef struct {
+    u32 index;
+    u32 kind;          /* 1 = thermal zone, 2 = battery */
+    u32 state;         /* battery: 0 unknown, 1 charging, 2 discharging, 3 full */
+    u32 present;
+    i32 temp_mc;       /* millidegrees C */
+    i32 critical_mc;
+    u32 rate_mw;
+    u32 capacity_mah;
+    u32 voltage_mv;
+    u32 percent;
+    char name[16];
+} yam_acpi_sensor_t;
+
+#define YAM_EXT4_CTL_MOUNT         1u
+#define YAM_EXT4_CTL_INFO          2u
+#define YAM_EXT4_CTL_SYNC          3u
+#define YAM_EXT4_CTL_UMOUNT        4u
+#define YAM_EXT4_CTL_STATFS        5u
+
+typedef struct {
+    char volume[64];     /* block device name or mount point */
+    char name[64];       /* mount point for MOUNT/UMOUNT */
+    u64  uarg1;          /* MOUNT: 1 = read-write, 0 = read-only */
+    u64  uarg2;
+    u64  blocks;
+    u64  free_blocks;
+    u64  inodes;
+    u64  free_inodes;
+    u64  files;
+    u64  dirs;
+    u64  bytes_written;
+    u64  bytes_read;
+    u64  journal_txns;
+    u64  journal_replays;
+    u64  extents_read;
+    u64  xattrs_read;
+    u32  block_size;
+    u32  rw;
+    u32  journal_present;
+    u32  state;
+} yam_ext4_ctl_arg_t;
+
+#endif /* YAM_PHASE8_STORAGE_ABI_DEFINED */
+
 typedef struct syscall_frame {
     u64 r10;
     u64 r9;
@@ -965,6 +1653,7 @@ typedef struct syscall_frame {
 } syscall_frame_t;
 
 void syscall_init(void);
+void syscall_abi_selftest(void);
 void syscall_dispatch_frame(syscall_frame_t *frame);
 i64  syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
 

@@ -4,7 +4,12 @@
  * L2 software bridges with MAC FDB, container veth pairs, NAPI & Toeplitz RSS.
  * ============================================================================ */
 #include "net.h"
+#include "ipv6.h"
 #include "../drivers/net/virtio_net.h"
+#include "../drivers/net/e1000.h"
+#include "../drivers/net/igb.h"
+#include "../drivers/net/ixgbe.h"
+#include "../drivers/net/ice.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
@@ -23,14 +28,61 @@ bool e1000_init(void);
 typedef struct {
     const char *name;
     bool (*init)(void);
+    u16  vendor;
+    const char *devices;   /* comma-separated PCI device IDs */
+    u32  speed_mbps;
+    u16  max_queues;
+    u8   support;          /* 0 = datapath, 1 = identify baseline */
 } nic_driver_t;
 
+/* Phase 10 t4: probe order and HCL catalog.  Order matters: the first driver
+ * that matches a present PCI device binds.  Server NIC families (igb 1GbE,
+ * ixgbe 10GbE, ice 25/100GbE) are appended after the existing drivers. */
 static const nic_driver_t g_nics[] = {
-    { "virtio-net", virtio_net_init },
-    { "ena",        ena_init        },
-    { "gvnic",      gvnic_init      },
-    { "e1000",      e1000_init      },
+    { "virtio-net", virtio_net_init, 0x1AF4, "1000,1041",        10000,   8, 0 },
+    { "ena",        ena_init,        0x1D0F, "ec20,ec21",        25000,   8, 0 },
+    { "gvnic",      gvnic_init,      0x1AE0, "0042",             10000,   8, 0 },
+    { "e1000",      e1000_init,      0x8086, "100e,100f,1004",    1000,   1, 0 },
+    { "igb",        igb_init,        0x8086, "10c9,10e6,10e7,10e8,150e,1521,1533,1539", 1000, 8, 0 },
+    { "ixgbe",      ixgbe_init,      0x8086, "10b6,10db,10fb,10fc,1528,1563,15ac,15ad,15ae", 10000, 64, 0 },
+    { "ice",        ice_init,        0x8086, "1592,1593,159b,1889", 100000, 256, 1 },
 };
+
+static const char *g_bound_nic = NULL;
+
+const char *net_bound_driver(void) { return g_bound_nic; }
+
+int net_hcl_count(void) {
+    return (int)(sizeof(g_nics) / sizeof(g_nics[0]));
+}
+
+int net_hcl_get(u32 idx, net_hcl_info_t *out) {
+    if (!out || idx >= (u32)(sizeof(g_nics) / sizeof(g_nics[0]))) return -1;
+    const nic_driver_t *d = &g_nics[idx];
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, d->name, sizeof(out->name) - 1);
+    strncpy(out->devices, d->devices, sizeof(out->devices) - 1);
+    out->vendor = d->vendor;
+    out->speed_mbps = d->speed_mbps;
+    out->max_queues = d->max_queues;
+    out->support = d->support;
+    out->bound = (g_bound_nic && strcmp(g_bound_nic, d->name) == 0) ? 1 : 0;
+    if (out->bound) {
+        out->link_up = (g_net_iface.link_up && g_net_iface.link_up()) ? 1 : 0;
+        memcpy(out->mac, g_net_iface.mac_addr, 6);
+        u16 q = 1;
+        if (strcmp(d->name, "virtio-net") == 0 && virtio_net_is_ready()) {
+            q = virtio_net_queue_pairs();
+        } else if (strcmp(d->name, "igb") == 0 && igb_is_ready()) {
+            q = igb_queue_pairs();
+        } else if (strcmp(d->name, "ixgbe") == 0 && ixgbe_is_ready()) {
+            q = ixgbe_queue_pairs();
+        }
+        out->rx_queues = q ? q : 1;
+        out->tx_queues = q ? q : 1;
+    }
+    return 0;
+}
 
 /* ---- Multi-interface, NetNS, Route & Bridge Tables ---- */
 typedef struct {
@@ -729,6 +781,182 @@ void net_if_tx(net_if_t *nif, u16 qid, const void *buf, usize len) {
     }
 }
 
+/* ---- Phase 9 t2: IEEE 802.1Q VLAN virtual interfaces ---- */
+
+static u64 g_vlan_tagged_tx = 0;
+static u64 g_vlan_stripped_rx = 0;
+static u64 g_vlan_unknown_drops = 0;
+
+static net_if_t *net_vlan_find(u32 parent_id, u16 vid) {
+    for (u32 i = 0; i < NET_MAX_IFACES; i++) {
+        if (g_ifaces[i].active && g_ifaces[i].kind == NET_IF_VLAN &&
+            g_ifaces[i].parent_if_id == parent_id && g_ifaces[i].vlan_id == vid)
+            return &g_ifaces[i];
+    }
+    return NULL;
+}
+
+static void vlan_send_fn(net_if_t *nif, u16 qid, const void *buf, usize len) {
+    if (!nif || !buf || len < ETH_HLEN) return;
+    net_if_t *parent = net_if_by_id(nif->parent_if_id);
+    if (!parent || !parent->is_up || !parent->send_fn) {
+        nif->tx_errors++;
+        return;
+    }
+    usize total = len + VLAN_HLEN;
+    u8 stack_buf[1600];
+    u8 *out = (total <= sizeof(stack_buf)) ? stack_buf : (u8 *)kmalloc(total);
+    if (!out) { nif->tx_errors++; return; }
+    /* dst MAC + src MAC, then 802.1Q tag, then original ethertype + payload */
+    memcpy(out, buf, 12);
+    out[12] = (u8)(ETH_TYPE_VLAN >> 8);
+    out[13] = (u8)(ETH_TYPE_VLAN & 0xFF);
+    u16 tci = (u16)(((u16)(nif->vlan_pcp & 0x7u) << 13) | (nif->vlan_id & 0x0FFFu));
+    out[14] = (u8)(tci >> 8);
+    out[15] = (u8)(tci & 0xFF);
+    memcpy(out + 16, (const u8 *)buf + 12, len - 12);
+    g_vlan_tagged_tx++;
+    net_if_tx(parent, qid, out, total);
+    if (out != stack_buf) kfree(out);
+}
+
+static bool vlan_link_up_fn(net_if_t *nif) {
+    if (!nif || !nif->is_up) return false;
+    net_if_t *parent = net_if_by_id(nif->parent_if_id);
+    return parent && parent->is_up;
+}
+
+int net_vlan_create(u32 parent_if_id, u16 vid, const char *name_override) {
+    if (vid < 1u || vid > VLAN_VID_MAX) return -1;
+    net_if_t *parent = net_if_by_id(parent_if_id);
+    if (!parent || !parent->active || parent->kind == NET_IF_VLAN) return -1;
+    net_if_t *dup = net_vlan_find(parent_if_id, vid);
+    if (dup) return (int)dup->id;
+
+    net_if_t v;
+    memset(&v, 0, sizeof(v));
+    if (name_override && *name_override) {
+        strncpy(v.name, name_override, sizeof(v.name) - 1);
+    } else {
+        usize plen = strlen(parent->name);
+        if (plen > sizeof(v.name) - 8) plen = sizeof(v.name) - 8;
+        memcpy(v.name, parent->name, plen);
+        v.name[plen] = '.';
+        /* decimal vid */
+        char digits[8];
+        int dn = 0;
+        u16 x = vid;
+        if (x == 0) digits[dn++] = '0';
+        while (x > 0 && dn < 6) { digits[dn++] = (char)('0' + (x % 10u)); x /= 10u; }
+        for (int i = 0; i < dn && plen + 1u + (usize)i + 1u < sizeof(v.name); i++)
+            v.name[plen + 1u + (usize)i] = digits[dn - 1 - i];
+        v.name[plen + 1u + (usize)dn] = '\0';
+    }
+    v.kind = NET_IF_VLAN;
+    v.is_up = true;
+    v.ns_id = parent->ns_id;
+    v.mtu = parent->mtu ? parent->mtu : 1500;
+    v.rx_queues = 1;
+    v.tx_queues = 1;
+    memcpy(v.mac_addr, parent->mac_addr, 6);
+    v.parent_if_id = parent_if_id;
+    v.vlan_id = vid;
+    v.vlan_pcp = 0;
+    v.send_fn = vlan_send_fn;
+    v.link_up_fn = vlan_link_up_fn;
+    return net_if_register(&v);
+}
+
+int net_vlan_delete(u32 if_id) {
+    net_if_t *v = net_if_by_id(if_id);
+    if (!v || v->kind != NET_IF_VLAN) return -1;
+    v->active = false;
+    v->is_up = false;
+    return 0;
+}
+
+int net_vlan_snapshot(net_if_t *out, int max) {
+    if (!out || max <= 0) return 0;
+    int n = 0;
+    for (u32 i = 0; i < NET_MAX_IFACES && n < max; i++) {
+        if (g_ifaces[i].active && g_ifaces[i].kind == NET_IF_VLAN)
+            out[n++] = g_ifaces[i];
+    }
+    return n;
+}
+
+void net_vlan_get_stats(u64 *tagged_tx, u64 *stripped_rx, u64 *unknown_drops) {
+    if (tagged_tx) *tagged_tx = g_vlan_tagged_tx;
+    if (stripped_rx) *stripped_rx = g_vlan_stripped_rx;
+    if (unknown_drops) *unknown_drops = g_vlan_unknown_drops;
+}
+
+/* Self-contained end-to-end VLAN test: veth pair + eth0.100-style sub-interfaces,
+ * a real 802.1Q-tagged ARP request/reply round trip, and an unknown-VID drop. */
+int net_vlan_selftest(u64 *out_tx, u64 *out_rx, u64 *out_drop) {
+    static u32 s_v0 = 0, s_v1 = 0, s_vlan0 = 0, s_vlan1 = 0;
+    if (s_vlan0 == 0) {
+        int ida = net_veth_create_pair("vl0", 0, 0, 0, "vl1", 0, 0, 0);
+        if (ida <= 0) return -1;
+        net_if_t *a = net_if_by_id((u32)ida);
+        net_if_t *b = a ? net_if_by_id(a->peer_if_id) : NULL;
+        if (!a || !b) return -1;
+        s_v0 = a->id;
+        s_v1 = b->id;
+        int va = net_vlan_create(s_v0, 100, "vl0.100");
+        int vb = net_vlan_create(s_v1, 100, "vl1.100");
+        if (va <= 0 || vb <= 0) return -1;
+        s_vlan0 = (u32)va;
+        s_vlan1 = (u32)vb;
+        net_if_set_addr(s_vlan0, 0x0A636401u, 24, 0); /* 10.99.100.1/24 */
+        net_if_set_addr(s_vlan1, 0x0A636402u, 24, 0); /* 10.99.100.2/24 */
+    }
+    net_if_t *v0 = net_if_by_id(s_vlan0);
+    net_if_t *v1 = net_if_by_id(s_vlan1);
+    if (!v0 || !v1) return -1;
+    u64 rx0_before = v0->rx_packets;
+    u64 rx1_before = v1->rx_packets;
+
+    /* Build ARP request: who-has 10.99.100.2 tell 10.99.100.1, sent from vlan0 */
+    u8 frame[ETH_HLEN + sizeof(arp_pkt_t)];
+    eth_frame_t *eth = (eth_frame_t *)frame;
+    arp_pkt_t *arp = (arp_pkt_t *)(frame + ETH_HLEN);
+    memset(eth->dst_mac, 0xFF, 6);
+    memcpy(eth->src_mac, v0->mac_addr, 6);
+    eth->ethertype = htons(ETH_TYPE_ARP);
+    arp->htype = htons(1);
+    arp->ptype = htons(ETH_TYPE_IP);
+    arp->hlen = 6;
+    arp->plen = 4;
+    arp->oper = htons(1);
+    memcpy(arp->sha, v0->mac_addr, 6);
+    arp->spa = htonl(0x0A636401u);
+    memset(arp->tha, 0, 6);
+    arp->tpa = htonl(0x0A636402u);
+    net_if_tx(v0, 0, frame, sizeof(frame));
+
+    /* Send an unknown-VID tagged frame directly on the parent: must be dropped */
+    u8 unknown[ETH_HLEN + VLAN_HLEN + 20];
+    memset(unknown, 0, sizeof(unknown));
+    memcpy(unknown, frame, 12);
+    unknown[12] = (u8)(ETH_TYPE_VLAN >> 8);
+    unknown[13] = (u8)(ETH_TYPE_VLAN & 0xFF);
+    unknown[14] = (u8)((999u >> 8) & 0x0F);
+    unknown[15] = (u8)(999u & 0xFF);
+    memcpy(unknown + 16, frame + 12, 20);
+    u64 drops_before = g_vlan_unknown_drops;
+    net_receive_if(net_if_by_id(s_v0), unknown, sizeof(unknown));
+    bool drop_ok = (g_vlan_unknown_drops == drops_before + 1u);
+
+    u8 learned[6];
+    bool arp_ok = arp_lookup(0x0A636401u, learned);
+    bool rx_ok = v1->rx_packets > rx1_before && v0->rx_packets > rx0_before;
+    if (out_tx) *out_tx = g_vlan_tagged_tx;
+    if (out_rx) *out_rx = g_vlan_stripped_rx;
+    if (out_drop) *out_drop = g_vlan_unknown_drops;
+    return (arp_ok && rx_ok && drop_ok && g_vlan_tagged_tx >= 2u && g_vlan_stripped_rx >= 2u) ? 0 : -1;
+}
+
 void net_receive_if(net_if_t *nif, const void *buf, usize len) {
     if (!buf || len < ETH_HLEN) return;
     if (!nif) nif = net_if_primary();
@@ -749,11 +977,38 @@ void net_receive_if(net_if_t *nif, const void *buf, usize len) {
     const u8 *payload = (const u8 *)buf + ETH_HLEN;
     usize payload_len = len - ETH_HLEN;
 
+    /* Phase 9 t2: 802.1Q tag strip + VLAN sub-interface dispatch */
+    if (type == ETH_TYPE_VLAN) {
+        if (payload_len < VLAN_HLEN + 2u) {
+            g_vlan_unknown_drops++;
+            if (nif) nif->rx_drops++;
+            return;
+        }
+        u16 tci = (u16)(((u16)payload[0] << 8) | payload[1]);
+        u16 vid = tci & 0x0FFFu;
+        u32 parent_id = nif ? nif->id : g_primary_if_id;
+        net_if_t *vif = net_vlan_find(parent_id, vid);
+        if (!vif || len - VLAN_HLEN > 1600u) {
+            g_vlan_unknown_drops++;
+            if (nif) nif->rx_drops++;
+            return;
+        }
+        u8 stripped[1600];
+        memcpy(stripped, buf, 12);
+        /* inner ethertype + payload move down by 4 bytes */
+        memcpy(stripped + 12, payload + 2, len - ETH_HLEN - 2u);
+        g_vlan_stripped_rx++;
+        net_receive_if(vif, stripped, len - VLAN_HLEN);
+        return;
+    }
+
     if (type == ETH_TYPE_ARP) {
         arp_handle_if(nif, payload, payload_len);
     } else if (type == ETH_TYPE_IP) {
         if (payload_len >= sizeof(ip_hdr_t))
             ip_receive_if(nif, (const ip_hdr_t *)payload, payload_len);
+    } else if (type == ETH_TYPE_IPV6) {
+        ipv6_receive_if(nif, payload, payload_len);
     }
 }
 
@@ -799,9 +1054,11 @@ void net_init(void) {
     net_ip_init();
     net_tcp_init();
     net_udp_init();
+    wireguard_init();
     net_icmp_init();
     net_dhcp_init();
     net_dns_init();
+    net_ipv6_init();
     net_http_init();
     net_tls_init();
 
@@ -811,6 +1068,7 @@ void net_init(void) {
     for (u32 i = 0; i < (u32)(sizeof(g_nics) / sizeof(g_nics[0])); i++) {
         if (g_nics[i].init()) {
             kprintf_color(0xFF00FF88, "[NET] nic bound: %s\n", g_nics[i].name);
+            g_bound_nic = g_nics[i].name;
             bound = true;
             break;
         }
@@ -835,6 +1093,14 @@ void net_init(void) {
         u16 qp = virtio_net_queue_pairs();
         eth0_tmpl.rx_queues = qp ? qp : 1;
         eth0_tmpl.tx_queues = qp ? qp : 1;
+    } else if (igb_is_ready()) {
+        u16 qp = igb_queue_pairs();
+        eth0_tmpl.rx_queues = qp ? qp : 1;
+        eth0_tmpl.tx_queues = qp ? qp : 1;
+    } else if (ixgbe_is_ready()) {
+        u16 qp = ixgbe_queue_pairs();
+        eth0_tmpl.rx_queues = qp ? qp : 1;
+        eth0_tmpl.tx_queues = qp ? qp : 1;
     }
     eth0_tmpl.send_fn = primary_bridge_send_fn;
     eth0_tmpl.poll_fn = primary_bridge_poll_fn;
@@ -850,6 +1116,7 @@ void net_init(void) {
 
 void net_poll(void) {
     net_napi_poll_all();
+    wireguard_poll();
     if (g_net_iface.poll) g_net_iface.poll();
 }
 

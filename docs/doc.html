@@ -398,14 +398,14 @@
 
   <main class="content">
     <header class="hero">
-      <div class="eyebrow">YamOS v1.0.0-LTS &middot; x86_64 Cloud Server Operating System &middot; Developer Reference</div>
+      <div class="eyebrow">YamOS v1.0.0-LTS &middot; x86_64 Cloud Server OS &middot; AArch64 / RISC-V 64 Bootstrap Ports &middot; Developer Reference</div>
       <h1>YamOS Capabilities, Architecture &amp; Explicit Boundaries</h1>
       <p class="lead">
         A developer-focused guide grounded in the live source tree and verification gates: what <strong>YamOS</strong> implements and proves today, what runtime contracts it exposes to C/C++ and <strong>Spid3r</strong> userland programs, and what is intentionally absent, stub-free, or deferred beyond <code>1.0.0-LTS</code>.
       </p>
       <div class="stat-row">
-        <div class="stat"><div class="k">Architecture</div><div class="v">x86_64 (SMP &le; 256)</div></div>
-        <div class="stat"><div class="k">Syscall ABI</div><div class="v">0 &ndash; 151 (SYS_MAX=152)</div></div>
+        <div class="stat"><div class="k">Architecture</div><div class="v">x86_64 (SMP &le; 256) + AArch64 / RISC-V 64 bootstrap</div></div>
+        <div class="stat"><div class="k">Syscall ABI</div><div class="v">0 &ndash; 168 (SYS_MAX=169)</div></div>
         <div class="stat"><div class="k">Physical RAM</div><div class="v">64 GiB+ (4T vmemmap)</div></div>
         <div class="stat"><div class="k">Primary App Langs</div><div class="v">Spid3r + C11/C++17 ELF</div></div>
         <div class="stat"><div class="k">Cloud Image Targets</div><div class="v">EC2 &middot; GCE &middot; Proxmox &middot; KVM</div></div>
@@ -415,10 +415,10 @@
     <section id="sec-what-is">
       <h2>1. What YamOS Is (and How It Differs from Linux)</h2>
       <p>
-        YamOS is a clean-slate, headless <code>x86_64</code> server operating system built from scratch around the <strong>YamGraph</strong> capability/resource graph and tightly integrated with the <strong>Spid3r</strong> language toolchain (<code>.matrix</code> / <code>.mt</code>). It is <strong>not Linux</strong> and does not emulate arbitrary Linux ABI syscalls or desktop POSIX.
+        YamOS is a clean-slate, headless <code>x86_64</code> server operating system built from scratch around the <strong>YamGraph</strong> capability/resource graph and tightly integrated with the <strong>Spid3r</strong> language toolchain (<code>.matrix</code> / <code>.mt</code>). It is <strong>not Linux</strong> and does not emulate arbitrary Linux ABI syscalls or desktop POSIX. x86_64 CPU/MMU/IRQ code sits behind the <code>arch_hal_t</code> boundary (<code>src/arch/arch.h</code>), and the same tree ships freestanding <code>aarch64</code> / <code>riscv64</code> bootstrap kernels for QEMU <code>virt</code> (<code>make verify-arch</code>).
       </p>
       <div class="banner warn">
-        <strong>Documentation policy:</strong> This tree avoids claiming features on boot logs alone. Capabilities listed under <em>Can Do</em> map directly to implemented code and automated QEMU/Docker verification gates (<code>make verify-log</code> and <code>verify-p0</code>..<code>verify-p11</code>); everything unimplemented or out-of-scope is listed explicitly in Section 4.
+        <strong>Documentation policy:</strong> This tree avoids claiming features on boot logs alone. Capabilities listed under <em>Can Do</em> map directly to implemented code and automated QEMU/Docker verification gates (<code>make verify-log</code>, <code>verify-p0</code>..<code>verify-p11</code>, <code>verify-installer</code>, <code>verify-cloud-publish</code>, <code>verify-soak</code>, <code>verify-hcl</code>, <code>verify-arch</code>, and the aggregate <code>verify-p10-gate</code>); everything unimplemented or out-of-scope is listed explicitly in Section 4.
       </div>
       <div class="table-wrap">
         <table>
@@ -446,9 +446,9 @@
 6. Interrupts &amp; SMP           ACPI/MADT (type 2 overrides + type 9 x2APIC) -&gt; APIC/IO-APIC/HPET -&gt; SMP APs -&gt; syscall_init().
 7. YamGraph                   yamgraph_init() + core PMM/VMM/heap resource nodes &amp; capability monitor.
 8. Self-tests &amp; banner        PMM, kprintf, ksyms, clock, Ed25519 keyring, W^X, SHA-256 audit chain -&gt; "YamOS v1.0.0-LTS".
-9. Drivers (unless safe-mode) PIT, PS/2 kbd (IRQ1-&gt;GSI1), PCIe ECAM/MSI-X, virtio-rng, NVMe, VirtIO 1.2 (blk/scsi/net), ENA/gVNIC, e1000, VFS/YamFS/bcache, net, evdev.
+9. Drivers (unless safe-mode) PIT, PS/2 kbd (IRQ1-&gt;GSI1), PCIe ECAM/MSI-X, virtio-rng, NVMe, VirtIO 1.2 (blk/scsi/net), AHCI SATA, xHCI USB, ENA/gVNIC, e1000/igb, I2C/SPI/GPIO, VFS/YamFS/ext4/bcache, net, evdev.
 10. Scheduler                 Red-black EEVDF + work stealing + NO_HZ tickless LAPIC/TSC-deadline timer + cgroup v2 + OOM.
-11. PID 1                     Boot init registers 54 Ed25519-pinned modules, launches authd/services (or /sbin/yamd DAG supervisor), &amp; starts console REPL.</code></pre>
+11. PID 1                     Boot init registers 62 Ed25519-pinned modules, launches authd/services (or /sbin/yamd DAG supervisor), &amp; starts console REPL.</code></pre>
     </section>
 
     <section id="sec-can-do">
@@ -540,7 +540,7 @@
           <ul class="clean">
             <li>Hardware mitigations: <strong>SMEP</strong>, <strong>SMAP</strong>, <strong>UMIP</strong>, stack-protector (<strong>SSP</strong>), strict <strong>W^X</strong>, kernel <strong>KASLR</strong>, user <strong>PIE ASLR</strong>, and <strong>Intel VT-d IOMMU</strong> DMA fault isolation.</li>
             <li><strong>YamGraph Reference Monitor</strong> (<code>SYS_CAP_CTL</code>): capability gating (<code>YAM_CAP_*</code>), hierarchical delegation/attenuation, and transitive revocation enforced across syscalls and Ring-3 apps.</li>
-            <li>Verified boot &amp; packages: Ed25519-signed boot <code>modules.manifest</code> (54 modules), <code>SEC-B</code> execution pins, and <code>YAMOSYPKG3</code> signature checks; PE32+ Authenticode + PK/KEK/DB ESL generation via <code>scripts/uefi_secureboot.py</code>.</li>
+            <li>Verified boot &amp; packages: Ed25519-signed boot <code>modules.manifest</code> (62 modules), <code>SEC-B</code> execution pins, and <code>YAMOSYPKG3</code> signature checks; PE32+ Authenticode + PK/KEK/DB ESL generation via <code>scripts/uefi_secureboot.py</code>.</li>
             <li>Services &amp; audit: <code>/bin/authd</code> (<code>Argon2id</code> + <code>/etc/yamos/shadow</code>), <code>/bin/yamssh</code> (<code>:22</code>, X25519, ChaCha20-Poly1305 &amp; AES-256-GCM, SFTP v3), <code>/bin/mtls-admin</code> (<code>:8443</code>), <code>/bin/yaudit</code> SHA-256 hash-chained log, and <strong><code>virtio-rng</code></strong> (Modern/Legacy) + <code>RDRAND</code>/<code>RDSEED</code> seeding a ChaCha20 CSPRNG.</li>
           </ul>
         </div>
@@ -555,6 +555,45 @@
             <li><strong><code>/bin/ypkg3</code></strong>: SAT dependency solver, Ed25519 trust rings, and atomic <strong>YamFS A/B boot environments</strong> with automatic rollback on failed health probes.</li>
             <li><strong><code>YamPods</code> (<code>/bin/yamctl</code>)</strong>: daemonless containers using kernel <code>PID</code>/<code>MNT</code>/<code>NET</code>/<code>IPC</code>/<code>UTS</code>/<code>USER</code> namespaces, strict <code>chroot</code> isolation, <code>podbr0</code>+<code>veth</code>, and CoW YamFS images.</li>
             <li><strong><code>/bin/cloud-init</code></strong> (EC2 IMDSv2, GCE, NoCloud), Ring-3 <code>/bin/ysh</code>, <code>/bin/yamlog</code>, <strong><code>make cloud-images</code></strong> (AWS EC2 <code>.raw</code>/<code>.vmdk</code>, GCE <code>.tar.gz</code>, Proxmox/KVM <code>.qcow2</code> + NoCloud ISO), <code>/bin/yam-fuzz</code>, <code>/bin/cloud-soak</code>, bit-for-bit <code>SOURCE_DATE_EPOCH</code> reproducibility, and signed SPDX 2.3 / CycloneDX 1.5 SBOMs.</li>
+            <li><strong>Installer &amp; publication:</strong> <code>/bin/yaminstall</code> interactive TUI + unattended answer-file installer (GPT, Limine BIOS/UEFI, FatFs ESP, YamFS + optional ChaCha20-Poly1305 encryption, Argon2id admin, opt-in service profiles), <code>scripts/publish_cloud_images.py</code> (Ed25519 <code>SHA256SUMS</code> + per-provider metadata verification, credential-free dry-run upload plan, tamper self-tests), and <code>scripts/run_soak.py</code> (RSS/slab/FD/p99 drift report; <code>make verify-soak</code> / <code>make soak-24h</code>).</li>
+          </ul>
+        </div>
+
+        <div class="card filterable" data-tags="swap zram mglru ext4 raid ahci xhci usb acpi aml hardware">
+          <div class="card-head">
+            <span class="card-title">Swap, MGLRU, ext4, RAID-Z &amp; Bare-Metal Hardware</span>
+            <span class="tag tag-ok">VERIFIED</span>
+          </div>
+          <ul class="clean">
+            <li><strong>Memory reclaim:</strong> <code>zram0</code> LZ4-lite compressed swap + optional disk swap, <strong>MGLRU</strong> multi-generational page aging, and a <code>swap</code> control surface (<code>SYS_SWAP_CTL</code>).</li>
+            <li><strong>Filesystems:</strong> Linux <code>ext4</code> read/write with <code>JBD2</code> journal replay and ordered writes (<code>src/fs/ext4/</code>, <code>SYS_EXT4_CTL</code>), plus multi-disk <strong>YamFS mirror / RAID-Z pools</strong> with scrub and rebuild (<code>yamfsctl</code> pool/scrub/rebuild/offline).</li>
+            <li><strong>Hardware:</strong> AHCI/SATA (<code>ahci0..</code>, DMA command list/FIS, hotplug), xHCI USB with Mass Storage BOT (<code>usb0</code>) and boot HID keyboard/mouse hotplug, capability-gated I2C/SPI/GPIO frameworks, and a bounded ACPI AML evaluator for thermal zones, battery and power button.</li>
+            <li><strong>Memory scale:</strong> <code>LA57</code> 5-level paging and ACPI <code>SRAT</code>/<code>SLIT</code> NUMA node-local PMM (<code>make verify-p9-gate</code> boots default, <code>-cpu max,la57=on</code> and 2-node NUMA guests).</li>
+          </ul>
+        </div>
+
+        <div class="card filterable" data-tags="ipv6 vlan wireguard bbrv2 quic http3 wasm metrics trace numa la57">
+          <div class="card-head">
+            <span class="card-title">Dual-Stack Networking, Transport &amp; Scale Telemetry</span>
+            <span class="tag tag-ok">VERIFIED</span>
+          </div>
+          <ul class="clean">
+            <li><strong>IPv6:</strong> dual-stack IPv6/ICMPv6/NDP/SLAAC/DHCPv6 alongside IPv4, <strong>802.1Q VLAN</strong> tagging, and <strong>WireGuard</strong> <code>wg0</code> (X25519 + ChaCha20-Poly1305 handshake).</li>
+            <li><strong>TCP &amp; HTTP/3:</strong> pluggable congestion control with integer <strong>BBRv2</strong>, plus <strong>QUIC / HTTP/3</strong> and fuel/memory-bounded <strong>Wasm</strong> workers (<code>src/os/lib/netp9/{quic_h3,wasm_mini}.c</code>).</li>
+            <li><strong>Telemetry:</strong> <code>/proc/metrics</code> latency histograms + trace ring (<code>SYS_METRICS_CTL</code>), periodic active-CPU load balancer, and <code>make verify-p9-gate</code> (20 checks across 3 QEMU boots).</li>
+          </ul>
+        </div>
+
+        <div class="card filterable" data-tags="arch hal aarch64 riscv64 arm64 riscv multiarch installer">
+          <div class="card-head">
+            <span class="card-title">Architecture HAL &amp; Multi-Arch Bootstrap Ports</span>
+            <span class="tag tag-ok">VERIFIED</span>
+          </div>
+          <ul class="clean">
+            <li><strong>HAL boundary:</strong> <code>arch_hal_t</code> vtable in <code>src/arch/arch.h</code> (MMU/IRQ/timer/IRQ-mask/halt/poweroff/reboot/serial/cpu id/count) selected via <code>arch_hal()</code>; x86_64 backend in <code>src/arch/x86_64/</code> (former <code>src/cpu/*</code> headers are forwarding shims). Boot log prints <code>[ARCH] HAL active: x86_64 ...</code>.</li>
+            <li><strong>AArch64 (QEMU <code>virt</code>):</strong> arm64 Image-header boot at EL1 with device tree in <code>x0</code>, 4-level 4 KiB MMU, GICv3 + ICC system registers, ARM generic timer PPI 30 at 100 Hz, PL011 console, PSCI <code>SYSTEM_OFF</code>, serial shell.</li>
+            <li><strong>RISC-V 64 (QEMU <code>virt</code>):</strong> OpenSBI S-mode payload at <code>0x80200000</code>, Sv39 gigapage paging, SBI TIME timer at 100 Hz with an S-mode trap handler, SBI console and SRST shutdown, serial shell.</li>
+            <li><code>make verify-arch</code> (<code>scripts/arch_smoke.py</code>) compiles both kernels, boots them, drives <code>arch</code>/<code>mem</code>/<code>uname</code>/<code>echo</code>/<code>ticks</code>/<code>halt</code> and checks timer interrupts advance (27 checks). Scope limits: <a href="known-issues.md"><code>known-issues.md</code></a>.</li>
           </ul>
         </div>
       </div>
@@ -563,7 +602,7 @@
     <section id="sec-cannot-do">
       <h2>4. What YamOS Cannot Do (Missing, Stub-Free &amp; Deferred)</h2>
       <div class="banner no">
-        <strong>Strict non-goals &amp; deliberate omissions:</strong> None of the items below exist in <code>YamOS 1.0.0-LTS</code>. Stubbed/fake drivers (earlier I2C/SPI, unimplemented AI accelerator ops <code>50..55</code>, dead XHCI/AHCI probes, and Wayland syscalls <code>20..23</code>) were intentionally removed rather than left reporting false success.
+        <strong>Strict non-goals &amp; deliberate omissions:</strong> None of the items below are supported in <code>YamOS 1.0.0-LTS</code>. Stubbed/fake paths (unimplemented AI accelerator ops <code>50..55</code>, retired Wayland syscalls <code>20..23</code>, and placeholder drivers that reported false success) were deleted rather than left in place. Phase 8&ndash;10 features that were previously listed here &mdash; swap/zram/MGLRU, AHCI/xHCI/I2C/SPI/GPIO, bounded ACPI AML, <code>ext4</code>/RAID-Z pools, IPv6/VLAN/WireGuard/BBRv2/QUIC, LA57/NUMA, and the <code>igb</code> NIC baseline &mdash; are now implemented and covered in Section 3.
       </div>
       <div class="table-wrap">
         <table>
@@ -578,48 +617,23 @@
             </tr>
             <tr class="filterable" data-tags="linux ubuntu abi compat glibc">
               <td><strong>Arbitrary Linux / Ubuntu ELFs</strong></td>
-              <td><span class="tag tag-no">NOT IMPLEMENTED</span></td>
-              <td>No <code>ABI_PERSONALITY_LINUX</code> syscall translation layer or glibc binary compatibility (post-1.0 backlog). Only native YamOS ELFs built against <code>libc</code>/<code>libyam</code> or the focused DB POSIX subset run.</td>
+              <td><span class="tag tag-warn">OPT-IN SUBSET</span></td>
+              <td>Opt-in <code>ABI_PERSONALITY_LINUX</code> syscall translation layer (Phase 6) runs curated static Linux x86_64 ELFs detected via <code>ELFOSABI_LINUX</code> / <code>.note.ABI-tag</code> and covers core syscalls (read/write/openat/stat/uname/brk/mmap/exit/wait4/getrandom/...). Full glibc binary compatibility is still not supported (post-1.0 backlog); arbitrary dynamically-linked glibc binaries do not run.</td>
             </tr>
-            <tr class="filterable" data-tags="swap zram paging">
-              <td><strong>Swap, zram &amp; MGLRU Eviction</strong></td>
-              <td><span class="tag tag-no">NOT IMPLEMENTED</span></td>
-              <td>Anonymous <code>mmap</code> pages demand-fault on <code>#PF</code> and reclaim cleanly via <code>MADV_FREE</code>, but there is <strong>no disk swap partition/file</strong> and <strong>no LZ4 <code>zram</code></strong>.</td>
-            </tr>
-            <tr class="filterable" data-tags="hardware usb ahci sata i2c spi">
-              <td><strong>USB, SATA/AHCI, I2C, SPI &amp; Audio</strong></td>
-              <td><span class="tag tag-no">NO DRIVERS</span></td>
-              <td>No USB (xHCI), no AHCI/SATA controller driver, no I2C/SMBus, no SPI/GPIO/PWM, and no audio stack. Storage targets are PCIe NVMe and VirtIO (blk/scsi).</td>
-            </tr>
-            <tr class="filterable" data-tags="nic baremetal rack">
-              <td><strong>Bare-Metal Rack 10/25/100GbE NICs</strong></td>
-              <td><span class="tag tag-no">DEFERRED (v1.2+)</span></td>
-              <td>No Intel <code>igb</code>/<code>igc</code>/<code>ixgbe</code>/<code>i40e</code>/<code>ice</code> or Realtek <code>r8169</code> physical NIC drivers; networking targets cloud/hypervisor NICs (VirtIO-net, ENA, gVNIC, e1000).</td>
-            </tr>
-            <tr class="filterable" data-tags="network ipv6 http3 quic wireguard vlan">
-              <td><strong>IPv6, HTTP/3 (QUIC), WireGuard, VLANs</strong></td>
-              <td><span class="tag tag-no">DEFERRED (v1.1+)</span></td>
-              <td>Networking is IPv4-only today. No dual-stack IPv6 (NDP/SLAAC), no HTTP/3/QUIC, no BBRv2, no 802.1Q VLAN tagging, and no WireGuard VPN. (Separate <code>lwip-port</code> branch is not merged into <code>main</code>.)</td>
-            </tr>
-            <tr class="filterable" data-tags="storage raid ext4 zfs">
-              <td><strong>ext4 Interop &amp; Multi-Disk RAID-Z</strong></td>
-              <td><span class="tag tag-no">DEFERRED (v1.1+)</span></td>
-              <td>No Linux <code>ext4</code>/<code>JBD2</code> filesystem driver and no multi-disk YamFS Mirror/RAID-Z pooling. Persistent block filesystems are single-volume YamFS + FatFs (FAT32 / ESP).</td>
-            </tr>
-            <tr class="filterable" data-tags="memory numa la57">
-              <td><strong>LA57 (5-Level Paging) &amp; Multi-Socket NUMA</strong></td>
-              <td><span class="tag tag-no">DEFERRED (v1.1+)</span></td>
-              <td>Memory ceiling uses 4-level paging + 4 TiB sparse vmemmap. No 57-bit VA (<code>LA57</code>) beyond 64 TiB and no ACPI <code>SRAT</code>/<code>SLIT</code> NUMA memory policies.</td>
+            <tr class="filterable" data-tags="nic baremetal rack igb 10gbe 25gbe 100gbe">
+              <td><strong>Bare-Metal 10/25/100GbE NICs (beyond <code>igb</code>)</strong></td>
+              <td><span class="tag tag-warn">BASELINE ONLY</span></td>
+              <td>Intel <code>igb</code> (82576) is the implemented server-NIC baseline with a live HCL probe and versioned <a href="hcl.md"><code>docs/hcl.md</code></a> (<code>make verify-hcl</code>). Higher-tier parts &mdash; <code>igc</code>, <code>ixgbe</code>, <code>i40e</code>, <code>ice</code>, Realtek <code>r8169</code> &mdash; remain deferred (v1.2+); cloud/hypervisor NICs (VirtIO-net, ENA, gVNIC, e1000) are supported.</td>
             </tr>
             <tr class="filterable" data-tags="arch arm64 riscv wasm">
-              <td><strong>ARM64, RISC-V &amp; Wasm Edge Workers</strong></td>
-              <td><span class="tag tag-no">DEFERRED (v1.1+/2.0)</span></td>
-              <td>Strictly <code>x86_64</code>. No <code>aarch64</code> / <code>riscv64gc</code> ports and no sandboxed <code>spid3r.wasm</code> edge worker runtime yet.</td>
+              <td><strong>ARM64 / RISC-V 64 Ports &amp; Wasm Edge Workers</strong></td>
+              <td><span class="tag tag-warn">BOOTSTRAP PORTS</span></td>
+              <td><code>aarch64</code> and <code>riscv64</code> QEMU <code>virt</code> bootstrap kernels (DTB, 4-level 4 KiB MMU / Sv39, GICv3 + generic timer / SBI timer at 100 Hz, serial shell, PSCI/SBI poweroff) are implemented behind the arch HAL boundary and verified by <code>make verify-arch</code>. The full kernel services, filesystems, networking and userland remain <code>x86_64</code>-only, and no sandboxed <code>spid3r.wasm</code> edge worker runtime exists yet.</td>
             </tr>
-            <tr class="filterable" data-tags="acpi aml">
-              <td><strong>Full ACPI AML Interpreter</strong></td>
+            <tr class="filterable" data-tags="acpi aml audio sound">
+              <td><strong>Full ACPICA AML Evaluator &amp; Audio Stack</strong></td>
               <td><span class="tag tag-no">NOT IMPLEMENTED</span></td>
-              <td>Uses MADT + FADT <code>PM1a_CNT_BLK</code> / DSDT S5 scan for poweroff rather than a full ACPICA AML evaluator.</td>
+              <td>Poweroff uses MADT + FADT <code>PM1a_CNT_BLK</code> / DSDT S5 scan; a bounded AML interpreter (<code>src/arch/x86_64/acpi_power.c</code>, step budget) covers thermal zones, battery and the power button, but it is not a full ACPICA evaluator. No audio/sound subsystem exists.</td>
             </tr>
           </tbody>
         </table>
@@ -637,14 +651,14 @@
         <div class="card filterable" data-tags="soak cloud uefi ovmf">
           <div class="card-head"><span class="card-title">Bounded CI Soak, Offline Cloud &amp; OVMF</span><span class="tag tag-warn">CI SCOPE</span></div>
           <ul class="clean">
-            <li><code>make verify-p11</code> runs a bounded 8-second soak (<code>/bin/cloud-soak --soak-secs 8</code>); run <code>make soak-24h</code> for the 24-hour soak profile.</li>
-            <li><code>make cloud-images</code> boots EC2, GCE, Proxmox, and KVM images locally in QEMU (NVMe / VirtIO-SCSI / VirtIO-Blk); live AWS/GCE import requires external cloud credentials.</li>
-            <li><code>yamos-build:latest</code> lacks <code>OVMF_CODE.fd</code> (<code>ovmf_present=False</code>), so Secure Boot ESL/Authenticode enforcement is validated at artifact level rather than inside live OVMF firmware in CI.</li>
+            <li><code>make verify-p11</code> runs a bounded 8-second soak (<code>/bin/cloud-soak --soak-secs 8</code>); <code>make verify-soak</code> runs a bounded 20-second mixed-workload soak through the same RSS/slab/FD/p99 drift analyzer (<code>scripts/run_soak.py</code>, 11 checks), and <code>make soak-24h</code> runs the full 86,400-second profile. The 24-hour run is not executed in CI.</li>
+            <li><code>make cloud-images</code> boots EC2, GCE, Proxmox, and KVM images locally in QEMU (NVMe / VirtIO-SCSI / VirtIO-Blk); <code>make verify-cloud-publish</code> verifies the Ed25519-signed <code>SHA256SUMS</code>, per-provider metadata, dry-run upload plan and tamper self-tests. Live <code>--upload</code> to AWS/GCE/Proxmox requires external cloud credentials and is never run in offline CI.</li>
+            <li><code>make verify-p8</code> boots the PE/COFF-signed ISO under live OVMF Secure Boot firmware with an enrolled <code>PK</code>/<code>KEK</code>/<code>db</code> vars flash image (<code>scripts/enroll_ovmf_vars.py</code>) and attaches <code>swtpm</code> TPM 2.0 to the main QEMU boot; artifact-level ESL/Authenticode rejection checks still run as well.</li>
           </ul>
         </div>
         <div class="card filterable" data-tags="keys dev ypkg">
           <div class="card-head"><span class="card-title">Development Signing Keys In-Tree</span><span class="tag tag-warn">SECURITY</span></div>
-          <p>Both <code>tools/ypkg/dev-signing-key.pem</code> (ECDSA P-256 for legacy <code>YAMOSYPKG2</code>) and the Ed25519 boot/package dev seeds live in the repo for reproducible CI. Production deployments must rotate signing keys out of tree.</p>
+          <p>No private signing key is committed: <code>tools/ci/scan_secrets.py</code> (<code>make check-secrets</code>) gates the tree, and <code>scripts/ensure_signing_keys.py</code> resolves keys from environment/KMS (<code>YAMOS_SIGNING_SEED_ED25519</code>, <code>YAMOS_SIGNING_ECDSA_KEY</code>, <code>YAMOS_KMS_DIR</code>) or materialises ephemeral development keys under gitignored <code>build/keys/</code>. Production deployments inject KMS-held keys out of tree.</p>
         </div>
         <div class="card filterable" data-tags="telnet httpd fat32">
           <div class="card-head"><span class="card-title">FAT32 Minimum &amp; Legacy Console Ports</span><span class="tag tag-warn">CONFIG</span></div>
@@ -653,12 +667,16 @@
             <li><code>httpd</code> on port <code>80</code> serves a plaintext read-only <code>/status</code> page; <code>telnetd</code> (port <code>2323</code>, no client-cert auth) is disabled by default in <code>services.conf</code> in favor of <code>yamssh</code> (<code>:22</code>) and <code>mtls-admin</code> (<code>:8443</code>).</li>
           </ul>
         </div>
+        <div class="card filterable" data-tags="arch aarch64 riscv multiarch hal bootstrap">
+          <div class="card-head"><span class="card-title">Multi-Arch Ports Are Bootstrap Kernels</span><span class="tag tag-warn">SCOPE</span></div>
+          <p><code>src/arch/aarch64/</code> and <code>src/arch/riscv64/</code> are real bootable kernels for QEMU <code>virt</code> (device tree, MMU, interrupt controller, 100 Hz timer IRQ, serial shell, PSCI/SBI poweroff), verified by <code>make verify-arch</code>. They do not yet carry the scheduler, VFS/YamFS, networking, services, virtio drivers, SMP bring-up or ring-3 userland &mdash; those remain <code>x86_64</code>-only. The cross toolchains and <code>qemu-system-arm</code>/<code>qemu-system-misc</code> needed for that gate are installed by the <code>Dockerfile</code>.</p>
+        </div>
       </div>
     </section>
 
     <section id="sec-build">
       <h2>6. Developer Quick Start: Build, Run &amp; Verify</h2>
-      <p>The build expects a Linux / Docker / WSL2 environment with <code>gcc</code>, <code>nasm</code>, <code>make</code>, <code>xorriso</code>, <code>mtools</code>, <code>qemu-system-x86</code>, <code>xxd</code>, <code>curl</code>, <code>openssl</code>, and <code>python3</code> (see <a href="build.md"><code>docs/build.md</code></a>).</p>
+      <p>The build expects a Linux / Docker / WSL2 environment with <code>gcc</code>, <code>nasm</code>, <code>make</code>, <code>xorriso</code>, <code>mtools</code>, <code>dosfstools</code>, <code>qemu-system-x86</code>, <code>ovmf</code>, <code>swtpm</code>, <code>tpm2-tools</code>, <code>xxd</code>, <code>curl</code>, <code>openssl</code>, and <code>python3</code> (<code>cryptography</code>). The multi-arch gate also needs <code>gcc-aarch64-linux-gnu</code>, <code>gcc-riscv64-linux-gnu</code>, <code>qemu-system-arm</code> and <code>qemu-system-misc</code> (all included in the <code>Dockerfile</code>; see <a href="build.md"><code>docs/build.md</code></a>).</p>
       <pre><code># 1. Fetch Limine + pinned FatFs R0.16 (patch 2) and install host deps
 make setup
 
@@ -677,7 +695,9 @@ make verify-reproducible  # rebuilds cleanly twice under SOURCE_DATE_EPOCH=17664
 # 4. Run headless QEMU / full verification gates (zero || true masking)
 make run-serial-only
 make verify-log verify-tls verify-tls-virtio verify-irq verify-p0
-make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p9 verify-p10 verify-p11</code></pre>
+make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p9 verify-p10 verify-p11
+make verify-hcl verify-installer verify-cloud-publish verify-soak verify-arch
+make verify-p10-gate      # installer + cloud publication + soak + NIC HCL + AArch64/RISC-V smoke</code></pre>
       <div class="banner warn">
         <strong>Makefile gotcha:</strong> Running plain <code>make</code> builds <code>build/yamkernel.elf</code> only and does <em>not</em> update <code>build/yamkernel.iso</code>. Always run <code>make iso</code> (or any <code>verify-*</code> target, which depends on <code>$(KERNEL_ISO)</code>) before booting QEMU.
       </div>
@@ -685,7 +705,7 @@ make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verif
 
     <section id="sec-syscalls">
       <h2>7. Kernel Syscall ABI Map (<code>src/kernel/api/syscall.h</code>)</h2>
-      <p>Userspace invokes the kernel via x86_64 <code>SYSCALL</code>/<code>SYSRET</code> (<code>SYS_MAX = 152</code>). Numbers <code>20..23</code> (retired GUI) and <code>50..55</code> (removed AI stub) remain reserved.</p>
+      <p>Userspace invokes the kernel via x86_64 <code>SYSCALL</code>/<code>SYSRET</code> (<code>SYS_MAX = 169</code>). Numbers <code>20..23</code> (retired GUI), <code>50..55</code> (removed AI stub), <code>167</code> and other retired slots remain reserved. The ABI is mirrored in <code>src/kernel/api/syscall.h</code> and <code>src/os/lib/libyam/syscall.h</code> and parity-checked by <code>make check-contracts</code>.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Range</th><th>Subsystem</th><th>Syscalls Exposed</th></tr></thead>
@@ -700,6 +720,7 @@ make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verif
             <tr class="filterable" data-tags="syscall mem cgroup yamfs"><td><code>104&ndash;122</code></td><td>Cloud RAM, PSI &amp; YamFS</td><td><code>SYS_MEM_INFO</code>(104), <code>SYS_MEM_RECLAIM</code>(105), <code>SYS_MADVISE</code>(106), <code>SYS_CGROUP_CTL</code>(107), <code>SYS_MEM_PRESSURE</code>(108), <code>SYS_SYMLINK</code>(109), <code>SYS_READLINK</code>(110), <code>SYS_LINK</code>(111), <code>SYS_CHMOD</code>(112), <code>SYS_CHOWN</code>(113), <code>SYS_FSYNC</code>(114), <code>SYS_FDATASYNC</code>(115), <code>SYS_FLOCK</code>(116), <code>SYS_LSTAT</code>(117), <code>SYS_SETXATTR</code>..<code>SYS_REMOVEXATTR</code>(118&ndash;121), <code>SYS_YAMFS_CTL</code>(122)</td></tr>
             <tr class="filterable" data-tags="syscall net epoll yamring yfw"><td><code>123&ndash;137</code></td><td>Epoll, YamRing &amp; YamFilter</td><td><code>SYS_SETSOCKOPT</code>(123), <code>SYS_GETSOCKOPT</code>(124), <code>SYS_SHUTDOWN</code>(125), <code>SYS_GETSOCKNAME</code>(126), <code>SYS_GETPEERNAME</code>(127), <code>SYS_ACCEPT4</code>(128), <code>SYS_EPOLL_CREATE1</code>(129), <code>SYS_EPOLL_CTL</code>(130), <code>SYS_EPOLL_WAIT</code>(131), <code>SYS_YAMRING_SETUP</code>(132), <code>SYS_YAMRING_ENTER</code>(133), <code>SYS_YAMRING_CTL</code>(134), <code>SYS_SENDFILE</code>(135), <code>SYS_NET_CTL</code>(136), <code>SYS_YFW_CTL</code>(137)</td></tr>
             <tr class="filterable" data-tags="syscall cap audit shm ns boot"><td><code>138&ndash;151</code></td><td>Zero-Trust, SHM &amp; Cloud Ops</td><td><code>SYS_CAP_CTL</code>(138), <code>SYS_GETUID</code>(139), <code>SYS_SETUID</code>(140), <code>SYS_AUDIT_LOG</code>(141), <code>SYS_SOCKETPAIR</code>(142), <code>SYS_SENDMSG</code>(143), <code>SYS_RECVMSG</code>(144), <code>SYS_SHM_CTL</code>(145), <code>SYS_NS_CTL</code>(146), <code>SYS_PREAD64</code>(147), <code>SYS_PWRITE64</code>(148), <code>SYS_MSYNC</code>(149), <code>SYS_UNAME</code>(150), <code>SYS_BOOT_CTL</code>(151)</td></tr>
+            <tr class="filterable" data-tags="syscall ioctl pty inotify pidfd seccomp tpm swap ext4 installer metrics"><td><code>152&ndash;168</code></td><td>POSIX, Security, Hardware &amp; Installer Control</td><td><code>SYS_FB_CTL</code>(152), <code>SYS_IOCTL</code>(153), <code>SYS_PTY_CTL</code>(154), <code>SYS_INOTIFY_CTL</code>(155), <code>SYS_PIDFD_CTL</code>(156), <code>SYS_PERSONALITY</code>(157), <code>SYS_JOB_CTL</code>(158), <code>SYS_SECCOMP_CTL</code>(159), <code>SYS_KEYRING_CTL</code>(160), <code>SYS_TPM_CTL</code>(161), <code>SYS_SWAP_CTL</code>(162), <code>SYS_BUS_CTL</code>(163), <code>SYS_ACPI_CTL</code>(164), <code>SYS_EXT4_CTL</code>(165), <code>SYS_METRICS_CTL</code>(166), <code>SYS_INSTALLER_CTL</code>(168)</td></tr>
           </tbody>
         </table>
       </div>
@@ -717,6 +738,7 @@ make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verif
             <li><code>/proc/hypervisor</code>, <code>/proc/timer_stats</code> (per-CPU <code>NO_HZ</code> IRQs, halts &amp; suppressed ticks)</li>
             <li><code>/proc/entropy</code> (ChaCha20 CSPRNG health, <code>virtio-rng</code>, <code>RDRAND</code>, <code>RDSEED</code> bytes)</li>
             <li><code>/proc/pressure/cpu</code>, <code>/proc/pressure/memory</code>, <code>/proc/pressure/io</code></li>
+            <li><code>/proc/services</code> (service state/pid/restarts/readiness), <code>/proc/metrics</code> (latency histograms + trace ring), <code>/proc/kstats</code>, <code>/proc/version</code></li>
           </ul>
         </div>
         <div class="card filterable" data-tags="binaries services cli">
@@ -726,6 +748,7 @@ make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verif
             <li><strong>Web &amp; Databases:</strong> <code>/bin/yamweb</code>, <code>/bin/yamwebctl</code>, <code>/bin/yamweb-app</code>, <code>/bin/pg16d</code>, <code>/bin/mysqld</code></li>
             <li><strong>Security &amp; Network:</strong> <code>/bin/authd</code>, <code>/bin/yamssh</code>, <code>/bin/mtls-admin</code>, <code>/bin/yfw</code>, <code>/bin/yaudit</code></li>
             <li><strong>Storage &amp; Certification:</strong> <code>/bin/yamfsctl</code>, <code>/bin/yam-fuzz</code>, <code>/bin/cloud-soak</code></li>
+            <li><strong>Install &amp; Hardware Probes:</strong> <code>/bin/yaminstall</code> (<code>--tui</code>, <code>--answer</code>, <code>--print-plan</code>), <code>/bin/hcl-probe</code></li>
           </ul>
         </div>
       </div>
@@ -755,6 +778,7 @@ make verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verif
             <li><a href="cloud-storage-yamfs.md"><code>cloud-storage-yamfs.md</code></a> &middot; <a href="cloud-networking.md"><code>cloud-networking.md</code></a></li>
             <li><a href="zero-trust.md"><code>zero-trust.md</code></a> &middot; <a href="yamweb-databases.md"><code>yamweb-databases.md</code></a></li>
             <li><a href="cloud-ops-yampods.md"><code>cloud-ops-yampods.md</code></a> &middot; <a href="cloud-certification-lts.md"><code>cloud-certification-lts.md</code></a></li>
+            <li><a href="hcl.md"><code>hcl.md</code></a> &middot; <a href="stub-contract.md"><code>stub-contract.md</code></a></li>
           </ul>
         </div>
       </div>

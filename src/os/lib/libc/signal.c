@@ -35,7 +35,7 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
 
     int rc = (int)syscall3(SYS_SIGACTION, (u64)signum, (u64)pact, (u64)pold);
     if (rc < 0) {
-        errno = EINVAL;
+        __yam_errno_ret(rc);
         return -1;
     }
 
@@ -100,7 +100,7 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *oldset) {
                            set ? (u64)&kset : 0,
                            oldset ? (u64)&kold : 0);
     if (rc < 0) {
-        errno = EINVAL;
+        __yam_errno_ret((long)rc);
         return -1;
     }
     if (oldset) *oldset = (sigset_t)kold;

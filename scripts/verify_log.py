@@ -24,17 +24,32 @@ REQUIRED_PATTERNS = [
     "[KPRINTF] Precision/width self-test: PASS",
     "[KSYMS] Symbol resolution self-test: PASS",
     "[CLOCK] Monotonic/realtime self-test: PASS",
+    "[ABI] Syscall -ENOSYS contract self-test: PASS",
     "[SEC-BOOT] Ed25519-signed modules.manifest verified",
     "[SEC-AUDIT] KASLR=",
     "[AUDIT] SHA-256 hash-chain self-test: PASS",
     "[AUTHD] auth_channel ready",
     "[YAMSSH] SSHv2 server listening on 0.0.0.0:22",
     "[MTLS-ADMIN] mutual-TLS admin API listening on 0.0.0.0:8443",
-    "System ready - 10/15 services started",
     "httpd: serving /status on port",
     "dhcpd: leased",
     "TLS",
 ]
+
+SERVICE_MANIFEST_PATH = os.path.join(REPO, "src", "os", "bin", "services_manifest.def")
+
+
+def load_service_manifest(path: str = SERVICE_MANIFEST_PATH):
+    """Parse YAM_SERVICE(name, fn, autostart) tuples from the single-source manifest."""
+    entries = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r'\s*YAM_SERVICE\(\s*"([^"]+)"\s*,\s*([A-Za-z0-9_]+)\s*,\s*(true|false)\s*\)', line)
+            if m:
+                entries.append((m.group(1), m.group(2), m.group(3) == "true"))
+    if not entries:
+        raise ValueError(f"No YAM_SERVICE entries found in {path}")
+    return entries
 
 FORBIDDEN_PATTERNS = [
     "PANIC",
@@ -88,7 +103,23 @@ def main() -> int:
         "-no-shutdown",
     ]
 
+    manifest = load_service_manifest()
+    enabled_svcs = [name for name, _, auto in manifest if auto]
+    skipped_svcs = [name for name, _, auto in manifest if not auto]
+    total_svcs = len(manifest)
+    expected_ready = f"System ready - {len(enabled_svcs)}/{total_svcs} services started"
+    expected_manifest = (
+        f"[INIT] Services manifest: started={len(enabled_svcs)} "
+        f"skipped={len(skipped_svcs)} failed=0 total={total_svcs}"
+    )
+
     required = list(REQUIRED_PATTERNS)
+    required.append(expected_manifest)
+    required.append(expected_ready)
+    for name in enabled_svcs:
+        required.append(f"[  OK  ] Started {name}")
+    for name in skipped_svcs:
+        required.append(f"[ SKIP ] {name} (disabled in services.conf)")
     if args.expect_extra:
         required.append(args.expect_extra)
 
@@ -227,13 +258,13 @@ def main() -> int:
 
     svc_matches = re.findall(r"System ready - \d+/\d+ services started", text)
     svc = svc_matches[-1] if svc_matches else ""
-    svc_ok = bool(svc)
+    svc_ok = svc == expected_ready
     checks.append({
         "name": "services_summary",
         "passed": svc_ok,
-        "detail": svc or "not reported",
+        "detail": svc or f"expected '{expected_ready}'",
     })
-    print(f"  services: {svc or 'not reported'}")
+    print(f"  services: {svc or 'not reported'} (expected: {expected_ready}; skipped: {', '.join(skipped_svcs)})")
     if not svc_ok:
         fail = True
 

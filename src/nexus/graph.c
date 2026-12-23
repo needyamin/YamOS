@@ -479,6 +479,14 @@ yam_node_id_t yamgraph_cap_node(yam_cap_slot_t slot) {
 
 static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT_COUNT]) {
     for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) out[i] = 0;
+    /* Phase 2 (P2-T5): least-privilege defaults.
+     * Standard data-plane rights are separated from administrative capability
+     * rights (DELEGATE/REVOKE/EXEC on control slots). Control-plane syscalls
+     * additionally require uid==0 in syscall.c, so a non-root USER/NET_WORKER
+     * task can never exercise kernel control-plane or cross-tenant mutations. */
+    const u32 data_rwcx = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_CREATE | YAM_PERM_DESTROY;
+    const u32 proc_rwx = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_EXEC |
+                         YAM_PERM_CREATE | YAM_PERM_DESTROY;
     switch (profile) {
     case YAM_PROFILE_KERNEL:
         for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) out[i] = YAM_PERM_ALL;
@@ -486,27 +494,36 @@ static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT
     case YAM_PROFILE_AUTHD:
         out[YAM_CAP_VFS]    = YAM_PERM_ALL;
         out[YAM_CAP_SHADOW] = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_CREATE;
-        out[YAM_CAP_IPC]    = YAM_PERM_ALL;
+        out[YAM_CAP_IPC]    = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_CREATE | YAM_PERM_DESTROY;
         out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
         break;
     case YAM_PROFILE_NET_WORKER:
-        out[YAM_CAP_VFS]    = YAM_PERM_ALL;
-        out[YAM_CAP_NET]    = YAM_PERM_ALL;
-        out[YAM_CAP_IPC]    = YAM_PERM_ALL;
-        out[YAM_CAP_PROC]   = YAM_PERM_EXEC | YAM_PERM_CREATE | YAM_PERM_DESTROY;
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
         out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
         break;
     case YAM_PROFILE_SANDBOX:
         out[YAM_CAP_VFS]    = YAM_PERM_READ;
         out[YAM_CAP_IPC]    = YAM_PERM_READ | YAM_PERM_WRITE;
         break;
+    case YAM_PROFILE_HW_PROBE:
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_MMIO]   = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_EXEC;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
     case YAM_PROFILE_USER:
     default:
-        out[YAM_CAP_VFS]    = YAM_PERM_ALL;
-        out[YAM_CAP_NET]    = YAM_PERM_ALL;
-        out[YAM_CAP_IPC]    = YAM_PERM_ALL;
-        out[YAM_CAP_PROC]   = YAM_PERM_ALL;
-        out[YAM_CAP_EXEC]   = YAM_PERM_ALL;
+        out[YAM_CAP_VFS]    = data_rwcx;
+        /* Delegation of own NET rights is still allowed for attenuation tests
+         * (p8 red-team derivation-tree test); no REVOKE/EXEC admin rights. */
+        out[YAM_CAP_NET]    = data_rwcx | YAM_PERM_DELEGATE;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
         break;
     }
 }

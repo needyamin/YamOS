@@ -205,6 +205,10 @@ bool keyboard_has_key(void) {
     return kbd_head != kbd_tail;
 }
 
+void keyboard_inject_char(char c) {
+    if (c) kbd_push(c);
+}
+
 char keyboard_get_char(void) {
     /* Block until key is pressed.
      * sti;hlt is critical: if interrupts were disabled (cli) before

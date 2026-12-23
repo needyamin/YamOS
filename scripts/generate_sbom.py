@@ -9,7 +9,9 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
+sys.path.insert(0, os.path.join(REPO, "tools", "ci"))
 from sign_runtime_manifest import ed25519_pubkey, ed25519_sign, ed25519_verify
+from verify_vendor_lock import verify_lock, DEFAULT_LOCK
 
 
 def sha256_file(path: str) -> str:
@@ -30,7 +32,7 @@ COMPONENTS = [
     ("Limine", "8.x", "BSD-2-Clause", "x86_64 BIOS/UEFI bootloader"),
     ("mbedTLS", "3.6.2", "Apache-2.0", "TLS 1.3 & X.509 cryptographic library"),
     ("FatFs", "R0.16p2", "BSD-1-Clause", "FAT32 EFI System Partition driver scoped to /boot/efi"),
-    ("SQLite", "3.45.2", "blessing", "Embedded SQL database engine with WAL mode"),
+    ("SQLite", "3.46.1", "blessing", "Embedded SQL database engine with WAL mode"),
     ("pg16d", "16.4-YamOS", "PostgreSQL", "PostgreSQL 16 wire-compatible database server service"),
     ("mysqld", "8.4.3-YamOS", "GPL-2.0", "MySQL 8.4 wire-compatible database server service"),
     ("YamWeb", "1.0.0-LTS", "MIT", "Spid3r HTTP/1.1 + HTTP/2 + TLS 1.3 + ACMEv2 + FastCGI + WS/SSE web server"),
@@ -44,10 +46,27 @@ COMPONENTS = [
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=os.path.join(REPO, "build/sbom"))
-    ap.add_argument("--seed-file", default=os.path.join(REPO, "tools/ypkg/spid3r-runtime-ed25519.seed"))
+    ap.add_argument("--seed-file", default=None,
+                    help="Ed25519 seed file (default: build/keys/ via ensure_signing_keys.py)")
     ap.add_argument("--epoch", type=int, default=int(os.environ.get("SOURCE_DATE_EPOCH", "1766400000")))
     ap.add_argument("--version", default="1.0.0-LTS")
     args = ap.parse_args()
+
+    # Phase 5: vendor trees must match the checked-in SHA-256 lockfile before
+    # an SBOM is emitted, so the bill of materials can never describe a
+    # different third_party snapshot than the one that was built.
+    vlock = os.path.join(REPO, DEFAULT_LOCK)
+    if os.path.isfile(vlock):
+        vok, vres, verrs = verify_lock(vlock, REPO, check_git=True)
+        if not vok:
+            for e in verrs:
+                print(f"[SBOM] VENDOR LOCK ERROR: {e}", file=sys.stderr)
+            print("[SBOM] FAIL: vendor lock verification failed", file=sys.stderr)
+            return 1
+        print(f"[SBOM] Vendor lock verified: {len(vres)}/{len(vres)} trees match {DEFAULT_LOCK}", flush=True)
+    else:
+        print(f"[SBOM] FAIL: missing vendor lockfile {vlock}", file=sys.stderr)
+        return 1
 
     os.makedirs(args.out_dir, exist_ok=True)
     created = datetime.datetime.fromtimestamp(args.epoch, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -158,6 +177,9 @@ def main() -> int:
     spdx_path = os.path.join(args.out_dir, "yamos-1.0.0-lts.spdx.json")
     cdx_path = os.path.join(args.out_dir, "yamos-1.0.0-lts.cdx.json")
 
+    if not args.seed_file:
+        from ensure_signing_keys import ensure_ed25519
+        args.seed_file, _, _ = ensure_ed25519(verbose=False)
     seed = bytes.fromhex(open(args.seed_file, "r", encoding="utf-8").read().strip())
     pub = ed25519_pubkey(seed)
 

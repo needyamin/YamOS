@@ -27,6 +27,8 @@
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
 #include "sqlite3.h"
+#include "../netp9/quic_h3.h"
+#include "../netp9/wasm_mini.h"
 
 void *malloc(size_t size);
 void *calloc(size_t nmemb, size_t size);
@@ -1667,4 +1669,35 @@ const char *yam_pal_acme_csr_b64u(const char *domain, const char *out_key_path) 
     if (!out) return "ERR";
     p9_b64u_encode(der_start, (size_t)der_len, out, (size_t)der_len * 2u + 16u);
     return out;
+}
+
+/* ---- Phase 9 t5: QUIC/HTTP/3 + capability-sandboxed Wasm worker bridges ---- */
+int64_t yam_pal_quic_h3_selftest(void) {
+    uint64_t mask = 0;
+    int rc = quic_h3_selftest(&mask);
+    return (rc == 0) ? (int64_t)(mask | 0x100u) : (int64_t)mask;
+}
+
+int64_t yam_pal_wasm_selftest(void) {
+    uint64_t mask = 0;
+    uint32_t fuel = 0;
+    int rc = wasm_selftest(&mask, &fuel);
+    if (rc != 0) return (int64_t)mask;
+    return (int64_t)(mask | 0x100u | ((uint64_t)(fuel & 0xFFFFu) << 16));
+}
+
+int64_t yam_pal_wasm_run_worker(const void *mod, int64_t len, int64_t arg,
+                                int64_t fuel, int64_t mem_pages, int64_t caps) {
+    if (!mod || len <= 0) return -1;
+    wasm_worker_t w;
+    memset(&w, 0, sizeof(w));
+    if (fuel <= 0 || fuel > 0xFFFFFFFFLL) return -1;
+    if (mem_pages <= 0 || mem_pages > WASM_MINI_MAX_PAGES) return -1;
+    w.fuel = (uint64_t)fuel;
+    w.mem_pages = (uint32_t)mem_pages;
+    w.caps = (uint32_t)caps;
+    int32_t out = 0;
+    int rc = wasm_run_worker((const uint8_t *)mod, (size_t)len, (int32_t)arg, &w, &out);
+    if (rc != 0) return -1000 - (int64_t)w.traps;
+    return (int64_t)out;
 }

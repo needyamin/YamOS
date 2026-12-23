@@ -50,17 +50,29 @@
 /* ---------------------------------------------------------------------------
  * Trusted signing key (ECDSA P-256).
  *
- * This is the public half of tools/ypkg/dev-signing-key.pem. It is a
- * DEVELOPMENT key committed with the tree so that the packaging flow is
- * reproducible; a shipping build must replace it with the release key and
- * keep the private half off the machine. Rotating the key means rebuilding
- * the kernel — which is the point: no runtime path can add a trust anchor.
+ * This is the compiled-in fallback public half of the ECDSA P-256 package
+ * signing key. Builds with build/keys/yamos_build_keys.h override it with the
+ * active build key (scripts/ensure_signing_keys.py); no private key is
+ * committed to the tree. A shipping build must use the release key and keep
+ * the private half off the machine. Rotating the key means rebuilding the
+ * kernel — which is the point: no runtime path can add a trust anchor.
  * ------------------------------------------------------------------------- */
+#if defined(__has_include)
+#if __has_include("yamos_build_keys.h")
+#include "yamos_build_keys.h"
+#define YPKG_HAVE_BUILD_KEY 1
+#endif
+#endif
+
+#if defined(YPKG_HAVE_BUILD_KEY) && defined(YAMOS_BUILD_HAVE_ECDSA) && YAMOS_BUILD_HAVE_ECDSA
+static const char YPKG_TRUSTED_PUBKEY_PEM[] = YAMOS_BUILD_YPKG_ECDSA_PUBKEY_PEM;
+#else
 static const char YPKG_TRUSTED_PUBKEY_PEM[] =
     "-----BEGIN PUBLIC KEY-----\n"
     "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgUmaETG4QSNAbuwJS4WP85eJxT/G\n"
     "gBb5rm+851Ya8HULe/1pIpDY5ErAymH3EJc0c27HSFdJX3nG0uyDlmgFmw==\n"
     "-----END PUBLIC KEY-----\n";
+#endif
 
 #define YPKG_SIG_HEX_MAX 200  /* DER ECDSA P-256 is <= 72 bytes -> 144 hex */
 
@@ -476,6 +488,7 @@ int ypkg_install(const char *manifest_https_host,
   }
 
   ypkg_manifest_t mf;
+  memset(&mf, 0, sizeof(mf));
   if (parse_manifest_text(manifest_storage, &mf) != 0) {
     copy_msg(msg_buf, msg_cap, "invalid manifest (missing/invalid signature?)");
     if (out_last_error)
@@ -789,9 +802,9 @@ void ypkg_self_test(void) {
 
   u8 dummy_dig[32];
   memset(dummy_dig, 0x42, sizeof(dummy_dig));
-  char bad_sig[129];
-  for (int i = 0; i < 128; i++) bad_sig[i] = 'a';
-  bad_sig[128] = 0;
+  static const char bad_sig[129] =
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   if (verify_payload_ed25519(dummy_dig, bad_sig) == 0) {
     kpanic("[YPKG] invalid Ed25519 package signature accepted!");
   }

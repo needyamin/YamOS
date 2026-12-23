@@ -531,6 +531,67 @@ def main() -> int:
             record("yamfs_and_services", ("PASS" in ym) and ready_pg and ready_my and ready_wa and ready_yw,
                    f"yamfs={'PASS' in ym} pg16d={ready_pg} mysqld={ready_my} app={ready_wa} yamweb={ready_yw}")
 
+            # 1b. Phase 4: structured /proc/services health matches live process state
+            svc_raw = q.run_cmd("cat /proc/services", wait_marker="# faults", timeout_s=15.0)
+            procs_raw = q.run_cmd("cat /proc/procs", timeout_s=10.0)
+            svc_rows = {}
+            svc_header = ""
+            faults_line = ""
+            for ln in svc_raw.splitlines():
+                t = ln.strip()
+                if t.startswith("# name "):
+                    svc_header = t
+                elif t.startswith("# faults "):
+                    faults_line = t
+                elif t and not t.startswith("#"):
+                    cols = t.split()
+                    if len(cols) == 11 and cols[1] in ("running", "stopped", "skipped", "failed", "quarantined"):
+                        svc_rows[cols[0]] = cols
+            procs_pids = set()
+            for ln in procs_raw.splitlines():
+                cols = ln.strip().split("\t")
+                if len(cols) >= 6 and cols[0].isdigit():
+                    procs_pids.add(cols[0])
+
+            def svc_row_ok(name, state, policy, crit, enabled, readiness=None):
+                r = svc_rows.get(name)
+                if not r:
+                    return False
+                ok = (r[1] == state and r[6] == policy and r[7] == crit and r[8] == enabled)
+                if readiness is not None:
+                    ok = ok and r[9] == readiness
+                if state == "running":
+                    ok = ok and r[2].isdigit() and int(r[2]) > 0 and r[2] in procs_pids
+                return ok
+
+            services_ok = (
+                "name state pid restarts exit signal policy critical enabled readiness skipped" in svc_header and
+                "# faults total=" in faults_line and "last_rip=" in faults_line and
+                "last_cr2=" in faults_line and "last_syscall=" in faults_line and
+                len(svc_rows) >= 10 and
+                svc_row_ok("httpd", "running", "always", "1", "1", "ready") and
+                svc_row_ok("syslog", "running", "always", "1", "1") and
+                svc_row_ok("authd", "running", "always", "1", "1", "ready") and
+                svc_row_ok("shell", "running", "never", "1", "1") and
+                svc_row_ok("pg16d", "running", "on-failure", "0", "1", "ready") and
+                svc_row_ok("mysqld", "running", "on-failure", "0", "1", "ready") and
+                svc_row_ok("yamweb-app", "running", "on-failure", "0", "1") and
+                svc_row_ok("yamweb", "running", "on-failure", "0", "1") and
+                svc_row_ok("telnetd", "skipped", "on-failure", "0", "0") and
+                svc_rows.get("telnetd", [""] * 11)[10] == "disabled"
+            )
+            record("proc_services_health_matches_live", services_ok,
+                   f"rows={len(svc_rows)} httpd={svc_row_ok('httpd', 'running', 'always', '1', '1')} "
+                   f"pg16d={svc_row_ok('pg16d', 'running', 'on-failure', '0', '1', 'ready')} "
+                   f"telnetd_skip={svc_rows.get('telnetd', [''] * 11)[10]}")
+
+            # 1c. Phase 4 t5: /dev/fb0 device node clean on this boot (PASS or -ENODEV)
+            fb_out = q.run_cmd("/bin/p4-fb-test", wait_marker="P4_FB ", timeout_s=25.0)
+            fb_line = next((ln.strip() for ln in fb_out.splitlines() if "P4_FB " in ln), "")
+            fb_ok = (("P4_FB PASS" in fb_out or "P4_FB ENODEV headless-ok" in fb_out) and
+                     "P4_FB FAIL" not in fb_out)
+            record("fb0_devfs_clean", fb_ok, fb_line if fb_line else "no P4_FB output")
+
             # 2. Spid3r AOT P9 self-test (SQLite WAL + PG16 DbPool + MySQL DbPool + 2M SHM + SCM_RIGHTS)
             sp9 = q.run_cmd("/bin/spid3r-p9-test", wait_marker="P9_SPID3R ", timeout_s=40.0)
             record("spid3r_p9_selftest", "P9_SPID3R PASS" in sp9, sp9.strip().splitlines()[-1] if sp9.strip() else "empty")

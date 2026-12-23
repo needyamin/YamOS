@@ -1,0 +1,17 @@
+/* Single source of truth for PID 1 services (init.c, verify_log.py, check_kernel_contracts.py).
+ * YAM_SERVICE(name, fn, autostart_default) */
+YAM_SERVICE("authd",       init_authd_task,       true)
+YAM_SERVICE("net-init",    init_net_task,         true)
+YAM_SERVICE("dhcpd",       init_dhcpd_task,       true)
+YAM_SERVICE("syslog",      init_syslog_task,      true)
+YAM_SERVICE("cron",        init_cron_task,        true)
+YAM_SERVICE("httpd",       init_httpd_task,       true)
+YAM_SERVICE("telnetd",     init_telnetd_task,     false)
+YAM_SERVICE("yamssh",      init_yamssh_task,      true)
+YAM_SERVICE("mtls-admin",  init_mtls_admin_task,  true)
+YAM_SERVICE("pg16d",       init_pg16d_task,       false)
+YAM_SERVICE("mysqld",      init_mysqld_task,      false)
+YAM_SERVICE("yamweb-app",  init_yamweb_app_task,  false)
+YAM_SERVICE("yamweb",      init_yamweb_task,      false)
+YAM_SERVICE("shell",       init_shell_task,       true)
+YAM_SERVICE("boot-probes", init_boot_probes_task, true)

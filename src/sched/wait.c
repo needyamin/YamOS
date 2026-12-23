@@ -220,6 +220,16 @@ static bool futex_read_u32(task_t *t, const u32 *uaddr, u32 *out) {
     return true;
 }
 
+static bool futex_write_u32(task_t *t, u32 *uaddr, u32 val) {
+    if (!futex_user_ptr_mapped(t, (u64)(uintptr_t)uaddr, sizeof(u32))) return false;
+    if (((u64)(uintptr_t)uaddr & 3ULL) != 0) return false;
+    bool smap = (read_cr4() & CR4_SMAP) != 0;
+    if (smap) __asm__ volatile("stac");
+    __atomic_store_n(uaddr, val, __ATOMIC_RELEASE);
+    if (smap) __asm__ volatile("clac");
+    return true;
+}
+
 static bool futex_read_user_bytes(task_t *t, u64 uaddr, void *dst, usize len) {
     if (!futex_user_ptr_mapped(t, uaddr, len)) return false;
     bool smap = (read_cr4() & CR4_SMAP) != 0;
@@ -248,6 +258,37 @@ static void futex_bucket_remove(futex_bucket_t *b, futex_waiter_t *w) {
 
 static u64 futex_now_ns(bool use_realtime) {
     return use_realtime ? clock_realtime_ns() : clock_monotonic_ns();
+}
+
+static i64 futex_wake_key(u64 key, u64 space, u32 idx, u32 count, u32 bitset) {
+    if (count == 0 || bitset == 0) return 0;
+    futex_bucket_t *b = &futex_table[idx];
+    i64 total_woken = 0;
+
+    for (;;) {
+        task_t *to_wake[64];
+        u32 nw = 0;
+
+        u64 f = spin_lock_irqsave(&b->lock);
+        futex_waiter_t *w = b->head;
+        while (w && total_woken + (i64)nw < (i64)count && nw < 64) {
+            futex_waiter_t *next = w->next;
+            if (w->key == key && w->space == space && (w->bitset & bitset) != 0) {
+                futex_bucket_remove(b, w);
+                w->woken = 1;
+                to_wake[nw++] = w->task;
+            }
+            w = next;
+        }
+        spin_unlock_irqrestore(&b->lock, f);
+
+        for (u32 i = 0; i < nw; i++) {
+            sched_unblock(to_wake[i]);
+        }
+        total_woken += (i64)nw;
+        if (nw < 64 || total_woken >= (i64)count) break;
+    }
+    return total_woken;
 }
 
 i64 sys_futex(u32 *uaddr, int op, u32 val, u64 timeout_or_val2, u32 *uaddr2, u32 val3) {
@@ -357,34 +398,55 @@ i64 sys_futex(u32 *uaddr, int op, u32 val, u64 timeout_or_val2, u32 *uaddr2, u32
     if (cmd == FUTEX_WAKE || cmd == FUTEX_WAKE_BITSET) {
         u32 bitset = (cmd == FUTEX_WAKE) ? FUTEX_BITSET_MATCH_ANY : val3;
         if (bitset == 0) return -22;
+        return futex_wake_key(key, space, idx, val, bitset);
+    }
 
-        futex_bucket_t *b = &futex_table[idx];
-        i64 total_woken = 0;
+    if (cmd == FUTEX_WAKE_OP) {
+        u64 key2 = (u64)(uintptr_t)uaddr2;
+        u32 idx2 = futex_hash(key2, space);
+        u32 encoded = val3;
+        u32 opc = (encoded >> 28) & 0xFu;
+        u32 cmp = (encoded >> 24) & 0xFu;
+        u32 oparg = (encoded >> 12) & 0xFFFu;
+        u32 cmparg = encoded & 0xFFFu;
 
-        for (;;) {
-            task_t *to_wake[64];
-            u32 nw = 0;
-
-            u64 f = spin_lock_irqsave(&b->lock);
-            futex_waiter_t *w = b->head;
-            while (w && total_woken + (i64)nw < (i64)val && nw < 64) {
-                futex_waiter_t *next = w->next;
-                if (w->key == key && w->space == space && (w->bitset & bitset) != 0) {
-                    futex_bucket_remove(b, w);
-                    w->woken = 1;
-                    to_wake[nw++] = w->task;
-                }
-                w = next;
-            }
-            spin_unlock_irqrestore(&b->lock, f);
-
-            for (u32 i = 0; i < nw; i++) {
-                sched_unblock(to_wake[i]);
-            }
-            total_woken += (i64)nw;
-            if (nw < 64 || total_woken >= (i64)val) break;
+        if (opc & FUTEX_OP_OPARG_SHIFT) {
+            opc &= ~(u32)FUTEX_OP_OPARG_SHIFT;
+            oparg = (oparg < 32u) ? (1u << oparg) : 0u;
         }
-        return total_woken;
+        if (opc > FUTEX_OP_XOR || cmp > FUTEX_OP_CMP_GE) return -22; /* -EINVAL */
+
+        u32 oldval = 0;
+        if (!futex_read_u32(cur, uaddr2, &oldval)) return -14; /* -EFAULT */
+        u32 newval;
+        switch (opc) {
+            case FUTEX_OP_SET:  newval = oparg; break;
+            case FUTEX_OP_ADD:  newval = oldval + oparg; break;
+            case FUTEX_OP_OR:   newval = oldval | oparg; break;
+            case FUTEX_OP_ANDN: newval = oldval & ~oparg; break;
+            case FUTEX_OP_XOR:  newval = oldval ^ oparg; break;
+            default: return -22;
+        }
+        if (!futex_write_u32(cur, uaddr2, newval)) return -14; /* -EFAULT */
+
+        i32 os = (i32)oldval;
+        i32 cs = (i32)cmparg;
+        bool cond;
+        switch (cmp) {
+            case FUTEX_OP_CMP_EQ: cond = (os == cs); break;
+            case FUTEX_OP_CMP_NE: cond = (os != cs); break;
+            case FUTEX_OP_CMP_LT: cond = (os <  cs); break;
+            case FUTEX_OP_CMP_LE: cond = (os <= cs); break;
+            case FUTEX_OP_CMP_GT: cond = (os >  cs); break;
+            case FUTEX_OP_CMP_GE: cond = (os >= cs); break;
+            default: return -22;
+        }
+
+        i64 woken = 0;
+        if (cond) woken += futex_wake_key(key, space, idx, val, FUTEX_BITSET_MATCH_ANY);
+        woken += futex_wake_key(key2, space, idx2, (u32)timeout_or_val2,
+                                FUTEX_BITSET_MATCH_ANY);
+        return woken;
     }
 
     if (cmd == FUTEX_REQUEUE || cmd == FUTEX_CMP_REQUEUE) {

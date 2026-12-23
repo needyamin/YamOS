@@ -4,7 +4,7 @@ The cloud storage stack moves YamOS beyond legacy 40 MiB FAT32 test disks and `d
 
 ## Key Subsystems
 
-- **PCIe ECAM (`> 0xFF`) & MSI / MSI-X Interrupt Routing (`src/cpu/acpi.{h,c}`, `src/mem/vmm.{h,c}`, `src/cpu/{isr.asm,idt.c,apic.h,apic.c}`, `src/drivers/bus/pci.{h,c}`)**:
+- **PCIe ECAM (`> 0xFF`) & MSI / MSI-X Interrupt Routing (`src/arch/x86_64/acpi.{h,c}`, `src/mem/vmm.{h,c}`, `src/arch/x86_64/{isr.asm,idt.c,apic.h,apic.c}`, `src/drivers/bus/pci.{h,c}`)**:
   - `vmm_iomap(u64 phys, usize bytes)` maps uncacheable MMIO apertures monotonically in `0xFFFFF00000000000ULL` (`PML4[480..495]`).
   - ACPI `MCFG` allocation records populate per-bus lazy ECAM mappings for `pci_read_ext_{32,16,8}`, `pci_write_ext_{32,16}`, and `pci_find_ext_capability` (`>= 0x100`), keeping `0xCF8`/`0xCFC` fallback for legacy buses.
   - IDT vectors `48..127` (`isr_msi_stub_table`) back `apic_alloc_msi_vector()`, `apic_msi_address()`, `apic_msi_data()`, `pci_msix_table_size()`, `pci_enable_msix()`, and `pci_enable_msi()`.

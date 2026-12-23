@@ -4,6 +4,7 @@
 #include <nexus/types.h>
 #include "sys/types.h"
 #include "../libyam/syscall.h"
+#include "errno.h"
 
 typedef int sig_atomic_t;
 typedef unsigned long sigset_t;
@@ -47,8 +48,13 @@ struct sigaction {
 #define SIGPIPE 13
 #define SIGALRM 14
 #define SIGTERM 15
-#define SIGCHLD 17
+#define SIGSTOP 17
 #define SIGCONT 18
+#define SIGCHLD 20
+#define SIGTTIN 21
+#define SIGTSTP 22
+#define SIGTTOU 23
+#define SIGWINCH 28
 #define SIGUSR1_ALT 30
 #define SIGSTKSZ 8192
 #define SA_SIGINFO  0x00000004
@@ -77,7 +83,7 @@ void (*signal(int signum, void (*handler)(int)))(int);
 int raise(int sig);
 int sigaltstack(const stack_t *ss, stack_t *old_ss);
 static inline int kill(pid_t pid, int sig) {
-    return (int)syscall2(SYS_KILL, (u64)pid, (u64)sig);
+    return (int)__yam_errno_ret((long)syscall2(SYS_KILL, (u64)pid, (u64)sig));
 }
 
 #endif

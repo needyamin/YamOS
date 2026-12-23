@@ -1,8 +1,11 @@
 #include "stdio.h"
 #include "stdlib.h"
+#include "string.h"
 #include "pthread.h"
 #include "signal.h"
 #include "unistd.h"
+#include "fcntl.h"
+#include "sys/stat.h"
 #include "errno.h"
 #include "../libyam/syscall.h"
 
@@ -89,6 +92,17 @@ static volatile int g_rq_f1 = 0;
 static volatile int g_rq_f2 = 0;
 static volatile int g_rq_woken = 0;
 
+static volatile int g_wop_f1 = 0;
+static volatile int g_wop_f2 = 0;
+static volatile int g_wop_woken = 0;
+
+static void *wakeop_waiter(void *arg) {
+    (void)arg;
+    i64 rc = (i64)syscall6(SYS_FUTEX, (u64)(usize)&g_wop_f1, FUTEX_WAIT, 0, 0, 0, 0);
+    if (rc == 0) __atomic_fetch_add(&g_wop_woken, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
 static void *requeue_waiter(void *arg) {
     (void)arg;
     syscall6(SYS_FUTEX, (u64)(usize)&g_rq_f1, FUTEX_WAIT_BITSET, 0, 0, 0, 0x04);
@@ -132,6 +146,33 @@ static int test_futex_and_robust(void) {
     if (w1 != 1 || g_rq_woken != 1) {
         printf("P1_PROC_TEST FAIL requeue wakeup w1=%ld woken=%d\n", (long)w1, g_rq_woken);
         return -8;
+    }
+
+    /* FUTEX_WAKE_OP: op on uaddr2 + conditional wake on uaddr */
+    g_wop_f1 = 0;
+    g_wop_f2 = 5;
+    g_wop_woken = 0;
+    pthread_t wo;
+    if (pthread_create(&wo, NULL, wakeop_waiter, NULL) != 0) return -14;
+    syscall1(SYS_SLEEPMS, 15);
+    g_wop_f1 = 1;
+    u32 wop_enc = FUTEX_OP(FUTEX_OP_ADD, 3, FUTEX_OP_CMP_EQ, 5);
+    i64 wr = (i64)syscall6(SYS_FUTEX, (u64)(usize)&g_wop_f1, FUTEX_WAKE_OP,
+                           1, 1, (u64)(usize)&g_wop_f2, wop_enc);
+    pthread_join(wo, NULL);
+    if (wr != 1 || g_wop_f2 != 8 || g_wop_woken != 1) {
+        printf("P1_PROC_TEST FAIL wake_op rc=%ld f2=%d woken=%d\n",
+               (long)wr, g_wop_f2, g_wop_woken);
+        return -15;
+    }
+    /* Condition false: op still applied, no wake on uaddr */
+    g_wop_f2 = 10;
+    wop_enc = FUTEX_OP(FUTEX_OP_SET, 7, FUTEX_OP_CMP_EQ, 5);
+    i64 wr2 = (i64)syscall6(SYS_FUTEX, (u64)(usize)&g_wop_f1, FUTEX_WAKE_OP,
+                            1, 1, (u64)(usize)&g_wop_f2, wop_enc);
+    if (wr2 != 0 || g_wop_f2 != 7) {
+        printf("P1_PROC_TEST FAIL wake_op false rc=%ld f2=%d\n", (long)wr2, g_wop_f2);
+        return -16;
     }
 
     /* Robust list owner death */
@@ -201,11 +242,113 @@ static int test_signals(void) {
     return 0;
 }
 
+/* ---- 4. Per-thread TLS errno isolation (Phase 3 t1/gate) ---- */
+typedef struct {
+    int id;
+    int err;
+} errno_arg_t;
+
+static void *errno_worker(void *arg) {
+    errno_arg_t *ea = (errno_arg_t *)arg;
+    for (int i = 0; i < 2500; i++) {
+        errno = 0;
+        if (ea->id == 0) {
+            int rc = close(50000 + i);
+            if (rc >= 0 || errno != EBADF) { ea->err = 10; return NULL; }
+        } else if (ea->id == 1) {
+            int rc = access("/no/such/errno/file", 0);
+            if (rc != -1 || errno != ENOENT) { ea->err = 11; return NULL; }
+        } else if (ea->id == 2) {
+            struct stat st;
+            int rc = stat("/no/such/errno/file", &st);
+            if (rc != -1 || errno != ENOENT) { ea->err = 12; return NULL; }
+        } else {
+            int rc = chdir("/no/such/errno/dir");
+            if (rc >= 0 || errno != ENOENT) { ea->err = 13; return NULL; }
+        }
+    }
+    return NULL;
+}
+
+static int test_errno_isolation(void) {
+    enum { NTH = 4 };
+    pthread_t th[NTH];
+    errno_arg_t args[NTH];
+    for (int i = 0; i < NTH; i++) {
+        args[i].id = i;
+        args[i].err = 0;
+        if (pthread_create(&th[i], NULL, errno_worker, &args[i]) != 0) {
+            printf("P1_PROC_TEST FAIL errno pthread_create %d\n", i);
+            return -1;
+        }
+    }
+    for (int i = 0; i < NTH; i++) {
+        pthread_join(th[i], NULL);
+        if (args[i].err != 0) {
+            printf("P1_PROC_TEST FAIL errno isolation thread=%d err=%d\n", i, args[i].err);
+            return -1;
+        }
+    }
+    /* Main thread errno slot must be unaffected by worker threads */
+    errno = 0;
+    if (close(60000) >= 0 || errno != EBADF) {
+        printf("P1_PROC_TEST FAIL errno main slot=%d\n", errno);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- 5. Hostile-pointer syscall fuzzing (Phase 3 t2/gate) ---- */
+static int test_hostile_usercopy(void) {
+    long rc;
+    struct stat st;
+    /* NULL / kernel / unmapped pointers must yield -EFAULT (-14), never fault */
+    rc = (long)syscall2(SYS_OPEN, 0, 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile open null rc=%ld\n", rc); return -1; }
+    rc = (long)syscall2(SYS_OPEN, 0xffff800000000000ULL, 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile open kern rc=%ld\n", rc); return -1; }
+    rc = (long)syscall2(SYS_OPEN, 0x1000ULL, 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile open unmapped rc=%ld\n", rc); return -1; }
+    rc = (long)syscall2(SYS_STAT, 0, (u64)(usize)&st);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile stat path rc=%ld\n", rc); return -1; }
+    rc = (long)syscall2(SYS_STAT, (u64)(usize)"/etc/motd", 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile stat out rc=%ld\n", rc); return -1; }
+    rc = (long)syscall1(SYS_CHDIR, 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile chdir rc=%ld\n", rc); return -1; }
+    rc = (long)syscall2(SYS_GETCWD, 0, 64);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile getcwd rc=%ld\n", rc); return -1; }
+    rc = (long)syscall3(SYS_WRITE_FD, 1, 0x1000ULL, 16);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile write rc=%ld\n", rc); return -1; }
+    rc = (long)syscall3(SYS_READDIR, (u64)(usize)"/", 0, 0x1000ULL);
+    if (rc >= 0) { printf("P1_PROC_TEST FAIL hostile readdir rc=%ld\n", rc); return -1; }
+    rc = (long)syscall3(SYS_POLL, 0x1000ULL, 0xFFFFFFFFULL, 0);
+    if (rc != -22 && rc != -14) {
+        printf("P1_PROC_TEST FAIL hostile poll rc=%ld\n", rc);
+        return -1;
+    }
+    rc = (long)syscall6(SYS_MMAP, 0, 0xFFFFFFFFFFFFF000ULL, 3, 0x22, (u64)-1, 0);
+    if (rc != -1 && rc != -12 && rc != -22) {
+        printf("P1_PROC_TEST FAIL hostile mmap rc=%ld\n", rc);
+        return -1;
+    }
+    rc = (long)syscall2(SYS_SETRLIMIT, YAM_RLIMIT_NOFILE, 0x1000ULL);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile setrlimit rc=%ld\n", rc); return -1; }
+    rc = (long)syscall2(SYS_GETRLIMIT, YAM_RLIMIT_NOFILE, 0x1000ULL);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile getrlimit rc=%ld\n", rc); return -1; }
+    rc = (long)syscall1(SYS_UNLINK, 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile unlink rc=%ld\n", rc); return -1; }
+    rc = (long)syscall3(SYS_OPENAT, (u64)-100, 0x1000ULL, 0);
+    if (rc != -14) { printf("P1_PROC_TEST FAIL hostile openat rc=%ld\n", rc); return -1; }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     if (test_exit_group() != 0) return 1;
     if (test_futex_and_robust() != 0) return 2;
     if (test_signals() != 0) return 3;
+    if (test_errno_isolation() != 0) return 4;
+    if (test_hostile_usercopy() != 0) return 5;
     printf("P1_PROC_TEST PASS\n");
     return 0;
 }

@@ -20,6 +20,8 @@ extern FILE *const stderr;
 
 /* File operations */
 FILE   *fopen(const char *path, const char *mode);
+FILE   *popen(const char *command, const char *type);
+int     pclose(FILE *fp);
 FILE   *fdopen(int fd, const char *mode);
 int     fclose(FILE *fp);
 usize   fread(void *buf, usize size, usize count, FILE *fp);

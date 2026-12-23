@@ -38,6 +38,41 @@ static void fatfs_rcache_invalidate_locked(void) {
 /* Declared in diskio.c */
 int  fatfs_disk_register(struct block_device *dev, u64 start_lba);
 void fatfs_disk_unregister(int pdrv);
+void fatfs_disk_set_limit(int pdrv, u64 sectors);
+
+/* Phase 10 t1: format a FAT32 partition in place (installer ESP). */
+static BYTE g_fatfs_mkfs_work[8192];
+
+bool fatfs_format(struct block_device *dev, u64 start_lba, u64 sector_count) {
+    if (!dev || !dev->write || dev->read_only || sector_count < 1024) return false;
+    int pdrv = fatfs_disk_register(dev, start_lba);
+    if (pdrv < 0) return false;
+    fatfs_disk_set_limit(pdrv, sector_count);
+
+    char root[8];
+    root[0] = (char)('0' + (pdrv % 10));
+    root[1] = ':';
+    root[2] = '/';
+    root[3] = 0;
+
+    MKFS_PARM opt;
+    memset(&opt, 0, sizeof(opt));
+    /* FM_SFD: format the partition itself (super-floppy layout). Without it
+     * f_mkfs would create a partition table inside the partition and shift the
+     * volume by 63 sectors, which UEFI/Limine cannot mount. */
+    opt.fmt = FM_FAT32 | FM_SFD;
+    opt.n_fat = 2;
+    opt.align = 0;
+    opt.n_root = 0;
+    opt.au_size = 0;
+
+    FRESULT fr = f_mkfs(root, &opt, g_fatfs_mkfs_work, sizeof(g_fatfs_mkfs_work));
+    fatfs_disk_set_limit(pdrv, 0);
+    fatfs_disk_unregister(pdrv);
+    kprintf("[FATFS] format %s lba=%lu sectors=%lu -> fr=%d\n",
+            dev->name, start_lba, sector_count, (int)fr);
+    return fr == FR_OK;
+}
 
 /* Build "N:/path". FatFs rejects paths without a drive when FF_VOLUMES > 1. */
 static bool build_path(fatfs_vol_t *vol, const char *path, char *out, usize cap) {

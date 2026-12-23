@@ -543,7 +543,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--boot-dir", default=os.path.join(REPO, "build/iso_root/boot"))
     ap.add_argument("--out-dir", default=os.path.join(REPO, "build/cloud"))
-    ap.add_argument("--seed-file", default=os.path.join(REPO, "tools/ypkg/spid3r-runtime-ed25519.seed"))
+    ap.add_argument("--seed-file", default=None,
+                    help="Ed25519 seed file (default: build/keys/ via ensure_signing_keys.py)")
     ap.add_argument("--epoch", type=int, default=int(os.environ.get("SOURCE_DATE_EPOCH", "1766400000")))
     ap.add_argument("--version", default="1.0.0-LTS")
     args = ap.parse_args()
@@ -636,6 +637,10 @@ def main() -> int:
     with open(sums_path, "wb") as sf:
         sf.write(sums_bytes)
 
+    if not args.seed_file:
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        from ensure_signing_keys import ensure_ed25519
+        args.seed_file, _, _ = ensure_ed25519(verbose=False)
     seed = bytes.fromhex(open(args.seed_file, "r", encoding="utf-8").read().strip())
     pub = ed25519_pubkey(seed)
     sig = ed25519_sign(seed, sums_bytes)

@@ -41,7 +41,7 @@ int clock_gettime(int clk_id, struct timespec *tp) {
     yam_timespec_t yts;
     long rc = (long)syscall2(SYS_CLOCK_GETTIME, (u64)clk_id, (u64)&yts);
     if (rc < 0) {
-        errno = EINVAL;
+        __yam_errno_ret(rc);
         return -1;
     }
     tp->tv_sec = (time_t)yts.tv_sec;

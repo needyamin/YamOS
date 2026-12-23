@@ -127,3 +127,14 @@ void bcache_flush(block_device_t *dev) {
         (void)pagecache_writeback_all();
     }
 }
+
+int bcache_sync_all(void) {
+    int rc = pagecache_writeback_all();
+    u32 ndev = block_device_count();
+    for (u32 i = 0; i < ndev; i++) {
+        block_device_t *dev = block_device_at(i);
+        if (!dev) continue;
+        bcache_flush(dev);
+    }
+    return rc < 0 ? rc : 0;
+}

@@ -4,6 +4,7 @@
  * so failed updates roll back cleanly to the last confirmed slot.
  * ============================================================================ */
 #include "ab_boot.h"
+#include <nexus/errno.h>
 #include "../../../fs/vfs.h"
 #include "../../../lib/kprintf.h"
 #include "../../../lib/klog.h"
@@ -240,5 +241,5 @@ i64 yam_ab_boot_ctl(u32 op, yam_boot_arg_t *arg) {
         return 0;
     }
 
-    return -22;
+    return -EOPNOTSUPP;
 }

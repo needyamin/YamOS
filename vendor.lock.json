@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "hash_algorithm": "sha256-tree-v1",
+  "generated_by": "tools/ci/verify_vendor_lock.py --update",
+  "exclude_dirs": [
+    ".git",
+    "__pycache__",
+    "build",
+    "CMakeFiles",
+    ".github"
+  ],
+  "exclude_suffixes": [
+    ".o",
+    ".a",
+    ".so",
+    ".d",
+    ".pyc",
+    ".pyo",
+    ".gcda",
+    ".gcno",
+    ".obj",
+    ".pdb",
+    ".exe"
+  ],
+  "exclude_files": [
+    ".git"
+  ],
+  "vendors": [
+    {
+      "name": "mbedtls",
+      "path": "third_party/mbedtls",
+      "upstream": "https://github.com/Mbed-TLS/mbedtls.git",
+      "ref": "v3.6.2",
+      "commit": "107ea89daaefb9867ea9121002fbbdf926780e98",
+      "verify_git": true,
+      "tree_sha256": "c79ede7d7ba3c28443b7238617b985d5a5b59a4fa12fb310f78ad5baafa025c7",
+      "files": 1853,
+      "bytes": 44939068
+    },
+    {
+      "name": "sqlite3",
+      "path": "third_party/sqlite3",
+      "upstream": "https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip",
+      "ref": "version-3.46.1",
+      "commit": "c9c2ab54ba1f5f46360f1b4f35d849cd3f080e6fc2b6c60e91b16c63f69a1e33",
+      "verify_git": false,
+      "tree_sha256": "48221d4c12b799ad29db7e5f550df4817c0945bc35a40983bfa52de4c2e0b4fc",
+      "files": 2,
+      "bytes": 9733633
+    },
+    {
+      "name": "fatfs",
+      "path": "third_party/fatfs",
+      "upstream": "https://github.com/abbrev/fatfs.git",
+      "ref": "R0.16-patch2",
+      "commit": "ab992fcf2926b8a1ee3f0a8f9cefb6584174100d",
+      "verify_git": false,
+      "tree_sha256": "75865fb41fd6998b110f1fbaed7834b3d2f1e5151deab684aa28cf3ccf733c7d",
+      "files": 6,
+      "bytes": 1658223
+    },
+    {
+      "name": "limine",
+      "path": "limine-git",
+      "upstream": "https://github.com/limine-bootloader/limine.git",
+      "ref": "v8.7.0-binary",
+      "commit": "aad3edd370955449717a334f0289dee10e2c5f01",
+      "verify_git": true,
+      "tree_sha256": "94c2928390766362bc5f6decfc8a9d2445a2779579e8470d7c68926a1826fa48",
+      "files": 17,
+      "bytes": 4699925
+    }
+  ]
+}

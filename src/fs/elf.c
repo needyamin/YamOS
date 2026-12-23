@@ -65,6 +65,9 @@ static yam_cap_profile_t elf_profile_for_name(const char *name) {
         strcmp(name, "mtls-admin") == 0 || strcmp(name, "/bin/mtls-admin") == 0) {
         return YAM_PROFILE_NET_WORKER;
     }
+    if (strcmp(name, "p8-hw-test") == 0 || strcmp(name, "/bin/p8-hw-test") == 0) {
+        return YAM_PROFILE_HW_PROBE;
+    }
     return YAM_PROFILE_USER;
 }
 
@@ -241,6 +244,48 @@ static const elf64_phdr_t *elf_find_phdr(const elf64_ehdr_t *ehdr, const u8 *bas
     if (ph->p_type == kind) return ph;
   }
   return NULL;
+}
+
+/* P6-t5: detect standard Linux x86_64 binaries via ELFOSABI_LINUX (3) or a
+ * PT_NOTE .note.ABI-tag (NT_GNU_ABI_TAG, name "GNU\0", os == 0 ELF_OSABI_LINUX).
+ * YamOS native binaries carry e_osabi == 0 and no GNU ABI tag, so they stay on
+ * the native personality. */
+#define ELFOSABI_LINUX 3
+#define PT_NOTE_KIND 4
+#define NT_GNU_ABI_TAG 1
+
+static bool elf_detect_linux_abi(const elf64_ehdr_t *ehdr, const u8 *base,
+                                 usize file_size) {
+  if (!ehdr || !base) return false;
+  if (ehdr->e_osabi == ELFOSABI_LINUX) return true;
+  if (ehdr->e_phentsize != sizeof(elf64_phdr_t)) return false;
+  for (u16 i = 0; i < ehdr->e_phnum; i++) {
+    const elf64_phdr_t *ph = elf_phdr_at(ehdr, base, i);
+    if (ph->p_type != PT_NOTE_KIND) continue;
+    if (ph->p_offset > file_size || ph->p_filesz > file_size - ph->p_offset)
+      continue;
+    const u8 *note = base + ph->p_offset;
+    usize off = 0;
+    usize end = (usize)ph->p_filesz;
+    while (off + 12 <= end) {
+      u32 namesz, descsz, ntype;
+      memcpy(&namesz, note + off, 4);
+      memcpy(&descsz, note + off + 4, 4);
+      memcpy(&ntype, note + off + 8, 4);
+      usize name_off = off + 12;
+      usize desc_off = name_off + (((usize)namesz + 3u) & ~(usize)3u);
+      usize next = desc_off + (((usize)descsz + 3u) & ~(usize)3u);
+      if (desc_off > end || next > end || next <= off) break;
+      if (ntype == NT_GNU_ABI_TAG && namesz == 4 &&
+          memcmp(note + name_off, "GNU\0", 4) == 0 && descsz >= 16) {
+        u32 os = 0;
+        memcpy(&os, note + desc_off, 4);
+        if (os == 0) return true; /* ELF_OSABI_LINUX */
+      }
+      off = next;
+    }
+  }
+  return false;
 }
 
 static bool elf_va_to_file_off(const elf64_ehdr_t *ehdr, const u8 *base, u64 va,
@@ -962,6 +1007,9 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
     }
 
     const u8 *base = (const u8 *)file_data;
+    const u32 elf_pers = elf_detect_linux_abi(ehdr, base, (usize)file_size)
+                             ? TASK_PERS_LINUX
+                             : TASK_PERS_NATIVE;
 
     static u32 elf_spawn_logs = 0;
     bool log_this = (__atomic_fetch_add(&elf_spawn_logs, 1, __ATOMIC_RELAXED) < 16);
@@ -1124,6 +1172,7 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
         return -1;
       }
 
+      t->personality = elf_pers;
       if (log_this) {
         kprintf_color(0xFF00FF88,
                       "[ELF] User process '%s' spawned via ld.so (id=%lu "
@@ -1230,6 +1279,7 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
         vmm_mm_put(mm);
         return -1;
     }
+    t->personality = elf_pers;
 
     if (log_this) {
         kprintf_color(0xFF00FF88, "[ELF] User process '%s' spawned (id=%lu entry=0x%lx)\n",
@@ -1482,6 +1532,8 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
     }
 
     for (int depth = 0; depth < BINFMT_MAX_DEPTH; depth++) {
+        int xrc = sys_exec_check(cur_path);
+        if (xrc < 0) return xrc;
         usize size = 0;
         u8 *buf = elf_read_whole_file(cur_path, &size);
         if (!buf) return -1;
@@ -1500,6 +1552,8 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
         }
         if (rw > 0) {
             kfree(buf);
+            int irc = sys_exec_check(interp_buf);
+            if (irc < 0) return irc;
             /* Copy rewritten script/interp argv across one final direct step */
             usize interp_sz = 0;
             u8 *ibuf = elf_read_whole_file(interp_buf, &interp_sz);
@@ -1556,6 +1610,11 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
                 name ? name : "(null)");
         return -1;
     }
+    int xrc = sys_exec_check(resolved);
+    if (xrc < 0) {
+        kprintf("[ELF] exec denied '%s' rc=%ld\n", resolved, (long)xrc);
+        return xrc;
+    }
 
     const char *exec_argv[BINFMT_MAX_ARGS + 1];
     if (argc <= 0 || !argv) {
@@ -1596,6 +1655,8 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
         kfree(buf);
         strncpy(resolved, interp_buf2, sizeof(resolved) - 1);
         resolved[sizeof(resolved) - 1] = 0;
+        int irc = sys_exec_check(resolved);
+        if (irc < 0) return irc;
         buf = elf_read_whole_file(resolved, &size);
         if (!buf) return -1;
         final_argv = rewritten_argv;
@@ -1603,6 +1664,11 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     }
 
     const elf64_ehdr_t *ehdr = (const elf64_ehdr_t *)(void *)buf;
+    const u32 exec_pers =
+        (size >= sizeof(*ehdr) && ehdr->e_magic == ELF_MAGIC)
+            ? (elf_detect_linux_abi(ehdr, buf, size) ? TASK_PERS_LINUX
+                                                     : TASK_PERS_NATIVE)
+            : TASK_PERS_NATIVE;
     const bool has_interp =
         size >= sizeof(*ehdr) && ehdr->e_magic == ELF_MAGIC &&
         ehdr->e_class == 2 && ehdr->e_phentsize == sizeof(elf64_phdr_t) &&
@@ -1639,6 +1705,7 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
 
     mm_struct_t *old_mm = cur->mm;
     cur->mm = img.mm;
+    cur->personality = exec_pers;
     cur->signal_pending = 0;
     cur->sig_mask = 0;
     cur->pending_kill = 0;

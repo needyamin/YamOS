@@ -624,6 +624,26 @@ fn handle_sftp_data(conn: int, st: map, ch: map, raw_hex: string) -> bool {
     return true;
 }
 
+fn normalize_pty_crlf(s: string) -> string {
+    let out = "";
+    let i = 0;
+    let n = s.len();
+    while i < n {
+        let c = s.slice(i, i + 1);
+        if c == "\n" {
+            if i == 0 || s.slice(i - 1, i) != "\r" {
+                out = out + "\r\n";
+            } else {
+                out = out + "\n";
+            }
+        } else {
+            out = out + c;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
 // ---- Command / PTY Execution ----
 
 fn exec_session_cmd(cmd: string, sess: map) -> list {
@@ -637,7 +657,34 @@ fn exec_session_cmd(cmd: string, sess: map) -> list {
     }
     if c == "pwd" { return [0, sess["home"] + "\n"]; }
     if c == "ver" { return [0, "YamOS Zero-Trust Kernel (YamSSH/1.0)\n"]; }
+    if c == "uname" || c == "uname -a" {
+        return [0, "YamOS v1.0.0-LTS (YamGraph resource graph x86_64)\n"];
+    }
+    if c == "help" {
+        return [0, "YamSSH built-ins: help, ver, uname, whoami, id, pwd, ls [dir], cat <file>, echo <text>, exit\nSystem binaries (/bin/*): yps, ytop, ymem, ynet, yconf, yfw, yaudit, yamctl, yamd, yamlog, yamwebctl\n"];
+    }
     if c == "echo SSH_AGENT_OK" && sess["agent"] { return [0, "SSH_AGENT_OK\n"]; }
+    if c == "echo" { return [0, "\n"]; }
+    if c.starts_with("echo ") { return [0, c.slice(5, c.len()) + "\n"]; }
+    if c == "ls" || c.starts_with("ls ") {
+        let path = if c == "ls" { "/" } else { c.slice(3, c.len()).trim() };
+        if path == "" { path = "/"; }
+        let lr = list_dir(path);
+        if lr.is_err() { return [1, "ls: cannot access '" + path + "'\n"]; }
+        let items = lr.unwrap();
+        let out = "";
+        for item in items { out = out + item + "\n"; }
+        return [0, out];
+    }
+    if c.starts_with("cat ") {
+        let path = c.slice(4, c.len()).trim();
+        if path == "/etc/yamos/shadow" { return [1, "cat: permission denied\n"]; }
+        let rd = read_file(path);
+        if rd.is_err() { return [1, "cat: cannot read '" + path + "'\n"]; }
+        let txt = rd.unwrap();
+        if txt != "" && not txt.ends_with("\n") { txt = txt + "\n"; }
+        return [0, txt];
+    }
 
     let res = yamos_exec_as(c, sess["uid"], sess["gid"], 1);
     let colon = -1;
@@ -666,7 +713,12 @@ fn send_channel_exit_and_close(conn: int, st: map, peer_id: int, code: int) {
 
 fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
     let _t = tcp_set_timeout(conn, 15000);
-    let _w = tcp_write(conn, SERVER_VER + "\r\n");
+    let w_r = tcp_write(conn, SERVER_VER + "\r\n");
+    if w_r.is_err() {
+        println("[YAMSSH] closed: banner write failed");
+        let _c = tcp_close(conn);
+        return;
+    }
     let v_c = read_banner_line(conn);
     if not v_c.starts_with("SSH-2.0-") {
         println("[YAMSSH] closed: bad client banner");
@@ -819,8 +871,10 @@ fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
     }
 
     // Connection Multiplexing Loop (PTY / Exec / Shell / SFTP / Agent Forwarding)
+    let _t_idle = tcp_set_timeout(conn, 600000);
     let channels = map();
     let next_local_id = 0;
+    let close_conn = false;
 
     while true {
         let pkt = recv_packet(conn, st);
@@ -843,6 +897,7 @@ fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
             ch["peer_id"]  = peer_id;
             ch["mode"]     = "init";
             ch["pty"]      = false;
+            ch["cr_seen"]  = false;
             ch["shell_buf"] = "";
             ch["sftp_buf"]  = "";
             ch["home"]     = sess["home"];
@@ -902,31 +957,73 @@ fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
                     send_channel_exit_and_close(conn, st, ch["peer_id"], 1);
                 }
             } else if ch["mode"] == "shell" {
-                let txt = ch["shell_buf"] + hex_to_str(dr[0]);
-                let nl = -1;
+                let raw_bs = hex_decode(dr[0]);
                 let k = 0;
-                while k < txt.len() {
-                    if txt.slice(k, k + 1) == "\n" { nl = k; break; }
+                while k < raw_bs.len() {
+                    let b = raw_bs[k];
+                    if b == 13 || (b == 10 && not ch["cr_seen"]) {
+                        ch["cr_seen"] = (b == 13);
+                        if ch["pty"] {
+                            send_channel_output(conn, st, ch["peer_id"], "\r\n");
+                        }
+                        let line = ch["shell_buf"].trim();
+                        ch["shell_buf"] = "";
+                        if line == "exit" || line == "logout" {
+                            send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
+                            close_conn = true;
+                            break;
+                        } else {
+                            let er = exec_session_cmd(line, sess);
+                            let out_txt = if ch["pty"] { normalize_pty_crlf(er[1]) } else { er[1] };
+                            send_channel_output(conn, st, ch["peer_id"], out_txt + "YamSSH (" + sess["user"] + ")> ");
+                        }
+                    } else if b == 10 && ch["cr_seen"] {
+                        ch["cr_seen"] = false;
+                    } else {
+                        ch["cr_seen"] = false;
+                        if b == 8 || b == 127 {
+                            let sb = ch["shell_buf"];
+                            if sb.len() > 0 {
+                                ch["shell_buf"] = sb.slice(0, sb.len() - 1);
+                                if ch["pty"] {
+                                    let bs_seq = chr(8) + " " + chr(8);
+                                    send_channel_output(conn, st, ch["peer_id"], bs_seq);
+                                }
+                            }
+                        } else if b == 3 {
+                            ch["shell_buf"] = "";
+                            if ch["pty"] {
+                                send_channel_output(conn, st, ch["peer_id"], "^C\r\nYamSSH (" + sess["user"] + ")> ");
+                            }
+                        } else if b == 4 {
+                            if ch["shell_buf"].len() == 0 {
+                                if ch["pty"] {
+                                    send_channel_output(conn, st, ch["peer_id"], "\r\n");
+                                }
+                                send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
+                                close_conn = true;
+                                break;
+                            }
+                        } else if b >= 32 && b < 127 {
+                            let cs = chr(b);
+                            ch["shell_buf"] = ch["shell_buf"] + cs;
+                            if ch["pty"] {
+                                send_channel_output(conn, st, ch["peer_id"], cs);
+                            }
+                        }
+                    }
                     k = k + 1;
                 }
-                if nl < 0 {
-                    ch["shell_buf"] = txt;
-                    continue;
-                }
-                let line = txt.slice(0, nl).trim();
-                ch["shell_buf"] = txt.slice(nl + 1, txt.len());
-                if line == "exit" || line == "logout" {
-                    send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
-                } else {
-                    let er = exec_session_cmd(line, sess);
-                    send_channel_output(conn, st, ch["peer_id"], er[1] + "YamSSH (" + sess["user"] + ")> ");
-                }
+                if close_conn { break; }
             }
         } else if mtype == 96 { // CHANNEL_EOF
             let lid = get_u32(pkt, 1);
             let ch = channels[string(lid)];
             if ch != null && ch["mode"] == "sftp" {
                 send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
+            } else if ch != null && ch["mode"] == "shell" {
+                send_channel_exit_and_close(conn, st, ch["peer_id"], 0);
+                break;
             }
         } else if mtype == 97 { // CHANNEL_CLOSE
             let lid = get_u32(pkt, 1);

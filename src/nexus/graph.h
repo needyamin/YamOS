@@ -30,7 +30,10 @@ typedef enum {
     YAM_PROFILE_USER       = 1,
     YAM_PROFILE_AUTHD      = 2,
     YAM_PROFILE_NET_WORKER = 3,
-    YAM_PROFILE_SANDBOX    = 4
+    YAM_PROFILE_SANDBOX    = 4,
+    /* Root-run hardware/driver diagnostic utilities (e.g. p8-hw-test) that
+     * exercise SYS_BUS_CTL / SYS_ACPI_CTL telemetry and self-tests. */
+    YAM_PROFILE_HW_PROBE   = 5
 } yam_cap_profile_t;
 
 struct task;

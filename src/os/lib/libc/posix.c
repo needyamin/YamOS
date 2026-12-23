@@ -5,6 +5,7 @@
 #include "sys/uio.h"
 #include "sys/utsname.h"
 #include "locale.h"
+#include "../libyam/posix.h"
 
 char *getcwd(char *buf, size_t size) {
     if (!buf || size < 2) {
@@ -13,7 +14,7 @@ char *getcwd(char *buf, size_t size) {
     }
     long rc = (long)syscall2(SYS_GETCWD, (u64)buf, (u64)size);
     if (rc < 0) {
-        errno = ERANGE;
+        __yam_errno_ret(rc);
         return NULL;
     }
     return buf;
@@ -24,9 +25,7 @@ int chdir(const char *path) {
         errno = ENOENT;
         return -1;
     }
-    int rc = (int)syscall1(SYS_CHDIR, (u64)path);
-    if (rc < 0) errno = ENOENT;
-    return rc;
+    return (int)__yam_errno_ret((long)syscall1(SYS_CHDIR, (u64)path));
 }
 
 int access(const char *path, int mode) {
@@ -36,8 +35,9 @@ int access(const char *path, int mode) {
         return -1;
     }
     yam_stat_t yst;
-    if ((i64)syscall2(SYS_STAT, (u64)path, (u64)&yst) < 0) {
-        errno = ENOENT;
+    long rc = (long)syscall2(SYS_STAT, (u64)path, (u64)&yst);
+    if (rc < 0) {
+        __yam_errno_ret(rc);
         return -1;
     }
     return 0;
@@ -125,6 +125,10 @@ __attribute__((weak)) int inet_pton(int af, const char *src, void *dst) {
 }
 
 int isatty(int fd) {
+    long rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_IS_MASTER, (u64)(i64)fd, 0, 0);
+    if (rc == 1) return 1;
+    rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_IS_SLAVE, (u64)(i64)fd, 0, 0);
+    if (rc == 1) return 1;
     return fd >= 0 && fd <= 2;
 }
 
@@ -151,17 +155,27 @@ int stat(const char *path, struct stat *st) {
         return -1;
     }
     yam_stat_t yst;
-    int rc = (int)syscall2(SYS_STAT, (u64)path, (u64)&yst);
+    long rc = (long)syscall2(SYS_STAT, (u64)path, (u64)&yst);
     if (rc < 0) {
-        errno = ENOENT;
+        __yam_errno_ret(rc);
         return -1;
     }
     copy_yam_stat(st, &yst);
     return 0;
 }
 
-__attribute__((weak)) int *__errno_location(void) {
-    return &errno;
+/* Per-thread errno slot lives at offset 24 of the TLS control block:
+ *   self(0), dtv(8), tid(16), err_no(24)  -- shared by the kernel static TCB,
+ *   ldso's main TCB, pthread tls_block_t and PAL's pal_tcb_t. */
+int *__errno_location(void) {
+    u64 fs = 0;
+    __asm__ volatile("movq %%fs:0, %0" : "=r"(fs));
+    if (fs >= 0x1000ULL && fs < 0x0000800000000000ULL) {
+        u64 self = *(volatile u64 *)(usize)fs;
+        if (self == fs) return (int *)(usize)(fs + 24);
+    }
+    static int fallback_errno = 0;
+    return &fallback_errno;
 }
 
 int lstat(const char *path, struct stat *st) {
@@ -170,9 +184,9 @@ int lstat(const char *path, struct stat *st) {
         return -1;
     }
     yam_stat_t yst;
-    int rc = (int)syscall2(SYS_LSTAT, (u64)path, (u64)&yst);
+    long rc = (long)syscall2(SYS_LSTAT, (u64)path, (u64)&yst);
     if (rc < 0) {
-        errno = ENOENT;
+        __yam_errno_ret(rc);
         return -1;
     }
     copy_yam_stat(st, &yst);
@@ -185,9 +199,9 @@ int fstat(int fd, struct stat *st) {
         return -1;
     }
     yam_stat_t yst;
-    int rc = (int)syscall2(SYS_FSTAT, (u64)fd, (u64)&yst);
+    long rc = (long)syscall2(SYS_FSTAT, (u64)fd, (u64)&yst);
     if (rc < 0) {
-        errno = EBADF;
+        __yam_errno_ret(rc);
         return -1;
     }
     copy_yam_stat(st, &yst);
@@ -219,9 +233,11 @@ int sethostname(const char *name, size_t len) {
 int truncate(const char *path, off_t length) {
     if (!path || length < 0) { errno = EINVAL; return -1; }
     int fd = open(path, O_WRONLY, 0);
-    if (fd < 0) { errno = ENOENT; return -1; }
+    if (fd < 0) return -1; /* errno set by open() */
     int rc = ftruncate(fd, length);
+    int saved = errno;
     close(fd);
+    if (rc < 0) errno = saved;
     return rc;
 }
 

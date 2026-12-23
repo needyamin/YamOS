@@ -13,7 +13,6 @@
 #include "../../../cpu/percpu.h"
 #include "../../../mem/heap.h"
 #include "../../../security/audit.h"
-#include "mbedtls/sha256.h"
 
 /* File open flags matching the syscall ABI (see shell.c SH_O_*) */
 #define CFG_O_RDONLY 0x0000u
@@ -45,105 +44,11 @@ static bool cfg_write(const char *path, const char *buf, usize len) {
     return n == (isize)len;
 }
 
-/* ---- Hex helpers ---- */
+/* ---- Secure zeroization (P2-T6) ---- */
 
-static void hex_encode(const u8 *in, usize len, char *out) {
-    static const char d[] = "0123456789abcdef";
-    for (usize i = 0; i < len; i++) {
-        out[i * 2]     = d[in[i] >> 4];
-        out[i * 2 + 1] = d[in[i] & 0xF];
-    }
-    out[len * 2] = 0;
-}
-
-static int hex_nibble(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static bool hex_decode(const char *in, u8 *out, usize len) {
-    for (usize i = 0; i < len; i++) {
-        int hi = hex_nibble(in[i * 2]);
-        int lo = hex_nibble(in[i * 2 + 1]);
-        if (hi < 0 || lo < 0) return false;
-        out[i] = (u8)((hi << 4) | lo);
-    }
-    return true;
-}
-
-/* ---- Randomness for salts ---- */
-
-static u64 cfg_rdtsc(void) {
-    u32 lo, hi;
-    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((u64)hi << 32) | lo;
-}
-
-static bool cfg_cpu_has_rdrand(void) {
-    u32 eax = 1, ebx = 0, ecx = 0, edx = 0;
-    __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
-    return (ecx & (1u << 30)) != 0;   /* CPUID.01H:ECX.RDRAND[bit 30] */
-}
-
-static void cfg_random(u8 *out, usize len) {
-    static u64 counter = 0;
-    u64 v = 0;
-    usize i = 0;
-
-    /* RDRAND is only legal when CPUID advertises it — executing it on a CPU
-     * without the feature raises #UD (QEMU's default qemu64 model does not
-     * expose it). Fall back to TSC mixing so a salt is never constant. */
-    if (cfg_cpu_has_rdrand()) {
-        while (i + 8 <= len) {
-            unsigned char ok = 0;
-            u64 r = 0;
-            __asm__ volatile ("rdrand %0; setc %1" : "=r"(r), "=qm"(ok) : : "cc");
-            if (!ok) break;
-            memcpy(out + i, &r, 8);
-            i += 8;
-        }
-    }
-    while (i < len) {
-        counter++;
-        v ^= cfg_rdtsc() ^ (counter * 0x9E3779B97F4A7C15ULL);
-        v ^= v << 13;
-        v ^= v >> 7;
-        v ^= v << 17;
-        out[i++] = (u8)(v & 0xFF);
-    }
-}
-
-/* ---- Password hashing ---- */
-
-static void cfg_hash_password(const u8 *salt, const char *password, u8 out[YAM_PASS_HASH_LEN]) {
-    mbedtls_sha256_context ctx;
-    u8 buf[YAM_PASS_SALT_LEN + 64];
-
-    usize plen = strlen(password);
-    if (plen > 64) plen = 64;
-    memcpy(buf, salt, YAM_PASS_SALT_LEN);
-    memcpy(buf + YAM_PASS_SALT_LEN, password, plen);
-
-    mbedtls_sha256_init(&ctx);
-    mbedtls_sha256_starts(&ctx, 0);
-    mbedtls_sha256_update(&ctx, buf, YAM_PASS_SALT_LEN + plen);
-    mbedtls_sha256_finish(&ctx, out);
-
-    /* Key stretching: cheap for one login, expensive for a brute-force loop. */
-    for (u32 i = 0; i < YAM_PASS_ITER; i++) {
-        mbedtls_sha256_starts(&ctx, 0);
-        mbedtls_sha256_update(&ctx, out, YAM_PASS_HASH_LEN);
-        mbedtls_sha256_finish(&ctx, out);
-    }
-    mbedtls_sha256_free(&ctx);
-}
-
-static bool cfg_const_time_eq(const u8 *a, const u8 *b, usize len) {
-    u8 diff = 0;
-    for (usize i = 0; i < len; i++) diff |= (u8)(a[i] ^ b[i]);
-    return diff == 0;
+static void cfg_secure_zero(void *p, usize n) {
+    volatile u8 *v = (volatile u8 *)p;
+    while (n--) *v++ = 0;
 }
 
 /* ---- Hostname ---- */
@@ -320,10 +225,10 @@ static bool cfg_parse_auth_ok(const char *user, const char *rep, yam_account_t *
     memcpy(work, rep + 3, wl);
     work[wl] = 0;
 
-    char *f[4] = {0, 0, 0, 0};
+    char *f[5] = {0, 0, 0, 0, 0};
     int nf = 0;
     char *p = work;
-    while (nf < 4) {
+    while (nf < 5) {
         f[nf++] = p;
         char *sep = strchr(p, '|');
         if (!sep) break;
@@ -338,6 +243,7 @@ static bool cfg_parse_auth_ok(const char *user, const char *rep, yam_account_t *
     memcpy(out->home, f[2], hl);
     out->home[hl] = 0;
     out->admin = (f[3][0] == '1');
+    out->must_change = (nf >= 5 && f[4][0] == '1');
     return true;
 }
 
@@ -349,10 +255,13 @@ bool yam_account_verify_totp(const char *user, const char *password, const char 
     } else {
         ksnprintf(req, sizeof(req), "VERIFY|%s|%s", user, password);
     }
+    bool ok = false;
     if (cfg_authd_rpc(req, rep, sizeof(rep))) {
-        return cfg_parse_auth_ok(user, rep, out);
+        ok = cfg_parse_auth_ok(user, rep, out);
     }
-    return false;
+    cfg_secure_zero(req, sizeof(req));
+    cfg_secure_zero(rep, sizeof(rep));
+    return ok;
 }
 
 bool yam_account_verify(const char *user, const char *password, yam_account_t *out) {
@@ -384,90 +293,28 @@ u32 yam_account_next_uid(void) {
     return max_uid + 1;
 }
 
-/* Rewrite the passwd file, optionally replacing/removing one record. */
-static bool cfg_rewrite(const char *skip_user, const char *add_line) {
-    char buf[CFG_BUF];
-    usize len = 0;
-    char out[CFG_BUF];
-    usize pos = 0;
+bool yam_account_set_ex(const char *user, const char *password, bool admin, bool must_change) {
+    if (!user || !*user || !password || !*password) return false;
 
-    out[0] = 0;
-    pos += (usize)ksnprintf(out + pos, sizeof(out) - pos,
-                            "# YamOS accounts: name:salt:hash:uid:gid:home:admin\n");
-
-    if (cfg_read(YAM_CFG_PASSWD, buf, sizeof(buf), &len)) {
-        char line[256];
-        usize lpos = 0;
-        for (usize i = 0; i <= len; i++) {
-            char c = (i < len) ? buf[i] : '\n';
-            if (c == '\n' || c == 0) {
-                line[lpos] = 0;
-                if (lpos > 0 && line[0] != '#') {
-                    bool keep = true;
-                    if (skip_user) {
-                        yam_account_t rec;
-                        char s[64], h[128];
-                        if (cfg_parse_record(line, &rec, s, h) && strcmp(rec.name, skip_user) == 0)
-                            keep = false;
-                    }
-                    if (keep && pos + lpos + 2 < sizeof(out)) {
-                        memcpy(out + pos, line, lpos);
-                        pos += lpos;
-                        out[pos++] = '\n';
-                        out[pos] = 0;
-                    }
-                }
-                lpos = 0;
-            } else if (c != '\r' && lpos + 1 < sizeof(line)) {
-                line[lpos++] = c;
-            }
-        }
+    /* P2-T6: all credential writes go through authd (Argon2id). There is no
+     * local SHA-256 or cleartext fallback — fail closed if authd is down. */
+    char req[240], rep[256];
+    ksnprintf(req, sizeof(req), "SET|%s|%s|%d|%d",
+              user, password, admin ? 1 : 0, must_change ? 1 : 0);
+    bool ok = cfg_authd_rpc(req, rep, sizeof(rep));
+    cfg_secure_zero(req, sizeof(req));
+    cfg_secure_zero(rep, sizeof(rep));
+    if (!ok) {
+        audit_log("AUTH_FAIL", sched_current() ? sched_current()->id : 0ULL,
+                  sched_current() ? sched_current()->uid : 0u,
+                  "credential update rejected: authd unavailable");
+        return false;
     }
-
-    if (add_line) {
-        usize al = strlen(add_line);
-        if (pos + al + 2 < sizeof(out)) {
-            memcpy(out + pos, add_line, al);
-            pos += al;
-            out[pos++] = '\n';
-            out[pos] = 0;
-        }
-    }
-
-    return cfg_write(YAM_CFG_PASSWD, out, pos);
+    return true;
 }
 
 bool yam_account_set(const char *user, const char *password, bool admin) {
-    if (!user || !*user || !password) return false;
-
-    char req[220], rep[256];
-    ksnprintf(req, sizeof(req), "SET|%s|%s|%d", user, password, admin ? 1 : 0);
-    if (cfg_authd_rpc(req, rep, sizeof(rep))) {
-        return true;
-    }
-
-    yam_account_t existing;
-    u32 uid, gid;
-    if (yam_account_lookup(user, &existing)) {
-        uid = existing.uid;
-        gid = existing.gid;
-    } else if (strcmp(user, "root") == 0) {
-        uid = 0;
-        gid = 0;
-    } else {
-        uid = yam_account_next_uid();
-        gid = uid;
-    }
-    char home[YAM_ACCOUNT_HOME_MAX];
-    ksnprintf(home, sizeof(home), "/home/%s", user);
-    char line[256];
-    ksnprintf(line, sizeof(line), "%s:x:x:%u:%u:%s:%d", user, uid, gid, home, admin ? 1 : 0);
-    (void)cfg_random;
-    (void)cfg_hash_password;
-    (void)cfg_const_time_eq;
-    (void)hex_encode;
-    (void)hex_decode;
-    return cfg_rewrite(user, line);
+    return yam_account_set_ex(user, password, admin, false);
 }
 
 bool yam_account_set_totp(const char *user, const char *secret_hex) {
@@ -489,9 +336,7 @@ bool yam_account_delete(const char *user) {
     if (strcmp(user, "root") == 0) return false;
     char req[128], rep[128];
     ksnprintf(req, sizeof(req), "DEL|%s", user);
-    if (cfg_authd_rpc(req, rep, sizeof(rep))) return true;
-    if (!yam_account_lookup(user, NULL)) return false;
-    return cfg_rewrite(user, NULL);
+    return cfg_authd_rpc(req, rep, sizeof(rep));
 }
 
 int yam_account_list(yam_account_t *out, int max) {

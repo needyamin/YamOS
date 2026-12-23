@@ -4,8 +4,10 @@
 //   - Parses /etc/yamos/services/*.toml units (service, socket, timer)
 //   - Topological DAG dependency resolution (`after = "a,b"`)
 //   - Socket activation pre-bind (`listen = "ip:port"`, FD 3 passed to child)
-//   - Liveness watchdog with <200ms exponential backoff auto-restart & cgroup v2
-//   - YamGraph capability profiles + structured JSON journal (/var/log/yamd/)
+//   - Liveness watchdog with exponential backoff auto-restart (capped <200ms
+//     first-retry latency), crash-loop quarantine after 5 rapid failures,
+//     critical/optional unit flags and spawn-vs-port readiness reporting
+//   - cgroup v2 limits + YamGraph capability profiles + JSON journal
 // ============================================================================
 import "yamos";
 
@@ -85,6 +87,12 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
         "listen", "",
         "restart", "on-failure",
         "backoff_ms", 40,
+        "backoff_cur", 40,
+        "crash_count", 0,
+        "critical", true,
+        "quarantined", false,
+        "readiness", "pending",
+        "start_tick", 0,
         "interval_ms", 250,
         "mem_limit_kb", 65536,
         "cpu_quota_us", 80000,
@@ -112,9 +120,19 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
         elif k == "exec" { u["exec"] = v; }
         elif k == "after" { u["after"] = v; }
         elif k == "listen" { u["listen"] = v; }
-        elif k == "restart" { u["restart"] = v; }
+        elif k == "restart" {
+            if v == "never" || v == "on-failure" || v == "always" { u["restart"] = v; }
+        }
         elif k == "profile" { u["profile"] = v; }
-        elif k == "backoff_ms" { u["backoff_ms"] = parse_int(v, 40); }
+        elif k == "backoff_ms" {
+            let b = parse_int(v, 40);
+            u["backoff_ms"] = b;
+            u["backoff_cur"] = b;
+        }
+        elif k == "critical" {
+            if v == "false" || v == "0" { u["critical"] = false; }
+            else { u["critical"] = true; }
+        }
         elif k == "interval_ms" { u["interval_ms"] = parse_int(v, 250); }
         elif k == "mem_limit_kb" { u["mem_limit_kb"] = parse_int(v, 65536); }
         elif k == "cpu_quota_us" { u["cpu_quota_us"] = parse_int(v, 80000); }
@@ -210,14 +228,26 @@ fn launch_unit(u: map) -> bool {
     setup_unit_resources(u);
     let name = string(u["name"]);
     let logp = "/var/log/yamd/" + name + ".log";
+    // Readiness distinguishes a spawned process from a bound port. Socket
+    // activation pre-binds the listen FD before fork, so a non-negative
+    // listen_fd means the port is already ready when the child spawns.
+    let ready = "spawned";
+    if string(u["type"]) == "timer" { ready = "armed"; }
+    elif int(u["listen_fd"]) >= 0 { ready = "ready"; }
+    elif string(u["listen"]) != "" { ready = "pending"; }
     let pid = yam_pal_p10_spawn_service(cmd, int(u["cg_id"]), int(u["listen_fd"]), logp);
     if pid > 0 {
+        let crit_s = if bool(u["critical"]) { "1" } else { "0" };
         u["pid"] = pid;
         u["status"] = "running";
-        append_journal(name, "started", "order=" + string(u["boot_order"]) + " cg=" + string(u["cg_id"]), pid, int(u["restarts"]));
+        u["readiness"] = ready;
+        u["quarantined"] = false;
+        u["start_tick"] = sched_ticks();
+        append_journal(name, "started", "order=" + string(u["boot_order"]) + " cg=" + string(u["cg_id"]) + " readiness=" + ready + " critical=" + crit_s, pid, int(u["restarts"]));
         return true;
     }
     u["status"] = "failed";
+    u["readiness"] = "failed";
     append_journal(name, "spawn_failed", cmd, 0, int(u["restarts"]));
     return false;
 }
@@ -240,7 +270,11 @@ fn save_state(units: list, order: list) {
             "restarts", u["restarts"],
             "last_restart_ms", u["last_restart_ms"],
             "boot_order", u["boot_order"],
-            "profile", u["profile"]
+            "profile", u["profile"],
+            "critical", u["critical"],
+            "readiness", u["readiness"],
+            "quarantined", u["quarantined"],
+            "crash_count", u["crash_count"]
         ));
     }
     let state = map("dag_order", ordered_names, "units", items, "ts", yamos_unix_time());
@@ -290,6 +324,7 @@ fn cmd_run(argv: list) -> int {
         if string(u["type"]) == "timer" {
             u["next_fire_tick"] = sched_ticks() + (int(u["interval_ms"]) / 10);
             u["status"] = "armed";
+            u["readiness"] = "armed";
             append_journal(string(u["name"]), "timer_armed", "interval_ms=" + string(u["interval_ms"]), 0, 0);
         } else {
             let _ok = launch_unit(u);
@@ -311,28 +346,71 @@ fn cmd_run(argv: list) -> int {
                 let wr = yam_pal_p10_waitpid_status(pid);
                 if wr > 0 {
                     let exit_code = (wr >> 8) & 255;
+                    let sig = if exit_code >= 128 { exit_code - 128 } else { 0 };
                     u["pid"] = 0;
                     if utype == "timer" {
                         u["status"] = "armed";
+                        u["readiness"] = "armed";
                         u["next_fire_tick"] = sched_ticks() + (int(u["interval_ms"]) / 10);
                         append_journal(string(u["name"]), "timer_done", "exit=" + string(exit_code), pid, int(u["restarts"]));
                         changed = true;
-                    } elif string(u["restart"]) == "always" || (string(u["restart"]) == "on-failure" && exit_code != 0) {
-                        let t0 = sched_ticks();
-                        let bo = int(u["backoff_ms"]);
-                        if bo > 150 { bo = 150; }
-                        let _sl = yamos_sleep_ms(bo);
-                        u["restarts"] = int(u["restarts"]) + 1;
-                        let _ok = launch_unit(u);
-                        let dt_ms = (sched_ticks() - t0) * 10;
-                        if dt_ms < bo { dt_ms = bo; }
-                        u["last_restart_ms"] = dt_ms;
-                        append_journal(string(u["name"]), "restarted", "latency_ms=" + string(dt_ms), int(u["pid"]), int(u["restarts"]));
-                        changed = true;
                     } else {
-                        u["status"] = "stopped";
-                        append_journal(string(u["name"]), "exited", "code=" + string(exit_code), pid, int(u["restarts"]));
-                        changed = true;
+                        let failed = exit_code != 0;
+                        let policy = string(u["restart"]);
+                        let want_restart = policy == "always" || (policy == "on-failure" && failed);
+                        // A unit that stayed up past the stability window is no
+                        // longer in a crash loop: reset quarantine counters.
+                        let started = int(u["start_tick"]);
+                        let ran_ticks = 0;
+                        if started > 0 && sched_ticks() >= started { ran_ticks = sched_ticks() - started; }
+                        if ran_ticks >= 300 {
+                            u["crash_count"] = 0;
+                            u["backoff_cur"] = int(u["backoff_ms"]);
+                        }
+                        if want_restart {
+                            let crashes = int(u["crash_count"]) + 1;
+                            u["crash_count"] = crashes;
+                            if crashes >= 5 {
+                                let crit_s = if bool(u["critical"]) { "1" } else { "0" };
+                                u["quarantined"] = true;
+                                u["status"] = "quarantined";
+                                u["readiness"] = "quarantined";
+                                append_journal(string(u["name"]), "quarantined",
+                                    "crashes=" + string(crashes) + " exit=" + string(exit_code) +
+                                    " signal=" + string(sig) + " critical=" + crit_s,
+                                    pid, int(u["restarts"]));
+                                changed = true;
+                            } else {
+                                let t0 = sched_ticks();
+                                let bo = int(u["backoff_cur"]);
+                                if bo < 1 { bo = 1; }
+                                if bo > 150 { bo = 150; }
+                                let _sl = yamos_sleep_ms(bo);
+                                let next_bo = bo * 2;
+                                if next_bo > 150 { next_bo = 150; }
+                                u["backoff_cur"] = next_bo;
+                                u["restarts"] = int(u["restarts"]) + 1;
+                                let _ok = launch_unit(u);
+                                let dt_ms = (sched_ticks() - t0) * 10;
+                                if dt_ms < bo { dt_ms = bo; }
+                                u["last_restart_ms"] = dt_ms;
+                                append_journal(string(u["name"]), "restarted",
+                                    "latency_ms=" + string(dt_ms) + " backoff_ms=" + string(bo) +
+                                    " attempt=" + string(int(u["restarts"])) +
+                                    " exit=" + string(exit_code) + " signal=" + string(sig),
+                                    int(u["pid"]), int(u["restarts"]));
+                                changed = true;
+                            }
+                        } else {
+                            u["status"] = "stopped";
+                            u["readiness"] = "stopped";
+                            u["crash_count"] = 0;
+                            u["backoff_cur"] = int(u["backoff_ms"]);
+                            append_journal(string(u["name"]), "exited",
+                                "code=" + string(exit_code) + " signal=" + string(sig),
+                                pid, int(u["restarts"]));
+                            changed = true;
+                        }
                     }
                 }
             } elif utype == "timer" {
@@ -363,9 +441,13 @@ fn cmd_status(argv: list) -> int {
     }
     println("YAMD DAG ORDER: " + json_stringify(st["dag_order"]));
     for u in st["units"] {
+        let crit_s = if bool(u["critical"]) { "1" } else { "0" };
+        let quar_s = if bool(u["quarantined"]) { "1" } else { "0" };
         println("  " + string(u["name"]) + " [" + string(u["type"]) + "] status=" + string(u["status"]) +
                 " pid=" + string(u["pid"]) + " restarts=" + string(u["restarts"]) +
-                " restart_ms=" + string(u["last_restart_ms"]) + " cg=" + string(u["cg_id"]));
+                " restart_ms=" + string(u["last_restart_ms"]) + " cg=" + string(u["cg_id"]) +
+                " readiness=" + string(u["readiness"]) + " critical=" + crit_s +
+                " quarantined=" + quar_s);
     }
     return 0;
 }
@@ -393,16 +475,36 @@ fn cmd_stop_all() -> int {
     let pr = read_file("/var/lib/yamd/yamd.pid");
     if pr.is_ok() {
         let ypid = parse_int(pr.unwrap(), 0);
-        if ypid > 0 && ypid != yamos_getpid() { let _k = yamos_kill(ypid, 9); }
+        if ypid > 0 && ypid != yamos_getpid() {
+            // Stop the supervisor first so nothing restarts during teardown.
+            let _t = yamos_kill(ypid, 15);
+            let _s = yamos_sleep_ms(50);
+            let _k = yamos_kill(ypid, 9);
+        }
     }
     let rr = read_file("/var/lib/yamd/state.json");
     if rr.is_ok() {
         let st = json_parse(rr.unwrap());
-        for u in st["units"] {
+        let units = st["units"];
+        let n = units.len();
+        // Graceful pass in reverse dependency order: SIGTERM first.
+        let i = n - 1;
+        while i >= 0 {
+            let u = units[i];
+            let pid = int(u["pid"]);
+            if pid > 0 { let _t = yamos_kill(pid, 15); }
+            i = i - 1;
+        }
+        // Bounded grace period, then force-kill survivors and drop cgroups.
+        let _w = yamos_sleep_ms(150);
+        let j = n - 1;
+        while j >= 0 {
+            let u = units[j];
             let pid = int(u["pid"]);
             let cg = int(u["cg_id"]);
             if pid > 0 { let _k = yamos_kill(pid, 9); }
             if cg > 0 { let _d = yam_pal_p10_cgroup_destroy(cg); }
+            j = j - 1;
         }
     }
     println("YAMD STOPPED all units and cleaned cgroups");

@@ -2,6 +2,7 @@
  * YamKernel — UDP Socket Implementation (Phase 7)
  * ============================================================================ */
 #include "net.h"
+#include "ipv6.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../mem/heap.h"
@@ -13,9 +14,12 @@
 typedef struct {
     bool   active;
     bool   nonblocking;
+    bool   is_v6;
     u16    local_port;
+    u8     local_v6[16];
     u8     recv_buf[UDP_RECV_BUF];
     u32    recv_src_ip;
+    u8     recv_src_v6[16];
     u16    recv_src_port;
     usize  recv_len;
     bool   has_data;
@@ -83,6 +87,108 @@ int udp_close(int fd) {
     return 0;
 }
 
+/* ---- Phase 9 t1: IPv6 (AF_INET6) UDP ---- */
+
+int udp_socket_v6(void) {
+    int fd = udp_socket();
+    if (fd >= 0) g_udp_socks[fd].is_v6 = true;
+    return fd;
+}
+
+int udp_set_v6(int fd) {
+    if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return -1;
+    g_udp_socks[fd].is_v6 = true;
+    return 0;
+}
+
+bool udp_is_v6(int fd) {
+    if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return false;
+    return g_udp_socks[fd].is_v6;
+}
+
+int udp_bind_v6(int fd, const u8 addr[16], u16 port) {
+    if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return -1;
+    udp_sock_t *s = &g_udp_socks[fd];
+    s->is_v6 = true;
+    s->local_port = port;
+    if (addr) memcpy(s->local_v6, addr, 16);
+    else memset(s->local_v6, 0, 16);
+    return 0;
+}
+
+int udp_sendto_v6(int fd, const void *data, usize len, const u8 dst[16], u16 dst_port) {
+    if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return -1;
+    udp_sock_t *s = &g_udp_socks[fd];
+    usize total = sizeof(udp6_hdr_t) + len;
+    u8 *buf = (u8 *)kmalloc(total);
+    if (!buf) return -1;
+
+    u8 src[16];
+    if (!ipv6_addr_is_unspecified(s->local_v6)) {
+        memcpy(src, s->local_v6, 16);
+    } else {
+        ipv6_pick_src(net_current_ns(), dst, src, NULL);
+    }
+    udp6_hdr_t *h = (udp6_hdr_t *)buf;
+    h->src_port = htons(s->local_port);
+    h->dst_port = htons(dst_port);
+    h->length   = htons((u16)total);
+    h->checksum = 0;
+    if (data && len) memcpy(buf + sizeof(udp6_hdr_t), data, len);
+    h->checksum = ipv6_checksum(src, dst, IPV6_NEXT_UDP, buf, total);
+    if (h->checksum == 0) h->checksum = 0xFFFF;
+
+    ipv6_send(net_current_ns(), src, dst, IPV6_NEXT_UDP, buf, total);
+    kfree(buf);
+    return (int)len;
+}
+
+int udp_recvfrom_v6(int fd, void *buf, usize max_len, u8 src_out[16],
+                    u16 *src_port_out, bool nonblock) {
+    if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active || !buf) return -1;
+    udp_sock_t *s = &g_udp_socks[fd];
+    bool nb = nonblock || s->nonblocking;
+    if (!s->has_data) {
+        if (nb) return -EAGAIN;
+        for (int i = 0; i < 500000 && !s->has_data; i++) {
+            if ((i % 500) == 0) net_poll();
+            net_coop_yield((u32)i);
+        }
+        if (!s->has_data) return -EAGAIN;
+    }
+    usize copy = s->recv_len < max_len ? s->recv_len : max_len;
+    memcpy(buf, s->recv_buf, copy);
+    if (src_out) memcpy(src_out, s->recv_src_v6, 16);
+    if (src_port_out) *src_port_out = s->recv_src_port;
+    s->has_data = false;
+    s->recv_len = 0;
+    return (int)copy;
+}
+
+void udp_receive_v6(const u8 src[16], u16 src_port, const u8 dst[16], u16 dst_port,
+                    const void *data, usize len) {
+    for (int i = 0; i < g_udp_cb_count; i++) {
+        if (g_udp_cbs[i].port == dst_port) {
+            g_udp_cbs[i].cb(0, src_port, data, len);
+            return;
+        }
+    }
+    for (int i = 0; i < UDP_MAX_SOCKETS; i++) {
+        udp_sock_t *s = &g_udp_socks[i];
+        if (!s->active || !s->is_v6 || s->local_port != dst_port) continue;
+        if (!ipv6_addr_is_unspecified(s->local_v6) &&
+            !ipv6_addr_equal(s->local_v6, dst)) continue;
+        usize copy = len < UDP_RECV_BUF ? len : UDP_RECV_BUF;
+        memcpy(s->recv_buf, data, copy);
+        s->recv_len      = copy;
+        s->recv_src_ip   = 0;
+        memcpy(s->recv_src_v6, src, 16);
+        s->recv_src_port = src_port;
+        s->has_data      = true;
+        return;
+    }
+}
+
 int udp_sendto(int fd, const void *data, usize len, u32 dst_ip, u16 dst_port) {
     if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return -1;
 
@@ -138,7 +244,8 @@ void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usi
     }
 
     for (int i = 0; i < UDP_MAX_SOCKETS; i++) {
-        if (g_udp_socks[i].active && g_udp_socks[i].local_port == dst_port) {
+        if (g_udp_socks[i].active && !g_udp_socks[i].is_v6 &&
+            g_udp_socks[i].local_port == dst_port) {
             usize copy = len < UDP_RECV_BUF ? len : UDP_RECV_BUF;
             memcpy(g_udp_socks[i].recv_buf, data, copy);
             g_udp_socks[i].recv_len      = copy;

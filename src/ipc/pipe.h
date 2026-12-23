@@ -26,4 +26,7 @@ typedef struct pipe {
 /* Create a pipe: returns 0 on success, sets fds[0] = read-end, fds[1] = write-end */
 int sys_pipe(int fds[2]);
 
+/* Kernel pipe object lifetime counters */
+void pipe_get_object_stats(u64 *allocs, u64 *frees);
+
 #endif /* _IPC_PIPE_H */

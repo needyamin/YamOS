@@ -3,6 +3,7 @@
  * ============================================================================ */
 #pragma once
 #include <nexus/types.h>
+#include <nexus/errno.h>
 
 /* Address families */
 #define AF_INET     2
@@ -23,7 +24,17 @@
 #define SO_RCVBUF     8
 #define SO_KEEPALIVE  9
 #define SO_REUSEPORT  15
+#define SO_RCVTIMEO   20
+#define SO_SNDTIMEO   21
+#define SO_RCVTIMEO_NEW 66
 #define TCP_NODELAY   1
+#define TCP_CONGESTION 13
+#define TCP_CC_INFO   0x1001   /* YamOS: per-socket congestion-control telemetry */
+
+/* Congestion-control algorithm identifiers (Phase 9 t4) */
+#define TCP_CC_CUBIC  0
+#define TCP_CC_BBR2   1
+#define TCP_CC_COUNT  2
 
 /* Shutdown modes */
 #define SHUT_RD       0
@@ -39,25 +50,7 @@
 #define F_SETFL  4
 #define O_NONBLOCK 0x800
 
-/* Error codes */
-#define EPERM       1
-#define ENOENT      2
-#define EBADF       9
-#define EAGAIN      11
-#define ENOMEM      12
-#define EINVAL      22
-#define ENOSYS      38
-#define ENOTSOCK    88
-#define EOPNOTSUPP  95
-#define EADDRINUSE  98
-#define ECONNRESET  104
-#define ENOBUFS     105
-#define EISCONN     106
-#define ENOTCONN    107
-#define ETIMEDOUT   110
-#define ECONNREFUSED 111
-#define EWOULDBLOCK EAGAIN
-#define EINPROGRESS 115
+/* Error codes are shared via <nexus/errno.h> */
 
 /* Protocol numbers */
 #define IPPROTO_ICMP 1
@@ -90,6 +83,15 @@ typedef struct {
     in_addr_t sin_addr;
     u8       sin_zero[8];
 } sockaddr_in_t;
+
+/* IPv6 address structure (Phase 9 t1) */
+typedef struct {
+    u16 sin6_family;   /* AF_INET6 */
+    u16 sin6_port;     /* Network byte order */
+    u32 sin6_flowinfo;
+    u8  sin6_addr[16]; /* Network byte order */
+    u32 sin6_scope_id;
+} sockaddr_in6_t;
 
 /* Generic socket address */
 typedef struct {

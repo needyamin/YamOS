@@ -16,4 +16,7 @@ bool keyboard_has_key(void);
 /* Block until a character is available and return it */
 char keyboard_get_char(void);
 
+/* Inject a character from a non-PS/2 keyboard (USB HID) into the buffer */
+void keyboard_inject_char(char c);
+
 #endif /* _DRIVERS_KEYBOARD_H */

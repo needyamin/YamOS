@@ -1,4 +1,5 @@
 #include "kernel/api/syscall.h"
+#include <yamos_version.h>
 #include "msr.h"
 #include "percpu.h"
 #include "security.h"
@@ -10,6 +11,9 @@
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "drivers/serial/serial.h"
+#include "drivers/input/keyboard.h"
+#include "net/remote_console.h"
+#include "os/services/config/yamos_config.h"
 #include "fs/vfs.h"
 #include "fs/elf.h"
 #include "fs/poll.h"
@@ -18,6 +22,16 @@
 #include "mem/oom.h"
 #include "mem/slab.h"
 #include "mem/reclaim.h"
+#include "mem/swap.h"
+#include "drivers/block/block.h"
+#include "drivers/block/zram.h"
+#include "drivers/block/ahci.h"
+#include "drivers/usb/xhci.h"
+#include "cpu/acpi.h"
+#include "drivers/bus/i2c.h"
+#include "drivers/bus/spi.h"
+#include "drivers/bus/gpio.h"
+#include "fs/ext4/ext4.h"
 #include "ipc/pipe.h"
 #include "ipc/yamring.h"
 #include "drivers/bus/pci.h"
@@ -32,10 +46,19 @@
 #include "os/services/app_registry/app_registry.h"
 #include "os/services/config/ab_boot.h"
 #include "net/net.h"
+#include "net/ipv6.h"
+#include "net/wireguard.h"
+#include "kernel/metrics.h"
 #include "net/net_socket.h"
 #include "mem/heap.h"
 #include "security/keyring.h"
+#include "security/seccomp.h"
 #include "security/audit.h"
+#include "drivers/crypto/tpm2.h"
+#include "drivers/video/framebuffer.h"
+#include "os/dev/pty.h"
+#include "fs/inotify.h"
+#include "sched/pidfd.h"
 
 extern void syscall_entry(void);   /* in syscall.asm */
 extern i64  uaccess_copy_safe(void *dst, const void *src, u64 len, u64 *fixup_slot, int use_smap);
@@ -50,6 +73,24 @@ static bool syscall_require_cap(yam_cap_slot_t slot, yam_perm_t need, const char
                   op ? op : "?", (unsigned)slot, (unsigned)need, pid, uid);
     audit_log("CAP_DENY", pid, uid, op ? op : "syscall");
     return false;
+}
+
+/* Phase 2 (P2-T4): Control-plane authorization.
+ * Mutating kernel control-plane opcodes require uid==0 AND the relevant
+ * YamGraph capability; every denial is recorded in the audit hash chain. */
+static bool syscall_require_root_cap(yam_cap_slot_t slot, yam_perm_t need, const char *op) {
+    task_t *cur = this_cpu()->current;
+    if (!cur) return false;
+    if (cur->uid != 0) {
+        kprintf_color(0xFFFF5555,
+                      "[SEC-AUDIT] auth_deny op=%s reason=uid pid=%lu uid=%u\n",
+                      op ? op : "?", cur->id, cur->uid);
+        char msg[128];
+        ksnprintf(msg, sizeof(msg), "op=%s reason=uid", op ? op : "control-plane");
+        audit_log("AUTH_DENY", cur->id, cur->uid, msg);
+        return false;
+    }
+    return syscall_require_cap(slot, need, op);
 }
 
 #define YAM_AT_FDCWD (-100)
@@ -256,46 +297,59 @@ static i64 sys_clipboard_get(u64 uout, u32 cap) {
     return (i64)n;
 }
 
-static void copy_user_string(char *dst, usize cap, u64 usrc) {
-    if (!dst || cap == 0) return;
+/* ---- Phase 3 (P3-T2): checked user-memory helpers ------------------------- */
+#define USER_ADDR_LIMIT 0x0000800000000000ULL
+
+static bool user_range_ok(u64 addr, usize len) {
+    if (len == 0) return true;
+    if (!addr || addr < 0x1000ULL || addr >= USER_ADDR_LIMIT) return false;
+    if ((u64)len > USER_ADDR_LIMIT - addr) return false;
+    return true;
+}
+
+static bool user_mul_ok(usize a, usize b, usize *out) {
+    if (a != 0 && b > (usize)-1 / a) return false;
+    if (out) *out = a * b;
+    return true;
+}
+
+static bool user_array_ok(u64 base, usize count, usize elem_size) {
+    usize bytes = 0;
+    if (count == 0) return true;
+    if (!user_mul_ok(count, elem_size, &bytes)) return false;
+    return user_range_ok(base, bytes);
+}
+
+static bool user_size_add_ok(usize *acc, usize add, usize max) {
+    if (!acc || *acc > max || add > max - *acc) return false;
+    *acc += add;
+    return true;
+}
+
+static i64 copy_user_str_checked(char *dst, usize cap, u64 usrc) {
+    if (!dst || cap == 0) return -22; /* -EINVAL */
     dst[0] = 0;
-    if (usrc < 0x1000ULL || usrc >= 0x0000800000000000ULL) return;
+    if (!usrc) return -14; /* -EFAULT */
     int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
-    usize pos = 0;
-    while (pos + 1 < cap) {
-        u64 cur = usrc + pos;
-        if (cur >= 0x0000800000000000ULL) { dst[pos] = 0; return; }
-        usize page_rem = (usize)(0x1000ULL - (cur & 0xFFFULL));
-        usize want = (cap - 1) - pos;
-        if (want > page_rem) want = page_rem;
-        if (want > 64u) want = 64u;
-        char chunk[64];
+    for (usize i = 0; i < cap; i++) {
+        if (!user_range_ok(usrc + i, 1)) { dst[0] = 0; return -14; }
+        char ch = 0;
         if (percpu_is_ready()) {
-            if (uaccess_copy_safe(chunk, (const void *)cur, want,
+            if (uaccess_copy_safe(&ch, (const void *)(usrc + i), 1,
                                   &this_cpu()->uaccess_fixup_rip, use_smap) != 0) {
-                for (usize k = 0; k < want && pos + 1 < cap; k++) {
-                    char ch = 0;
-                    if (uaccess_copy_safe(&ch, (const void *)(usrc + pos), 1,
-                                          &this_cpu()->uaccess_fixup_rip, use_smap) != 0) {
-                        dst[0] = 0;
-                        return;
-                    }
-                    dst[pos++] = ch;
-                    if (!ch) return;
-                }
-                continue;
+                dst[0] = 0;
+                return -14;
             }
         } else {
             if (use_smap) __asm__ volatile ("stac");
-            memcpy(chunk, (const void *)cur, want);
+            ch = *(const volatile char *)(uintptr_t)(usrc + i);
             if (use_smap) __asm__ volatile ("clac");
         }
-        for (usize k = 0; k < want && pos + 1 < cap; k++) {
-            dst[pos++] = chunk[k];
-            if (!chunk[k]) return;
-        }
+        dst[i] = ch;
+        if (ch == 0) return 0;
     }
-    dst[cap - 1] = 0;
+    dst[0] = 0;
+    return -36; /* -ENAMETOOLONG */
 }
 
 static i64 copy_installer_status_to_user(u64 uout, const yam_installer_status_t *st, i64 rc) {
@@ -307,7 +361,8 @@ static i64 copy_installer_status_to_user(u64 uout, const yam_installer_status_t 
 static i64 sys_installer_status(u64 upackage, u64 uout) {
     char package[32];
     yam_installer_status_t st;
-    copy_user_string(package, sizeof(package), upackage);
+    i64 crc = copy_user_str_checked(package, sizeof(package), upackage);
+    if (crc < 0) return crc;
     i64 rc = installer_status(package, &st);
     return copy_installer_status_to_user(uout, &st, rc);
 }
@@ -315,7 +370,8 @@ static i64 sys_installer_status(u64 upackage, u64 uout) {
 static i64 sys_installer_request(u64 upackage, u64 uout) {
     char package[32];
     yam_installer_status_t st;
-    copy_user_string(package, sizeof(package), upackage);
+    i64 crc = copy_user_str_checked(package, sizeof(package), upackage);
+    if (crc < 0) return crc;
     i64 rc = installer_request(package, &st);
     return copy_installer_status_to_user(uout, &st, rc);
 }
@@ -325,7 +381,8 @@ static i64 sys_readdir_user(u64 upath, u32 index, u64 uout) {
     vfs_dirent_t dent;
     yam_dirent_t out;
 
-    copy_user_string(path, sizeof(path), upath);
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
     if (!path[0] || !uout) return -1;
     if (sys_readdir(path, index, &dent) < 0) return -1;
 
@@ -339,22 +396,29 @@ static i64 sys_readdir_user(u64 upath, u32 index, u64 uout) {
 static i64 sys_stat_user(u64 upath, u64 uout) {
     char path[256];
     yam_stat_t st;
-    copy_user_string(path, sizeof(path), upath);
-    if (!path[0] || !uout) return -1;
-    if (sys_stat(path, &st) < 0) return -1;
-    return copy_to_user(uout, &st, sizeof(st));
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
+    if (!path[0]) return -ENOENT;
+    if (!uout) return -EFAULT;
+    i64 rc = sys_stat(path, &st);
+    if (rc < 0) return rc < -1 ? rc : -ENOENT;
+    if (copy_to_user(uout, &st, sizeof(st)) != 0) return -EFAULT;
+    return 0;
 }
 
 static i64 sys_fstat_user(int fd, u64 uout) {
     yam_stat_t st;
-    if (!uout) return -1;
-    if (sys_fstat(fd, &st) < 0) return -1;
-    return copy_to_user(uout, &st, sizeof(st));
+    if (!uout) return -EFAULT;
+    i64 rc = sys_fstat(fd, &st);
+    if (rc < 0) return rc < -1 ? rc : -EBADF;
+    if (copy_to_user(uout, &st, sizeof(st)) != 0) return -EFAULT;
+    return 0;
 }
 
 static i64 sys_unlink_user(u64 upath) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
     if (!path[0]) return -1;
     return sys_unlink(path);
 }
@@ -362,15 +426,18 @@ static i64 sys_unlink_user(u64 upath) {
 static i64 sys_rename_user(u64 uold, u64 unew) {
     char oldpath[256];
     char newpath[256];
-    copy_user_string(oldpath, sizeof(oldpath), uold);
-    copy_user_string(newpath, sizeof(newpath), unew);
+    i64 crc = copy_user_str_checked(oldpath, sizeof(oldpath), uold);
+    if (crc < 0) return crc;
+    crc = copy_user_str_checked(newpath, sizeof(newpath), unew);
+    if (crc < 0) return crc;
     if (!oldpath[0] || !newpath[0]) return -1;
     return sys_rename(oldpath, newpath);
 }
 
 static i64 resolve_at_path(int dirfd, u64 upath, char *out, usize cap) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
     if (!path[0] || !out || cap == 0) return -1;
     if (path[0] == '/' || dirfd == YAM_AT_FDCWD) {
         strncpy(out, path, cap - 1);
@@ -389,7 +456,8 @@ static i64 resolve_at_path(int dirfd, u64 upath, char *out, usize cap) {
 
 static i64 sys_openat_user(int dirfd, u64 upath, u32 flags) {
     char path[256];
-    if (resolve_at_path(dirfd, upath, path, sizeof(path)) < 0) return -1;
+    i64 rc = resolve_at_path(dirfd, upath, path, sizeof(path));
+    if (rc < 0) return rc;
     return sys_open(path, flags);
 }
 
@@ -397,49 +465,58 @@ static i64 sys_fstatat_user(int dirfd, u64 upath, u64 uout, int flags) {
     (void)flags;
     char path[256];
     yam_stat_t st;
-    if (!uout || resolve_at_path(dirfd, upath, path, sizeof(path)) < 0) return -1;
+    i64 rc = resolve_at_path(dirfd, upath, path, sizeof(path));
+    if (rc < 0) return rc;
+    if (!uout) return -1;
     if (sys_stat(path, &st) < 0) return -1;
     return copy_to_user(uout, &st, sizeof(st));
 }
 
 static i64 sys_mkdirat_user(int dirfd, u64 upath, u32 mode) {
     char path[256];
-    if (resolve_at_path(dirfd, upath, path, sizeof(path)) < 0) return -1;
+    i64 rc = resolve_at_path(dirfd, upath, path, sizeof(path));
+    if (rc < 0) return rc;
     return sys_mkdir(path, mode);
 }
 
 static i64 sys_unlinkat_user(int dirfd, u64 upath, int flags) {
     if (flags & YAM_AT_REMOVEDIR) return -1;
     char path[256];
-    if (resolve_at_path(dirfd, upath, path, sizeof(path)) < 0) return -1;
+    i64 rc = resolve_at_path(dirfd, upath, path, sizeof(path));
+    if (rc < 0) return rc;
     return sys_unlink(path);
 }
 
 static i64 sys_renameat_user(int olddirfd, u64 uold, int newdirfd, u64 unew) {
     char oldpath[256];
     char newpath[256];
-    if (resolve_at_path(olddirfd, uold, oldpath, sizeof(oldpath)) < 0) return -1;
-    if (resolve_at_path(newdirfd, unew, newpath, sizeof(newpath)) < 0) return -1;
+    i64 rc = resolve_at_path(olddirfd, uold, oldpath, sizeof(oldpath));
+    if (rc < 0) return rc;
+    rc = resolve_at_path(newdirfd, unew, newpath, sizeof(newpath));
+    if (rc < 0) return rc;
     return sys_rename(oldpath, newpath);
 }
 
 static i64 sys_open_user(u64 upath, u32 flags) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
     if (!path[0]) return -1;
     return sys_open(path, flags);
 }
 
 static i64 sys_mkdir_user(u64 upath, u32 mode) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
     if (!path[0]) return -1;
     return sys_mkdir(path, mode);
 }
 
 static i64 sys_chdir_user(u64 upath) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
     if (!path[0]) return -1;
     return sys_chdir(path);
 }
@@ -447,9 +524,10 @@ static i64 sys_chdir_user(u64 upath) {
 static i64 sys_getcwd_user(u64 uout, usize size) {
     char cwd[256];
     isize n = sys_getcwd(cwd, sizeof(cwd));
-    if (n < 0 || !uout || size == 0) return -1;
+    if (!uout) return -14;
+    if (n < 0 || size == 0) return -1;
     if ((usize)n + 1 > size) return -1;
-    return copy_to_user(uout, cwd, (usize)n + 1) == 0 ? n : -1;
+    return copy_to_user(uout, cwd, (usize)n + 1) == 0 ? n : -14;
 }
 
 static void free_user_string_vector(char **argv, int argc) {
@@ -459,37 +537,60 @@ static void free_user_string_vector(char **argv, int argc) {
     }
 }
 
-static int copy_user_string_vector(u64 uargv, const char *fallback,
-                                   char **argv, int max_argc) {
-    int argc = 0;
-    if (!argv || max_argc <= 0) return 0;
+static i64 copy_user_string_vector(u64 uargv, const char *fallback,
+                                   char **argv, int max_argc, int *argc_out) {
+    if (argc_out) *argc_out = 0;
+    if (!argv || max_argc <= 0) return -22;
     memset(argv, 0, (usize)max_argc * sizeof(char *));
     if (!uargv) {
         if (!fallback) return 0;
         argv[0] = (char *)kmalloc(256);
-        if (!argv[0]) return 0;
+        if (!argv[0]) return -12;
         strncpy(argv[0], fallback, 255);
         argv[0][255] = 0;
-        return 1;
+        if (argc_out) *argc_out = 1;
+        return 0;
     }
 
-    for (; argc < max_argc; argc++) {
+    int argc = 0;
+    for (;;) {
+        u64 slot = uargv + (u64)argc * sizeof(u64);
+        if (!user_range_ok(slot, sizeof(u64))) {
+            free_user_string_vector(argv, argc);
+            return -14;
+        }
         u64 uptr = 0;
-        if (copy_from_user(&uptr, uargv + (u64)argc * sizeof(u64), sizeof(u64)) != 0) break;
+        if (copy_from_user(&uptr, slot, sizeof(u64)) != 0) {
+            free_user_string_vector(argv, argc);
+            return -14;
+        }
         if (!uptr) break;
+        if (argc >= max_argc) {
+            free_user_string_vector(argv, argc);
+            return -7; /* -E2BIG */
+        }
         argv[argc] = (char *)kmalloc(256);
-        if (!argv[argc]) break;
-        copy_user_string(argv[argc], 256, uptr);
+        if (!argv[argc]) {
+            free_user_string_vector(argv, argc);
+            return -12;
+        }
+        i64 crc = copy_user_str_checked(argv[argc], 256, uptr);
+        if (crc < 0) {
+            free_user_string_vector(argv, argc + 1);
+            return crc;
+        }
+        argc++;
     }
     if (argc == 0) {
         if (!fallback) return 0;
         argv[0] = (char *)kmalloc(256);
-        if (!argv[0]) return 0;
+        if (!argv[0]) return -12;
         strncpy(argv[0], fallback, 255);
         argv[0][255] = 0;
         argc = 1;
     }
-    return argc;
+    if (argc_out) *argc_out = argc;
+    return 0;
 }
 
 static i64 sys_execve_user(u64 upath, u64 uargv, u64 uenvp) {
@@ -497,13 +598,20 @@ static i64 sys_execve_user(u64 upath, u64 uargv, u64 uenvp) {
     char path[256];
     char *argv[16];
     char *envp[16];
-    copy_user_string(path, sizeof(path), upath);
+    int argc = 0, envc = 0;
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
     if (!path[0]) return -1;
-    int argc = copy_user_string_vector(uargv, path, argv, 16);
-    int envc = copy_user_string_vector(uenvp, NULL, envp, 16);
-    i64 rc = elf_exec_resolved_argv_envp(path, argc,
-                                         (const char *const *)argv,
-                                         envc > 0 ? (const char *const *)envp : NULL);
+    rc = copy_user_string_vector(uargv, path, argv, 16, &argc);
+    if (rc < 0) return rc;
+    rc = copy_user_string_vector(uenvp, NULL, envp, 16, &envc);
+    if (rc < 0) {
+        free_user_string_vector(argv, argc);
+        return rc;
+    }
+    rc = elf_exec_resolved_argv_envp(path, argc,
+                                     (const char *const *)argv,
+                                     envc > 0 ? (const char *const *)envp : NULL);
     free_user_string_vector(argv, argc);
     free_user_string_vector(envp, envc);
     return rc;
@@ -514,10 +622,17 @@ static i64 sys_spawn_user(u64 upath, u64 uargv, u64 uenvp) {
     char path[256];
     char *argv[16];
     char *envp[16];
-    copy_user_string(path, sizeof(path), upath);
+    int argc = 0, envc = 0;
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
     if (!path[0]) return -1;
-    int argc = copy_user_string_vector(uargv, path, argv, 16);
-    int envc = copy_user_string_vector(uenvp, NULL, envp, 16);
+    rc = copy_user_string_vector(uargv, path, argv, 16, &argc);
+    if (rc < 0) return rc;
+    rc = copy_user_string_vector(uenvp, NULL, envp, 16, &envc);
+    if (rc < 0) {
+        free_user_string_vector(argv, argc);
+        return rc;
+    }
     i64 pid = elf_spawn_resolved_argv_envp(path, argc,
                                            (const char *const *)argv,
                                            envc > 0 ? (const char *const *)envp : NULL);
@@ -633,8 +748,12 @@ static i64 sys_getrlimit_user(int resource, u64 u_rlim) {
     if (!u_rlim) return -1;
     yam_rlimit_t rlim;
     memset(&rlim, 0, sizeof(rlim));
+    task_t *cur = this_cpu()->current;
     if (resource == YAM_RLIMIT_NOFILE) {
-        if (files_get_rlimit(this_cpu()->current, &rlim.rlim_cur, &rlim.rlim_max) < 0) return -1;
+        if (files_get_rlimit(cur, &rlim.rlim_cur, &rlim.rlim_max) < 0) return -1;
+    } else if (cur && cur->mm &&
+               vmm_mm_get_rlimit(cur->mm, resource, &rlim.rlim_cur, &rlim.rlim_max)) {
+        /* filled by vmm */
     } else {
         rlim.rlim_cur = 0;
         rlim.rlim_max = ~0ULL;
@@ -645,14 +764,15 @@ static i64 sys_getrlimit_user(int resource, u64 u_rlim) {
 static i64 sys_setrlimit_user(int resource, u64 u_rlim) {
     if (!u_rlim) return -1;
     yam_rlimit_t rlim;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy(&rlim, (const void *)u_rlim, sizeof(rlim));
-    if (smap) __asm__ volatile ("clac");
+    if (copy_from_user(&rlim, u_rlim, sizeof(rlim)) != 0) return -14;
+    task_t *cur = this_cpu()->current;
     if (resource == YAM_RLIMIT_NOFILE) {
-        return files_set_rlimit(this_cpu()->current, rlim.rlim_cur, rlim.rlim_max);
+        return files_set_rlimit(cur, rlim.rlim_cur, rlim.rlim_max);
     }
-    return 0;
+    if (cur && cur->mm && vmm_mm_set_rlimit(cur->mm, resource, rlim.rlim_cur, rlim.rlim_max)) {
+        return 0;
+    }
+    return -22;
 }
 
 static i64 sys_arch_prctl(int code, u64 addr) {
@@ -699,10 +819,7 @@ static i64 sys_os_info(u64 uout) {
 static i64 sys_app_register(u64 umanifest) {
     if (!umanifest) return -1;
     yam_app_manifest_t manifest;
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac");
-    memcpy(&manifest, (const void *)umanifest, sizeof(manifest));
-    if (smap) __asm__ volatile ("clac");
+    if (copy_from_user(&manifest, umanifest, sizeof(manifest)) != 0) return -14;
 
     manifest.name[sizeof(manifest.name) - 1] = 0;
     manifest.publisher[sizeof(manifest.publisher) - 1] = 0;
@@ -737,6 +854,8 @@ static isize socket_read(file_t *file, void *buf, usize count) {
         return tcp_recv(sock->tcp_fd, buf, count);
     }
     if (sock->type == SOCK_DGRAM && sock->udp_fd >= 0) {
+        if (sock->domain == AF_INET6)
+            return udp_recvfrom_v6(sock->udp_fd, buf, count, NULL, NULL, sock->nonblocking);
         return udp_recvfrom(sock->udp_fd, buf, count, NULL, NULL, sock->nonblocking);
     }
     return -1;
@@ -763,6 +882,14 @@ static int socket_poll(file_t *file) {
     return 0;
 }
 
+static u64 g_sock_allocs = 0;
+static u64 g_sock_frees = 0;
+
+void socket_get_object_stats(u64 *allocs, u64 *frees) {
+    if (allocs) *allocs = __atomic_load_n(&g_sock_allocs, __ATOMIC_RELAXED);
+    if (frees)  *frees  = __atomic_load_n(&g_sock_frees, __ATOMIC_RELAXED);
+}
+
 static int socket_close(file_t *file) {
     yam_socket_file_t *sock = (yam_socket_file_t *)file->private_data;
     if (sock) {
@@ -773,6 +900,7 @@ static int socket_close(file_t *file) {
         if (sock->udp_fd >= 0) udp_close(sock->udp_fd);
         kfree(sock);
         file->private_data = NULL;
+        __atomic_fetch_add(&g_sock_frees, 1, __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -800,6 +928,7 @@ static int socket_wrap_fd(int tcp_fd, int udp_fd, int domain, int type, int prot
         return -1;
     }
     memset(sock, 0, sizeof(*sock));
+    __atomic_fetch_add(&g_sock_allocs, 1, __ATOMIC_RELAXED);
     sock->domain = domain;
     sock->type = type;
     sock->proto = proto;
@@ -814,6 +943,7 @@ static int socket_wrap_fd(int tcp_fd, int udp_fd, int domain, int type, int prot
         if (tcp_fd >= 0) tcp_close(tcp_fd);
         if (udp_fd >= 0) udp_close(udp_fd);
         kfree(sock);
+        __atomic_fetch_add(&g_sock_frees, 1, __ATOMIC_RELAXED);
         return -1;
     }
     f->fops = &socket_fops;
@@ -828,7 +958,7 @@ static int socket_wrap_fd(int tcp_fd, int udp_fd, int domain, int type, int prot
     int fd = fd_alloc(f);
     if (fd < 0) {
         vfs_file_release(f);
-        return -1;
+        return -EMFILE;
     }
     if (tcp_fd >= 0) epoll_register_tcp_file(tcp_fd, f);
     if (cloexec) fd_set_flags(fd, YAM_FD_CLOEXEC);
@@ -841,20 +971,20 @@ int socket_wrap_tcp_fd_public(int tcp_fd, bool nonblock) {
 
 static i64 sys_socket_user(int domain, int type, int proto) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_CREATE | YAM_PERM_READ, "socket")) return -1;
-    if (domain != AF_INET) return -1;
+    if (domain != AF_INET && domain != AF_INET6) return -1;
     bool nonblock = (type & SOCK_NONBLOCK) != 0;
     bool cloexec  = (type & SOCK_CLOEXEC) != 0;
     int base_type = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (base_type == SOCK_STREAM) {
         if (proto != 0 && proto != IPPROTO_TCP) return -1;
-        int tcpfd = tcp_socket();
+        int tcpfd = (domain == AF_INET6) ? tcp_socket_v6() : tcp_socket();
         if (tcpfd < 0) return -1;
         if (nonblock) tcp_set_nonblock(tcpfd, true);
         return socket_wrap_fd(tcpfd, -1, domain, SOCK_STREAM, IPPROTO_TCP, 0, false, nonblock, cloexec);
     }
     if (base_type == SOCK_DGRAM) {
         if (proto != 0 && proto != IPPROTO_UDP) return -1;
-        int udpfd = udp_socket();
+        int udpfd = (domain == AF_INET6) ? udp_socket_v6() : udp_socket();
         if (udpfd < 0) return -1;
         if (nonblock) udp_set_nonblock(udpfd, true);
         return socket_wrap_fd(-1, udpfd, domain, SOCK_DGRAM, IPPROTO_UDP, 0, false, nonblock, cloexec);
@@ -885,13 +1015,48 @@ static i64 copy_sockaddr_in_to_user(u64 uaddr, u64 ulen, u32 ip_host, u16 port_h
     return 0;
 }
 
+static i64 copy_sockaddr6_from_user(u64 uaddr, u32 len, sockaddr_in6_t *out) {
+    if (!uaddr || !out || len < sizeof(sockaddr_in6_t)) return -1;
+    if (copy_from_user(out, uaddr, sizeof(*out)) != 0) return -14;
+    if (out->sin6_family != AF_INET6) return -1;
+    return 0;
+}
+
+static i64 copy_sockaddr6_to_user(u64 uaddr, u64 ulen, const u8 ip6[16], u16 port_host) {
+    if (!uaddr || !ulen) return 0;
+    u32 cap = 0;
+    if (copy_from_user(&cap, ulen, sizeof(cap)) != 0) return -14;
+    sockaddr_in6_t sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin6_family = AF_INET6;
+    sa.sin6_port = htons(port_host);
+    if (ip6) memcpy(sa.sin6_addr, ip6, 16);
+    u32 copy_n = cap < sizeof(sa) ? cap : (u32)sizeof(sa);
+    if (copy_n > 0 && copy_to_user(uaddr, &sa, copy_n) != 0) return -14;
+    u32 actual = (u32)sizeof(sa);
+    if (copy_to_user(ulen, &actual, sizeof(actual)) != 0) return -14;
+    return 0;
+}
+
 static i64 sys_bind_user(int fd, u64 uaddr, u32 len) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "bind")) return -1;
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
+    if (!sock) return -1;
+    if (sock->domain == AF_INET6) {
+        sockaddr_in6_t addr6;
+        if (copy_sockaddr6_from_user(uaddr, len, &addr6) < 0) return -1;
+        u16 port = ntohs(addr6.sin6_port);
+        sock->bound_port = port;
+        if (sock->type == SOCK_STREAM && sock->tcp_fd >= 0)
+            return tcp_bind_v6(sock->tcp_fd, addr6.sin6_addr, port);
+        if (sock->type == SOCK_DGRAM && sock->udp_fd >= 0)
+            return udp_bind_v6(sock->udp_fd, addr6.sin6_addr, port);
+        return 0;
+    }
     sockaddr_in_t addr;
-    if (!sock || copy_sockaddr_in_from_user(uaddr, len, &addr) < 0) return -1;
+    if (copy_sockaddr_in_from_user(uaddr, len, &addr) < 0) return -1;
     u16 port = ntohs(addr.sin_port);
     u32 ip   = ntohl(addr.sin_addr.s_addr);
     sock->bound_port = port;
@@ -909,11 +1074,19 @@ static i64 sys_connect_user(int fd, u64 uaddr, u32 len) {
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
-    sockaddr_in_t addr;
-    if (!sock || sock->type != SOCK_STREAM || copy_sockaddr_in_from_user(uaddr, len, &addr) < 0) return -1;
-    u32 ip = ntohl(addr.sin_addr.s_addr);
-    u16 port = ntohs(addr.sin_port);
-    int rc = tcp_connect(sock->tcp_fd, ip, port);
+    if (!sock || sock->type != SOCK_STREAM) return -1;
+    int rc;
+    if (sock->domain == AF_INET6) {
+        sockaddr_in6_t addr6;
+        if (copy_sockaddr6_from_user(uaddr, len, &addr6) < 0) return -1;
+        rc = tcp_connect_v6(sock->tcp_fd, addr6.sin6_addr, ntohs(addr6.sin6_port));
+    } else {
+        sockaddr_in_t addr;
+        if (copy_sockaddr_in_from_user(uaddr, len, &addr) < 0) return -1;
+        u32 ip = ntohl(addr.sin_addr.s_addr);
+        u16 port = ntohs(addr.sin_port);
+        rc = tcp_connect(sock->tcp_fd, ip, port);
+    }
     if (rc < 0 && rc != -EINPROGRESS) sock->so_error = -rc;
     else sock->so_error = 0;
     return rc;
@@ -926,7 +1099,9 @@ static i64 sys_listen_user(int fd, int backlog) {
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || sock->type != SOCK_STREAM || sock->bound_port == 0) return -1;
-    int rc = tcp_listen(sock->tcp_fd, sock->bound_port);
+    int rc = (sock->domain == AF_INET6)
+                  ? tcp_listen_v6(sock->tcp_fd, sock->bound_port)
+                  : tcp_listen(sock->tcp_fd, sock->bound_port);
     if (rc == 0) sock->listening = true;
     return rc;
 }
@@ -944,9 +1119,15 @@ static i64 sys_accept4_user(int fd, u64 uaddr, u64 ulen, int flags) {
     if (nb) tcp_set_nonblock(client_tcp, true);
     int client_fd = socket_wrap_fd(client_tcp, -1, sock->domain, sock->type, sock->proto, 0, false, nb, ce);
     if (client_fd >= 0 && uaddr && ulen) {
-        u32 pip = 0; u16 pport = 0;
-        if (tcp_get_peer(client_tcp, &pip, &pport) == 0) {
-            (void)copy_sockaddr_in_to_user(uaddr, ulen, pip, pport);
+        if (sock->domain == AF_INET6) {
+            u8 pip6[16]; u16 pport = 0;
+            if (tcp_get_peer_v6(client_tcp, pip6, &pport) == 0)
+                (void)copy_sockaddr6_to_user(uaddr, ulen, pip6, pport);
+        } else {
+            u32 pip = 0; u16 pport = 0;
+            if (tcp_get_peer(client_tcp, &pip, &pport) == 0) {
+                (void)copy_sockaddr_in_to_user(uaddr, ulen, pip, pport);
+            }
         }
     }
     return client_fd;
@@ -980,10 +1161,17 @@ static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u3
     }
     if (sock->type != SOCK_DGRAM || sock->udp_fd < 0) return -EINVAL;
 
-    sockaddr_in_t addr;
-    if (copy_sockaddr_in_from_user(uaddr, alen, &addr) < 0) return -EINVAL;
     u8 kbuf[4096];
     usize n = len > sizeof(kbuf) ? sizeof(kbuf) : len;
+    if (sock->domain == AF_INET6) {
+        sockaddr_in6_t addr6;
+        if (copy_sockaddr6_from_user(uaddr, alen, &addr6) < 0) return -EINVAL;
+        if (n > 0 && copy_from_user(kbuf, ubuf, n) != 0) return -14;
+        (void)flags;
+        return udp_sendto_v6(sock->udp_fd, kbuf, n, addr6.sin6_addr, ntohs(addr6.sin6_port));
+    }
+    sockaddr_in_t addr;
+    if (copy_sockaddr_in_from_user(uaddr, alen, &addr) < 0) return -EINVAL;
     if (n > 0 && copy_from_user(kbuf, ubuf, n) != 0) return -14;
     (void)flags;
     return udp_sendto(sock->udp_fd, kbuf, n, ntohl(addr.sin_addr.s_addr), ntohs(addr.sin_port));
@@ -1008,8 +1196,17 @@ static i64 sys_recvfrom_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, 
 
     u8 kbuf[4096];
     usize want = len > sizeof(kbuf) ? sizeof(kbuf) : len;
-    u32 sip = 0; u16 sport = 0;
     bool nb = sock->nonblocking || ((flags & MSG_DONTWAIT) != 0);
+    if (sock->domain == AF_INET6) {
+        u8 sip6[16]; u16 sport = 0;
+        int rc6 = udp_recvfrom_v6(sock->udp_fd, kbuf, want, sip6, &sport, nb);
+        if (rc6 > 0) {
+            if (copy_to_user(ubuf, kbuf, (usize)rc6) != 0) return -14;
+            if (uaddr && ulen) (void)copy_sockaddr6_to_user(uaddr, ulen, sip6, sport);
+        }
+        return rc6;
+    }
+    u32 sip = 0; u16 sport = 0;
     int rc = udp_recvfrom(sock->udp_fd, kbuf, want, &sip, &sport, nb);
     if (rc > 0) {
         if (copy_to_user(ubuf, kbuf, (usize)rc) != 0) return -14;
@@ -1023,6 +1220,16 @@ static i64 sys_setsockopt_user(int fd, int level, int optname, u64 uval, u32 opt
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || sock->tcp_fd < 0) return 0;
+    /* Phase 9 t4: TCP_CONGESTION takes a string ("cubic" / "bbr2"). */
+    if (level == IPPROTO_TCP && optname == TCP_CONGESTION) {
+        if (!uval || optlen == 0 || optlen > 16u) return -EINVAL;
+        char name[16];
+        memset(name, 0, sizeof(name));
+        u32 n = optlen < sizeof(name) - 1 ? optlen : (u32)(sizeof(name) - 1);
+        if (copy_from_user(name, uval, n) != 0) return -14;
+        name[n] = '\0';
+        return tcp_set_congestion(sock->tcp_fd, name);
+    }
     int val = 0;
     if (uval && optlen >= sizeof(int)) {
         if (copy_from_user(&val, uval, sizeof(val)) != 0) return -14;
@@ -1032,6 +1239,17 @@ static i64 sys_setsockopt_user(int fd, int level, int optname, u64 uval, u32 opt
         if (optname == SO_REUSEADDR) { tcp_set_reuseaddr(sock->tcp_fd, val != 0); return 0; }
         if (optname == SO_RCVBUF)    { return tcp_set_bufsize(sock->tcp_fd, false, (u32)val); }
         if (optname == SO_SNDBUF)    { return tcp_set_bufsize(sock->tcp_fd, true, (u32)val); }
+        if (optname == SO_RCVTIMEO || optname == SO_RCVTIMEO_NEW) {
+            if (uval && optlen >= 16u) {
+                struct { i64 tv_sec; i64 tv_usec; } tv = {0, 0};
+                if (copy_from_user(&tv, uval, sizeof(tv)) != 0) return -14;
+                if (tv.tv_sec < 0 || tv.tv_usec < 0) return -EINVAL;
+                u64 ms = (u64)tv.tv_sec * 1000ULL + (u64)(tv.tv_usec / 1000LL);
+                if (ms == 0 && (tv.tv_sec > 0 || tv.tv_usec > 0)) ms = 1ULL;
+                tcp_set_rcv_timeout(sock->tcp_fd, ms);
+            }
+            return 0;
+        }
         return 0;
     }
     if (level == IPPROTO_TCP && optname == TCP_NODELAY) {
@@ -1046,6 +1264,29 @@ static i64 sys_getsockopt_user(int fd, int level, int optname, u64 uval, u64 ule
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock) return -EBADF;
+    if (level == IPPROTO_TCP && (optname == TCP_CONGESTION || optname == TCP_CC_INFO) &&
+        sock->tcp_fd >= 0) {
+        if (!uval || !ulen) return -EINVAL;
+        u32 cap = 0;
+        if (copy_from_user(&cap, ulen, sizeof(cap)) != 0) return -14;
+        if (optname == TCP_CONGESTION) {
+            char name[16];
+            if (tcp_get_congestion(sock->tcp_fd, name, sizeof(name)) < 0) return -EBADF;
+            u32 n = (u32)strlen(name) + 1u;
+            if (n > cap) n = cap;
+            if (n > 0 && copy_to_user(uval, name, n) != 0) return -14;
+            u32 actual = (u32)strlen(name) + 1u;
+            if (copy_to_user(ulen, &actual, sizeof(actual)) != 0) return -14;
+            return 0;
+        }
+        tcp_cc_info_t info;
+        if (tcp_get_cc_info(sock->tcp_fd, &info) < 0) return -EBADF;
+        if (cap < sizeof(info)) return -EINVAL;
+        if (copy_to_user(uval, &info, sizeof(info)) != 0) return -14;
+        u32 actual = (u32)sizeof(info);
+        if (copy_to_user(ulen, &actual, sizeof(actual)) != 0) return -14;
+        return 0;
+    }
     int val = 0;
     if (level == SOL_SOCKET && optname == SO_ERROR) {
         val = sock->so_error;
@@ -1076,6 +1317,12 @@ static i64 sys_getsockname_user(int fd, u64 uaddr, u64 ulen) {
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock) return -EBADF;
+    if (sock->domain == AF_INET6) {
+        u8 lip6[16]; memset(lip6, 0, sizeof(lip6));
+        u16 lport = sock->bound_port;
+        if (sock->tcp_fd >= 0) (void)tcp_get_local_v6(sock->tcp_fd, lip6, &lport);
+        return copy_sockaddr6_to_user(uaddr, ulen, lip6, lport);
+    }
     u32 lip = 0; u16 lport = sock->bound_port;
     if (sock->tcp_fd >= 0) (void)tcp_get_local(sock->tcp_fd, &lip, &lport);
     return copy_sockaddr_in_to_user(uaddr, ulen, lip, lport);
@@ -1086,9 +1333,73 @@ static i64 sys_getpeername_user(int fd, u64 uaddr, u64 ulen) {
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || sock->tcp_fd < 0) return -ENOTCONN;
+    if (sock->domain == AF_INET6) {
+        u8 pip6[16]; u16 pport = 0;
+        if (tcp_get_peer_v6(sock->tcp_fd, pip6, &pport) != 0) return -ENOTCONN;
+        bool any = false;
+        for (int i = 0; i < 16; i++) if (pip6[i]) any = true;
+        if (!any) return -ENOTCONN;
+        return copy_sockaddr6_to_user(uaddr, ulen, pip6, pport);
+    }
     u32 pip = 0; u16 pport = 0;
     if (tcp_get_peer(sock->tcp_fd, &pip, &pport) != 0 || pip == 0) return -ENOTCONN;
     return copy_sockaddr_in_to_user(uaddr, ulen, pip, pport);
+}
+
+static i64 sys_metrics_ctl_user(u32 op, u64 uarg) {
+    yam_metrics_ctl_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
+    i64 rc = -EOPNOTSUPP;
+    switch (op) {
+        case YAM_METRICS_CTL_SELFTEST: {
+            u64 mask = 0, s = 0, v = 0, i = 0, t = 0;
+            rc = metrics_selftest(&mask, &s, &v, &i, &t);
+            arg.out1 = mask; arg.out2 = s; arg.out3 = v; arg.out4 = i; arg.out5 = t;
+            break;
+        }
+        case YAM_METRICS_CTL_RESET:
+            metrics_reset();
+            rc = 0;
+            break;
+        case YAM_METRICS_CTL_TRACE:
+            metrics_trace((u16)arg.kind, arg.arg, arg.value);
+            rc = 0;
+            break;
+        case YAM_METRICS_CTL_INFO: {
+            metrics_hist_t sh, vh, ih;
+            u64 tt = 0; u32 th = 0;
+            metrics_get(&sh, &vh, &ih, &tt, &th);
+            arg.out1 = sh.count; arg.out2 = vh.count; arg.out3 = ih.count;
+            arg.out4 = tt; arg.out5 = th;
+            u64 bchk = 0, bmig = 0;
+            sched_get_balance_stats(&bchk, &bmig);
+            arg.out6 = bmig;
+            rc = 0;
+            break;
+        }
+        case YAM_METRICS_CTL_LA57: {
+            u32 cap = 0, act = 0;
+            vmm_la57_info(&cap, &act);
+            u64 info = 0;
+            rc = vmm_la57_selftest(&info);
+            arg.out1 = cap; arg.out2 = act; arg.out3 = info;
+            break;
+        }
+        case YAM_METRICS_CTL_NUMA: {
+            u64 nodes = 0, memmb = 0;
+            rc = acpi_numa_selftest(&nodes, &memmb);
+            u64 pages = 0, ok = 0;
+            int rc2 = pmm_numa_selftest(&pages, &ok);
+            arg.out1 = nodes; arg.out2 = memmb; arg.out3 = pages; arg.out4 = ok;
+            if (rc == 0) rc = rc2;
+            break;
+        }
+        default:
+            break;
+    }
+    if (uarg && copy_to_user(uarg, &arg, sizeof(arg)) != 0) return -14;
+    return rc;
 }
 
 static i64 sys_net_ctl_user(u32 op, u64 uarg) {
@@ -1098,7 +1409,7 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
     arg.name[sizeof(arg.name) - 1] = '\0';
     arg.name2[sizeof(arg.name2) - 1] = '\0';
 
-    i64 rc = -EINVAL;
+    i64 rc = -EOPNOTSUPP;
     switch (op) {
         case YAM_NET_CTL_IF_COUNT: {
             net_if_t ifs[NET_MAX_IFACES];
@@ -1128,19 +1439,39 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             break;
         }
         case YAM_NET_CTL_ROUTE_ADD:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_route_add")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_route_add(arg.u5, arg.u1, (u8)arg.u2, arg.u3, arg.u4, 10);
             break;
         case YAM_NET_CTL_ROUTE_DEL:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_route_del")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_route_del(arg.u5, arg.u1, (u8)arg.u2);
             break;
         case YAM_NET_CTL_BRIDGE_CREATE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_bridge_create")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_bridge_create(arg.name, arg.u3, arg.u1, (u8)arg.u2);
             arg.out1 = (u64)(rc > 0 ? rc : 0);
             break;
         case YAM_NET_CTL_BRIDGE_ADD_PORT:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_bridge_add_port")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_bridge_add_port(arg.u1, arg.u2);
             break;
         case YAM_NET_CTL_VETH_PAIR:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_veth_pair")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_veth_create_pair(arg.name, arg.u5, arg.u1, (u8)arg.u2,
                                       arg.name2, arg.u6, arg.u3, (u8)arg.u4);
             if (rc > 0) {
@@ -1150,10 +1481,18 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             }
             break;
         case YAM_NET_CTL_NETNS_CREATE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_netns_create")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_ns_create(arg.name);
             arg.out1 = (u64)(rc >= 0 ? rc : 0);
             break;
         case YAM_NET_CTL_NETNS_ENTER: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_netns_enter")) {
+                rc = -EPERM;
+                break;
+            }
             task_t *cur = sched_current();
             if (cur) {
                 cur->net_ns_id = arg.u1;
@@ -1162,12 +1501,20 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             break;
         }
         case YAM_NET_CTL_ENA_SELFTEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_ena_selftest")) {
+                rc = -EPERM;
+                break;
+            }
             u32 mv = 0, rxp = 0, txp = 0;
             rc = ena_selftest((u16)arg.u1, (u16)arg.u2, &mv, &rxp, &txp);
             arg.out1 = mv; arg.out2 = rxp; arg.out3 = txp;
             break;
         }
         case YAM_NET_CTL_GVNIC_SELFTEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_gvnic_selftest")) {
+                rc = -EPERM;
+                break;
+            }
             u32 mv = 0, rxp = 0, txp = 0;
             rc = gvnic_selftest((u16)arg.u1, (u16)arg.u2, &mv, &rxp, &txp);
             arg.out1 = mv; arg.out2 = rxp; arg.out3 = txp;
@@ -1188,6 +1535,10 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             break;
         }
         case YAM_NET_CTL_SYNCOOKIE_FORCE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_syncookie_force")) {
+                rc = -EPERM;
+                break;
+            }
             tcp_set_syncookies_force(arg.u1 != 0);
             arg.out1 = tcp_get_syncookies_force() ? 1 : 0;
             rc = 0;
@@ -1218,8 +1569,251 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             rc = icmp_ping(arg.u1 ? arg.u1 : 0x7F000001u, (u16)(arg.u2 ? arg.u2 : 1), 200);
             break;
         case YAM_NET_CTL_IF_SET_ADDR:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_if_set_addr")) {
+                rc = -EPERM;
+                break;
+            }
             rc = net_if_set_addr(arg.u1, arg.u2, (u8)arg.u3, arg.u4);
             break;
+        case YAM_NET_CTL_FUZZ_PARSER: {
+            /* Phase 5: feed a corpus packet into the TCP option / DNS / DHCP
+             * parsers. u1=kind (1=tcp,2=dns,3=dhcp), u2=user ptr, u3=len. */
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_fuzz_parser")) {
+                rc = -EPERM;
+                break;
+            }
+            if (!arg.u2 || arg.u3 == 0 || arg.u3 > 2048) {
+                rc = -EINVAL;
+                break;
+            }
+            u8 fuzz_buf[2048];
+            if (copy_from_user(fuzz_buf, (u64)arg.u2, (usize)arg.u3) != 0) {
+                rc = -EFAULT;
+                break;
+            }
+            if (arg.u1 == 1u)      rc = tcp_fuzz_options(fuzz_buf, (usize)arg.u3);
+            else if (arg.u1 == 2u) rc = dns_fuzz_packet(fuzz_buf, (usize)arg.u3);
+            else if (arg.u1 == 3u) rc = dhcp_fuzz_packet(fuzz_buf, (usize)arg.u3);
+            else                   rc = -EINVAL;
+            break;
+        }
+        case YAM_NET_CTL_VLAN_CREATE: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_vlan_create")) {
+                rc = -EPERM;
+                break;
+            }
+            u32 parent_id = arg.u3;
+            if (parent_id == 0) {
+                net_if_t *p = net_if_by_name(arg.name);
+                if (!p) { rc = -ENODEV; break; }
+                parent_id = p->id;
+            }
+            int vid = net_vlan_create(parent_id, (u16)arg.u1, arg.name2[0] ? arg.name2 : NULL);
+            rc = vid;
+            if (vid > 0) arg.out1 = (u64)vid;
+            break;
+        }
+        case YAM_NET_CTL_VLAN_DEL:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_vlan_del")) {
+                rc = -EPERM;
+                break;
+            }
+            rc = net_vlan_delete(arg.u1);
+            break;
+        case YAM_NET_CTL_VLAN_SELFTEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_vlan_selftest")) {
+                rc = -EPERM;
+                break;
+            }
+            u64 tx = 0, rx = 0, drops = 0;
+            rc = net_vlan_selftest(&tx, &rx, &drops);
+            arg.out1 = tx; arg.out2 = rx; arg.out3 = drops;
+            break;
+        }
+        case YAM_NET_CTL_VLAN_STATS:
+            net_vlan_get_stats(&arg.out1, &arg.out2, &arg.out3);
+            rc = 0;
+            break;
+        case YAM_NET_CTL_VLAN_LIST: {
+            net_if_t ifs[NET_MAX_IFACES];
+            int cnt = net_if_snapshot(ifs, NET_MAX_IFACES);
+            int idx = 0, found = 0;
+            for (int i = 0; i < cnt; i++) {
+                if (ifs[i].kind != NET_IF_VLAN) continue;
+                if (idx == (int)arg.u1) {
+                    strncpy(arg.name, ifs[i].name, sizeof(arg.name) - 1);
+                    arg.out1 = ifs[i].id;
+                    arg.out2 = ifs[i].parent_if_id;
+                    arg.out3 = ifs[i].vlan_id;
+                    arg.out4 = ifs[i].ip_addr;
+                    arg.out5 = ifs[i].rx_packets;
+                    arg.out6 = ifs[i].tx_packets;
+                    found = 1;
+                    break;
+                }
+                idx++;
+            }
+            rc = found ? 0 : -ENOENT;
+            break;
+        }
+        case YAM_NET_CTL_TCP_CC: {
+            /* u1: 0=get default + stats, 1=set default (arg.name), 2=BBR/CUBIC selftest */
+            if (arg.u1 == 0u) {
+                tcp_stats_t ts;
+                tcp_get_stats(&ts);
+                strncpy(arg.name, tcp_default_congestion_name(), sizeof(arg.name) - 1);
+                arg.out1 = (u64)tcp_default_congestion_id();
+                arg.out2 = ts.active_sockets;
+                arg.out3 = ts.established_sockets;
+                arg.out4 = ts.bbr_adjusts;
+                arg.out5 = ts.cubic_adjusts;
+                arg.out6 = ts.cc_switches;
+                rc = 0;
+            } else if (arg.u1 == 1u) {
+                if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_tcp_cc_set")) {
+                    rc = -EPERM;
+                    break;
+                }
+                int prev = tcp_default_congestion_id();
+                rc = tcp_set_default_congestion(arg.name);
+                arg.out1 = (u64)tcp_default_congestion_id();
+                arg.out2 = (u64)prev;
+            } else if (arg.u1 == 2u) {
+                if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_tcp_cc_selftest")) {
+                    rc = -EPERM;
+                    break;
+                }
+                u64 cwnd = 0, pacing = 0, bw = 0, mode = 0;
+                rc = tcp_cc_selftest(&cwnd, &pacing, &bw, &mode);
+                arg.out1 = cwnd; arg.out2 = pacing; arg.out3 = bw; arg.out4 = mode;
+            } else {
+                rc = -EINVAL;
+            }
+            break;
+        }
+        case YAM_NET_CTL_IPV6_ADDR_ADD: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_ipv6_addr_add")) {
+                rc = -EPERM;
+                break;
+            }
+            u8 a6[16];
+            if (!ipv6_addr_parse(arg.name, a6)) { rc = -EINVAL; break; }
+            rc = ipv6_if_add_addr(arg.u1, a6, (u8)(arg.u2 ? arg.u2 : 64), arg.u3 != 0);
+            break;
+        }
+        case YAM_NET_CTL_IPV6_ADDR_GET: {
+            u8 a6[16]; u8 plen = 0;
+            if (ipv6_if_get_addr(arg.u1, a6, &plen) == 0) {
+                memcpy(arg.addr, a6, 16);
+                ipv6_addr_format(a6, arg.outstr, sizeof(arg.outstr));
+                arg.out1 = plen;
+                rc = 0;
+            } else {
+                rc = -ENOENT;
+            }
+            break;
+        }
+        case YAM_NET_CTL_IPV6_PING: {
+            u8 dst6[16];
+            if (!ipv6_addr_parse(arg.name, dst6)) { rc = -EINVAL; break; }
+            rc = ipv6_ping(dst6, (u16)(arg.u2 ? arg.u2 : 1), arg.u3 ? (u32)arg.u3 : 1000u);
+            break;
+        }
+        case YAM_NET_CTL_IPV6_SELFTEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_ipv6_selftest")) {
+                rc = -EPERM;
+                break;
+            }
+            u64 mask = 0, slaac = 0, dhcp = 0, dns = 0;
+            rc = ipv6_selftest(&mask, &slaac, &dhcp, &dns);
+            arg.out1 = mask; arg.out2 = slaac; arg.out3 = dhcp; arg.out4 = dns;
+            break;
+        }
+        case YAM_NET_CTL_IPV6_NDP_COUNT:
+            arg.out1 = (u64)ipv6_ndp_count();
+            rc = 0;
+            break;
+        case YAM_NET_CTL_IPV6_ROUTE_ADD: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_ipv6_route_add")) {
+                rc = -EPERM;
+                break;
+            }
+            u8 gw6[16];
+            if (!ipv6_addr_parse(arg.name, gw6)) { rc = -EINVAL; break; }
+            rc = ipv6_route_add_default(arg.u2, gw6, arg.u1);
+            break;
+        }
+        case YAM_NET_CTL_WG_CONFIG:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_config")) {
+                rc = -EPERM;
+                break;
+            }
+            rc = wireguard_ctl_config(arg.wg_privkey, (u16)arg.u1, arg.u2, (u8)arg.u3, arg.u4);
+            arg.out1 = (u64)(rc > 0 ? rc : 0);
+            break;
+        case YAM_NET_CTL_WG_ADD_PEER:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_add_peer")) {
+                rc = -EPERM;
+                break;
+            }
+            rc = wireguard_ctl_add_peer(arg.wg_peer, arg.wg_psk, arg.wg_allowed_ip,
+                                        arg.wg_allowed_mask, arg.wg_endpoint_ip,
+                                        arg.wg_endpoint_port, arg.u1);
+            break;
+        case YAM_NET_CTL_WG_HANDSHAKE: {
+            u64 li = 0, ri = 0;
+            rc = wireguard_ctl_handshake(arg.wg_peer, &li, &ri);
+            arg.out1 = li; arg.out2 = ri;
+            break;
+        }
+        case YAM_NET_CTL_WG_SELFTEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_selftest")) {
+                rc = -EPERM;
+                break;
+            }
+            u64 mask = 0, x = 0, b = 0, hs = 0, tr = 0, rp = 0;
+            rc = wireguard_selftest(&mask, &x, &b, &hs, &tr, &rp);
+            arg.out1 = mask; arg.out2 = x; arg.out3 = b;
+            arg.out4 = hs; arg.out5 = tr; arg.out6 = rp;
+            break;
+        }
+        case YAM_NET_CTL_WG_STATS: {
+            u64 en = 0, np = 0, txp = 0, rxp = 0, txb = 0, rxb = 0, drops = 0, hs = 0;
+            wireguard_ctl_stats(&en, &np, &txp, &rxp, &txb, &rxb, &drops, &hs);
+            arg.out1 = en; arg.out2 = np; arg.out3 = txp; arg.out4 = rxp;
+            arg.out5 = txb; arg.out6 = rxb; arg.out7 = drops; arg.out8 = hs;
+            rc = 0;
+            break;
+        }
+        case YAM_NET_CTL_IPV6_DHCP_START:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_ipv6_dhcp_start")) {
+                rc = -EPERM;
+                break;
+            }
+            rc = ipv6_dhcpv6_start(arg.u1);
+            arg.out1 = (u64)ipv6_dhcpv6_state();
+            break;
+        case YAM_NET_CTL_HCL_COUNT:
+            arg.out1 = (u64)net_hcl_count();
+            rc = 0;
+            break;
+        case YAM_NET_CTL_HCL_GET: {
+            net_hcl_info_t hi;
+            if (net_hcl_get(arg.u1, &hi) != 0) { rc = -ENOENT; break; }
+            strncpy(arg.name, hi.name, sizeof(arg.name) - 1);
+            strncpy(arg.outstr, hi.devices, sizeof(arg.outstr) - 1);
+            memcpy(arg.addr, hi.mac, 6);
+            arg.out1 = hi.vendor;
+            arg.out2 = hi.speed_mbps;
+            arg.out3 = hi.max_queues;
+            arg.out4 = hi.bound;
+            arg.out5 = hi.link_up;
+            arg.out6 = hi.rx_queues;
+            arg.out7 = hi.tx_queues;
+            arg.out8 = hi.support;
+            rc = 0;
+            break;
+        }
         default:
             break;
     }
@@ -1229,6 +1823,23 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
 }
 
 extern i64 sys_yfw_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len);
+
+/* Phase 2 (P2-T4): firewall control-plane authorization. */
+static i64 sys_yfw_ctl_gated(u32 op, u64 uarg, u64 uextra, usize extra_len) {
+    if (op < YFW_CTL_ADD_RULE || op > YFW_CTL_SET_NAT_IF) return -EOPNOTSUPP;
+    bool mutating = (op == YFW_CTL_ADD_RULE || op == YFW_CTL_DEL_RULE ||
+                     op == YFW_CTL_FLUSH || op == YFW_CTL_SET_NAT_IF);
+    if (mutating &&
+        !syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "yfw_ctl")) {
+        return -EPERM;
+    }
+    i64 rc = sys_yfw_ctl_user(op, uarg, uextra, extra_len);
+    if (mutating && rc >= 0) {
+        task_t *cur = this_cpu()->current;
+        audit_log("YFW_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "firewall mutation");
+    }
+    return rc;
+}
 
 /* ---- fcntl: get/set file descriptor flags ---- */
 static i64 sys_fcntl_user(int fd, int cmd, u64 arg) {
@@ -1275,14 +1886,17 @@ static i64 sys_fcntl_user(int fd, int cmd, u64 arg) {
 
 static i64 sys_symlink_user(u64 utarget, u64 ulinkpath) {
     char target[256], linkpath[256];
-    copy_user_string(target, sizeof(target), utarget);
-    copy_user_string(linkpath, sizeof(linkpath), ulinkpath);
+    i64 rc = copy_user_str_checked(target, sizeof(target), utarget);
+    if (rc < 0) return rc;
+    rc = copy_user_str_checked(linkpath, sizeof(linkpath), ulinkpath);
+    if (rc < 0) return rc;
     return sys_symlink(target, linkpath);
 }
 
 static i64 sys_readlink_user(u64 upath, u64 ubuf, usize bufsiz) {
     char path[256], kbuf[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
     if (!path[0] || !ubuf || bufsiz == 0) return -1;
     usize cap = bufsiz < sizeof(kbuf) ? bufsiz : sizeof(kbuf);
     isize n = sys_readlink(path, kbuf, cap);
@@ -1294,37 +1908,47 @@ static i64 sys_readlink_user(u64 upath, u64 ubuf, usize bufsiz) {
 
 static i64 sys_link_user(u64 uold, u64 unew) {
     char oldp[256], newp[256];
-    copy_user_string(oldp, sizeof(oldp), uold);
-    copy_user_string(newp, sizeof(newp), unew);
+    i64 rc = copy_user_str_checked(oldp, sizeof(oldp), uold);
+    if (rc < 0) return rc;
+    rc = copy_user_str_checked(newp, sizeof(newp), unew);
+    if (rc < 0) return rc;
     return sys_link(oldp, newp);
 }
 
 static i64 sys_chmod_user(u64 upath, u32 mode) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
     return sys_chmod(path, mode);
 }
 
 static i64 sys_chown_user(u64 upath, u32 uid, u32 gid) {
     char path[256];
-    copy_user_string(path, sizeof(path), upath);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
     return sys_chown(path, uid, gid);
 }
 
 static i64 sys_lstat_user(u64 upath, u64 uout) {
     char path[256];
     yam_stat_t st;
-    copy_user_string(path, sizeof(path), upath);
-    if (!path[0] || !uout) return -1;
-    if (sys_lstat(path, &st) < 0) return -1;
-    return copy_to_user(uout, &st, sizeof(st));
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
+    if (!path[0]) return -ENOENT;
+    if (!uout) return -EFAULT;
+    i64 rc = sys_lstat(path, &st);
+    if (rc < 0) return rc < -1 ? rc : -ENOENT;
+    if (copy_to_user(uout, &st, sizeof(st)) != 0) return -EFAULT;
+    return 0;
 }
 
 static i64 sys_setxattr_user(u64 upath, u64 uname, u64 uval, usize size, int flags) {
     char path[256], name[128];
     u8 kbuf[256];
-    copy_user_string(path, sizeof(path), upath);
-    copy_user_string(name, sizeof(name), uname);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
+    rc = copy_user_str_checked(name, sizeof(name), uname);
+    if (rc < 0) return rc;
     if (size > sizeof(kbuf)) return -1;
     if (size > 0 && copy_from_user(kbuf, uval, size) != 0) return -14;
     return sys_setxattr(path, name, kbuf, size, flags);
@@ -1333,8 +1957,10 @@ static i64 sys_setxattr_user(u64 upath, u64 uname, u64 uval, usize size, int fla
 static i64 sys_getxattr_user(u64 upath, u64 uname, u64 uval, usize size) {
     char path[256], name[128];
     u8 kbuf[256];
-    copy_user_string(path, sizeof(path), upath);
-    copy_user_string(name, sizeof(name), uname);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
+    rc = copy_user_str_checked(name, sizeof(name), uname);
+    if (rc < 0) return rc;
     usize cap = size < sizeof(kbuf) ? size : sizeof(kbuf);
     isize n = sys_getxattr(path, name, uval ? kbuf : NULL, cap);
     if (n < 0) return -1;
@@ -1347,7 +1973,8 @@ static i64 sys_getxattr_user(u64 upath, u64 uname, u64 uval, usize size) {
 
 static i64 sys_listxattr_user(u64 upath, u64 ulist, usize size) {
     char path[256], kbuf[512];
-    copy_user_string(path, sizeof(path), upath);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
     usize cap = size < sizeof(kbuf) ? size : sizeof(kbuf);
     isize n = sys_listxattr(path, ulist ? kbuf : NULL, cap);
     if (n < 0) return -1;
@@ -1360,12 +1987,21 @@ static i64 sys_listxattr_user(u64 upath, u64 ulist, usize size) {
 
 static i64 sys_removexattr_user(u64 upath, u64 uname) {
     char path[256], name[128];
-    copy_user_string(path, sizeof(path), upath);
-    copy_user_string(name, sizeof(name), uname);
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
+    rc = copy_user_str_checked(name, sizeof(name), uname);
+    if (rc < 0) return rc;
     return sys_removexattr(path, name);
 }
 
 static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
+    if (op < YAMFS_CTL_INFO || op > YAMFS_CTL_POOL_OFFLINE) return -EOPNOTSUPP;
+    bool mutating = (op != YAMFS_CTL_INFO && op != YAMFS_CTL_SNAP_LIST &&
+                     op != YAMFS_CTL_FUZZ_PARSE && op != YAMFS_CTL_POOL_INFO);
+    if (mutating &&
+        !syscall_require_root_cap(YAM_CAP_VFS, YAM_PERM_WRITE, "yamfs_ctl")) {
+        return -EPERM;
+    }
     yamfs_ctl_arg_t karg;
     if (copy_from_user(&karg, uarg, sizeof(karg)) != 0) return -14;
     u8 *kextra = NULL;
@@ -1375,6 +2011,12 @@ static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
         kextra = (u8 *)kmalloc(4096);
         if (!kextra) return -12;
         memset(kextra, 0, elen);
+        /* Phase 5: the fuzz-parser op consumes an untrusted corpus block from
+         * user memory; copy it in before handing it to the kernel parser. */
+        if (copy_from_user(kextra, uextra, elen) != 0) {
+            kfree(kextra);
+            return -14;
+        }
         ep = kextra;
     }
     i64 rc = sys_yamfs_ctl(op, &karg, ep, elen);
@@ -1382,11 +2024,426 @@ static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
         if (kextra) kfree(kextra);
         return -14;
     }
-    if (ep && rc > 0 && copy_to_user(uextra, kextra, elen) != 0) {
+    /* Only ops that produce output copy the extra buffer back; FUZZ_PARSE
+     * treats the corpus as read-only input (it may live in .rodata). */
+    if (ep && rc > 0 && op != YAMFS_CTL_FUZZ_PARSE &&
+        copy_to_user(uextra, kextra, elen) != 0) {
         kfree(kextra);
         return -14;
     }
     if (kextra) kfree(kextra);
+    if (mutating && rc >= 0) {
+        task_t *cur = this_cpu()->current;
+        audit_log("YAMFS_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "yamfs mutation");
+    }
+    return rc;
+}
+
+/* ---- Phase 10 t1: disk installer control plane ---- */
+static i64 sys_installer_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
+    if (op < YAM_INSTALLER_OP_DISKS || op > YAM_INSTALLER_OP_READ_SECRET) return -EOPNOTSUPP;
+    bool mutating = (op != YAM_INSTALLER_OP_DISKS && op != YAM_INSTALLER_OP_BLK_READ &&
+                     op != YAM_INSTALLER_OP_TTY_GETC && op != YAM_INSTALLER_OP_READ_SECRET);
+    if (!syscall_require_root_cap(YAM_CAP_VFS, mutating ? YAM_PERM_WRITE : YAM_PERM_READ,
+                                  "installer_ctl")) {
+        return -EPERM;
+    }
+    yam_installer_ctl_arg_t arg;
+    if (copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
+    arg.dev[sizeof(arg.dev) - 1] = 0;
+    arg.name[sizeof(arg.name) - 1] = 0;
+    arg.name2[sizeof(arg.name2) - 1] = 0;
+
+    i64 rc = 0;
+    switch (op) {
+    case YAM_INSTALLER_OP_DISKS: {
+        if (!uextra || extra_len < sizeof(yam_installer_disk_t)) { rc = -EINVAL; break; }
+        block_device_t *d = block_device_at(arg.index);
+        if (!d) { rc = -ENOENT; break; }
+        yam_installer_disk_t info;
+        memset(&info, 0, sizeof(info));
+        strncpy(info.name, d->name, sizeof(info.name) - 1);
+        info.sectors = d->sector_count;
+        info.sector_size = d->sector_size;
+        info.writable = (!d->read_only && d->write) ? 1u : 0u;
+        info.kind = (u32)d->kind;
+        if (copy_to_user(uextra, &info, sizeof(info)) != 0) { rc = -14; break; }
+        arg.out1 = (u64)block_device_count();
+        break;
+    }
+    case YAM_INSTALLER_OP_BLK_READ:
+    case YAM_INSTALLER_OP_BLK_WRITE: {
+        block_device_t *d = block_find(arg.dev);
+        if (!d) { rc = -ENODEV; break; }
+        if (d->sector_size == 0 || arg.count == 0) { rc = -EINVAL; break; }
+        u64 bytes = arg.count * (u64)d->sector_size;
+        if (bytes > YAM_INSTALLER_MAX_IO_BYTES || !uextra) { rc = -EINVAL; break; }
+        if (arg.lba >= d->sector_count || arg.count > d->sector_count - arg.lba) {
+            rc = -EINVAL;
+            break;
+        }
+        u8 *kbuf = (u8 *)kmalloc((usize)bytes);
+        if (!kbuf) { rc = -ENOMEM; break; }
+        if (op == YAM_INSTALLER_OP_BLK_WRITE) {
+            if (d->read_only || !d->write) { kfree(kbuf); rc = -EROFS; break; }
+            if (copy_from_user(kbuf, uextra, (usize)bytes) != 0) { kfree(kbuf); rc = -14; break; }
+            int wr = d->write(d, arg.lba, (u32)arg.count, kbuf);
+            rc = wr == 0 ? 0 : -EIO;
+        } else {
+            if (!d->read) { kfree(kbuf); rc = -EIO; break; }
+            int rd = d->read(d, arg.lba, (u32)arg.count, kbuf);
+            if (rd != 0) rc = -EIO;
+            else if (copy_to_user(uextra, kbuf, (usize)bytes) != 0) rc = -14;
+        }
+        kfree(kbuf);
+        break;
+    }
+    case YAM_INSTALLER_OP_BLK_FLUSH: {
+        block_device_t *d = block_find(arg.dev);
+        if (!d) { rc = -ENODEV; break; }
+        if (d->flush) rc = d->flush(d) == 0 ? 0 : -EIO;
+        break;
+    }
+    case YAM_INSTALLER_OP_FAT32_MKFS:
+        rc = vfs_installer_mkfs(arg.dev, arg.lba, arg.count, arg.name, true, false, NULL);
+        break;
+    case YAM_INSTALLER_OP_YAMFS_MKFS:
+        rc = vfs_installer_mkfs(arg.dev, arg.lba, arg.count, arg.name, false,
+                                (arg.flags & 1u) != 0, arg.name2);
+        break;
+    case YAM_INSTALLER_OP_UNMOUNT:
+        rc = vfs_installer_unmount(arg.name);
+        break;
+    case YAM_INSTALLER_OP_SET_ACCOUNT: {
+        if (!arg.name[0] || !arg.name2[0]) { rc = -EINVAL; break; }
+        bool ok = yam_account_set_ex(arg.name, arg.name2, true, false);
+        memset(arg.name2, 0, sizeof(arg.name2));
+        rc = ok ? 0 : -EIO;
+        break;
+    }
+    case YAM_INSTALLER_OP_TTY_GETC: {
+        int c = rc_input_pop();
+        if (c < 0 && keyboard_has_key()) c = (unsigned char)keyboard_get_char();
+        if (c < 0) c = serial_read_char();
+        arg.out1 = (c >= 0) ? (u64)(u32)c : ~0ULL;
+        arg.out2 = (c >= 0) ? 1u : 0u;
+        break;
+    }
+    case YAM_INSTALLER_OP_READ_SECRET: {
+        if (!uextra || extra_len == 0 || extra_len > 4096) { rc = -EINVAL; break; }
+        u8 *kbuf = (u8 *)kmalloc(extra_len);
+        if (!kbuf) { rc = -ENOMEM; break; }
+        isize n = vfs_installer_read_secret(arg.name, kbuf, extra_len);
+        if (n < 0) {
+            rc = -ENOENT;
+        } else if (copy_to_user(uextra, kbuf, (usize)n) != 0) {
+            rc = -14;
+        } else {
+            arg.out1 = (u64)n;
+        }
+        kfree(kbuf);
+        break;
+    }
+    default:
+        rc = -EOPNOTSUPP;
+        break;
+    }
+
+    if (copy_to_user(uarg, &arg, sizeof(arg)) != 0) return -14;
+    if (mutating && rc == 0) {
+        task_t *cur = this_cpu()->current;
+        audit_log("INSTALLER_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u,
+                  "installer disk mutation");
+    }
+    return rc;
+}
+
+/* ---- Phase 8 t1: swap / zram / MGLRU control ---- */
+static i64 sys_swap_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
+    if (op == YAM_SWAP_CTL_INFO) {
+        yam_swap_info_t *info = (yam_swap_info_t *)kmalloc(sizeof(*info));
+        if (!info) return -ENOMEM;
+        memset(info, 0, sizeof(*info));
+        swap_stats_t ss;
+        swap_get_stats(&ss);
+        info->zram_slots_total = ss.zram_slots_total;
+        info->zram_slots_used = ss.zram_slots_used;
+        info->disk_slots_total = ss.disk_slots_total;
+        info->disk_slots_used = ss.disk_slots_used;
+        info->swap_out_pages = ss.swap_out_pages;
+        info->swap_in_pages = ss.swap_in_pages;
+        info->swap_out_failures = ss.swap_out_failures;
+        info->swap_in_failures = ss.swap_in_failures;
+        info->bytes_out = ss.bytes_out;
+        info->bytes_in = ss.bytes_in;
+        info->oom_avoided = ss.oom_avoided;
+        info->fork_shared_entries = ss.fork_shared_entries;
+        info->zram_pages_stored = ss.zram.pages_stored;
+        info->zram_pages_loaded = ss.zram.pages_loaded;
+        info->zram_bytes_in = ss.zram.bytes_in;
+        info->zram_bytes_stored = ss.zram.bytes_stored;
+        info->zram_compressions = ss.zram.compressions;
+        info->zram_raw_fallbacks = ss.zram.raw_fallbacks;
+        info->zram_decompress_errors = ss.zram.decompress_errors;
+        vmm_get_swap_stats(&info->vmm_swap_out, &info->vmm_swap_in);
+        pagecache_stats_t pc;
+        pagecache_get_stats(&pc);
+        info->mglru_aged = pc.mglru_aged;
+        info->mglru_evictions = pc.mglru_evictions;
+        for (int i = 0; i < 4; i++) info->mglru_gen_pages[i] = pc.mglru_gen_pages[i];
+        info->pagecache_cached = pc.cached_pages;
+        info->pagecache_hits = pc.hits;
+        info->pagecache_misses = pc.misses;
+        info->pagecache_evictions = pc.evictions;
+        info->pagecache_hit_permille = pc.hit_rate_permille;
+        info->pagecache_frag_pct = pc.fragmentation_pct;
+        i64 rc = 0;
+        if (copy_to_user(uarg, info, sizeof(*info)) != 0) rc = -EFAULT;
+        kfree(info);
+        return rc;
+    }
+    if (op == YAM_SWAP_CTL_ENABLE_DISK) {
+        if (!syscall_require_root_cap(YAM_CAP_VFS, YAM_PERM_WRITE, "swap_enable_disk"))
+            return -EPERM;
+        char name[BLOCK_DEVICE_NAME_MAX];
+        i64 crc = copy_user_str_checked(name, sizeof(name), a3);
+        if (crc < 0) return crc;
+        block_device_t *dev = block_find(name);
+        if (!dev) return -ENODEV;
+        if (swap_enable_disk(dev, uarg, a4) != 0) return -EINVAL;
+        return 0;
+    }
+    if (op == YAM_SWAP_CTL_DISABLE_DISK) {
+        if (!syscall_require_root_cap(YAM_CAP_VFS, YAM_PERM_WRITE, "swap_disable_disk"))
+            return -EPERM;
+        swap_disable_disk();
+        return 0;
+    }
+    if (op == YAM_SWAP_CTL_RECLAIM) {
+        u64 target = uarg ? uarg : 64;
+        if (target > 4096) target = 4096;
+        u64 n = vmm_reclaim_swap(target);
+        n += vmm_reclaim_madv_free(target);
+        n += reclaim_shrink(target);
+        return (i64)n;
+    }
+    if (op == YAM_SWAP_CTL_SELFTEST) {
+        if (!syscall_require_root_cap(YAM_CAP_VFS, YAM_PERM_WRITE, "swap_selftest"))
+            return -EPERM;
+        zram_self_test();
+        swap_self_test();
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+
+/* ---- Phase 8 t5: low-speed bus + ACPI power/thermal control ---- */
+static void bus_fill_info(u32 kind, u32 index, yam_bus_info_t *info) {
+    memset(info, 0, sizeof(*info));
+    info->kind = kind;
+    info->index = index;
+    if (kind == YAM_BUS_I2C) {
+        i2c_controller_t *c = i2c_get_controller(index);
+        if (!c) return;
+        info->present = c->present ? 1u : 0u;
+        info->caps = c->caps;
+        info->base_addr = c->base_addr;
+        info->irq = c->irq;
+        strncpy(info->name, c->name, sizeof(info->name) - 1);
+    } else if (kind == YAM_BUS_SPI) {
+        spi_controller_t *c = spi_get_controller(index);
+        if (!c) return;
+        info->present = c->present ? 1u : 0u;
+        info->caps = c->caps;
+        info->base_addr = c->base_addr;
+        info->irq = c->irq;
+        strncpy(info->name, c->name, sizeof(info->name) - 1);
+    } else if (kind == YAM_BUS_GPIO) {
+        gpio_controller_t *c = gpio_get_controller(index);
+        if (!c) return;
+        info->present = c->present ? 1u : 0u;
+        info->caps = c->pins;
+        info->base_addr = c->base_addr;
+        info->irq = c->irq;
+        strncpy(info->name, c->name, sizeof(info->name) - 1);
+    }
+}
+
+static int bus_do_xfer(yam_bus_arg_t *arg, u32 op) {
+    if (arg->len > sizeof(arg->data)) return -EINVAL;
+    if (op == YAM_BUS_CTL_I2C_XFER) {
+        if (arg->kind != YAM_BUS_I2C) return -EINVAL;
+        return i2c_transfer(arg->index, (u8)arg->addr, arg->data, arg->len,
+                            (arg->flags & 1u) != 0);
+    }
+    if (op == YAM_BUS_CTL_SPI_XFER) {
+        if (arg->kind != YAM_BUS_SPI) return -EINVAL;
+        return spi_transfer(arg->index, arg->addr, arg->data, arg->data,
+                            arg->len, arg->flags, 1000000u);
+    }
+    if (op == YAM_BUS_CTL_GPIO_GET) {
+        u32 v = 0;
+        int rc = gpio_get(arg->index, arg->addr, &v);
+        if (rc == 0) arg->value = v;
+        return rc;
+    }
+    if (op == YAM_BUS_CTL_GPIO_SET) {
+        if (arg->flags & 1u) (void)gpio_direction(arg->index, arg->addr, true);
+        return gpio_set(arg->index, arg->addr, (u32)arg->value);
+    }
+    return -EINVAL;
+}
+
+static i64 sys_bus_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
+    if (op == YAM_BUS_CTL_INFO) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "bus_info")) return -EPERM;
+        yam_bus_info_t info;
+        bus_fill_info((u32)a3, (u32)a4, &info);
+        if (!info.present) return -ENODEV;
+        if (copy_to_user(uarg, &info, sizeof(info)) != 0) return -EFAULT;
+        return 0;
+    }
+    if (op == YAM_BUS_CTL_SELFTEST) {
+        if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "bus_selftest"))
+            return -EPERM;
+        i2c_self_test();
+        spi_self_test();
+        gpio_self_test();
+        return 0;
+    }
+    if (op == YAM_BUS_CTL_I2C_XFER || op == YAM_BUS_CTL_SPI_XFER ||
+        op == YAM_BUS_CTL_GPIO_GET || op == YAM_BUS_CTL_GPIO_SET) {
+        if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "bus_xfer"))
+            return -EPERM;
+        yam_bus_arg_t *arg = (yam_bus_arg_t *)kmalloc(sizeof(*arg));
+        if (!arg) return -ENOMEM;
+        if (copy_from_user(arg, uarg, sizeof(*arg)) != 0) { kfree(arg); return -EFAULT; }
+        int rc = bus_do_xfer(arg, op);
+        arg->rc = rc == 0 ? 0u : 1u;
+        i64 ret = rc == 0 ? 0 : -EIO;
+        if (copy_to_user(uarg, arg, sizeof(*arg)) != 0) ret = -EFAULT;
+        kfree(arg);
+        return ret;
+    }
+    if (op == YAM_BUS_CTL_HOTPLUG_POLL) {
+        if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "bus_hotplug"))
+            return -EPERM;
+        xhci_poll();
+        return 0;
+    }
+    if (op == YAM_BUS_CTL_STORAGE_INFO) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "storage_info"))
+            return -EPERM;
+        yam_storage_info_t info;
+        memset(&info, 0, sizeof(info));
+        info.ahci_ctrls = ahci_controller_count();
+        info.ahci_ports = ahci_port_count();
+        info.ahci_devices = ahci_device_count();
+        info.ahci_online = ahci_online_ports();
+        info.ahci_io_count = ahci_io_count();
+        info.ahci_errors = ahci_error_count();
+        info.ahci_hotplug_events = ahci_hotplug_events();
+        info.xhci_ctrls = xhci_controller_count();
+        info.xhci_ports = xhci_port_count();
+        info.xhci_devices = xhci_device_count();
+        info.xhci_online = xhci_online_devices();
+        info.xhci_hid = xhci_hid_count();
+        info.xhci_msc = xhci_msc_count();
+        info.xhci_io_count = xhci_io_count();
+        info.xhci_errors = xhci_error_count();
+        info.xhci_hotplug_events = xhci_hotplug_events();
+        if (copy_to_user(uarg, &info, sizeof(info)) != 0) return -EFAULT;
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+
+static void acpi_fill_info(yam_acpi_info_t *out) {
+    acpi_power_info_t pi;
+    acpi_get_power_info(&pi);
+    memset(out, 0, sizeof(*out));
+    out->thermal_count = pi.thermal_count;
+    out->battery_count = pi.battery_count;
+    out->power_button_pending = pi.power_button_pending;
+    out->power_events = pi.power_events;
+    out->has_fadt = pi.has_fadt;
+    out->has_ec = pi.has_ec;
+    out->aml_tables = pi.aml_tables;
+    out->aml_ops = pi.aml_ops;
+    out->power_button_gpe = pi.power_button_gpe;
+    out->pm1a_evt_blk = pi.pm1a_evt_blk;
+    out->aml_steps_max = pi.aml_steps_max;
+}
+
+static void acpi_fill_sensor(const acpi_sensor_t *s, yam_acpi_sensor_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->index = s->index;
+    out->kind = s->kind;
+    out->state = s->state;
+    out->present = s->present;
+    out->temp_mc = s->temp_mc;
+    out->critical_mc = s->critical_mc;
+    out->rate_mw = s->rate_mw;
+    out->capacity_mah = s->capacity_mah;
+    out->voltage_mv = s->voltage_mv;
+    out->percent = s->percent;
+    strncpy(out->name, s->name, sizeof(out->name) - 1);
+}
+
+static i64 sys_acpi_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
+    (void)a4;
+    if (op == YAM_ACPI_CTL_INFO) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "acpi_info")) return -EPERM;
+        yam_acpi_info_t out;
+        acpi_fill_info(&out);
+        if (copy_to_user(uarg, &out, sizeof(out)) != 0) return -EFAULT;
+        return 0;
+    }
+    if (op == YAM_ACPI_CTL_THERMAL || op == YAM_ACPI_CTL_BATTERY) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "acpi_sensor")) return -EPERM;
+        acpi_sensor_t s;
+        bool ok = (op == YAM_ACPI_CTL_THERMAL) ? acpi_get_thermal((u32)a3, &s)
+                                                : acpi_get_battery((u32)a3, &s);
+        if (!ok) return -ENODEV;
+        yam_acpi_sensor_t out;
+        acpi_fill_sensor(&s, &out);
+        if (copy_to_user(uarg, &out, sizeof(out)) != 0) return -EFAULT;
+        return 0;
+    }
+    if (op == YAM_ACPI_CTL_POWER_BUTTON) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "acpi_pwrbtn")) return -EPERM;
+        acpi_power_poll();
+        bool pending = acpi_power_button_pending();
+        if (a3 == 1) acpi_power_button_clear();
+        return pending ? 1 : 0;
+    }
+    if (op == YAM_ACPI_CTL_AML_SELFTEST) {
+        if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "acpi_aml_selftest"))
+            return -EPERM;
+        return acpi_aml_self_test() ? 0 : -EINVAL;
+    }
+    return -EOPNOTSUPP;
+}
+
+static i64 sys_ext4_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
+    (void)a3; (void)a4;
+    bool mutating = (op == YAM_EXT4_CTL_MOUNT || op == YAM_EXT4_CTL_SYNC ||
+                     op == YAM_EXT4_CTL_UMOUNT);
+    if (mutating) {
+        if (!syscall_require_root_cap(YAM_CAP_VFS, YAM_PERM_WRITE, "ext4_ctl")) return -EPERM;
+    } else if (op == YAM_EXT4_CTL_INFO || op == YAM_EXT4_CTL_STATFS) {
+        if (!syscall_require_cap(YAM_CAP_VFS, YAM_PERM_READ, "ext4_ctl")) return -EPERM;
+    } else {
+        return -EOPNOTSUPP;
+    }
+    yam_ext4_ctl_arg_t *arg = (yam_ext4_ctl_arg_t *)kmalloc(sizeof(*arg));
+    if (!arg) return -ENOMEM;
+    if (copy_from_user(arg, uarg, sizeof(*arg)) != 0) { kfree(arg); return -EFAULT; }
+    i64 rc = ext4_ctl(op, arg);
+    if (rc == 0) {
+        if (copy_to_user(uarg, arg, sizeof(*arg)) != 0) rc = -EFAULT;
+    }
+    kfree(arg);
     return rc;
 }
 
@@ -1513,7 +2570,8 @@ static i64 sys_channel_recv(u32 node_id, u64 uout) {
 
 static i64 sys_channel_lookup(u64 uname) {
     char name[64];
-    copy_user_string(name, sizeof(name), uname);
+    i64 rc = copy_user_str_checked(name, sizeof(name), uname);
+    if (rc < 0) return rc;
     if (!name[0]) return 0;
     yam_node_id_t id = yamgraph_find_node_by_name(name);
     return (i64)id;
@@ -1524,7 +2582,8 @@ static i64 sys_channel_create(u64 uname, u32 peer_node) {
     task_t *t = this_cpu()->current;
     if (!t || t->graph_node == TASK_GRAPH_NODE_INVALID || t->graph_node == 0) return -1;
     char name[64];
-    copy_user_string(name, sizeof(name), uname);
+    i64 crc = copy_user_str_checked(name, sizeof(name), uname);
+    if (crc < 0) return crc;
     if (!name[0]) return -1;
     char *heap_name = (char *)kmalloc(strlen(name) + 1);
     if (!heap_name) return -1;
@@ -1569,7 +2628,29 @@ static i64 sys_cap_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
         if (a1 == 0 || a1 >= YAMGRAPH_MAX_EDGES) return -1;
         yam_edge_t *e = yamgraph_edge_get((yam_edge_id_t)a1);
         if (!e) return -1;
-        /* Only edge holder, parent edge holder, or kernel may revoke */
+        /* Only root, the edge holder, or an ancestor delegator may revoke. */
+        bool authorized = (cur->uid == 0 || e->source == cur->graph_node);
+        if (!authorized) {
+            task_t *cred = (cur->tg_leader && cur->tg_leader != cur) ? cur->tg_leader : cur;
+            yam_edge_id_t pe = e->parent_edge;
+            for (u32 depth = 0; pe != 0 && pe < YAMGRAPH_MAX_EDGES && depth < 64; depth++) {
+                yam_edge_t *anc = yamgraph_edge_get(pe);
+                if (!anc) break;
+                if (anc->source == cred->graph_node || anc->source == cur->graph_node) {
+                    authorized = true;
+                    break;
+                }
+                for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
+                    if (cred->cap_edges[s] == pe) { authorized = true; break; }
+                }
+                if (authorized) break;
+                pe = anc->parent_edge;
+            }
+        }
+        if (!authorized) {
+            audit_log("AUTH_DENY", cur->id, cur->uid, "cap revoke of foreign edge");
+            return -EPERM;
+        }
         bool ok = yamgraph_edge_revoke((yam_edge_id_t)a1);
         if (ok) audit_log("CAP_REVOKE", cur->id, cur->uid, "transitive capability revocation");
         return ok ? 0 : -1;
@@ -1617,8 +2698,14 @@ static i64 sys_audit_log_user(u32 op, u64 a1, u64 a2) {
         char cat[32], msg[160];
         memset(cat, 0, sizeof(cat));
         memset(msg, 0, sizeof(msg));
-        if (a1) copy_user_string(cat, sizeof(cat), a1);
-        if (a2) copy_user_string(msg, sizeof(msg), a2);
+        if (a1) {
+            i64 crc = copy_user_str_checked(cat, sizeof(cat), a1);
+            if (crc < 0) return crc;
+        }
+        if (a2) {
+            i64 crc = copy_user_str_checked(msg, sizeof(msg), a2);
+            if (crc < 0) return crc;
+        }
         audit_log(cat[0] ? cat : "USER", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, msg);
         return 0;
     }
@@ -1631,7 +2718,10 @@ static i64 sys_audit_log_user(u32 op, u64 a1, u64 a2) {
     if (op == 3) {
         char pbuf[128];
         memset(pbuf, 0, sizeof(pbuf));
-        if (a1) copy_user_string(pbuf, sizeof(pbuf), a1);
+        if (a1) {
+            i64 crc = copy_user_str_checked(pbuf, sizeof(pbuf), a1);
+            if (crc < 0) return crc;
+        }
         u64 ok_entries = 0, bad_seq = 0;
         bool ok = audit_verify_file(pbuf[0] ? pbuf : NULL, &ok_entries, &bad_seq);
         return ok ? (i64)ok_entries : -1;
@@ -1831,11 +2921,19 @@ static i64 sys_sendmsg_user(int fd, u64 umsg, int flags) {
     if (f->fops == &socket_fops) {
         yam_iovec_t iov;
         if (!msg.msg_iov || msg.msg_iovlen == 0) return 0;
+        if (msg.msg_iovlen > 1024) return -22;
+        usize iovcnt = msg.msg_iovlen > 16 ? 16 : msg.msg_iovlen;
+        if (!user_array_ok((u64)msg.msg_iov, iovcnt, sizeof(yam_iovec_t))) return -14;
         isize total = 0;
-        for (usize i = 0; i < msg.msg_iovlen && i < 16; i++) {
+        usize sum = 0;
+        for (usize i = 0; i < iovcnt; i++) {
             if (copy_from_user(&iov, (u64)msg.msg_iov + i * sizeof(iov), sizeof(iov)) != 0)
                 return total > 0 ? total : -14;
             if (!iov.iov_base || iov.iov_len == 0) continue;
+            if (!user_range_ok((u64)(uintptr_t)iov.iov_base, iov.iov_len))
+                return total > 0 ? total : -14;
+            if (!user_size_add_ok(&sum, iov.iov_len, (usize)-1))
+                return total > 0 ? total : -22;
             i64 w = sys_sendto_user(fd, (u64)iov.iov_base, iov.iov_len, flags, 0, 0);
             if (w <= 0) return total > 0 ? total : w;
             total += (isize)w;
@@ -1876,6 +2974,14 @@ static i64 sys_sendmsg_user(int fd, u64 umsg, int flags) {
     isize wrote = 0;
     u8 *flat = NULL;
     if (msg.msg_iov && msg.msg_iovlen > 0) {
+        if (msg.msg_iovlen > 1024) {
+            for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+            return -22;
+        }
+        if (!user_array_ok((u64)msg.msg_iov, 1, sizeof(yam_iovec_t))) {
+            for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
+            return -14;
+        }
         yam_iovec_t iov0;
         if (copy_from_user(&iov0, (u64)msg.msg_iov, sizeof(iov0)) != 0) {
             for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
@@ -1883,7 +2989,8 @@ static i64 sys_sendmsg_user(int fd, u64 umsg, int flags) {
         }
         total_bytes = iov0.iov_len > sizeof(kbuf) ? sizeof(kbuf) : iov0.iov_len;
         if (total_bytes > 0 && iov0.iov_base) {
-            if (copy_from_user(kbuf, (u64)iov0.iov_base, total_bytes) != 0) {
+            if (!user_range_ok((u64)(uintptr_t)iov0.iov_base, total_bytes) ||
+                copy_from_user(kbuf, (u64)iov0.iov_base, total_bytes) != 0) {
                 for (u32 k = 0; k < n_send_fds; k++) vfs_file_release(send_files[k]);
                 return -14;
             }
@@ -1928,9 +3035,12 @@ static i64 sys_recvmsg_user(int fd, u64 umsg, int flags) {
 
     if (f->fops == &socket_fops) {
         if (!msg.msg_iov || msg.msg_iovlen == 0) return 0;
+        if (msg.msg_iovlen > 1024) return -22;
+        if (!user_array_ok((u64)msg.msg_iov, 1, sizeof(yam_iovec_t))) return -14;
         yam_iovec_t iov;
         if (copy_from_user(&iov, (u64)msg.msg_iov, sizeof(iov)) != 0) return -14;
         if (!iov.iov_base || iov.iov_len == 0) return 0;
+        if (!user_range_ok((u64)(uintptr_t)iov.iov_base, iov.iov_len)) return -14;
         return sys_recvfrom_user(fd, (u64)iov.iov_base, iov.iov_len, flags, 0, 0);
     }
 
@@ -1947,8 +3057,12 @@ static i64 sys_recvmsg_user(int fd, u64 umsg, int flags) {
     yam_iovec_t iov0;
     memset(&iov0, 0, sizeof(iov0));
     if (msg.msg_iov && msg.msg_iovlen > 0) {
+        if (msg.msg_iovlen > 1024) return -22;
+        if (!user_array_ok((u64)msg.msg_iov, 1, sizeof(yam_iovec_t))) return -14;
         if (copy_from_user(&iov0, (u64)msg.msg_iov, sizeof(iov0)) != 0) return -14;
         want_bytes = iov0.iov_len > sizeof(kbuf) ? sizeof(kbuf) : iov0.iov_len;
+        if (want_bytes > 0 && iov0.iov_base &&
+            !user_range_ok((u64)(uintptr_t)iov0.iov_base, want_bytes)) return -14;
     }
 
     u32 max_fit = 0;
@@ -2264,7 +3378,10 @@ static i64 sys_shm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
         i32 shm_id = (i32)a1;
         char name_buf[64];
         memset(name_buf, 0, sizeof(name_buf));
-        if (a2) copy_user_string(name_buf, sizeof(name_buf), a2);
+        if (a2) {
+            i64 crc = copy_user_str_checked(name_buf, sizeof(name_buf), a2);
+            if (crc < 0) return crc;
+        }
 
         yam_shm_region_t temp;
         bool need_free = false;
@@ -2439,23 +3556,39 @@ static i64 sys_mem_reclaim_user(u64 target_pages, u64 flags) {
 }
 
 static i64 sys_cgroup_ctl_user(u64 op, u64 a1, u64 a2) {
+    task_t *cur = sched_current();
     switch (op) {
     case YAM_CG_CREATE: {
+        if (!syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_CREATE, "cgroup_create"))
+            return -EPERM;
         char name[CGROUP_NAME_LEN];
         memset(name, 0, sizeof(name));
-        if (a1) copy_user_string(name, sizeof(name), a1);
+        if (a1) {
+            i64 crc = copy_user_str_checked(name, sizeof(name), a1);
+            if (crc < 0) return crc;
+        }
         if (!name[0]) return -1;
         cgroup_t *parent = (a2 == 0) ? cgroup_root() : cgroup_get_by_id((u32)a2);
         cgroup_t *cg = cgroup_create(name, parent);
+        if (cg) audit_log("CGROUP_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "create");
         return cg ? (i64)cg->id : -1;
     }
-    case YAM_CG_ATTACH:
-        return cgroup_attach_task((u32)a1, a2);
+    case YAM_CG_ATTACH: {
+        if (!syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "cgroup_attach"))
+            return -EPERM;
+        i64 rc = cgroup_attach_task((u32)a1, a2);
+        if (rc == 0) audit_log("CGROUP_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "attach");
+        return rc;
+    }
     case YAM_CG_SET_LIMITS: {
+        if (!syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "cgroup_set_limits"))
+            return -EPERM;
         yam_cgroup_cfg_t cfg;
         if (!a2 || copy_from_user(&cfg, a2, sizeof(cfg)) != 0) return -14;
         cgroup_t *cg = cgroup_get_by_id((u32)a1);
-        return cgroup_set_limits(cg, &cfg) ? 0 : -1;
+        bool ok = cgroup_set_limits(cg, &cfg);
+        if (ok) audit_log("CGROUP_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "set_limits");
+        return ok ? 0 : -1;
     }
     case YAM_CG_GET_STATS: {
         yam_cgroup_stats_t st;
@@ -2465,18 +3598,21 @@ static i64 sys_cgroup_ctl_user(u64 op, u64 a1, u64 a2) {
         return copy_to_user(a2, &st, sizeof(st));
     }
     case YAM_CG_DESTROY: {
+        if (!syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_DESTROY, "cgroup_destroy"))
+            return -EPERM;
         cgroup_t *cg = cgroup_get_by_id((u32)a1);
         if (!cg || cg->id == 0) return -1;
         cgroup_destroy(cg);
+        audit_log("CGROUP_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "destroy");
         return 0;
     }
     case YAM_CG_SELF: {
-        task_t *cur = sched_current();
-        cgroup_t *cg = (cur && cur->cgroup) ? cur->cgroup : cgroup_root();
+        task_t *t = sched_current();
+        cgroup_t *cg = (t && t->cgroup) ? t->cgroup : cgroup_root();
         return (i64)(cg ? cg->id : 0);
     }
     default:
-        return -1;
+        return -EOPNOTSUPP;
     }
 }
 
@@ -2495,7 +3631,13 @@ static i64 sys_mem_pressure_user(u64 op, u64 a1, u64 a2) {
         return copy_to_user(a1, &p, sizeof(p));
     }
     case YAM_PRESSURE_OP_INJECT:
+        if (!syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "mem_pressure_inject"))
+            return -EPERM;
         oom_inject_pressure((u32)a1);
+        {
+            task_t *cur = sched_current();
+            audit_log("MEM_PRESSURE", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "inject");
+        }
         return 0;
     case YAM_PRESSURE_OP_PSI: {
         yam_psi_info_t psi;
@@ -2503,8 +3645,24 @@ static i64 sys_mem_pressure_user(u64 op, u64 a1, u64 a2) {
         psi_get_info(&psi);
         return copy_to_user(a1, &psi, sizeof(psi));
     }
+    case YAM_PRESSURE_OP_FAIL_INJECT:
+        if (!syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "mem_fail_inject"))
+            return -EPERM;
+        vmm_fail_inject_set((u32)a1);
+        return 0;
+    case YAM_PRESSURE_OP_FAIL_STATS: {
+        yam_fail_inject_stats_t st;
+        memset(&st, 0, sizeof(st));
+        u64 fired = 0;
+        u32 remaining = 0;
+        vmm_fail_inject_get(&fired, &remaining);
+        st.fired = fired;
+        st.remaining = remaining;
+        if (!a1) return -1;
+        return copy_to_user(a1, &st, sizeof(st));
+    }
     default:
-        return -1;
+        return -EOPNOTSUPP;
     }
 }
 
@@ -2537,6 +3695,20 @@ static void deliver_pending_signals(task_t *t, syscall_frame_t *frame) {
             continue;
         if (t->sig_mask & bit)
             continue; /* blocked */
+        if (sig == 17 /* SIGSTOP */ || sig == 22 /* SIGTSTP */) {
+            u64 sh = t->sig_actions[sig].sa_handler;
+            if (sh == 0 || sh == 1) {
+                t->signal_pending &= ~bit;
+                if (sh == 0) {
+                    /* Default job-control stop: sleep until SIGCONT. */
+                    __atomic_store_n(&t->state, TASK_STOPPED, __ATOMIC_RELEASE);
+                    while (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == TASK_STOPPED) {
+                        sched_yield();
+                    }
+                }
+                continue;
+            }
+        }
         t->signal_pending &= ~bit;
         yam_sigaction_t *act = &t->sig_actions[sig];
         u64 handler = (act->sa_flags & 0x00000004U /* SA_SIGINFO */)
@@ -2738,7 +3910,7 @@ static i64 sys_set_robust_list_user(u64 head, usize len) {
     task_t *t = this_cpu()->current;
     if (!t) return -1;
     if (len != sizeof(yam_robust_list_head_t)) return -22;
-    if (head && (head < 0x1000ULL || head + len > 0x0000800000000000ULL)) return -14;
+    if (head && !user_range_ok(head, len)) return -14;
     t->robust_list_head = head;
     t->robust_list_len = len;
     return 0;
@@ -2828,6 +4000,13 @@ static void syscall_restore_current_address_space(void) {
 /* ---- Phase 10: YamPods Namespaces, DB Positional I/O, uname & A/B Boot ---- */
 
 static i64 sys_ns_ctl_user(u32 op, u64 uarg) {
+    if (op < YAM_NS_OP_UNSHARE || op > YAM_NS_OP_CHROOT) return -EOPNOTSUPP;
+    bool mutating = (op == YAM_NS_OP_UNSHARE || op == YAM_NS_OP_ENTER ||
+                     op == YAM_NS_OP_SETHOSTNAME || op == YAM_NS_OP_CHROOT);
+    if (mutating &&
+        !syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "ns_ctl")) {
+        return -EPERM;
+    }
     yam_ns_arg_t arg;
     memset(&arg, 0, sizeof(arg));
     if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
@@ -2836,6 +4015,10 @@ static i64 sys_ns_ctl_user(u32 op, u64 uarg) {
     arg.net_if_name[sizeof(arg.net_if_name) - 1] = '\0';
     i64 rc = yam_ns_ctl(op, &arg);
     if (uarg) (void)copy_to_user(uarg, &arg, sizeof(arg));
+    if (mutating && rc >= 0) {
+        task_t *cur = sched_current();
+        audit_log("NS_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "namespace mutation");
+    }
     return rc;
 }
 
@@ -2884,20 +4067,31 @@ static i64 sys_pwrite64_user(int fd, u64 ubuf, usize count, u64 offset) {
     return (i64)done;
 }
 
+static void sys_uname_fill(yam_utsname_t *u) {
+    memset(u, 0, sizeof(*u));
+    strncpy(u->sysname, "YamOS", sizeof(u->sysname) - 1);
+    task_t *cur = sched_current();
+    yam_ns_get_uts_hostname(cur ? cur->uts_ns_id : 0u, u->nodename, sizeof(u->nodename));
+    strncpy(u->release, YAMOS_VERSION, sizeof(u->release) - 1);
+    strncpy(u->version, "#1 SMP YamKernel x86_64", sizeof(u->version) - 1);
+    strncpy(u->machine, "x86_64", sizeof(u->machine) - 1);
+}
+
 static i64 sys_uname_user(u64 ubuf) {
     if (!ubuf) return -14;
     yam_utsname_t u;
-    memset(&u, 0, sizeof(u));
-    strncpy(u.sysname, "YamOS", sizeof(u.sysname) - 1);
-    task_t *cur = sched_current();
-    yam_ns_get_uts_hostname(cur ? cur->uts_ns_id : 0u, u.nodename, sizeof(u.nodename));
-    strncpy(u.release, "1.0.0-p10", sizeof(u.release) - 1);
-    strncpy(u.version, "#1 SMP YamKernel x86_64", sizeof(u.version) - 1);
-    strncpy(u.machine, "x86_64", sizeof(u.machine) - 1);
+    sys_uname_fill(&u);
+    strncpy(u.release, YAMOS_VERSION, sizeof(u.release) - 1);
     return copy_to_user(ubuf, &u, sizeof(u));
 }
 
 static i64 sys_boot_ctl_user(u32 op, u64 uarg) {
+    if (op < YAM_BOOT_OP_STATUS || op > YAM_BOOT_OP_CHECK_BOOT) return -EOPNOTSUPP;
+    bool mutating = (op != YAM_BOOT_OP_STATUS);
+    if (mutating &&
+        !syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "boot_ctl")) {
+        return -EPERM;
+    }
     yam_boot_arg_t arg;
     memset(&arg, 0, sizeof(arg));
     if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
@@ -2907,7 +4101,498 @@ static i64 sys_boot_ctl_user(u32 op, u64 uarg) {
     arg.version[sizeof(arg.version) - 1] = '\0';
     i64 rc = yam_ab_boot_ctl(op, &arg);
     if (uarg) (void)copy_to_user(uarg, &arg, sizeof(arg));
+    if (mutating && rc >= 0) {
+        task_t *cur = sched_current();
+        audit_log("BOOT_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "boot state mutation");
+    }
     return rc;
+}
+
+/* ---- Phase 4 t5: /dev/fb0 framebuffer control ---- */
+extern int devfs_fb_get_geometry(u64 *width, u64 *height, u64 *pitch, u32 *bpp, u64 *size);
+
+static i64 sys_fb_ctl_user(int fd, u32 op, u64 uarg) {
+    file_t *f = fd_get(fd);
+    if (!f) return -EBADF;
+    if (strcmp(f->path, "/dev/fb0") != 0) return -ENOTTY;
+    if (op != YAM_FB_OP_QUERY) return -EINVAL;
+    if (!uarg) return -EFAULT;
+    yam_fb_info_t info;
+    memset(&info, 0, sizeof(info));
+    u64 w = 0, h = 0, pitch = 0, size = 0;
+    u32 bpp = 0;
+    int grc = devfs_fb_get_geometry(&w, &h, &pitch, &bpp, &size);
+    if (grc < 0) return (i64)grc;
+    info.width = w;
+    info.height = h;
+    info.pitch = pitch;
+    info.bpp = bpp;
+    info.size = size;
+    if (copy_to_user(uarg, &info, sizeof(info)) != 0) return -EFAULT;
+    return 0;
+}
+
+/* ---- Phase 6: POSIX & Linux compatibility surface ---- */
+
+static i64 sys_bus_dev_ioctl(const char *path, u64 req, u64 uarg) {
+    u32 kind = YAM_BUS_I2C;
+    if (strcmp(path, "/dev/spi0") == 0) kind = YAM_BUS_SPI;
+    else if (strcmp(path, "/dev/gpio0") == 0) kind = YAM_BUS_GPIO;
+    if (req == (u64)YAM_BUSIO_INFO) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "busio_info")) return -EPERM;
+        if (!uarg) return -EFAULT;
+        yam_bus_info_t info;
+        bus_fill_info(kind, 0, &info);
+        if (!info.present) return -ENODEV;
+        if (copy_to_user(uarg, &info, sizeof(info)) != 0) return -EFAULT;
+        return 0;
+    }
+    u32 op = 0;
+    if (req == (u64)YAM_BUSIO_I2C_XFER && kind == YAM_BUS_I2C) op = YAM_BUS_CTL_I2C_XFER;
+    else if (req == (u64)YAM_BUSIO_SPI_XFER && kind == YAM_BUS_SPI) op = YAM_BUS_CTL_SPI_XFER;
+    else if (req == (u64)YAM_BUSIO_GPIO_GET && kind == YAM_BUS_GPIO) op = YAM_BUS_CTL_GPIO_GET;
+    else if (req == (u64)YAM_BUSIO_GPIO_SET && kind == YAM_BUS_GPIO) op = YAM_BUS_CTL_GPIO_SET;
+    if (op == 0) return -ENOTTY;
+    if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "busio_xfer")) return -EPERM;
+    if (!uarg) return -EFAULT;
+    yam_bus_arg_t *arg = (yam_bus_arg_t *)kmalloc(sizeof(*arg));
+    if (!arg) return -ENOMEM;
+    if (copy_from_user(arg, uarg, sizeof(*arg)) != 0) { kfree(arg); return -EFAULT; }
+    arg->kind = kind;
+    arg->index = 0;
+    int rc = bus_do_xfer(arg, op);
+    arg->rc = rc == 0 ? 0u : 1u;
+    i64 ret = rc == 0 ? 0 : -EIO;
+    if (copy_to_user(uarg, arg, sizeof(*arg)) != 0) ret = -EFAULT;
+    kfree(arg);
+    return ret;
+}
+
+static i64 sys_acpi_dev_ioctl(u64 req, u64 uarg) {
+    if (req == (u64)YAM_ACPIIO_INFO) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "acpiio_info")) return -EPERM;
+        if (!uarg) return -EFAULT;
+        yam_acpi_info_t out;
+        acpi_fill_info(&out);
+        if (copy_to_user(uarg, &out, sizeof(out)) != 0) return -EFAULT;
+        return 0;
+    }
+    if (req == (u64)YAM_ACPIIO_THERMAL || req == (u64)YAM_ACPIIO_BATTERY) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "acpiio_sensor")) return -EPERM;
+        if (!uarg) return -EFAULT;
+        yam_acpi_sensor_t *in = (yam_acpi_sensor_t *)kmalloc(sizeof(*in));
+        if (!in) return -ENOMEM;
+        if (copy_from_user(in, uarg, sizeof(*in)) != 0) { kfree(in); return -EFAULT; }
+        acpi_sensor_t s;
+        bool ok = (req == (u64)YAM_ACPIIO_THERMAL) ? acpi_get_thermal(in->index, &s)
+                                                    : acpi_get_battery(in->index, &s);
+        if (!ok) { kfree(in); return -ENODEV; }
+        acpi_fill_sensor(&s, in);
+        i64 ret = 0;
+        if (copy_to_user(uarg, in, sizeof(*in)) != 0) ret = -EFAULT;
+        kfree(in);
+        return ret;
+    }
+    if (req == (u64)YAM_ACPIIO_POWER_BUTTON) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "acpiio_pwrbtn")) return -EPERM;
+        acpi_power_poll();
+        return acpi_power_button_pending() ? 1 : 0;
+    }
+    return -ENOTTY;
+}
+
+static i64 sys_ioctl_user(int fd, u64 req, u64 uarg) {
+    file_t *f = fd_get_ref(fd);
+    if (!f) return -EBADF;
+    i64 rc = -ENOTTY;
+    if (req == (u64)YAM_FBIO_QUERY) {
+        vfs_file_release(f);
+        return sys_fb_ctl_user(fd, YAM_FB_OP_QUERY, uarg);
+    }
+    if (strcmp(f->path, "/dev/i2c0") == 0 || strcmp(f->path, "/dev/spi0") == 0 ||
+        strcmp(f->path, "/dev/gpio0") == 0) {
+        rc = sys_bus_dev_ioctl(f->path, req, uarg);
+        vfs_file_release(f);
+        return rc;
+    }
+    if (strcmp(f->path, "/dev/acpi") == 0) {
+        rc = sys_acpi_dev_ioctl(req, uarg);
+        vfs_file_release(f);
+        return rc;
+    }
+    if (pty_is_master_file(f) || pty_is_slave_file(f)) {
+        switch (req) {
+        case YAM_TCGETS: {
+            yam_termios_t t;
+            rc = pty_get_termios(f, &t);
+            if (rc == 0 && copy_to_user(uarg, &t, sizeof(t)) != 0) rc = -EFAULT;
+            break;
+        }
+        case YAM_TCSETS:
+        case YAM_TCSETSW:
+        case YAM_TCSETSF: {
+            yam_termios_t t;
+            if (copy_from_user(&t, uarg, sizeof(t)) != 0) { rc = -EFAULT; break; }
+            rc = pty_set_termios(f, &t, req == YAM_TCSETSF ? 1 : 0);
+            break;
+        }
+        case YAM_TIOCGWINSZ: {
+            yam_winsize_t ws;
+            rc = pty_get_winsize(f, &ws);
+            if (rc == 0 && copy_to_user(uarg, &ws, sizeof(ws)) != 0) rc = -EFAULT;
+            break;
+        }
+        case YAM_TIOCSWINSZ: {
+            yam_winsize_t ws;
+            if (copy_from_user(&ws, uarg, sizeof(ws)) != 0) { rc = -EFAULT; break; }
+            rc = pty_set_winsize(f, &ws);
+            break;
+        }
+        case YAM_TIOCGPGRP: {
+            i32 pgid = 0;
+            rc = pty_get_fg_pgrp(f, &pgid);
+            if (rc == 0 && copy_to_user(uarg, &pgid, sizeof(pgid)) != 0) rc = -EFAULT;
+            break;
+        }
+        case YAM_TIOCSPGRP: {
+            i32 pgid = 0;
+            if (copy_from_user(&pgid, uarg, sizeof(pgid)) != 0) { rc = -EFAULT; break; }
+            rc = pty_set_fg_pgrp(f, pgid);
+            break;
+        }
+        case YAM_TIOCSCTTY: {
+            task_t *cur = sched_current();
+            i32 pg = cur ? (i32)(cur->pgid ? cur->pgid : cur->id) : 0;
+            rc = pty_set_fg_pgrp(f, pg);
+            break;
+        }
+        case YAM_TIOCNOTTY:
+            rc = 0;
+            break;
+        case YAM_FIONREAD: {
+            i32 n = 0;
+            rc = pty_readable_bytes(f, &n);
+            if (rc == 0 && copy_to_user(uarg, &n, sizeof(n)) != 0) rc = -EFAULT;
+            break;
+        }
+        case YAM_FIONBIO: {
+            int nb = 0;
+            if (copy_from_user(&nb, uarg, sizeof(nb)) != 0) { rc = -EFAULT; break; }
+            if (nb) f->flags |= 0x0800u;
+            else f->flags &= ~0x0800u;
+            rc = 0;
+            break;
+        }
+        case YAM_FIOCLEX:
+            rc = fd_set_flags(fd, 1u) < 0 ? -EBADF : 0;
+            break;
+        case YAM_FIONCLEX:
+            rc = fd_set_flags(fd, 0u) < 0 ? -EBADF : 0;
+            break;
+        default:
+            rc = -ENOTTY;
+            break;
+        }
+    }
+    vfs_file_release(f);
+    return rc;
+}
+
+static i64 sys_pty_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
+    switch (op) {
+    case YAM_PTY_OPEN_MASTER:
+        return pty_open_master_fd((u32)a1);
+    case YAM_PTY_OPEN_SLAVE:
+        return pty_open_slave_fd((u32)a1, (u32)a2);
+    case YAM_PTY_GRANT:
+        return pty_grant_fd((int)a1);
+    case YAM_PTY_UNLOCK:
+        return pty_unlock_fd((int)a1);
+    case YAM_PTY_PTSNAME: {
+        char name[64];
+        i64 rc = pty_ptsname_fd((int)a1, name, sizeof(name));
+        if (rc < 0) return rc;
+        usize n = strlen(name) + 1;
+        if (a3 != 0 && n > (usize)a3) return -ERANGE;
+        if (copy_to_user(a2, name, n) != 0) return -EFAULT;
+        return 0;
+    }
+    case YAM_PTY_IS_MASTER: {
+        file_t *f = fd_get_ref((int)a1);
+        if (!f) return -EBADF;
+        int r = pty_is_master_file(f);
+        vfs_file_release(f);
+        return r;
+    }
+    case YAM_PTY_IS_SLAVE: {
+        file_t *f = fd_get_ref((int)a1);
+        if (!f) return -EBADF;
+        int r = pty_is_slave_file(f);
+        vfs_file_release(f);
+        return r;
+    }
+    default:
+        return -EINVAL;
+    }
+}
+
+static i64 sys_inotify_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
+    switch (op) {
+    case YAM_INOTIFY_CTL_INIT:
+        return inotify_init1_kernel((u32)a1);
+    case YAM_INOTIFY_CTL_ADD_WATCH: {
+        char path[256];
+        i64 rc = copy_user_str_checked(path, sizeof(path), a2);
+        if (rc < 0) return rc;
+        return inotify_add_watch_kernel((int)a1, path, (u32)a3);
+    }
+    case YAM_INOTIFY_CTL_RM_WATCH:
+        return inotify_rm_watch_kernel((int)a1, (i32)a2);
+    default:
+        return -EINVAL;
+    }
+}
+
+static i64 sys_pidfd_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
+    switch (op) {
+    case YAM_PIDFD_CTL_OPEN:
+        return pidfd_open_kernel(a1, (u32)a2);
+    case YAM_PIDFD_CTL_SEND_SIGNAL:
+        return pidfd_send_signal_kernel((int)a1, (u32)a2, (u32)a3);
+    case YAM_PIDFD_CTL_GETPID:
+        return pidfd_getpid_kernel((int)a1);
+    default:
+        return -EINVAL;
+    }
+}
+
+static i64 sys_personality_user(u32 op, u64 arg) {
+    task_t *cur = sched_current();
+    if (!cur) return -1;
+    if (op == YAM_PERSONALITY_GET) return (i64)cur->personality;
+    if (op == YAM_PERSONALITY_SET) {
+        u32 old = cur->personality;
+        if (arg == 0xFFFFFFFFULL) return (i64)old;
+        cur->personality = (arg & YAM_PERSONA_LINUX) ? TASK_PERS_LINUX : TASK_PERS_NATIVE;
+        return (i64)old;
+    }
+    return -EINVAL;
+}
+
+static i64 sys_job_ctl_user(u32 op, u64 a1, u64 a2) {
+    return sched_job_ctl(op, a1, a2);
+}
+
+static i64 sys_keyring_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
+    task_t *cur = this_cpu()->current;
+    u32 uid = cur ? cur->uid : 0u;
+    switch (op) {
+    case YAM_KEYRING_CTL_VERIFY_ID: {
+        if (!a4 || a3 > 4096) return -EINVAL;
+        u8 *msg = (u8 *)kmalloc((usize)(a3 ? a3 : 1));
+        if (!msg) return -ENOMEM;
+        if (a3 && copy_from_user(msg, a2, (usize)a3) != 0) {
+            kfree(msg);
+            return -EFAULT;
+        }
+        u8 sig[ED25519_SIG_BYTES];
+        if (copy_from_user(sig, a4, sizeof(sig)) != 0) {
+            kfree(msg);
+            return -EFAULT;
+        }
+        bool ok = keyring_verify_ed25519_keyid((u32)a1, msg, (usize)a3, sig);
+        kfree(msg);
+        return ok ? 0 : -1;
+    }
+    case YAM_KEYRING_CTL_ADD_KEY: {
+        if (uid != 0) return -EPERM;
+        if (!a2 || !a3) return -EINVAL;
+        char name[YAM_KEYRING_KEYNAME_MAX];
+        memset(name, 0, sizeof(name));
+        i64 crc = copy_user_str_checked(name, sizeof(name), a2);
+        if (crc < 0) return crc;
+        u8 pub[ED25519_PUBKEY_BYTES];
+        if (copy_from_user(pub, a3, sizeof(pub)) != 0) return -EFAULT;
+        return (i64)keyring_add_key((u32)a1, name, pub);
+    }
+    case YAM_KEYRING_CTL_ROTATE: {
+        if (uid != 0) return -EPERM;
+        if (!a3 || !a4) return -EINVAL;
+        char name[YAM_KEYRING_KEYNAME_MAX];
+        memset(name, 0, sizeof(name));
+        i64 crc = copy_user_str_checked(name, sizeof(name), a3);
+        if (crc < 0) return crc;
+        u8 pub[ED25519_PUBKEY_BYTES];
+        if (copy_from_user(pub, a4, sizeof(pub)) != 0) return -EFAULT;
+        return (i64)keyring_rotate_key((u32)a1, (u32)a2, name, pub);
+    }
+    case YAM_KEYRING_CTL_REVOKE:
+        if (uid != 0) return -EPERM;
+        return (i64)keyring_revoke_key((u32)a1);
+    case YAM_KEYRING_CTL_LIST: {
+        if (!a2) return -EINVAL;
+        yam_keyring_key_info_t info;
+        if (!keyring_key_get((u32)a1, &info)) return -ENOENT;
+        yam_keyring_key_desc_t desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.id = info.id;
+        for (u32 i = 0; i < YAM_KEYRING_KEYNAME_MAX && i < sizeof(info.name); i++) {
+            desc.name[i] = info.name[i];
+            if (!info.name[i]) break;
+        }
+        memcpy(desc.pubkey, info.pubkey, sizeof(desc.pubkey));
+        desc.generation = info.generation;
+        desc.active = info.active ? 1u : 0u;
+        desc.revoked = info.revoked ? 1u : 0u;
+        desc.builtin = info.builtin ? 1u : 0u;
+        if (copy_to_user(a2, &desc, sizeof(desc)) != 0) return -EFAULT;
+        return 0;
+    }
+    case YAM_KEYRING_CTL_COUNT:
+        return (i64)keyring_key_count();
+    case YAM_KEYRING_CTL_GENERATION:
+        return (i64)keyring_generation();
+    case YAM_KEYRING_CTL_VOL_SET: {
+        if (uid != 0) return -EPERM;
+        if (!a1 || !a2) return -EINVAL;
+        char vol[YAM_KEYRING_VOLUME_NAME_MAX];
+        memset(vol, 0, sizeof(vol));
+        i64 crc = copy_user_str_checked(vol, sizeof(vol), a1);
+        if (crc < 0) return crc;
+        u8 key[32];
+        if (copy_from_user(key, a2, sizeof(key)) != 0) return -EFAULT;
+        u32 owner = (u32)a3 ? (u32)a3 : uid;
+        int rc = keyring_volume_key_set(vol, key, owner);
+        volatile u8 *vp = (volatile u8 *)key;
+        for (u32 i = 0; i < sizeof(key); i++) vp[i] = 0;
+        return (i64)rc;
+    }
+    case YAM_KEYRING_CTL_VOL_GET: {
+        if (!a1 || !a2) return -EINVAL;
+        char vol[YAM_KEYRING_VOLUME_NAME_MAX];
+        memset(vol, 0, sizeof(vol));
+        i64 crc = copy_user_str_checked(vol, sizeof(vol), a1);
+        if (crc < 0) return crc;
+        u8 key[32];
+        int rc = keyring_volume_key_get(vol, uid, key);
+        if (rc == 0 && copy_to_user(a2, key, sizeof(key)) != 0) rc = -EFAULT;
+        volatile u8 *vp = (volatile u8 *)key;
+        for (u32 i = 0; i < sizeof(key); i++) vp[i] = 0;
+        return (i64)rc;
+    }
+    case YAM_KEYRING_CTL_VOL_ZEROIZE: {
+        if (!a1) return -EINVAL;
+        char vol[YAM_KEYRING_VOLUME_NAME_MAX];
+        memset(vol, 0, sizeof(vol));
+        i64 crc = copy_user_str_checked(vol, sizeof(vol), a1);
+        if (crc < 0) return crc;
+        u32 owner = 0;
+        if (keyring_volume_key_owner(vol, &owner) != 0) return -ENOENT;
+        if (uid != 0 && uid != owner) return -EPERM;
+        return (i64)keyring_volume_key_zeroize(vol);
+    }
+    case YAM_KEYRING_CTL_VOL_STATUS: {
+        if (!a1) return -EINVAL;
+        char vol[YAM_KEYRING_VOLUME_NAME_MAX];
+        memset(vol, 0, sizeof(vol));
+        i64 crc = copy_user_str_checked(vol, sizeof(vol), a1);
+        if (crc < 0) return crc;
+        return keyring_volume_key_present(vol) ? 1 : 0;
+    }
+    default:
+        return -EINVAL;
+    }
+}
+
+static i64 sys_seccomp_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
+    switch (op) {
+    case YAM_SECCOMP_OP_SET: {
+        u32 count = (u32)a2;
+        if (count > YAM_SECCOMP_MAX_RULES) return -EINVAL;
+        yam_seccomp_rule_t rules[YAM_SECCOMP_MAX_RULES];
+        if (count > 0) {
+            if (!a1) return -EINVAL;
+            if (copy_from_user(rules, a1, (usize)count * sizeof(yam_seccomp_rule_t)) != 0)
+                return -EFAULT;
+        }
+        return (i64)seccomp_set_rules(count ? rules : NULL, count, (u32)a3, (u32)a4);
+    }
+    case YAM_SECCOMP_OP_GET: {
+        yam_seccomp_info_t info;
+        seccomp_get_info(&info);
+        if (!a1) return -EINVAL;
+        if (copy_to_user(a1, &info, sizeof(info)) != 0) return -EFAULT;
+        return 0;
+    }
+    case YAM_SECCOMP_OP_APPLY_PROFILE:
+        return (i64)seccomp_apply_profile((u32)a1, (u32)a2);
+    case YAM_SECCOMP_OP_SEAL:
+        return (i64)seccomp_seal();
+    case YAM_SECCOMP_OP_NO_NEW_PRIVS:
+        return (i64)seccomp_set_no_new_privs();
+    case YAM_SECCOMP_OP_STATS: {
+        yam_seccomp_info_t info;
+        seccomp_get_info(&info);
+        if (!a1) return -EINVAL;
+        if (copy_to_user(a1, &info, sizeof(info)) != 0) return -EFAULT;
+        return 0;
+    }
+    default:
+        return -EINVAL;
+    }
+}
+
+/* ---- Phase 7 t5: TPM 2.0 measured boot / attestation ---- */
+static i64 sys_tpm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
+    (void)a3;
+    (void)a4;
+    switch (op) {
+    case YAM_TPM_CTL_STATUS: {
+        if (!a1) return -EINVAL;
+        yam_tpm_status_t st;
+        tpm2_status(&st);
+        if (copy_to_user(a1, &st, sizeof(st)) != 0) return -EFAULT;
+        return 0;
+    }
+    case YAM_TPM_CTL_PCR_READ: {
+        if (!a2) return -EINVAL;
+        u32 idx = (u32)a1;
+        if (idx >= YAM_TPM_MAX_PCRS) return -EINVAL;
+        yam_tpm_pcr_t p;
+        memset(&p, 0, sizeof(p));
+        p.index = idx;
+        int rc = tpm2_pcr_read(idx, p.digest);
+        if (rc != 0) return (i64)rc;
+        if (copy_to_user(a2, &p, sizeof(p)) != 0) return -EFAULT;
+        return 0;
+    }
+    case YAM_TPM_CTL_QUOTE: {
+        if (!a1 || !a2) return -EINVAL;
+        u8 nonce[YAM_TPM_QUOTE_NONCE_BYTES];
+        if (copy_from_user(nonce, a1, sizeof(nonce)) != 0) return -EFAULT;
+        yam_tpm_quote_t q;
+        int rc = tpm2_quote(nonce, &q);
+        if (rc == 0 && copy_to_user(a2, &q, sizeof(q)) != 0) rc = -EFAULT;
+        return (i64)rc;
+    }
+    case YAM_TPM_CTL_EVENT_LOG: {
+        if (!a2) return -EINVAL;
+        yam_tpm_event_t ev;
+        if (!tpm2_event_get((u32)a1, &ev)) return -ENOENT;
+        if (copy_to_user(a2, &ev, sizeof(ev)) != 0) return -EFAULT;
+        return 0;
+    }
+    case YAM_TPM_CTL_ATTEST_VERIFY: {
+        if (!a1) return -EINVAL;
+        yam_tpm_quote_t q;
+        if (copy_from_user(&q, a1, sizeof(q)) != 0) return -EFAULT;
+        return (i64)tpm2_attest_verify(&q);
+    }
+    case YAM_TPM_CTL_SELFTEST:
+        return tpm2_present() ? 0 : -ENODEV;
+    default:
+        return -EINVAL;
+    }
 }
 
 /* ---- Dispatch ---- */
@@ -3024,6 +4709,7 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_LISTXATTR:       return sys_listxattr_user(a1, a2, (usize)a3);
     case SYS_REMOVEXATTR:     return sys_removexattr_user(a1, a2);
     case SYS_YAMFS_CTL:       return sys_yamfs_ctl_user((u32)a1, a2, a3, (usize)a4);
+    case SYS_INSTALLER_CTL:   return sys_installer_ctl_user((u32)a1, a2, a3, (usize)a4);
     case SYS_SETSOCKOPT:      return sys_setsockopt_user((int)a1, (int)a2, (int)a3, a4, (u32)a5);
     case SYS_GETSOCKOPT:      return sys_getsockopt_user((int)a1, (int)a2, (int)a3, a4, a5);
     case SYS_SHUTDOWN:        return sys_shutdown_user((int)a1, (int)a2);
@@ -3038,7 +4724,8 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_YAMRING_CTL:     return sys_yamring_ctl((int)a1, (u32)a2, a3, (u32)a4);
     case SYS_SENDFILE:        return sys_sendfile((int)a1, (int)a2, a3, (usize)a4);
     case SYS_NET_CTL:         return sys_net_ctl_user((u32)a1, a2);
-    case SYS_YFW_CTL:         return sys_yfw_ctl_user((u32)a1, a2, a3, (usize)a4);
+    case SYS_METRICS_CTL:     return sys_metrics_ctl_user((u32)a1, a2);
+    case SYS_YFW_CTL:         return sys_yfw_ctl_gated((u32)a1, a2, a3, (usize)a4);
     case SYS_CAP_CTL:         return sys_cap_ctl_user((u32)a1, a2, a3, a4);
     case SYS_GETUID:          return sys_getuid_user();
     case SYS_SETUID:          return sys_setuid_user((u32)a1, (u32)a2);
@@ -3053,18 +4740,501 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_MSYNC:           return sys_msync((void *)a1, (usize)a2, (int)a3);
     case SYS_UNAME:           return sys_uname_user(a1);
     case SYS_BOOT_CTL:        return sys_boot_ctl_user((u32)a1, a2);
+    case SYS_FB_CTL:          return sys_fb_ctl_user((int)a1, (u32)a2, a3);
+    case SYS_IOCTL:           return sys_ioctl_user((int)a1, a2, a3);
+    case SYS_PTY_CTL:         return sys_pty_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_INOTIFY_CTL:     return sys_inotify_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_PIDFD_CTL:       return sys_pidfd_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_PERSONALITY:     return sys_personality_user((u32)a1, a2);
+    case SYS_JOB_CTL:         return sys_job_ctl_user((u32)a1, a2, a3);
+    case SYS_SECCOMP_CTL:     return sys_seccomp_ctl_user((u32)a1, a2, a3, a4, a5);
+    case SYS_KEYRING_CTL:     return sys_keyring_ctl_user((u32)a1, a2, a3, a4, a5);
+    case SYS_TPM_CTL:         return sys_tpm_ctl_user((u32)a1, a2, a3, a4, a5);
+    case SYS_SWAP_CTL:        return sys_swap_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_BUS_CTL:         return sys_bus_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_ACPI_CTL:        return sys_acpi_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_EXT4_CTL:        return sys_ext4_ctl_user((u32)a1, a2, a3, a4);
 
-    default: return -1;
+    /* Deliberately unsupported / retired syscall numbers (contract: -ENOSYS) */
+    case SYS_IRQ_SUBSCRIBE:
+    case SYS_TOUCH_CALIBRATE:
+    case SYS_TOUCH_GET_SLOTS:
+    case SYS_GESTURE_CONFIG:
+        return -ENOSYS;
+
+    default:
+        return -ENOSYS;
     }
+}
+
+/* ---- Phase 6 t5: opt-in Linux x86_64 ABI personality ---- */
+#ifndef ABI_PERSONALITY_LINUX
+#define ABI_PERSONALITY_LINUX 1
+#endif
+
+#if ABI_PERSONALITY_LINUX
+typedef struct {
+    u64 st_dev;
+    u64 st_ino;
+    u64 st_nlink;
+    u32 st_mode;
+    u32 st_uid;
+    u32 st_gid;
+    u32 __pad0;
+    u64 st_rdev;
+    i64 st_size;
+    i64 st_blksize;
+    i64 st_blocks;
+    i64 st_atime;
+    i64 st_atime_nsec;
+    i64 st_mtime;
+    i64 st_mtime_nsec;
+    i64 st_ctime;
+    i64 st_ctime_nsec;
+    i64 __unused[3];
+} linux_stat64_t;
+
+typedef struct {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+    char domainname[65];
+} linux_utsname_t;
+
+typedef struct {
+    u64 handler;
+    u64 flags;
+    u64 restorer;
+    u64 mask;
+} linux_sigaction_t;
+
+typedef struct {
+    u64 base;
+    u64 len;
+} linux_iovec_t;
+
+static u32 linux_open_flags_to_yam(u32 f) {
+    u32 out = f & 3u;
+    if (f & 0x00040u) out |= 0x00040u; /* O_CREAT */
+    if (f & 0x00080u) out |= 0x00080u; /* O_EXCL */
+    if (f & 0x00200u) out |= 0x00200u; /* O_TRUNC */
+    if (f & 0x00400u) out |= 0x00400u; /* O_APPEND */
+    if (f & 0x00800u) out |= 0x00800u; /* O_NONBLOCK */
+    if (f & 0x04000u) out |= 0x04000u; /* O_DIRECT */
+    if (f & 0x10000u) out |= 0x02000u; /* O_DIRECTORY */
+    if (f & 0x20000u) out |= 0x01000u; /* O_NOFOLLOW */
+    if (f & 0x80000u) out |= 0x08000u; /* O_CLOEXEC */
+    return out;
+}
+
+static i64 linux_stat_to_user(u64 uout, const yam_stat_t *st) {
+    if (!uout) return -EFAULT;
+    linux_stat64_t ls;
+    memset(&ls, 0, sizeof(ls));
+    ls.st_dev = st->dev;
+    ls.st_ino = st->ino;
+    ls.st_nlink = st->nlink ? st->nlink : 1u;
+    ls.st_mode = st->mode;
+    ls.st_uid = st->uid;
+    ls.st_gid = st->gid;
+    ls.st_rdev = st->rdev;
+    ls.st_size = st->size;
+    ls.st_blksize = st->blksize ? st->blksize : 4096;
+    ls.st_blocks = st->blocks ? st->blocks : ((st->size + 511) / 512);
+    ls.st_atime = st->atime;
+    ls.st_mtime = st->mtime;
+    ls.st_ctime = st->ctime;
+    return copy_to_user(uout, &ls, sizeof(ls)) == 0 ? 0 : -EFAULT;
+}
+
+static i64 linux_sys_stat(u64 upath, u64 uout) {
+    char path[256];
+    yam_stat_t st;
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
+    if (!path[0] || sys_stat(path, &st) < 0) return -ENOENT;
+    return linux_stat_to_user(uout, &st);
+}
+
+static i64 linux_sys_fstat(int fd, u64 uout) {
+    yam_stat_t st;
+    if (sys_fstat(fd, &st) < 0) return -EBADF;
+    return linux_stat_to_user(uout, &st);
+}
+
+static i64 linux_sys_lstat(u64 upath, u64 uout) {
+    char path[256];
+    yam_stat_t st;
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
+    if (!path[0] || sys_lstat(path, &st) < 0) return -ENOENT;
+    return linux_stat_to_user(uout, &st);
+}
+
+static i64 linux_sys_newfstatat(int dirfd, u64 upath, u64 uout, int flags) {
+    char path[256];
+    i64 rc = resolve_at_path(dirfd, upath, path, sizeof(path));
+    if (rc < 0) return rc;
+    yam_stat_t st;
+    int s = (flags & 0x100) ? sys_lstat(path, &st) : sys_stat(path, &st);
+    if (s < 0) return -ENOENT;
+    return linux_stat_to_user(uout, &st);
+}
+
+static i64 linux_sys_open(u64 upath, u32 flags) {
+    char path[256];
+    i64 rc = copy_user_str_checked(path, sizeof(path), upath);
+    if (rc < 0) return rc;
+    return sys_open(path, linux_open_flags_to_yam(flags));
+}
+
+static i64 linux_sys_openat(int dirfd, u64 upath, u32 flags) {
+    char path[256];
+    i64 rc = resolve_at_path(dirfd, upath, path, sizeof(path));
+    if (rc < 0) return rc;
+    return sys_open(path, linux_open_flags_to_yam(flags));
+}
+
+static i64 linux_sys_uname(u64 ubuf) {
+    yam_utsname_t u;
+    sys_uname_fill(&u);
+    linux_utsname_t lu;
+    memset(&lu, 0, sizeof(lu));
+    strncpy(lu.sysname, "Linux", sizeof(lu.sysname) - 1);
+    strncpy(lu.nodename, u.nodename, sizeof(lu.nodename) - 1);
+    strncpy(lu.release, u.release, sizeof(lu.release) - 1);
+    strncpy(lu.version, u.version, sizeof(lu.version) - 1);
+    strncpy(lu.machine, u.machine, sizeof(lu.machine) - 1);
+    strncpy(lu.domainname, "(none)", sizeof(lu.domainname) - 1);
+    return copy_to_user(ubuf, &lu, sizeof(lu)) == 0 ? 0 : -EFAULT;
+}
+
+static i64 linux_sys_sigaction(int sig, u64 uact, u64 uoldact) {
+    if (sig < 1 || sig >= 32) return -EINVAL;
+    if (sig == 9 || sig == 17) return -EINVAL;
+    task_t *t = this_cpu()->current;
+    if (!t) return -1;
+    if (uoldact) {
+        linux_sigaction_t old;
+        memset(&old, 0, sizeof(old));
+        yam_sigaction_t *a = &t->sig_actions[sig];
+        old.handler = a->sa_handler ? a->sa_handler : (u64)t->sig_handlers[sig];
+        old.flags = a->sa_flags;
+        old.restorer = a->sa_restorer;
+        old.mask = t->sig_mask;
+        if (copy_to_user(uoldact, &old, sizeof(old)) != 0) return -EFAULT;
+    }
+    if (uact) {
+        linux_sigaction_t la;
+        if (copy_from_user(&la, uact, sizeof(la)) != 0) return -EFAULT;
+        yam_sigaction_t act;
+        memset(&act, 0, sizeof(act));
+        act.sa_handler = la.handler;
+        act.sa_flags = (u32)la.flags;
+        act.sa_mask = la.mask;
+        act.sa_restorer = la.restorer;
+        t->sig_actions[sig] = act;
+        t->sig_handlers[sig] = (la.handler <= 1) ? NULL : (void *)la.handler;
+    }
+    return 0;
+}
+
+static i64 linux_sys_readv(int fd, u64 uiov, int iovcnt) {
+    if (iovcnt < 0 || iovcnt > 16) return -EINVAL;
+    linux_iovec_t iov[16];
+    if (iovcnt > 0) {
+        if (copy_from_user(iov, uiov, (usize)iovcnt * sizeof(linux_iovec_t)) != 0) return -EFAULT;
+    }
+    i64 total = 0;
+    for (int i = 0; i < iovcnt; i++) {
+        if (iov[i].len == 0) continue;
+        i64 r = sys_read_user(fd, iov[i].base, (usize)iov[i].len);
+        if (r < 0) return total > 0 ? total : r;
+        total += r;
+        if ((usize)r < (usize)iov[i].len) break;
+    }
+    return total;
+}
+
+static i64 linux_sys_writev(int fd, u64 uiov, int iovcnt) {
+    if (iovcnt < 0 || iovcnt > 16) return -EINVAL;
+    linux_iovec_t iov[16];
+    if (iovcnt > 0) {
+        if (copy_from_user(iov, uiov, (usize)iovcnt * sizeof(linux_iovec_t)) != 0) return -EFAULT;
+    }
+    i64 total = 0;
+    for (int i = 0; i < iovcnt; i++) {
+        if (iov[i].len == 0) continue;
+        i64 r = sys_write_user(fd, iov[i].base, (usize)iov[i].len);
+        if (r < 0) return total > 0 ? total : r;
+        total += r;
+        if ((usize)r < (usize)iov[i].len) break;
+    }
+    return total;
+}
+
+static i64 linux_sys_getrandom(u64 ubuf, usize len, u32 flags) {
+    (void)flags;
+    if (!ubuf) return -EFAULT;
+    if (len == 0) return 0;
+    int fd = sys_open("/dev/urandom", 0);
+    if (fd < 0) return -ENOSYS;
+    u8 kbuf[256];
+    usize done = 0;
+    while (done < len) {
+        usize chunk = len - done;
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+        isize r = sys_read(fd, kbuf, chunk);
+        if (r <= 0) break;
+        if (copy_to_user(ubuf + done, kbuf, (usize)r) != 0) {
+            sys_close(fd);
+            return -EFAULT;
+        }
+        done += (usize)r;
+    }
+    sys_close(fd);
+    return done > 0 ? (i64)done : -EIO;
+}
+
+static i64 linux_sys_select(int nfds, u64 rfds, u64 wfds, u64 utv) {
+    i64 timeout_ms = -1;
+    if (utv) {
+        struct { i64 sec; i64 usec; } tv;
+        if (copy_from_user(&tv, utv, sizeof(tv)) != 0) return -EFAULT;
+        timeout_ms = tv.sec * 1000 + tv.usec / 1000;
+        if (timeout_ms < 0) timeout_ms = 0;
+    }
+    return sys_select_user(nfds, rfds, wfds, timeout_ms);
+}
+
+static i64 linux_sys_nanosleep(u64 ureq) {
+    struct { i64 sec; i64 nsec; } req;
+    if (!ureq || copy_from_user(&req, ureq, sizeof(req)) != 0) return -EFAULT;
+    u64 ms = (u64)req.sec * 1000ULL + (u64)(req.nsec / 1000000);
+    if (ms == 0 && req.nsec > 0) ms = 1;
+    if (ms > 0) syscall_dispatch_inner(NULL, SYS_SLEEPMS, ms, 0, 0, 0, 0, 0);
+    return 0;
+}
+
+static i64 linux_sys_fcntl(int fd, int cmd, u64 arg) {
+    if (cmd == 0 || cmd == 1030) {
+        i64 nfd = syscall_dispatch_inner(NULL, SYS_DUP, (u64)fd, 0, 0, 0, 0, 0);
+        if (nfd >= 0 && cmd == 1030) {
+            (void)syscall_dispatch_inner(NULL, SYS_FCNTL, (u64)nfd, 2, 1, 0, 0, 0);
+        }
+        return nfd;
+    }
+    return syscall_dispatch_inner(NULL, SYS_FCNTL, (u64)fd, (u64)cmd, arg, 0, 0, 0);
+}
+
+static i64 linux_sys_pipe2(u64 upipe, u32 flags) {
+    i64 rc = syscall_dispatch_inner(NULL, SYS_PIPE, upipe, 0, 0, 0, 0, 0);
+    if (rc < 0) return rc;
+    if (flags & 0x80000u) {
+        int fds[2];
+        if (copy_from_user(fds, upipe, sizeof(fds)) == 0) {
+            for (int i = 0; i < 2; i++) {
+                (void)syscall_dispatch_inner(NULL, SYS_FCNTL, (u64)fds[i], 2, 1, 0, 0, 0);
+            }
+        }
+    }
+    return rc;
+}
+
+static i64 linux_sys_getaffinity(u64 umask, u64 usize_mask) {
+    u64 m = syscall_dispatch_inner(NULL, SYS_SCHED_GETAFFINITY, 0, 0, 0, 0, 0, 0);
+    if (!umask || usize_mask < sizeof(u64)) return -EINVAL;
+    return copy_to_user(umask, &m, sizeof(m)) == 0 ? 0 : -EFAULT;
+}
+
+static i64 linux_sys_setaffinity(u64 umask, u64 usize_mask) {
+    if (!umask || usize_mask < sizeof(u64)) return -EINVAL;
+    u64 m = 0;
+    if (copy_from_user(&m, umask, sizeof(m)) != 0) return -EFAULT;
+    return syscall_dispatch_inner(NULL, SYS_SCHED_SETAFFINITY, m, 0, 0, 0, 0, 0);
+}
+
+static i64 linux_abi_dispatch(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2,
+                              u64 a3, u64 a4, u64 a5, u64 a6) {
+    switch (nr) {
+    /* core I/O */
+    case 0:  return syscall_dispatch_inner(frame, SYS_READ, a1, a2, a3, a4, a5, a6);
+    case 1:  return syscall_dispatch_inner(frame, SYS_WRITE_FD, a1, a2, a3, a4, a5, a6);
+    case 2:  return linux_sys_open(a1, (u32)a2);
+    case 3:  return syscall_dispatch_inner(frame, SYS_CLOSE, a1, a2, a3, a4, a5, a6);
+    case 4:  return linux_sys_stat(a1, a2);
+    case 5:  return linux_sys_fstat((int)a1, a2);
+    case 6:  return linux_sys_lstat(a1, a2);
+    case 7:  return syscall_dispatch_inner(frame, SYS_POLL, a1, a2, a3, a4, a5, a6);
+    case 8:  return syscall_dispatch_inner(frame, SYS_LSEEK, a1, a2, a3, a4, a5, a6);
+    case 9:  return syscall_dispatch_inner(frame, SYS_MMAP, a1, a2, a3, a4, a5, a6);
+    case 10: return syscall_dispatch_inner(frame, SYS_MPROTECT, a1, a2, a3, a4, a5, a6);
+    case 11: return syscall_dispatch_inner(frame, SYS_MUNMAP, a1, a2, a3, a4, a5, a6);
+    case 12: return syscall_dispatch_inner(frame, SYS_BRK, a1, a2, a3, a4, a5, a6);
+    case 13: return linux_sys_sigaction((int)a1, a2, a3);
+    case 14: return syscall_dispatch_inner(frame, SYS_SIGPROCMASK, a1, a2, a3, a4, a5, a6);
+    case 16: return syscall_dispatch_inner(frame, SYS_IOCTL, a1, a2, a3, a4, a5, a6);
+    case 17: return syscall_dispatch_inner(frame, SYS_PREAD64, a1, a2, a3, a4, a5, a6);
+    case 18: return syscall_dispatch_inner(frame, SYS_PWRITE64, a1, a2, a3, a4, a5, a6);
+    case 19: return linux_sys_readv((int)a1, a2, (int)a3);
+    case 20: return linux_sys_writev((int)a1, a2, (int)a3);
+    case 21: return -ENOSYS;
+    case 22: return syscall_dispatch_inner(frame, SYS_PIPE, a1, a2, a3, a4, a5, a6);
+    case 23: return linux_sys_select((int)a1, a2, a3, a4);
+    case 24: return syscall_dispatch_inner(frame, SYS_YIELD, 0, 0, 0, 0, 0, 0);
+    case 26: return syscall_dispatch_inner(frame, SYS_MSYNC, a1, a2, a3, a4, a5, a6);
+    case 28: return syscall_dispatch_inner(frame, SYS_MADVISE, a1, a2, a3, a4, a5, a6);
+    case 32: return syscall_dispatch_inner(frame, SYS_DUP, a1, a2, a3, a4, a5, a6);
+    case 33: return syscall_dispatch_inner(frame, SYS_DUP2, a1, a2, a3, a4, a5, a6);
+    case 35: return linux_sys_nanosleep(a1);
+    case 39: return syscall_dispatch_inner(frame, SYS_GETPID, 0, 0, 0, 0, 0, 0);
+    case 41: return syscall_dispatch_inner(frame, SYS_SOCKET, a1, a2, a3, a4, a5, a6);
+    case 42: return syscall_dispatch_inner(frame, SYS_CONNECT, a1, a2, a3, a4, a5, a6);
+    case 43: return syscall_dispatch_inner(frame, SYS_ACCEPT, a1, a2, a3, a4, a5, a6);
+    case 44: return syscall_dispatch_inner(frame, SYS_SENDTO, a1, a2, a3, a4, a5, a6);
+    case 45: return syscall_dispatch_inner(frame, SYS_RECVFROM, a1, a2, a3, a4, a5, a6);
+    case 48: return syscall_dispatch_inner(frame, SYS_SHUTDOWN, a1, a2, a3, a4, a5, a6);
+    case 49: return syscall_dispatch_inner(frame, SYS_BIND, a1, a2, a3, a4, a5, a6);
+    case 50: return syscall_dispatch_inner(frame, SYS_LISTEN, a1, a2, a3, a4, a5, a6);
+    case 51: return syscall_dispatch_inner(frame, SYS_GETSOCKNAME, a1, a2, a3, a4, a5, a6);
+    case 52: return syscall_dispatch_inner(frame, SYS_GETPEERNAME, a1, a2, a3, a4, a5, a6);
+    case 53: return syscall_dispatch_inner(frame, SYS_SOCKETPAIR, a1, a2, a3, a4, a5, a6);
+    case 54: return syscall_dispatch_inner(frame, SYS_SETSOCKOPT, a1, a2, a3, a4, a5, a6);
+    case 55: return syscall_dispatch_inner(frame, SYS_GETSOCKOPT, a1, a2, a3, a4, a5, a6);
+    case 59: return syscall_dispatch_inner(frame, SYS_EXECVE, a1, a2, a3, a4, a5, a6);
+    case 60: return syscall_dispatch_inner(frame, SYS_EXIT, a1, a2, a3, a4, a5, a6);
+    case 61: return syscall_dispatch_inner(frame, SYS_WAITPID, a1, a2, a3, a4, a5, a6);
+    case 62: return syscall_dispatch_inner(frame, SYS_KILL, a1, a2, a3, a4, a5, a6);
+    case 63: return linux_sys_uname(a1);
+    case 72: return linux_sys_fcntl((int)a1, (int)a2, a3);
+    case 73: return syscall_dispatch_inner(frame, SYS_FLOCK, a1, a2, a3, a4, a5, a6);
+    case 74: return syscall_dispatch_inner(frame, SYS_FSYNC, a1, a2, a3, a4, a5, a6);
+    case 75: return syscall_dispatch_inner(frame, SYS_FDATASYNC, a1, a2, a3, a4, a5, a6);
+    case 77: return syscall_dispatch_inner(frame, SYS_FTRUNCATE, a1, a2, a3, a4, a5, a6);
+    case 79: return syscall_dispatch_inner(frame, SYS_GETCWD, a1, a2, a3, a4, a5, a6);
+    case 80: return syscall_dispatch_inner(frame, SYS_CHDIR, a1, a2, a3, a4, a5, a6);
+    case 82: return syscall_dispatch_inner(frame, SYS_RENAME, a1, a2, a3, a4, a5, a6);
+    case 83: return syscall_dispatch_inner(frame, SYS_MKDIR, a1, a2, a3, a4, a5, a6);
+    case 84: return -ENOSYS;
+    case 86: return syscall_dispatch_inner(frame, SYS_LINK, a1, a2, a3, a4, a5, a6);
+    case 87: return syscall_dispatch_inner(frame, SYS_UNLINK, a1, a2, a3, a4, a5, a6);
+    case 88: return syscall_dispatch_inner(frame, SYS_SYMLINK, a1, a2, a3, a4, a5, a6);
+    case 89: return syscall_dispatch_inner(frame, SYS_READLINK, a1, a2, a3, a4, a5, a6);
+    case 90: return syscall_dispatch_inner(frame, SYS_CHMOD, a1, a2, a3, a4, a5, a6);
+    case 92: return syscall_dispatch_inner(frame, SYS_CHOWN, a1, a2, a3, a4, a5, a6);
+    case 96: return -ENOSYS;
+    case 98: return syscall_dispatch_inner(frame, SYS_GETRUSAGE, a1, a2, a3, a4, a5, a6);
+    case 102:
+    case 104:
+    case 107:
+    case 108:
+        return syscall_dispatch_inner(frame, SYS_GETUID, 0, 0, 0, 0, 0, 0);
+    case 110: return syscall_dispatch_inner(frame, SYS_GETPPID, 0, 0, 0, 0, 0, 0);
+    case 135: return sys_personality_user(YAM_PERSONALITY_GET, 0);
+    case 158: return syscall_dispatch_inner(frame, SYS_ARCH_PRCTL, a1, a2, a3, a4, a5, a6);
+    case 186: return syscall_dispatch_inner(frame, SYS_GETPID, 0, 0, 0, 0, 0, 0);
+    case 200:
+    case 234: return syscall_dispatch_inner(frame, SYS_KILL, nr == 234 ? a2 : a1, nr == 234 ? a3 : a2, 0, 0, 0, 0);
+    case 202: return syscall_dispatch_inner(frame, SYS_FUTEX, a1, a2, a3, a4, a5, a6);
+    case 203: return linux_sys_setaffinity(a3, a2);
+    case 204: return linux_sys_getaffinity(a3, a2);
+    case 218: return syscall_dispatch_inner(frame, SYS_GETPID, 0, 0, 0, 0, 0, 0);
+    case 228: return syscall_dispatch_inner(frame, SYS_CLOCK_GETTIME, a1, a2, a3, a4, a5, a6);
+    case 231: return syscall_dispatch_inner(frame, SYS_EXIT_GROUP, a1, a2, a3, a4, a5, a6);
+    case 232: return syscall_dispatch_inner(frame, SYS_EPOLL_WAIT, a1, a2, a3, a4, a5, a6);
+    case 233: return syscall_dispatch_inner(frame, SYS_EPOLL_CTL, a1, a2, a3, a4, a5, a6);
+    case 257: return linux_sys_openat((int)a1, a2, (u32)a3);
+    case 258: return syscall_dispatch_inner(frame, SYS_MKDIRAT, a1, a2, a3, a4, a5, a6);
+    case 262: return linux_sys_newfstatat((int)a1, a2, a3, (int)a4);
+    case 263: return syscall_dispatch_inner(frame, SYS_UNLINKAT, a1, a2, a3, a4, a5, a6);
+    case 264: return syscall_dispatch_inner(frame, SYS_RENAMEAT, a1, a2, a3, a4, a5, a6);
+    case 267: return -ENOSYS;
+    case 273: return syscall_dispatch_inner(frame, SYS_SET_ROBUST_LIST, a1, a2, a3, a4, a5, a6);
+    case 288: return syscall_dispatch_inner(frame, SYS_ACCEPT4, a1, a2, a3, a4, a5, a6);
+    case 291: return syscall_dispatch_inner(frame, SYS_EPOLL_CREATE1, a1, a2, a3, a4, a5, a6);
+    case 292: return syscall_dispatch_inner(frame, SYS_DUP2, a1, a2, a3, a4, a5, a6);
+    case 293: return linux_sys_pipe2(a1, (u32)a2);
+    case 302: {
+        if (a2) return -ENOSYS;
+        return syscall_dispatch_inner(frame, SYS_GETRLIMIT, a1, a3, 0, 0, 0, 0);
+    }
+    case 318: return linux_sys_getrandom(a1, (usize)a2, (u32)a3);
+    case 324: return 0;
+    case 334: return -ENOSYS;
+    case 435: return -ENOSYS;
+    default:
+        return -ENOSYS;
+    }
+}
+#else
+static i64 linux_abi_dispatch(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2,
+                              u64 a3, u64 a4, u64 a5, u64 a6) {
+    (void)frame; (void)nr; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return -ENOSYS;
+}
+#endif
+
+void syscall_abi_selftest(void) {
+    static const u64 unsupported[] = {
+        SYS_IRQ_SUBSCRIBE,
+        SYS_TOUCH_CALIBRATE,
+        SYS_TOUCH_GET_SLOTS,
+        SYS_GESTURE_CONFIG,
+        SYS_MAX + 7u,
+    };
+    for (usize i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+        i64 rc = syscall_dispatch(unsupported[i], 0, 0, 0, 0, 0);
+        if (rc != -ENOSYS) {
+            kprintf_color(0xFFFF3333,
+                          "[ FAIL ] [ABI] Syscall -ENOSYS contract self-test: nr=%lu got=%ld expected=%d\n",
+                          unsupported[i], rc, -ENOSYS);
+            return;
+        }
+    }
+    kprintf_color(0xFF00FF88, "[ABI] Syscall -ENOSYS contract self-test: PASS\n");
 }
 
 void syscall_dispatch_frame(syscall_frame_t *frame) {
     if (!frame) return;
     task_t *entry_cur = this_cpu()->current;
-    if (entry_cur) entry_cur->syscall_rip = frame->rcx;
     u64 nr = frame->rax;
-    i64 ret = syscall_dispatch_inner(frame, nr, frame->rdi, frame->rsi,
+    if (entry_cur) {
+        entry_cur->syscall_rip = frame->rcx;
+        entry_cur->syscall_nr = (u32)nr;
+    }
+    i64 ret;
+    /* Phase 7 t3: seccomp-lite policy gate (native ABI). Checked before any
+     * dispatch so ERRNO/KILL/AUDIT rules apply to every syscall. */
+    if (entry_cur && entry_cur->seccomp.active) {
+        i64 sec_rc = seccomp_check_syscall(nr);
+        if (sec_rc != 0) {
+            frame->rax = (u64)sec_rc;
+            task_t *scur = this_cpu()->current;
+            if (scur && __atomic_load_n(&scur->pending_kill, __ATOMIC_ACQUIRE)) {
+                sched_exit_current(128 + SIGKILL);
+                for (;;) {
+                    sched_yield();
+                    __asm__ volatile("hlt");
+                }
+            }
+            syscall_restore_current_address_space();
+            deliver_pending_signals(scur, frame);
+            return;
+        }
+    }
+    u64 t0_ns = clock_monotonic_ns();
+    if (entry_cur && entry_cur->personality == TASK_PERS_LINUX) {
+        ret = linux_abi_dispatch(frame, nr, frame->rdi, frame->rsi,
+                                 frame->rdx, frame->r10, frame->r8, frame->r9);
+    } else {
+        ret = syscall_dispatch_inner(frame, nr, frame->rdi, frame->rsi,
                                      frame->rdx, frame->r10, frame->r8, frame->r9);
+    }
+    u64 dt_ns = clock_monotonic_ns() - t0_ns;
+    metrics_record_syscall(dt_ns);
+    metrics_trace(1, (u32)nr, dt_ns);
     if (nr != SYS_SIGRETURN) {
         frame->rax = (u64)ret;
     }

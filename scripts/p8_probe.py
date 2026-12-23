@@ -28,6 +28,7 @@ import json
 import os
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -534,6 +535,89 @@ class SerialVM:
         return strip_ansi(self.text[start_idx:])
 
 
+def build_sb_iso(iso_root, limine_dir, efi_src, out_iso, tamper_module=None):
+    """Rebuild the ISO staging tree with a chosen BOOTX64.EFI (also inside the
+    El Torito UEFI FAT image) and optional tampered boot module."""
+    stage = out_iso + ".stage"
+    if os.path.exists(stage):
+        shutil.rmtree(stage)
+    shutil.copytree(iso_root, stage)
+    shutil.copyfile(efi_src, os.path.join(stage, "EFI", "BOOT", "BOOTX64.EFI"))
+    uefi_img = os.path.join(stage, "boot", "limine", "limine-uefi-cd.bin")
+    shutil.copyfile(os.path.join(limine_dir, "limine-uefi-cd.bin"), uefi_img)
+    env = dict(os.environ)
+    env["MTOOLS_SKIP_CHECK"] = "1"
+    mres = subprocess.run(
+        ["mcopy", "-o", "-i", uefi_img, efi_src, "::/EFI/BOOT/BOOTX64.EFI"],
+        capture_output=True, text=True, env=env)
+    if mres.returncode != 0:
+        raise RuntimeError(f"mcopy signed EFI into limine-uefi-cd.bin failed: {mres.stderr[-300:]}")
+    if tamper_module:
+        mp = os.path.join(stage, "boot", tamper_module)
+        with open(mp, "r+b") as f:
+            f.seek(0x200)
+            b = f.read(1)
+            if not b:
+                raise RuntimeError(f"module {tamper_module} too small to tamper")
+            f.seek(0x200)
+            f.write(bytes([b[0] ^ 0x5A]))
+    if os.path.exists(out_iso):
+        os.unlink(out_iso)
+    cmd = [
+        "xorriso", "-as", "mkisofs",
+        "-b", "boot/limine/limine-bios-cd.bin",
+        "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table",
+        "--efi-boot", "boot/limine/limine-uefi-cd.bin",
+        "-efi-boot-part", "--efi-boot-image", "--protective-msdos-label",
+        stage, "-o", out_iso,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    shutil.rmtree(stage, ignore_errors=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"xorriso rebuild failed: {res.stderr[-300:]}")
+    return out_iso
+
+
+def ovmf_boot_serial(iso_path, code, vars_template, sock_path, marker=None, timeout_s=120.0):
+    """Boot an ISO under OVMF Secure Boot with a fresh copy of the enrolled
+    varstore. Returns (serial_text, marker_found)."""
+    vars_run = vars_template + f".run-{os.getpid()}-{int(time.time() * 1000) & 0xFFFF}.fd"
+    shutil.copyfile(vars_template, vars_run)
+    qemu_args = [
+        "qemu-system-x86_64",
+        "-machine", "q35,smm=on",
+        "-cpu", "max",
+        "-m", "512M",
+        "-smp", "1",
+        "-global", "driver=cfi.pflash01,property=secure,value=on",
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+        "-drive", f"if=pflash,format=raw,unit=1,file={vars_run}",
+        "-cdrom", iso_path,
+        "-serial", f"unix:{sock_path},server=on,wait=off",
+        "-display", "none",
+        "-boot", "d",
+        "-net", "none",
+        "-no-reboot",
+        "-no-shutdown",
+    ]
+    try:
+        with SerialVM(qemu_args, sock_path) as vm:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                vm.pump_once(0.1)
+                txt = strip_ansi(vm.text)
+                if marker and marker in txt:
+                    for _ in range(8):
+                        vm.pump_once(0.05)
+                    return strip_ansi(vm.text), True
+            return strip_ansi(vm.text), False
+    finally:
+        try:
+            os.unlink(vars_run)
+        except OSError:
+            pass
+
+
 def test_mtls(port: int):
     # 1. No client cert -> MUST fail
     no_cert = subprocess.run(
@@ -592,15 +676,138 @@ def main() -> int:
     sb_txt = (sb_res.stdout + sb_res.stderr).decode("utf-8", "replace").strip()
     record("uefi_secure_boot_pe", sb_res.returncode == 0 and "[UEFI-SB] PASS" in sb_txt, sb_txt[-140:])
 
+    # 1a. Secret scan: zero committed private keys / seeds in the repository
+    sec_res = subprocess.run(
+        [sys.executable, os.path.join(REPO, "tools/ci/scan_secrets.py"), "--json"],
+        capture_output=True)
+    sec_txt = (sec_res.stdout + sec_res.stderr).decode("utf-8", "replace").strip()
+    record("secret_scan_zero_private_keys",
+           sec_res.returncode == 0 and "[SECRET] PASS" in sec_txt and "0 private keys" in sec_txt,
+           sec_txt[-160:])
+
+    # 1b. Live OVMF Secure Boot: enroll custom PK/KEK/db and boot signed/tampered ISOs
+    enroll_res = subprocess.run(
+        [sys.executable, os.path.join(REPO, "scripts/enroll_ovmf_vars.py")],
+        capture_output=True)
+    enroll_txt = (enroll_res.stdout + enroll_res.stderr).decode("utf-8", "replace").strip()
+    record("ovmf_vars_enroll",
+           enroll_res.returncode == 0 and "[OVMF-ENROLL] PASS" in enroll_txt,
+           enroll_txt[-160:])
+
+    sb_dir = os.path.join(REPO, "build", "uefi_sb")
+    enrolled_vars = os.path.join(sb_dir, "OVMF_VARS.enrolled.fd")
+    ovmf_code, ovmf_vars = None, None
+    if enroll_res.returncode == 0 and os.path.isfile(enrolled_vars):
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        import enroll_ovmf_vars as eov
+        ovmf_code, _ = eov.find_ovmf()
+        ovmf_vars = enrolled_vars
+    iso_root = os.path.join(REPO, "build", "iso_root")
+    limine_dir = os.path.join(REPO, "limine-git")
+    signed_efi = os.path.join(sb_dir, "BOOTX64.signed.efi")
+    unsigned_efi = os.path.join(limine_dir, "BOOTX64.EFI")
+    sb_sock_base = f"/tmp/yamos-sb-{os.getpid()}"
+
+    if ovmf_code and ovmf_vars and os.path.isdir(iso_root) and os.path.isfile(signed_efi):
+        try:
+            signed_iso = build_sb_iso(iso_root, limine_dir, signed_efi,
+                                      os.path.join(sb_dir, "sb-signed.iso"))
+            unsigned_iso = build_sb_iso(iso_root, limine_dir, unsigned_efi,
+                                        os.path.join(sb_dir, "sb-unsigned.iso"))
+            tampered_efi = os.path.join(sb_dir, "BOOTX64.tampered.efi")
+            pe = bytearray(open(signed_efi, "rb").read())
+            if len(pe) > 0x500:
+                pe[0x400] ^= 0x5A
+            with open(tampered_efi, "wb") as f:
+                f.write(bytes(pe))
+            tampered_iso = build_sb_iso(iso_root, limine_dir, tampered_efi,
+                                        os.path.join(sb_dir, "sb-tampered-efi.iso"))
+            tampered_mod_iso = build_sb_iso(iso_root, limine_dir, signed_efi,
+                                            os.path.join(sb_dir, "sb-tampered-mod.iso"),
+                                            tamper_module="authd.elf")
+
+            txt, found = ovmf_boot_serial(signed_iso, ovmf_code, ovmf_vars,
+                                          sb_sock_base + "-signed.sock",
+                                          marker="boot complete", timeout_s=150.0)
+            signed_ok = found and "[SEC-BOOT] Ed25519-signed modules.manifest verified" in txt
+            record("ovmf_sb_live_signed_iso", signed_ok,
+                   next((l for l in txt.splitlines()
+                         if "boot complete" in l or "[SEC-BOOT]" in l), txt[-120:]))
+
+            txt_u, _ = ovmf_boot_serial(unsigned_iso, ovmf_code, ovmf_vars,
+                                        sb_sock_base + "-unsigned.sock",
+                                        marker=None, timeout_s=25.0)
+            unsigned_blocked = ("boot complete" not in txt_u) and ("[SEC-BOOT]" not in txt_u)
+            record("ovmf_sb_blocks_unsigned_efi", unsigned_blocked,
+                   f"boot_complete={'boot complete' in txt_u} sec_boot={'[SEC-BOOT]' in txt_u}")
+
+            txt_t, _ = ovmf_boot_serial(tampered_iso, ovmf_code, ovmf_vars,
+                                        sb_sock_base + "-tampered.sock",
+                                        marker=None, timeout_s=25.0)
+            tampered_blocked = ("boot complete" not in txt_t) and ("[SEC-BOOT]" not in txt_t)
+            record("ovmf_sb_blocks_tampered_efi", tampered_blocked,
+                   f"boot_complete={'boot complete' in txt_t} sec_boot={'[SEC-BOOT]' in txt_t}")
+
+            txt_m, found_m = ovmf_boot_serial(
+                tampered_mod_iso, ovmf_code, ovmf_vars,
+                sb_sock_base + "-tampered-mod.sock",
+                marker="Boot module Ed25519 signature check failed", timeout_s=150.0)
+            tampered_mod_rejected = found_m and ("boot complete" not in txt_m)
+            record("ovmf_sb_kernel_rejects_tampered_module", tampered_mod_rejected,
+                   next((l for l in txt_m.splitlines() if "SEC-BOOT" in l), txt_m[-120:]))
+        except Exception as e:
+            record("ovmf_sb_live_harness", False, str(e)[:160])
+    else:
+        detail = (f"ovmf_code={ovmf_code} enrolled_vars={ovmf_vars} "
+                  f"iso_root={os.path.isdir(iso_root)} signed_efi={os.path.isfile(signed_efi)}")
+        record("ovmf_sb_live_signed_iso", False, detail)
+        record("ovmf_sb_blocks_unsigned_efi", False, detail)
+        record("ovmf_sb_blocks_tampered_efi", False, detail)
+        record("ovmf_sb_kernel_rejects_tampered_module", False, detail)
+
     # Clean stale disk services/certs/accounts so fresh boot tests clean root/alice seeding
     if os.path.isfile(disk):
         for p in ("::/etc/yamos/services.conf", "::/etc/yamos/server.crt", "::/etc/yamos/server.key", "::/etc/yamos/admin-ca.crt", "::/etc/yamos/passwd", "::/etc/yamos/shadow"):
             subprocess.run(["mdel", "-i", disk, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # P2-T6: explicit CI test-seed config. Default root credentials are never
+        # seeded unconditionally; this marker provisions root only for this probe.
+        seed_path = os.path.join(REPO, "build/test-seed")
+        os.makedirs(os.path.dirname(seed_path), exist_ok=True)
+        with open(seed_path, "w", encoding="utf-8") as sf:
+            sf.write("root=password\n")
+        for d in ("::/etc", "::/etc/yamos"):
+            subprocess.run(["mmd", "-i", disk, d], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["mdel", "-i", disk, "::/etc/yamos/test-seed"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["mcopy", "-o", "-i", disk, seed_path, "::/etc/yamos/test-seed"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     sock_path = f"/tmp/yamos-p8-ser-{os.getpid()}.sock"
     ssh_port = 12222
     mtls_port = 18443
     telnet_port = 12324
+
+    # Start a swtpm TPM 2.0 emulator for the main boot so the kernel TPM 2.0
+    # driver can extend PCRs and produce a signed attestation quote.
+    swtpm_proc = None
+    swtpm_sock = None
+    swtpm_dir = os.path.join(REPO, "build", f"swtpm-{os.getpid()}")
+    if shutil.which("swtpm"):
+        os.makedirs(swtpm_dir, exist_ok=True)
+        swtpm_sock = os.path.join(swtpm_dir, "swtpm.sock")
+        try:
+            swtpm_proc = subprocess.Popen([
+                "swtpm", "socket", "--tpm2", "--tpmstate", f"dir={swtpm_dir}",
+                "--ctrl", f"type=unixio,path={swtpm_sock}",
+                "--flags", "not-need-init,startup-clear",
+                "--log", f"file={swtpm_dir}/swtpm.log",
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 10.0
+            while not os.path.exists(swtpm_sock) and time.monotonic() < deadline:
+                if swtpm_proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+        except Exception:
+            swtpm_proc = None
 
     qemu_args = [
         "qemu-system-x86_64",
@@ -621,6 +828,12 @@ def main() -> int:
         "-no-reboot",
         "-no-shutdown",
     ]
+    if swtpm_proc and swtpm_sock and os.path.exists(swtpm_sock):
+        qemu_args += [
+            "-chardev", f"socket,id=chrtpm,path={swtpm_sock}",
+            "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+            "-device", "tpm-crb,tpmdev=tpm0",
+        ]
 
     with SerialVM(qemu_args, sock_path) as vm:
         booted = vm.wait_boot(timeout_s=120.0)
@@ -643,6 +856,29 @@ def main() -> int:
         record("boot_vtd_iommu_edu_dma_fault",
                "[IOMMU] Intel VT-d rev=" in boot_log and "good_dma=1 faulted=1" in iommu_line and iommu_line.rstrip().endswith("PASS"),
                iommu_line)
+
+        record("keyring_rotation_and_volume_drill",
+               "[KEYRING] multi-key rotation/revocation drill: PASS" in boot_log and
+               "[KEYRING] volume key access-control/zeroize drill: PASS" in boot_log,
+               next((l for l in boot_log.splitlines() if "[KEYRING]" in l), "missing"))
+        record("seccomp_sandbox_enforced_with_audit",
+               "[SECCOMP] seccomp-lite policy/seal self-test: PASS" in boot_log and
+               "profiles=authd,yamssh,yamweb,mtls-admin" in boot_log and
+               "[SECCOMP] DENY pid=" in boot_log and
+               "[SECCOMP] KILL pid=" in boot_log and
+               "[SECCOMP] profile applied: authd" in boot_log and
+               "[SECCOMP] profile applied: yamssh" in boot_log and
+               "[SECCOMP] profile applied: mtls-admin" in boot_log,
+               next((l for l in boot_log.splitlines() if "[SECCOMP]" in l), "missing"))
+        record("encrypted_volume_crypto_selftest",
+               "[CRYPTO] Volume AEAD sector encryption self-test: PASS" in boot_log and
+               "[CRYPTO] YamFS encrypted volume self-test: PASS" in boot_log,
+               next((l for l in boot_log.splitlines() if "[CRYPTO]" in l), "missing"))
+        record("tpm2_measured_boot_swtpm",
+               "[TPM2] TPM 2.0 CRB interface at" in boot_log and
+               "[TPM2] measured boot: PASS (iface=crb" in boot_log and
+               "[TPM2] measured boot/attestation self-test: PASS" in boot_log,
+               next((l for l in boot_log.splitlines() if "[TPM2]" in l), "missing"))
 
         if not booted:
             print("=== BOOT LOG TAIL ===")
@@ -820,6 +1056,14 @@ def main() -> int:
         if fail > 0:
             print("=== P8 DEBUG LOG TAIL ===")
             print(full_log[-4000:])
+
+    if swtpm_proc:
+        swtpm_proc.terminate()
+        try:
+            swtpm_proc.wait(timeout=5)
+        except Exception:
+            swtpm_proc.kill()
+    shutil.rmtree(swtpm_dir, ignore_errors=True)
 
     # Clean up test user disk artifacts cleanly? Leaving disk coherent or clean check ok
     dt = int(time.monotonic() - t0)

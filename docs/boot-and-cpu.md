@@ -59,7 +59,7 @@ Two things that remain true:
 ## Syscall entry
 
 `syscall_init()` programs the `IA32_STAR`, `IA32_LSTAR` and `IA32_FMASK` MSRs so
-`SYSCALL` lands in `syscall_entry` (`src/cpu/syscall.asm`), which switches to
+`SYSCALL` lands in `syscall_entry` (`src/arch/x86_64/syscall.asm`), which switches to
 the kernel stack from the per-CPU area and calls the dispatcher in
 `src/cpu/syscall.c`.
 
@@ -78,14 +78,14 @@ that looks like it touches a global actually touches this.
 
 | File | Role |
 | --- | --- |
-| `src/cpu/gdt.c` | Segment descriptors, TSS |
-| `src/cpu/idt.c` | IDT, exception handlers, `isr_dispatch()` |
-| `src/cpu/isr.asm` | Stub table for vectors 0–255 |
-| `src/cpu/apic.c` | LAPIC (timer, IPI, EOI) and IO-APIC programming |
-| `src/cpu/smp.c` | AP trampoline and bring-up |
+| `src/arch/x86_64/gdt.c` | Segment descriptors, TSS |
+| `src/arch/x86_64/idt.c` | IDT, exception handlers, `isr_dispatch()` |
+| `src/arch/x86_64/isr.asm` | Stub table for vectors 0–255 |
+| `src/arch/x86_64/apic.c` | LAPIC (timer, IPI, EOI) and IO-APIC programming |
+| `src/arch/x86_64/smp.c` | AP trampoline and bring-up |
 | `src/cpu/syscall.c` / `.asm` | Syscall entry and dispatch |
-| `src/cpu/tsc.c` | TSC calibration and reads |
-| `src/cpu/cpuid.c` | Feature detection (RDRAND, etc.) |
+| `src/arch/x86_64/tsc.c` | TSC calibration and reads |
+| `src/arch/x86_64/cpuid.c` | Feature detection (RDRAND, etc.) |
 
 **RDRAND is absent on QEMU's default `qemu64` CPU model.** Anything using it must
 guard on `cfg_cpu_has_rdrand` or take an Invalid Opcode (#6) panic.

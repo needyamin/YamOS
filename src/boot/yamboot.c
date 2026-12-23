@@ -9,6 +9,10 @@
 
 int g_yamboot_safe = 0;
 
+u32 yamboot_boot_mode(void) {
+    return g_yamboot_safe ? 2u : 1u;
+}
+
 #define C_BG_TOP      0xFF090B10
 #define C_BG_BOTTOM   0xFF121722
 #define C_PANEL       0xFF1C2028

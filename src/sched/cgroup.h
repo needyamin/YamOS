@@ -33,6 +33,7 @@ typedef struct cgroup {
     u64           mem_limit;            /* Hard max memory bytes (0 = unlimited) */
     u64           mem_usage;            /* Current memory usage bytes */
     u64           rss_pages;            /* Resident 4KiB pages charged to this group */
+    u64           swap_pages;           /* Anonymous 4KiB pages swapped out by this group */
 
     /* PID limits */
     u32           pid_max;              /* Max number of tasks (0 = unlimited) */

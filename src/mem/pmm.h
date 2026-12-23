@@ -67,6 +67,10 @@ typedef struct {
 #define PAGE_FLAG_ACTIVE     (1u << 8)  /* Active LRU list */
 #define PAGE_FLAG_REFERENCED (1u << 9)  /* Second-chance access bit */
 #define PAGE_FLAG_WRITEBACK  (1u << 10) /* Dirty writeback in progress */
+/* Phase 8 t1: MGLRU generation (0 = youngest .. 3 = oldest) in flags bits 16-19 */
+#define PAGE_GEN_SHIFT       16
+#define PAGE_GEN_MASK        (0xFu << PAGE_GEN_SHIFT)
+#define MGLRU_NR_GENS        4
 
 typedef enum {
     PAGE_LRU_NONE     = 0,
@@ -146,6 +150,9 @@ void pmm_free_pages(u64 phys_addr, u64 count);
 /* Zone-aware and order-aware allocation */
 u64  pmm_alloc_page_zone(mem_zone_type_t zone);
 u64  pmm_alloc_pages_zone(u64 count, mem_zone_type_t zone);
+/* Phase 9 t6: NUMA node-local allocation + self-test */
+u64  pmm_alloc_page_numa(u32 node, u64 *out_node);
+int  pmm_numa_selftest(u64 *out_pages, u64 *out_ok);
 u64  pmm_alloc_order(u8 order, mem_zone_type_t zone, bool zone_strict);
 void pmm_free_order(u64 phys_addr, u8 order);
 

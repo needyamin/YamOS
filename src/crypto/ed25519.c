@@ -446,6 +446,106 @@ bool ed25519_verify(const u8 *msg, usize msg_len,
     return diff == 0;
 }
 
+/* ---- RFC 8032 signing (Phase 7 t5: TPM quote attestation) ---- */
+
+/* out = (a * b) mod L, little-endian 32-byte scalars. */
+static void sc_mul_mod_l(u8 out[32], const u8 a[32], const u8 b[32]) {
+    u32 tmp[64];
+    for (int i = 0; i < 64; i++) tmp[i] = 0;
+    for (int i = 0; i < 32; i++) {
+        for (int j = 0; j < 32; j++) {
+            tmp[i + j] += (u32)a[i] * (u32)b[j];
+        }
+    }
+    for (int i = 0; i < 63; i++) {
+        tmp[i + 1] += tmp[i] >> 8;
+        tmp[i] &= 0xFFu;
+    }
+    i64 x[64];
+    for (int i = 0; i < 64; i++) x[i] = (i64)tmp[i];
+    mod_l(out, x);
+}
+
+/* out = (a + b) mod L, little-endian 32-byte scalars. */
+static void sc_add_mod_l(u8 out[32], const u8 a[32], const u8 b[32]) {
+    u8 sum[33];
+    u16 carry = 0;
+    for (int i = 0; i < 32; i++) {
+        u16 v = (u16)a[i] + (u16)b[i] + carry;
+        sum[i] = (u8)(v & 0xFFu);
+        carry = (u16)(v >> 8);
+    }
+    sum[32] = (u8)carry;
+    i64 x[64];
+    for (int i = 0; i < 64; i++) x[i] = 0;
+    for (int i = 0; i < 33; i++) x[i] = (i64)sum[i];
+    mod_l(out, x);
+}
+
+static void ed25519_expand_seed(const u8 seed[32], u8 a[32], u8 prefix[32]) {
+    yam_sha512_ctx_t ctx;
+    u8 h[64];
+    yam_sha512_init(&ctx);
+    yam_sha512_update(&ctx, seed, 32);
+    yam_sha512_finish(&ctx, h);
+    memcpy(a, h, 32);
+    a[0] &= 248;
+    a[31] &= 127;
+    a[31] |= 64;
+    memcpy(prefix, h + 32, 32);
+}
+
+void ed25519_pubkey(const u8 seed[32], u8 pubkey[ED25519_PUBKEY_BYTES]) {
+    if (!seed || !pubkey) return;
+    u8 a[32], prefix[32];
+    ed25519_expand_seed(seed, a, prefix);
+    gf A[4];
+    pt_scalarbase(A, a);
+    pt_pack(pubkey, A);
+}
+
+void ed25519_sign(const u8 seed[32], const u8 *msg, usize msg_len,
+                  u8 sig[ED25519_SIG_BYTES]) {
+    if (!seed || !sig || (!msg && msg_len > 0)) return;
+    u8 a[32], prefix[32];
+    ed25519_expand_seed(seed, a, prefix);
+
+    u8 pub[32];
+    gf A[4];
+    pt_scalarbase(A, a);
+    pt_pack(pub, A);
+
+    /* r = SHA512(prefix || M) mod L */
+    yam_sha512_ctx_t ctx;
+    u8 r64[64];
+    yam_sha512_init(&ctx);
+    yam_sha512_update(&ctx, prefix, 32);
+    if (msg_len > 0) yam_sha512_update(&ctx, msg, msg_len);
+    yam_sha512_finish(&ctx, r64);
+    u8 r[32];
+    reduce_scalar64(r, r64);
+
+    gf R[4];
+    pt_scalarbase(R, r);
+    pt_pack(sig, R);
+
+    /* h = SHA512(R || A || M) mod L */
+    u8 h64[64];
+    yam_sha512_init(&ctx);
+    yam_sha512_update(&ctx, sig, 32);
+    yam_sha512_update(&ctx, pub, 32);
+    if (msg_len > 0) yam_sha512_update(&ctx, msg, msg_len);
+    yam_sha512_finish(&ctx, h64);
+    u8 h[32];
+    reduce_scalar64(h, h64);
+
+    /* S = (r + h*a) mod L */
+    u8 ha[32], S[32];
+    sc_mul_mod_l(ha, h, a);
+    sc_add_mod_l(S, r, ha);
+    memcpy(sig + 32, S, 32);
+}
+
 /* Pure-integer FIPS 180-4 SHA-256 (-mno-sse, zero heap) */
 static const u32 SHA256_K[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,

@@ -22,7 +22,25 @@
 #define VMM_FLAG_COW        (1ULL << 9)   /* Bit 9: OS-defined — Copy-on-Write */
 #define VMM_FLAG_DONT_FREE  (1ULL << 10)  /* Bit 10: OS-specific, don't free phys */
 #define VMM_FLAG_MADV_FREE  (1ULL << 11)  /* Bit 11: OS-specific — MADV_FREE lazy reclaimable */
+/* Phase 8 t1: non-present swap PTE encoding.
+ * bit 0 = 0, bit 1 = backend type (0 zram0, 1 disk), bit 12 = swap marker,
+ * bits 13..51 = swap slot index. */
+#define VMM_FLAG_SWAP       (1ULL << 12)
+#define VMM_SWAP_SHIFT      13
 #define VMM_FLAG_NX         (1ULL << 63)
+
+static inline u64 vmm_make_swap_pte(u64 slot, bool disk) {
+    return (slot << VMM_SWAP_SHIFT) | VMM_FLAG_SWAP | (disk ? VMM_FLAG_WRITE : 0ULL);
+}
+static inline bool vmm_pte_is_swap(u64 pte) {
+    return ((pte & VMM_FLAG_PRESENT) == 0) && ((pte & VMM_FLAG_SWAP) != 0);
+}
+static inline u64 vmm_swap_slot(u64 pte) {
+    return (pte >> VMM_SWAP_SHIFT) & ((1ULL << 39) - 1ULL);
+}
+static inline bool vmm_swap_is_disk(u64 pte) {
+    return (pte & VMM_FLAG_WRITE) != 0;
+}
 
 /* Huge page size */
 #define HUGE_PAGE_SIZE      (2 * 1024 * 1024)  /* 2 MB */
@@ -102,6 +120,9 @@ typedef struct mm_struct {
     u64             pt_pages;
     u64             rss_pages;
     struct cgroup  *owner_cg;
+    /* Per-mm soft/hard limits: [0]=AS, [1]=DATA, [2]=NPROC (0 cur = unlimited) */
+    u64             rlimit_cur[4];
+    u64             rlimit_max[4];
     u64             active_cpus[4];
     u64             loaded_cpus[4];
     u64             interp_text_start;
@@ -165,6 +186,8 @@ void  vmm_get_stats(u64 *zero_faults, u64 *cow_faults, u64 *huge_faults,
                     u64 *stack_grows, u64 *demand_faults);
 void  vmm_get_madv_stats(u64 *madv_free_pages, u64 *madv_free_reclaimed);
 u64   vmm_reclaim_madv_free(u64 target_pages);
+u64   vmm_reclaim_swap(u64 target_pages);
+void  vmm_get_swap_stats(u64 *swap_out, u64 *swap_in);
 void  vmm_mm_reap_pages(mm_struct_t *mm);
 
 /* Demand paging: called from #PF handler to lazily allocate pages */
@@ -189,6 +212,15 @@ void         vmm_switch_mm(mm_struct_t *old_mm, mm_struct_t *new_mm);
 void         vmm_mm_lock(mm_struct_t *mm);
 void         vmm_mm_unlock(mm_struct_t *mm);
 void         vmm_destroy_vma_list(vma_t **head);
+
+/* Per-task RLIMIT (AS/DATA/NPROC) stored in the address space */
+bool         vmm_mm_get_rlimit(mm_struct_t *mm, int resource, u64 *cur, u64 *max);
+bool         vmm_mm_set_rlimit(mm_struct_t *mm, int resource, u64 cur, u64 max);
+u64          vmm_mm_rlimit_nproc(mm_struct_t *mm);
+
+/* Page-fault allocation failure injection (Phase 3 t5) */
+void         vmm_fail_inject_set(u32 count);
+void         vmm_fail_inject_get(u64 *fired, u32 *remaining);
 
 /* TLB management */
 void vmm_flush_tlb_page(u64 virt);

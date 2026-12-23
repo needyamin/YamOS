@@ -208,7 +208,7 @@ def main():
 
     with QemuSession(os.path.join(REPO, args.iso), os.path.join(REPO, args.disk),
                      "/tmp/yamos_p4_probe.sock", smp=args.smp, cpu="Haswell", mem=args.mem) as q:
-        print(f"[P4-STEP] 1/7 Booting QEMU (-m {args.mem} -smp {args.smp})...", flush=True)
+        print(f"[P4-STEP] 1/8 Booting QEMU (-m {args.mem} -smp {args.smp})...", flush=True)
         booted = q.wait_boot(120.0)
         boot_clean = strip_ansi(q.text)
         logs.append("=== BOOT LOG ===\n" + boot_clean)
@@ -239,7 +239,7 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_boot_64g_vmemmap (passed={passed}, code={code}) ===\nOUT={out}\nDELTA={delta[-1500:]}")
             flush_log()
-            print(f"[P4-STEP] 1/7 done: passed={passed} total_mb={total_mb} vmemmap_kb={vmemmap_kb} ({time.monotonic()-tc:.1f}s)", flush=True)
+            print(f"[P4-STEP] 1/8 done: passed={passed} total_mb={total_mb} vmemmap_kb={vmemmap_kb} ({time.monotonic()-tc:.1f}s)", flush=True)
             cases_out.append({
                 "name": "p4_boot_64g_vmemmap",
                 "passed": passed,
@@ -248,7 +248,7 @@ def main():
             })
 
             # 2. 64-thread concurrent mmap/munmap PCP fast-path
-            print("[P4-STEP] 2/7 p4_pcp_64threads...", flush=True)
+            print("[P4-STEP] 2/8 p4_pcp_64threads...", flush=True)
             tc = time.monotonic()
             ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --pcp64", timeout_s=90.0)
             combined = out + "\n" + delta
@@ -258,7 +258,7 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_pcp_64threads (passed={passed}, code={code}) ===\n{delta}")
             flush_log()
-            print(f"[P4-STEP] 2/7 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+            print(f"[P4-STEP] 2/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
             cases_out.append({
                 "name": "p4_pcp_64threads",
                 "passed": passed,
@@ -267,7 +267,7 @@ def main():
             })
 
             # 3. 16 GiB MAP_ANONYMOUS instant mmap + zero-page + CoW
-            print("[P4-STEP] 3/7 p4_anon_16g_zeropage...", flush=True)
+            print("[P4-STEP] 3/8 p4_anon_16g_zeropage...", flush=True)
             tc = time.monotonic()
             ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --anon16g", timeout_s=45.0)
             combined = out + "\n" + delta
@@ -277,7 +277,7 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_anon_16g_zeropage (passed={passed}, code={code}) ===\n{delta}")
             flush_log()
-            print(f"[P4-STEP] 3/7 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+            print(f"[P4-STEP] 3/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
             cases_out.append({
                 "name": "p4_anon_16g_zeropage",
                 "passed": passed,
@@ -286,7 +286,7 @@ def main():
             })
 
             # 4. 48 GiB fault across concurrent threads + 2 MiB MAP_HUGETLB CoW
-            print("[P4-STEP] 4/7 p4_fault_48g_huge...", flush=True)
+            print("[P4-STEP] 4/8 p4_fault_48g_huge...", flush=True)
             tc = time.monotonic()
             ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --fault48g", timeout_s=120.0)
             combined = out + "\n" + delta
@@ -296,7 +296,7 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_fault_48g_huge (passed={passed}, code={code}) ===\n{delta}")
             flush_log()
-            print(f"[P4-STEP] 4/7 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+            print(f"[P4-STEP] 4/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
             cases_out.append({
                 "name": "p4_fault_48g_huge",
                 "passed": passed,
@@ -305,7 +305,7 @@ def main():
             })
 
             # 5. MAP_GROWSDOWN stack expansion + guard page fault
-            print("[P4-STEP] 5/7 p4_growsdown_guard...", flush=True)
+            print("[P4-STEP] 5/8 p4_growsdown_guard...", flush=True)
             tc = time.monotonic()
             ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --growsdown", timeout_s=45.0)
             combined = out + "\n" + delta
@@ -315,7 +315,7 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_growsdown_guard (passed={passed}, code={code}) ===\n{delta}")
             flush_log()
-            print(f"[P4-STEP] 5/7 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+            print(f"[P4-STEP] 5/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
             cases_out.append({
                 "name": "p4_growsdown_guard",
                 "passed": passed,
@@ -324,7 +324,7 @@ def main():
             })
 
             # 6. Unified radix page cache + MAP_SHARED + dirty writeback + clean reclaim
-            print("[P4-STEP] 6/7 p4_pagecache_reclaim...", flush=True)
+            print("[P4-STEP] 6/8 p4_pagecache_reclaim...", flush=True)
             tc = time.monotonic()
             ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --pagecache", timeout_s=60.0)
             combined = out + "\n" + delta
@@ -334,7 +334,7 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_pagecache_reclaim (passed={passed}, code={code}) ===\n{delta}")
             flush_log()
-            print(f"[P4-STEP] 6/7 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+            print(f"[P4-STEP] 6/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
             cases_out.append({
                 "name": "p4_pagecache_reclaim",
                 "passed": passed,
@@ -343,7 +343,7 @@ def main():
             })
 
             # 7. /proc/meminfo & final clean check
-            print("[P4-STEP] 7/7 p4_proc_meminfo...", flush=True)
+            print("[P4-STEP] 7/8 p4_proc_meminfo...", flush=True)
             tc = time.monotonic()
             ok_cat, cat_delta = q.run_cmd("cat /proc/meminfo", ("MemTotal:", "VmemmapUsed:", "VmallocUsed:"), timeout_s=20.0)
             ok_end, code_end, out_end, _, delta_end = q.exec_captured("/bin/p4-mm-test --info", timeout_s=20.0)
@@ -355,12 +355,31 @@ def main():
                 ok_all = False
             logs.append(f"=== p4_proc_meminfo (passed={passed}) ===\n{cat_delta}\n{delta_end}")
             flush_log()
-            print(f"[P4-STEP] 7/7 done: passed={passed} ({time.monotonic()-tc:.1f}s) {info_line}", flush=True)
+            print(f"[P4-STEP] 7/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {info_line}", flush=True)
             cases_out.append({
                 "name": "p4_proc_meminfo",
                 "passed": passed,
                 "duration_s": round(time.monotonic() - tc, 2),
                 "message": info_line if info_line else "procfs/meminfo check",
+            })
+
+            # 8. Phase 3 t5: CoW/TLB stress, huge split, fail-inject, RLIMIT, kstats leak check
+            print("[P4-STEP] 8/8 p4_cow_fail_stress...", flush=True)
+            tc = time.monotonic()
+            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --stress", timeout_s=180.0)
+            combined = out + "\n" + delta
+            line = next((ln.strip() for ln in combined.splitlines() if "P4_STRESS " in ln), "")
+            passed = ok and code == 0 and "P4_STRESS PASS" in combined
+            if not passed:
+                ok_all = False
+            logs.append(f"=== p4_cow_fail_stress (passed={passed}, code={code}) ===\n{delta}")
+            flush_log()
+            print(f"[P4-STEP] 8/8 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+            cases_out.append({
+                "name": "p4_cow_fail_stress",
+                "passed": passed,
+                "duration_s": round(time.monotonic() - tc, 2),
+                "message": line if line else f"code={code}",
             })
 
     write_reports("p4", cases_out, time.monotonic() - t0, os.path.join(REPO, "build"))

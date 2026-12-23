@@ -2,6 +2,7 @@
  * YamKernel — Kernel Namespaces for YamPods (PID, Mount, Net, IPC, UTS, User)
  * ============================================================================ */
 #include "ns.h"
+#include <nexus/errno.h>
 #include "../sched/sched.h"
 #include "../lib/spinlock.h"
 #include "../lib/string.h"
@@ -245,5 +246,5 @@ i64 yam_ns_ctl(u32 op, yam_ns_arg_t *arg) {
         return 0;
     }
 
-    return -22;
+    return -EOPNOTSUPP;
 }

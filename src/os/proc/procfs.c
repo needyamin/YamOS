@@ -19,7 +19,14 @@
 #include "../../mem/oom.h"
 #include "../../mem/reclaim.h"
 #include "../../sched/cgroup.h"
+#include "../../ipc/pipe.h"
+#include "../../nexus/graph.h"
+#include "../../cpu/idt.h"
+#include "../bin/service_manager.h"
 #include <nexus/types.h>
+#include "../../kernel/metrics.h"
+
+extern void socket_get_object_stats(u64 *allocs, u64 *frees);
 
 extern usize pmm_total_memory(void);
 extern usize pmm_free_memory(void);
@@ -291,6 +298,107 @@ static isize procfs_pressure(int kind, void *buf, usize count) {
     return (isize)n;
 }
 
+static isize procfs_kstats(void *buf, usize count) {
+    char tmp[768];
+    sched_info_t si;
+    memset(&si, 0, sizeof(si));
+    sched_get_info(&si);
+    u64 file_a = 0, file_f = 0, fs_a = 0, fs_f = 0;
+    vfs_get_object_stats(&file_a, &file_f, &fs_a, &fs_f);
+    u64 pipe_a = 0, pipe_f = 0;
+    pipe_get_object_stats(&pipe_a, &pipe_f);
+    u64 sock_a = 0, sock_f = 0;
+    socket_get_object_stats(&sock_a, &sock_f);
+    pagecache_stats_t pcs;
+    memset(&pcs, 0, sizeof(pcs));
+    pagecache_get_stats(&pcs);
+    u64 slab_caches = 0, slab_pages = 0;
+    slab_get_totals(&slab_caches, &slab_pages);
+    u64 free_pages = (u64)(pmm_free_memory() / 4096u);
+    int len = ksnprintf(tmp, sizeof(tmp),
+        "tasks=%lu total_tasks=%u "
+        "lifetime_tasks_created=%lu lifetime_processes_forked=%lu lifetime_threads_created=%lu "
+        "lifetime_tasks_reaped=%lu lifetime_task_objects_freed=%lu lifetime_fd_tables_closed=%lu "
+        "lifetime_graph_nodes_destroyed=%lu "
+        "file_allocs=%lu file_frees=%lu files_struct_allocs=%lu files_struct_frees=%lu "
+        "pipe_allocs=%lu pipe_frees=%lu sock_allocs=%lu sock_frees=%lu "
+        "graph_nodes=%u graph_edges=%u "
+        "pmm_free_pages=%lu slab_pages=%lu pagecache_pages=%lu oom_kills=%lu\n",
+        (unsigned long)sched_task_count(),
+        si.total_tasks,
+        (unsigned long)si.lifetime_tasks_created,
+        (unsigned long)si.lifetime_processes_forked,
+        (unsigned long)si.lifetime_threads_created,
+        (unsigned long)si.lifetime_tasks_reaped,
+        (unsigned long)si.lifetime_task_objects_freed,
+        (unsigned long)si.lifetime_fd_tables_closed,
+        (unsigned long)si.lifetime_graph_nodes_destroyed,
+        (unsigned long)file_a, (unsigned long)file_f,
+        (unsigned long)fs_a, (unsigned long)fs_f,
+        (unsigned long)pipe_a, (unsigned long)pipe_f,
+        (unsigned long)sock_a, (unsigned long)sock_f,
+        (unsigned)yamgraph_node_count(),
+        (unsigned)yamgraph_edge_count(),
+        (unsigned long)free_pages,
+        (unsigned long)slab_pages,
+        (unsigned long)pcs.cached_pages,
+        (unsigned long)oom_get_kills());
+    if (len < 0) len = 0;
+    if ((usize)len > count) len = (int)count;
+    memcpy(buf, tmp, (usize)len);
+    return len;
+}
+
+/* Phase 4 t2: machine-readable service health + task-crash diagnostics.
+ * Whitespace-separated columns under a '#' header; must stay under 2 KiB. */
+static isize procfs_metrics(void *buf, usize count) {
+    char tmp[3072];
+    int n = metrics_format_proc(tmp, sizeof(tmp));
+    if (n < 0) n = 0;
+    if ((usize)n > count) n = (int)count;
+    if (n > 0) memcpy(buf, tmp, (usize)n);
+    return n;
+}
+
+static isize procfs_services(void *buf, usize count) {
+    char tmp[2048];
+    int pos = ksnprintf(tmp, sizeof(tmp),
+        "# name state pid restarts exit signal policy critical enabled readiness skipped\n");
+    if (pos < 0) pos = 0;
+    int n = yam_service_count();
+    for (int i = 0; i < n && (usize)pos + 128 < sizeof(tmp); i++) {
+        yam_service_status_t st;
+        if (!yam_service_status(i, &st)) continue;
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "%s %s %lu %u %d %d %s %u %u %s %s\n",
+            st.name, st.state, (unsigned long)st.pid, (unsigned)st.restarts,
+            (int)st.last_exit_code, (int)st.last_signal, st.policy,
+            st.critical ? 1u : 0u, st.enabled ? 1u : 0u, st.readiness,
+            st.skipped_reason);
+        if (w <= 0) break;
+        pos += w;
+    }
+    idt_fault_stats_t fs;
+    memset(&fs, 0, sizeof(fs));
+    idt_get_fault_stats(&fs);
+    if ((usize)pos + 192 < sizeof(tmp)) {
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "# faults total=%lu mem=%lu cpu=%lu syscall=%lu last_pid=%lu last_vec=%lu "
+            "last_rip=0x%lx last_cr2=0x%lx last_err=0x%lx last_syscall=%lu last_task=%s\n",
+            (unsigned long)fs.total, (unsigned long)fs.mem_faults,
+            (unsigned long)fs.cpu_faults, (unsigned long)fs.syscall_faults,
+            (unsigned long)fs.last_pid, (unsigned long)fs.last_vector,
+            (unsigned long)fs.last_rip, (unsigned long)fs.last_cr2,
+            (unsigned long)fs.last_error_code, (unsigned long)fs.last_syscall_nr,
+            fs.last_task[0] ? fs.last_task : "-");
+        if (w > 0) pos += w;
+    }
+    if (pos < 0) pos = 0;
+    if ((usize)pos > count) pos = (int)count;
+    memcpy(buf, tmp, (usize)pos);
+    return pos;
+}
+
 isize procfs_read(const char *path, void *buf, usize count) {
     if (!path || !buf) return -1;
     if (path[0] == '/') path++;
@@ -305,6 +413,9 @@ isize procfs_read(const char *path, void *buf, usize count) {
     if (strcmp(path, "hypervisor") == 0) return procfs_hypervisor(buf, count);
     if (strcmp(path, "timer_stats") == 0) return procfs_timer_stats(buf, count);
     if (strcmp(path, "entropy")  == 0) return procfs_entropy(buf, count);
+    if (strcmp(path, "services") == 0) return procfs_services(buf, count);
+    if (strcmp(path, "kstats")   == 0) return procfs_kstats(buf, count);
+    if (strcmp(path, "metrics")  == 0) return procfs_metrics(buf, count);
     if (strcmp(path, "pressure/cpu")    == 0) return procfs_pressure(PSI_KIND_CPU, buf, count);
     if (strcmp(path, "pressure/memory") == 0) return procfs_pressure(PSI_KIND_MEMORY, buf, count);
     if (strcmp(path, "pressure/io")     == 0) return procfs_pressure(PSI_KIND_IO, buf, count);

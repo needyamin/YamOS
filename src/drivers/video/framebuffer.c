@@ -7,6 +7,7 @@
 #include "../../lib/string.h"
 #include "../../lib/font.h"
 #include "../../lib/spinlock.h"
+#include "../../mem/vmm.h"
 
 #define FONT_W 8
 #define FONT_H 16
@@ -148,3 +149,47 @@ u32 *fb_get_pixels(void) { return g_pixels; }
 u32  fb_get_width(void)  { return g_fb ? (u32)g_fb->width  : 0; }
 u32  fb_get_height(void) { return g_fb ? (u32)g_fb->height : 0; }
 u32  fb_get_pitch(void)  { return g_pitch4 * 4; }
+
+bool fb_is_ready(void) {
+    return g_fb && g_pixels && g_fb->width > 0 && g_fb->height > 0 && g_pitch4 > 0;
+}
+
+u32 fb_get_bpp(void) { return g_fb ? (u32)g_fb->bpp : 0; }
+
+u64 fb_get_phys(void) {
+    if (!g_fb || !g_fb->address) return 0;
+    return vmm_virt_hhdm_to_phys(g_fb->address);
+}
+
+usize fb_get_byte_size(void) {
+    if (!fb_is_ready()) return 0;
+    return (usize)g_pitch4 * 4u * (usize)g_fb->height;
+}
+
+isize fb_read_bytes(usize off, void *buf, usize count) {
+    if (!fb_is_ready() || !buf) return -1;
+    u64 f = spin_lock_irqsave(&g_fb_lock);
+    usize total = fb_get_byte_size();
+    if (off >= total || count == 0) {
+        spin_unlock_irqrestore(&g_fb_lock, f);
+        return 0;
+    }
+    if (count > total - off) count = total - off;
+    memcpy(buf, (const u8 *)g_pixels + off, count);
+    spin_unlock_irqrestore(&g_fb_lock, f);
+    return (isize)count;
+}
+
+isize fb_write_bytes(usize off, const void *buf, usize count) {
+    if (!fb_is_ready() || !buf) return -1;
+    u64 f = spin_lock_irqsave(&g_fb_lock);
+    usize total = fb_get_byte_size();
+    if (off >= total || count == 0) {
+        spin_unlock_irqrestore(&g_fb_lock, f);
+        return 0;
+    }
+    if (count > total - off) count = total - off;
+    memcpy((u8 *)g_pixels + off, buf, count);
+    spin_unlock_irqrestore(&g_fb_lock, f);
+    return (isize)count;
+}

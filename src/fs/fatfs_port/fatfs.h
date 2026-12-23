@@ -38,6 +38,7 @@ typedef struct {
 } fatfs_fileinfo_t;
 
 bool fatfs_mount(struct block_device *dev, u64 start_lba, fatfs_vol_t *vol);
+bool fatfs_format(struct block_device *dev, u64 start_lba, u64 sector_count);
 void fatfs_unmount(fatfs_vol_t *vol);
 
 /* Returns bytes read, or -1 on error */

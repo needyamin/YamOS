@@ -10,7 +10,11 @@
 #include "../../cpu/cpuid.h"
 #include "../../cpu/tsc.h"
 #include "../../drivers/crypto/virtio_rng.h"
+#include "../../drivers/video/framebuffer.h"
+#include "../../net/net_socket.h"
+#include "pty.h"
 #include <nexus/types.h>
+#include <nexus/errno.h>
 
 /* Forward declarations */
 extern void vtty_write_char(int tty_id, char c);
@@ -138,6 +142,14 @@ static void rng_pull_virtio_reseed(void) {
     }
 }
 
+static isize devurandom_read(const char *p, void *buf, usize count, usize off);
+
+/* Kernel-internal CSPRNG draw (used by WireGuard ephemeral keys etc.). */
+void devfs_rng_bytes(u8 *out, usize len) {
+    if (!out || len == 0) return;
+    (void)devurandom_read("", out, len, 0);
+}
+
 void devfs_rng_get_stats(u64 *reseeds, u64 *virtio_b, u64 *rdrand_b, u64 *rdseed_b, bool *health_ok) {
     u64 flags = spin_lock_irqsave(&g_rng_lock);
     if (reseeds) *reseeds = g_rng_reseed_count;
@@ -230,12 +242,43 @@ static isize devtty_write(const char *path, const void *buf, usize count) {
     return (isize)count;
 }
 
-/* ---- /dev/fb0 (stub) ---- */
+/* ---- /dev/fb0 (Limine/UEFI GOP linear framebuffer, Phase 4 t5) ----
+ * Bounds-checked byte access into the linear framebuffer. Headless serial
+ * boots have no GOP framebuffer and return -ENODEV. */
 static isize devfb_read(const char *p, void *buf, usize count, usize off) {
-    (void)p; (void)buf; (void)count; (void)off; return -1;
+    (void)p;
+    if (!fb_is_ready()) return -ENODEV;
+    if (!buf && count > 0) return -EINVAL;
+    return fb_read_bytes(off, buf, count);
 }
 static isize devfb_write(const char *p, const void *buf, usize count) {
-    (void)p; (void)buf; (void)count; return -1;
+    (void)p;
+    if (!fb_is_ready()) return -ENODEV;
+    if (!buf && count > 0) return -EINVAL;
+    return fb_write_bytes(0, buf, count);
+}
+
+/* Offset-aware /dev write (pwrite64 on fb0). Other devices ignore the offset. */
+isize devfs_write(const char *path, const void *buf, usize count);
+isize devfs_write_at(const char *path, const void *buf, usize count, usize offset) {
+    if (path[0] == '/') path++;
+    if (strcmp(path, "fb0") == 0) {
+        if (!fb_is_ready()) return -ENODEV;
+        if (!buf && count > 0) return -EINVAL;
+        return fb_write_bytes(offset, buf, count);
+    }
+    return devfs_write(path, buf, count);
+}
+
+/* Mode/stride query backing the /dev/fb0 ioctl (YAM_FB_OP_QUERY). */
+int devfs_fb_get_geometry(u64 *width, u64 *height, u64 *pitch, u32 *bpp, u64 *size) {
+    if (!fb_is_ready()) return -ENODEV;
+    if (width)  *width  = (u64)fb_get_width();
+    if (height) *height = (u64)fb_get_height();
+    if (pitch)  *pitch  = (u64)fb_get_pitch();
+    if (bpp)    *bpp    = fb_get_bpp();
+    if (size)   *size   = (u64)fb_get_byte_size();
+    return 0;
 }
 
 /* ---- Dispatch ---- */
@@ -247,6 +290,9 @@ bool devfs_exists(const char *path) {
     if (strcmp(path, "urandom") == 0) return true;
     if (strcmp(path, "random") == 0)  return true;
     if (strcmp(path, "fb0") == 0)     return true;
+    if (strcmp(path, "i2c0") == 0 || strcmp(path, "spi0") == 0 ||
+        strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0) return true;
+    if (pty_path_exists(path))        return true;
     if (strcmp(path, "tty") == 0)     return true;
     if (strcmp(path, "console") == 0) return true;
     if (path[0]=='t'&&path[1]=='t'&&path[2]=='y'&&path[3]>='0'&&path[3]<='5') return true;
@@ -262,6 +308,8 @@ isize devfs_read(const char *path, void *buf, usize count, usize offset) {
     if (strcmp(path, "urandom") == 0 || strcmp(path, "random") == 0)
         return devurandom_read(path, buf, count, offset);
     if (strcmp(path, "fb0") == 0) return devfb_read(path, buf, count, offset);
+    if (strcmp(path, "i2c0") == 0 || strcmp(path, "spi0") == 0 ||
+        strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0) return -EINVAL;
     /* tty devices */
     return devtty_read(path, buf, count, offset);
 }
@@ -273,6 +321,8 @@ isize devfs_write(const char *path, const void *buf, usize count) {
     if (strcmp(path, "urandom") == 0 || strcmp(path, "random") == 0)
         return devurandom_write(path, buf, count);
     if (strcmp(path, "fb0") == 0)  return devfb_write(path, buf, count);
+    if (strcmp(path, "i2c0") == 0 || strcmp(path, "spi0") == 0 ||
+        strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0) return -EINVAL;
     return devtty_write(path, buf, count);
 }
 
@@ -285,6 +335,6 @@ void devfs_init(void) {
     spin_unlock_irqrestore(&g_rng_lock, flags);
     memset(vrng_seed, 0, sizeof(vrng_seed));
     kprintf_color(0xFF00FF88,
-                  "[DEVFS] /dev ready: null, zero, urandom, random, tty0-5, fb0, console (csprng=%s)\n",
+                  "[DEVFS] /dev ready: null, zero, urandom, random, tty0-5, ptmx/pts, fb0, i2c0, spi0, gpio0, acpi, console (csprng=%s)\n",
                   g_rng_health_ok ? "PASS" : "WARN");
 }

@@ -14,6 +14,7 @@
 #include "../lib/spinlock.h"
 #include "../cpu/percpu.h"
 #include "../cpu/smp.h"
+#include "../cpu/acpi.h"
 #include <limine.h>
 
 #define MAX_PMM_CPUS 256
@@ -732,6 +733,83 @@ static u64 pmm_alloc_order_from_zone(mem_zone_type_t z, u8 order) {
     page_t *pg = buddy_alloc_locked(z, order);
     spin_unlock_irqrestore(&zone_locks[z], f);
     return pg ? page_to_phys(pg) : 0;
+}
+
+extern u32 acpi_numa_node_for_phys(u64 phys);
+
+/* Phase 9 t6: allocate an order-0 page whose SRAT range belongs to `node`. */
+static page_t *buddy_alloc_node_order0_locked(mem_zone_type_t z, u32 node) {
+    for (u8 cur = 0; cur <= BUDDY_MAX_ORDER; cur++) {
+        page_t *pg = free_areas[z][cur].head;
+        while (pg) {
+            if (acpi_numa_node_for_phys(page_to_phys(pg)) == node) {
+                buddy_list_remove(z, cur, pg);
+                u64 pfn = page_to_pfn(pg);
+                u8 c = cur;
+                while (c > 0) {
+                    c--;
+                    u64 buddy_pfn = pfn + (1ULL << c);
+                    page_t *buddy = pfn_to_page(buddy_pfn);
+                    buddy->flags = 0;
+                    buddy->refcount = 0;
+                    buddy->zone = (u16)z;
+                    buddy_list_push(z, c, buddy);
+                }
+                if (zones[z].buddy_free_pages >= 1) zones[z].buddy_free_pages--;
+                zones[z].alloc_count++;
+                pg->lru_state = PAGE_LRU_NONE;
+                pg->lru_next = NULL;
+                pg->lru_prev = NULL;
+                pg->order = 0;
+                pg->flags = 0;
+                pg->owner = 0;
+                pg->mapping = NULL;
+                pg->index = 0;
+                pg->mapcount = 0;
+                __atomic_store_n(&pg->refcount, 1, __ATOMIC_RELEASE);
+                return pg;
+            }
+            pg = pg->lru_next;
+        }
+    }
+    return NULL;
+}
+
+u64 pmm_alloc_page_numa(u32 node, u64 *out_node) {
+    static const mem_zone_type_t order[ZONE_COUNT] = { ZONE_NORMAL, ZONE_DMA32, ZONE_DMA };
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        mem_zone_type_t z = order[i];
+        if (zones[z].total_pages == 0) continue;
+        u64 f = spin_lock_irqsave(&zone_locks[z]);
+        page_t *pg = buddy_alloc_node_order0_locked(z, node);
+        spin_unlock_irqrestore(&zone_locks[z], f);
+        if (pg) {
+            u64 phys = page_to_phys(pg);
+            if (out_node) *out_node = acpi_numa_node_for_phys(phys);
+            return phys;
+        }
+    }
+    u64 phys = pmm_alloc_page();
+    if (phys && out_node) *out_node = acpi_numa_node_for_phys(phys);
+    return phys;
+}
+
+int pmm_numa_selftest(u64 *out_pages, u64 *out_ok) {
+    const acpi_info_t *ai = acpi_get();
+    u32 nodes = (ai && ai->numa_node_count) ? ai->numa_node_count : 1;
+    if (nodes > 8) nodes = 8;
+    u64 ok = 0, pages = 0;
+    for (u32 n = 0; n < nodes; n++) {
+        u64 got_node = 0xFFFFFFFFu;
+        u64 phys = pmm_alloc_page_numa(n, &got_node);
+        if (!phys) continue;
+        pages++;
+        if (got_node == n) ok++;
+        pmm_free_page(phys);
+    }
+    if (out_pages) *out_pages = pages;
+    if (out_ok) *out_ok = ok;
+    return (pages == nodes && ok >= 1) ? 0 : -1;
 }
 
 u64 pmm_alloc_order(u8 order, mem_zone_type_t preferred_zone, bool zone_strict) {

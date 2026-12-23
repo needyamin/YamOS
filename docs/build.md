@@ -3,12 +3,24 @@
 ## Requirements
 
 A Linux host (or WSL2) with `git`, `make`, `gcc`, `nasm`, `xorriso`, `mtools`,
-`qemu-system-x86`, `ovmf`, `xxd`, `curl` and `python3`. `make setup` installs
-these on Debian/Ubuntu.
+`dosfstools`, `qemu-system-x86`, `ovmf`, `swtpm`, `tpm2-tools`, `openssl`,
+`python3` (`cryptography`), `virt-firmware`, `xxd` and `curl`. The multi-arch
+gate additionally needs `gcc-aarch64-linux-gnu`, `gcc-riscv64-linux-gnu`,
+`qemu-system-arm` and `qemu-system-misc`. `make setup` installs these on
+Debian/Ubuntu.
 
-There is no Dockerfile in this repository. If you build in a container, bring
-your own image with that tool list — the build assumes no host state beyond the
-packages above.
+The repository ships a `Dockerfile` (Ubuntu 24.04 with the toolchain, OVMF
+Secure Boot firmware, `swtpm`, `tpm2-tools`, `virt-firmware`, Limine and mbed TLS
+3.6.2 pre-built) for reproducible CI runs:
+
+```bash
+docker build -t yamos-build:latest .
+docker run --rm yamos-build:latest make verify-p8
+```
+
+`verify-p8` boots the PE/COFF-signed ISO under live OVMF Secure Boot firmware
+with an enrolled `PK`/`KEK`/`db` vars image (`scripts/enroll_ovmf_vars.py`) and
+attaches a `swtpm` TPM 2.0 device to the main QEMU boot.
 
 ## First build
 
@@ -71,6 +83,47 @@ answered — it does not mean the log is free of warnings. Read
 This gate used to end in `|| true` and always succeed. It now fails, which is
 the only reason it is worth running.
 
+## Multi-arch bootstrap (AArch64 / RISC-V 64)
+
+`make verify-arch` runs `scripts/arch_smoke.py`, which compiles both bootstrap
+kernels with the cross toolchains, boots each on its QEMU `virt` machine,
+drives the serial shell (`arch`, `mem`, `uname`, `echo`, `ticks`, `halt`) and
+checks the bring-up markers and that timer interrupts actually tick:
+
+```bash
+make verify-arch        # 27 checks, writes build/report-verify-arch.json
+```
+
+Manual build/run of the same images (equivalent to what the script does):
+
+```bash
+# AArch64: ELF + flat arm64 Image (QEMU loads the Image with a generated DTB)
+aarch64-linux-gnu-gcc -ffreestanding -nostdlib -static -mgeneral-regs-only \
+    -mno-outline-atomics -O2 -Wall -Wextra -Werror -Isrc/arch \
+    -Wl,--build-id=none -Wl,-T,src/arch/aarch64/linker.ld \
+    -o build/yamarch-aarch64.elf \
+    src/arch/aarch64/start.S src/arch/aarch64/vectors.S src/arch/aarch64/arch_aarch64.c
+aarch64-linux-gnu-objcopy -O binary build/yamarch-aarch64.elf build/yamarch-aarch64.img
+qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 256M -smp 1 \
+    -display none -serial stdio -monitor none -kernel build/yamarch-aarch64.img
+
+# RISC-V 64: OpenSBI S-mode payload
+riscv64-linux-gnu-gcc -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -mno-relax \
+    -ffreestanding -nostdlib -static -O2 -Wall -Wextra -Werror -Isrc/arch \
+    -Wl,--build-id=none -Wl,-T,src/arch/riscv64/linker.ld \
+    -o build/yamarch-riscv64.elf \
+    src/arch/riscv64/start.S src/arch/riscv64/trap.S src/arch/riscv64/arch_riscv64.c
+qemu-system-riscv64 -M virt -m 256M -smp 1 -display none -serial stdio \
+    -monitor none -bios default -kernel build/yamarch-riscv64.elf
+```
+
+The cloud/installer/soak/HCL/multi-arch exit gate runs the full suite:
+
+```bash
+make verify-p10-gate    # = verify-installer + verify-cloud-publish + verify-soak + verify-hcl + verify-arch
+make soak-24h           # full 86400s mixed-workload soak (same analyzer as verify-soak)
+```
+
 ## Vendored dependencies
 
 `third_party/` is gitignored, so every clone brings its own.
@@ -95,16 +148,16 @@ The version string lives in exactly one place: `src/include/yamos_version.h`.
 
 ```c
 #define YAMOS_NAME          "YamOS"
-#define YAMOS_VERSION       "0.6.0-server"
+#define YAMOS_VERSION       "1.0.0-LTS"
 #define YAMOS_ARCH          "x86_64"
 #define YAMOS_MODEL         "YamGraph resource graph"
 #define YAMOS_VERSION_LINE  YAMOS_NAME " v" YAMOS_VERSION
 ```
 
-`main.c` (boot banner), `shell.c` (`help`, welcome, `uname`) and the initrd's
-`/etc/motd` all consume it. Do not hardcode a version string anywhere else —
-that is how the tree ended up printing a stale `v0.3.0` on every boot once
-already.
+`main.c` (boot banner), `shell.c` (`help`, welcome, `uname`), `syscall.c`
+(`SYS_UNAME`), and the initrd's `/etc/motd` all consume it. Do not hardcode a
+version string anywhere else — `tools/ci/check_kernel_contracts.py` enforces
+this invariant.
 
 ## The disk image
 

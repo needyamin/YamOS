@@ -39,6 +39,9 @@ static u32  g_dhcp_offered = 0;
 static u32  g_dhcp_server  = 0;
 static bool g_dhcp_done    = false;
 static bool g_dhcp_request_sent = false;
+/* When set, dhcp_receive() only parses the packet and returns before
+ * mutating interface state or emitting REQUEST traffic (fuzz harness). */
+static bool g_dhcp_fuzz_dry = false;
 /* One sending socket for the whole client. Creating a fresh one per message
  * (DISCOVER, REQUEST, renew) leaked a socket bound to port 68 every time. */
 static int  g_dhcp_sock    = -1;
@@ -105,26 +108,30 @@ static void dhcp_send(u8 msg_type, u32 requested_ip, u32 server_ip) {
 
 void dhcp_receive(u32 src_ip, u16 src_port, const void *data, usize len) {
     (void)src_port;
-    if (len < sizeof(dhcp_pkt_t)) return;
+    if (!data || len < sizeof(dhcp_pkt_t)) return;
     const dhcp_pkt_t *pkt = (const dhcp_pkt_t *)data;
     if (ntohl(pkt->magic) != DHCP_MAGIC) return;
     if (ntohl(pkt->xid) != g_dhcp_xid) return;
 
-    /* Parse options */
+    /* Parse options (bounds-checked against the fixed options area) */
     u8 msg_type = 0;
     u32 subnet = 0, gateway = 0, dns = 0;
     const u8 *opts = pkt->options;
-    const u8 *end  = opts + 308;
+    const u8 *end  = opts + sizeof(pkt->options);
     while (opts < end && *opts != 255) {
         u8 code = *opts++;
         if (code == 0) continue;
+        if (opts >= end) break;
         u8 l = *opts++;
+        if ((usize)l > (usize)(end - opts)) break;
         if (code == 53 && l == 1)  msg_type = opts[0];
         if (code == 1  && l == 4)  subnet   = ((u32)opts[0]<<24)|((u32)opts[1]<<16)|((u32)opts[2]<<8)|opts[3];
         if (code == 3  && l >= 4)  gateway  = ((u32)opts[0]<<24)|((u32)opts[1]<<16)|((u32)opts[2]<<8)|opts[3];
         if (code == 6  && l >= 4)  dns      = ((u32)opts[0]<<24)|((u32)opts[1]<<16)|((u32)opts[2]<<8)|opts[3];
         opts += l;
     }
+
+    if (g_dhcp_fuzz_dry) return;
 
     u32 offered_ip = ntohl(pkt->yiaddr);
 
@@ -153,6 +160,21 @@ void dhcp_receive(u32 src_ip, u16 src_port, const void *data, usize len) {
             (gateway>>24)&0xFF,(gateway>>16)&0xFF,(gateway>>8)&0xFF,gateway&0xFF,
             (dns>>24)&0xFF,(dns>>16)&0xFF,(dns>>8)&0xFF,dns&0xFF);
     }
+}
+
+/* Phase 5 fuzz harness entry point: parse an untrusted DHCP packet in dry-run
+ * mode without mutating interface state or sending a REQUEST. */
+int dhcp_fuzz_packet(const void *data, usize len) {
+    if (!data || len < sizeof(dhcp_pkt_t)) return -1;
+    const dhcp_pkt_t *pkt = (const dhcp_pkt_t *)data;
+    u32 saved_xid = g_dhcp_xid;
+    bool saved_dry = g_dhcp_fuzz_dry;
+    g_dhcp_xid = ntohl(pkt->xid);
+    g_dhcp_fuzz_dry = true;
+    dhcp_receive(0, 0, data, len);
+    g_dhcp_xid = saved_xid;
+    g_dhcp_fuzz_dry = saved_dry;
+    return 0;
 }
 
 void net_dhcp_init(void) {

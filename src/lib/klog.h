@@ -44,9 +44,12 @@ u64  klog_last_ms(void);
 void klog_clear(void);
 
 /* Appends every line produced since the previous flush to `path`, rotating to
- * "<path>.1" once the file is at least `rotate_at` bytes. Returns the number of
- * bytes written, or -1 on failure. Safe to call with nothing new (writes
- * nothing, returns 0). */
+ * "<path>.<uptime_ms>" once the file is at least `rotate_at` bytes. Lines carry
+ * a severity tag (ERR/WARN/OK/INFO). Flush is ENOSPC-safe: complete lines are
+ * written one at a time and the watermark advances per line, so a full volume
+ * never loses or duplicates entries. Returns bytes written (>= 0), -ENOSPC if
+ * the volume is full and nothing was written, or -1 on argument/open errors.
+ * Safe to call with nothing new (writes nothing, returns 0). */
 int klog_flush_file(const char *path, usize rotate_at);
 
 #endif

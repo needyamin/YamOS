@@ -6,12 +6,14 @@
  * read/written without any compositor:
  *
  *   /etc/yamos/hostname       single line, the machine name
- *   /etc/yamos/passwd         name:salt:hash:uid:gid:home:admin
+ *   /etc/yamos/passwd         name:x:x:uid:gid:home:admin (scrubbed; no hashes)
+ *   /etc/yamos/shadow         name:salt:argon2id_hash:totp:sshkey:must_change (authd only)
  *   /etc/yamos/services.conf  name=0|1   (autostart on next boot)
  *   /etc/yamos/net.conf       mode/address/gateway/dns for eth0
  *
- * Passwords are never stored in clear text: each record keeps an 8-byte random
- * salt and SHA-256(salt||password) stretched over YAM_PASS_ITER rounds.
+ * Phase 2 (P2-T6): Password verification/derivation lives exclusively in the
+ * Ring-3 authd service (Argon2id). The kernel-side SHA-256 verifier has been
+ * retired; credential operations fail closed when authd is unavailable.
  * ============================================================================ */
 #pragma once
 
@@ -23,10 +25,8 @@
 #define YAM_CFG_SHADOW    "/etc/yamos/shadow"
 #define YAM_CFG_SERVICES  "/etc/yamos/services.conf"
 #define YAM_CFG_NET       "/etc/yamos/net.conf"
+#define YAM_CFG_TEST_SEED "/etc/yamos/test-seed"
 
-#define YAM_PASS_SALT_LEN 8
-#define YAM_PASS_HASH_LEN 32
-#define YAM_PASS_ITER     4096
 #define YAM_ACCOUNT_NAME_MAX 32
 #define YAM_ACCOUNT_HOME_MAX 96
 
@@ -36,6 +36,7 @@ typedef struct {
     u32  uid;
     u32  gid;
     bool admin;
+    bool must_change;
 } yam_account_t;
 
 /* ---- Hostname ---- */
@@ -50,6 +51,7 @@ bool yam_account_lookup(const char *user, yam_account_t *out);
 bool yam_account_verify(const char *user, const char *password, yam_account_t *out);
 bool yam_account_verify_totp(const char *user, const char *password, const char *totp_code, yam_account_t *out);
 bool yam_account_set(const char *user, const char *password, bool admin);
+bool yam_account_set_ex(const char *user, const char *password, bool admin, bool must_change);
 bool yam_account_set_totp(const char *user, const char *secret_hex);
 bool yam_account_set_sshkey(const char *user, const char *pubkey_hex);
 bool yam_account_delete(const char *user);

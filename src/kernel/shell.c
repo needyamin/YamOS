@@ -35,6 +35,7 @@
 #include "os/services/config/yamos_config.h"
 #include "os/bin/service_manager.h"
 #include "cpu/acpi.h"
+#include "cpu/power.h"
 #include <nexus/types.h>
 
 #define MAX_CMD_LEN 256
@@ -53,6 +54,16 @@
 #define C_ERROR   0xFFFF3333   /* Red error */
 #define C_OK      0xFF00FF88   /* Green OK */
 #define C_BG      0xFF0A0A14   /* Dark background */
+
+/* Console identity: the kernel shell is the primary server UI now, so it
+ * tracks the logged-in user like a real getty/login pair. Accounts come from
+ * /etc/yamos/passwd (hashed), not from the old GUI profile file. */
+static char g_sh_user[64]     = "nobody";
+static char g_sh_hostname[64] = "yamkernel";
+static bool g_sh_logged_in    = false;
+static bool g_sh_admin        = false;
+static u32  g_sh_uid          = 0xFFFFFFFFu;   /* nobody */
+static u32  g_sh_gid          = 0xFFFFFFFFu;
 
 /* ---- Helper: Draw a progress bar ---- */
 static void draw_bar(u32 percent, int width, u32 fill_color) {
@@ -448,67 +459,35 @@ static void cmd_top(void) {
 /* ============================================================================
  * COMMAND: reboot / restart
  * ============================================================================ */
+/* Phase 4 t4: privileged ordered reboot. A logged-in non-admin session is
+ * denied; the pre-login boot console remains the operator console (probes and
+ * recovery rely on it). Services stop in reverse order and filesystems sync
+ * before the clean reset. */
 static void cmd_reboot(void) {
+    if (g_sh_logged_in && !g_sh_admin) {
+        kprintf_color(C_ERROR, "  reboot: permission denied (admin login required)\n");
+        return;
+    }
     kprintf_color(C_WARN, "\n  ↻ Rebooting YamKernel...\n");
-    cli();
-
-    /* Method 1: PS/2 keyboard controller reset */
-    int timeout = 100000;
-    while ((inb(0x64) & 0x02) && --timeout > 0);
-    outb(0x64, 0xFE);
-    for (volatile int i = 0; i < 1000000; i++);
-
-    /* Method 2: ACPI reset via port 0xCF9 (VMware, QEMU, real HW) */
-    outb(0xCF9, 0x02);
-    for (volatile int i = 0; i < 100000; i++);
-    outb(0xCF9, 0x06);
-    for (volatile int i = 0; i < 100000; i++);
-
-    /* Method 3: Triple fault (guaranteed) */
-    struct { u16 limit; u64 base; } PACKED null_idt = {0, 0};
-    __asm__ volatile ("lidt %0" :: "m"(null_idt));
-    __asm__ volatile ("int $0x03");
-    for (;;) __asm__ volatile ("cli; hlt");
+    int stopped = yam_service_shutdown_all();
+    kprintf_color(C_DIM, "  [POWER] stopped %d service(s), filesystems synced\n", stopped);
+    power_clean_reset();
 }
 
 /* ============================================================================
  * COMMAND: shutdown
  * ============================================================================ */
 static void cmd_shutdown(void) {
-    const acpi_info_t *ac = acpi_get();
-
-    kprintf_color(C_ERROR, "\n  Shutting down YamOS...\n");
-
-    /* Primary path: the FADT names the real PM1 control register, so this works
-     * on bare metal and on any emulator instead of guessing fixed ports. */
-    if (ac->has_fadt && ac->pm1a_cnt_blk) {
-        kprintf_color(C_DIM, "  [ACPI] S5 via PM1a_CNT_BLK=0x%x (len=%u)\n",
-                      ac->pm1a_cnt_blk, (u32)ac->pm1_cnt_len);
-        cli();
-        acpi_poweroff();          /* returns only if the platform ignored it */
-        sti();
-        kprintf_color(C_WARN, "  [ACPI] PM1 control did not power off\n");
-    } else {
-        kprintf_color(C_WARN, "  [ACPI] no FADT: falling back to fixed emulator ports\n");
+    if (g_sh_logged_in && !g_sh_admin) {
+        kprintf_color(C_ERROR, "  shutdown: permission denied (admin login required)\n");
+        return;
     }
-
-    /* Last resort for machines with no usable FADT. These are emulator-specific
-     * and documented as such; they are no longer the primary path. */
-    cli();
-
-    outw(0x604, 0x2000);   /* QEMU (new) */
-    for (volatile int i = 0; i < 100000; i++);
-    outw(0xB004, 0x2000);  /* Bochs / older QEMU */
-    for (volatile int i = 0; i < 100000; i++);
-    outw(0x1004, 0x2000);  /* VMware (PM1a) */
-    for (volatile int i = 0; i < 100000; i++);
-    outw(0x600, 0x2000);   /* VMware (alt) */
-    for (volatile int i = 0; i < 100000; i++);
-    outw(0x4004, 0x3400);  /* VirtualBox */
-    for (volatile int i = 0; i < 100000; i++);
-
-    sti();
-    kprintf_color(C_ERROR, "  shutdown failed (no ACPI power management?). System halted.\n");
+    kprintf_color(C_ERROR, "\n  Shutting down YamOS...\n");
+    int stopped = yam_service_shutdown_all();
+    kprintf_color(C_DIM, "  [POWER] stopped %d service(s), filesystems synced\n", stopped);
+    if (!power_acpi_s5()) {
+        kprintf_color(C_ERROR, "  shutdown failed (no ACPI power management?). System halted.\n");
+    }
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -1185,16 +1164,6 @@ static int console_get_char(void) {
 
 #define YAM_HOME_DIR     "/home"
 
-/* Console identity: the kernel shell is the primary server UI now, so it
- * tracks the logged-in user like a real getty/login pair. Accounts come from
- * /etc/yamos/passwd (hashed), not from the old GUI profile file. */
-static char g_sh_user[64]     = "nobody";
-static char g_sh_hostname[64] = "yamkernel";
-static bool g_sh_logged_in    = false;
-static bool g_sh_admin        = false;
-static u32  g_sh_uid          = 0xFFFFFFFFu;   /* nobody */
-static u32  g_sh_gid          = 0xFFFFFFFFu;
-
 /* File open flags (mirror libc fcntl.h values used by the syscall ABI) */
 #define SH_O_RDONLY 0x0000u
 #define SH_O_WRONLY 0x0001u
@@ -1232,6 +1201,7 @@ static void sh_set_identity(const yam_account_t *a) {
 }
 
 /* Prompt for a password twice and make sure the two entries match. */
+static void sh_zero(void *p, usize n);
 static bool sh_prompt_new_password(char *out, usize cap) {
     char again[64];
     kprintf_color(C_TEXT, "  new password: ");
@@ -1242,11 +1212,13 @@ static bool sh_prompt_new_password(char *out, usize cap) {
     }
     kprintf_color(C_TEXT, "  repeat password: ");
     console_read_line(again, sizeof(again), true);
-    if (strcmp(out, again) != 0) {
+    bool match = (strcmp(out, again) == 0);
+    if (!match) {
         kprintf_color(C_ERROR, "  passwords do not match\n");
-        return false;
+        sh_zero(out, cap);
     }
-    return true;
+    sh_zero(again, sizeof(again));
+    return match;
 }
 
 /* Require an admin console session for account/hostname changes. */
@@ -1254,6 +1226,12 @@ static bool sh_require_admin(const char *what) {
     if (g_sh_logged_in && g_sh_admin) return true;
     kprintf_color(C_ERROR, "  %s: permission denied (log in as an admin)\n", what);
     return false;
+}
+
+/* P2-T6: wipe secret material from kernel stack buffers. */
+static void sh_zero(void *p, usize n) {
+    volatile u8 *v = (volatile u8 *)p;
+    while (n--) *v++ = 0;
 }
 
 /* Read one line from the console. echo_off hides password input. */
@@ -1314,10 +1292,25 @@ static void cmd_login(char *args) {
     console_read_line(pass, sizeof(pass), true);
 
     yam_account_t acct;
-    if (!yam_account_verify(user, pass, &acct)) {
+    bool verified = yam_account_verify(user, pass, &acct);
+    sh_zero(pass, sizeof(pass));
+    if (!verified) {
         kprintf_color(C_ERROR, "  Login incorrect\n");
         kprintf_color(C_DIM, "  [LOGIN] failed user='%s'\n", user);
         return;
+    }
+
+    if (acct.must_change) {
+        kprintf_color(C_WARN, "  password change required for %s\n", user);
+        char newpw[64];
+        if (!sh_prompt_new_password(newpw, sizeof(newpw)) ||
+            !yam_account_set_ex(user, newpw, acct.admin, false)) {
+            sh_zero(newpw, sizeof(newpw));
+            kprintf_color(C_ERROR, "  login: password rotation failed; login aborted\n");
+            return;
+        }
+        sh_zero(newpw, sizeof(newpw));
+        acct.must_change = false;
     }
 
     sh_set_identity(&acct);
@@ -1358,7 +1351,9 @@ static void cmd_su(char *args) {
     console_read_line(pass, sizeof(pass), true);
 
     yam_account_t acct;
-    if (!yam_account_verify(user, pass, &acct)) {
+    bool verified = yam_account_verify(user, pass, &acct);
+    sh_zero(pass, sizeof(pass));
+    if (!verified) {
         kprintf_color(C_ERROR, "  su: authentication failure\n");
         return;
     }
@@ -1399,9 +1394,11 @@ static void cmd_setup(char *args) {
         return;
     }
     if (!yam_account_set(user, pass, true)) {
+        sh_zero((void *)pass, strlen(pass));
         kprintf_color(C_ERROR, "  setup: cannot write %s\n", YAM_CFG_PASSWD);
         return;
     }
+    sh_zero((void *)pass, strlen(pass));
 
     char home[96];
     ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, user);
@@ -1410,7 +1407,11 @@ static void cmd_setup(char *args) {
 
     sh_apply_hostname();
     yam_account_t acct;
-    if (yam_account_lookup(user, &acct)) sh_set_identity(&acct);
+    if (yam_account_lookup(user, &acct)) {
+        /* DAC: hand the new home directory to the account owner. */
+        (void)sys_chown(home, acct.uid, acct.gid);
+        sh_set_identity(&acct);
+    }
 
     kprintf_color(C_OK, "  [SETUP] hostname=%s account=%s (admin) written to %s\n",
                   computer, user, YAM_CFG_DIR);
@@ -1455,17 +1456,23 @@ static void cmd_useradd(char *args) {
     }
 
     if (!yam_account_set(user, pass, false)) {
+        sh_zero(pass, sizeof(pass));
         kprintf_color(C_ERROR, "  useradd: cannot write %s\n", YAM_CFG_PASSWD);
         return;
     }
+    sh_zero(pass, sizeof(pass));
 
     char home[96];
     ksnprintf(home, sizeof(home), "%s/%s", YAM_HOME_DIR, user);
     sys_mkdir(YAM_HOME_DIR, 0755);
     bool home_ok = (sys_mkdir(home, 0755) == 0);
+    yam_account_t newacct;
+    u32 newuid = yam_account_next_uid() - 1;
+    if (yam_account_lookup(user, &newacct)) newuid = newacct.uid;
+    if (home_ok) (void)sys_chown(home, newuid, newuid);
 
     kprintf_color(C_OK, "  useradd: created %s (uid %u) home=%s%s\n",
-                  user, yam_account_next_uid() - 1, home,
+                  user, newuid, home,
                   home_ok ? "" : " [home not created]");
 }
 
@@ -1499,9 +1506,11 @@ static void cmd_passwd(char *args) {
     yam_account_t acct;
     yam_account_lookup(target, &acct);
     if (!yam_account_set(target, pass, acct.admin)) {
+        sh_zero(pass, sizeof(pass));
         kprintf_color(C_ERROR, "  passwd: cannot write %s\n", YAM_CFG_PASSWD);
         return;
     }
+    sh_zero(pass, sizeof(pass));
     kprintf_color(C_OK, "  passwd: updated %s\n", target);
 }
 
@@ -1690,13 +1699,21 @@ static void cmd_cat(const char *path) {
     char buf[513];
     int fd = sys_open(path, SH_O_RDONLY);
     if (fd < 0) { kprintf_color(C_ERROR, "  cat: cannot open %s\n", path); return; }
-    isize n = sys_read(fd, buf, sizeof(buf) - 1);
+    bool any = false;
+    char last = '\n';
+    for (;;) {
+        /* kprintf() formats through a 512-byte buffer (511 chars max), so
+         * never hand it a full 512-byte chunk: the last byte would be lost
+         * at the chunk boundary (e.g. the 'm' of "mysqld" in /proc/services). */
+        isize n = sys_read(fd, buf, sizeof(buf) - 2);
+        if (n <= 0) break;
+        buf[n] = 0;
+        kprintf_color(C_TEXT, "%s", buf);
+        last = buf[n - 1];
+        any = true;
+    }
     sys_close(fd);
-    if (n < 0) { kprintf_color(C_ERROR, "  cat: read failed\n"); return; }
-    buf[n] = 0;
-    /* serial wants \r\n; kprintf already handles \n for both sinks */
-    kprintf_color(C_TEXT, "%s", buf);
-    if (n > 0 && buf[n - 1] != '\n') kprintf("\n");
+    if (any && last != '\n') kprintf("\n");
 }
 
 static void cmd_mkdir(const char *path) {

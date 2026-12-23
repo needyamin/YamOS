@@ -8,6 +8,7 @@
 #include "../cpu/percpu.h"
 #include "../drivers/timer/pit.h"
 #include "../fs/vfs.h"
+#include <nexus/errno.h>
 
 #define KLOG_O_CREAT  0x0040u
 #define KLOG_O_TRUNC  0x0200u
@@ -31,7 +32,7 @@ static klog_cpu_stage_t g_cpu_stage[KLOG_MAX_CPUS];
 static volatile u64     g_write_seq = 0;
 static volatile u64     g_clear_seq = 0;
 static volatile u32     g_suspend = 0;
-static u64              g_flushed_ms = 0;
+static volatile u64     g_flushed_seq = 0;   /* next absolute seq to persist */
 
 static inline u64 klog_irq_save(void) {
     u64 flags;
@@ -207,54 +208,88 @@ void klog_clear(void) {
     for (u32 i = 0; i < KLOG_MAX_CPUS; i++) {
         g_cpu_stage[i].partial_len = 0;
     }
-    g_flushed_ms = klog_now_ms();
+    __atomic_store_n(&g_flushed_seq, w, __ATOMIC_RELEASE);
     klog_irq_restore(flags);
 }
 
 /* ---- Persistence ---- */
 
+static const char *klog_level_for(const char *text) {
+    if (!text) return "INFO";
+    if (strncmp(text, "[ FAIL ]", 8) == 0 || strncmp(text, "[ ERROR ]", 9) == 0)
+        return "ERR";
+    if (strncmp(text, "[ WARN ]", 8) == 0)
+        return "WARN";
+    if (strncmp(text, "[  OK  ]", 8) == 0)
+        return "OK";
+    return "INFO";
+}
+
 static void klog_format_line(char *out, usize cap, u64 ms, const char *text) {
     u64 sec = ms / 1000;
     u64 frac = ms % 1000;
-    ksnprintf(out, cap, "[%6lu.%03lu] %s\n", (unsigned long)sec,
-              (unsigned long)frac, text);
+    ksnprintf(out, cap, "[%6lu.%03lu] [%s] %s\n", (unsigned long)sec,
+              (unsigned long)frac, klog_level_for(text), text);
 }
 
+/* Phase 4 t3: ENOSPC-safe, atomic-rotation syslog flush.
+ *
+ * Writes only complete lines and advances the sequence watermark per line, so
+ * a full or short-writing volume never drops or duplicates entries: the flush
+ * stops at the first failed line and the remainder is retried on the next
+ * call. Rotation moves the full file to "<path>.<uptime_ms>" atomically
+ * (rename); if rename fails the file is truncated in place instead of being
+ * deleted. Returns bytes written (>= 0), -ENOSPC if nothing could be written,
+ * or -1 on argument/open errors. */
 int klog_flush_file(const char *path, usize rotate_at) {
     if (!path || !*path) return -1;
 
-    u64 newest = klog_last_ms();
-    int cnt = klog_count();
-    if (cnt == 0 || newest <= g_flushed_ms) return 0;
+    u64 w = __atomic_load_n(&g_write_seq, __ATOMIC_ACQUIRE);
+    u64 c = __atomic_load_n(&g_clear_seq, __ATOMIC_ACQUIRE);
+    u64 avail = (w > c) ? (w - c) : 0;
+    if (avail > KLOG_RING_LINES) avail = KLOG_RING_LINES;
+    if (avail == 0) return 0;
+    u64 base = w - avail;
+    u64 fseq = __atomic_load_n(&g_flushed_seq, __ATOMIC_ACQUIRE);
+    if (fseq < base) fseq = base;      /* older lines lost to ring wrap */
+    if (fseq >= w) return 0;
 
+    bool truncated = false;
     yam_stat_t st;
     if (sys_stat(path, &st) == 0 && st.size >= 0 && (usize)st.size >= rotate_at) {
-        char old_path[96];
-        ksnprintf(old_path, sizeof(old_path), "%s.1", path);
+        char old_path[128];
+        ksnprintf(old_path, sizeof(old_path), "%s.%lu", path,
+                  (unsigned long)klog_now_ms());
         sys_unlink(old_path);
         if (sys_rename(path, old_path) != 0) {
-            sys_unlink(path);
+            /* Keep the existing file and truncate it instead of unlinking. */
+            truncated = true;
         }
     }
 
-    int fd = sys_open(path, KLOG_O_CREAT | KLOG_O_WRONLY);
-    if (fd < 0) return -1;
-    if (sys_lseek(fd, 0, 2) < 0) { sys_close(fd); return -1; }
+    u32 flags = KLOG_O_CREAT | KLOG_O_WRONLY;
+    if (truncated) flags |= KLOG_O_TRUNC;
+    int fd = sys_open(path, flags);
+    if (fd < 0) return -ENOSPC;
+    if (!truncated && sys_lseek(fd, 0, 2) < 0) { sys_close(fd); return -1; }
 
-    char line[KLOG_LINE_MAX + 32];
+    char line[KLOG_LINE_MAX + 40];
     int written = 0;
-    for (int i = 0; i < cnt; i++) {
+    for (u64 seq = fseq; seq < w; seq++) {
         u64 ms = 0;
         const char *text = NULL;
-        if (!klog_get(i, &ms, &text)) break;
-        if (ms <= g_flushed_ms) continue;
+        if (!klog_get((int)(seq - base), &ms, &text)) break;
         klog_format_line(line, sizeof(line), ms, text);
-        isize n = sys_write(fd, line, strlen(line));
-        if (n <= 0) break;
+        usize len = strlen(line);
+        isize n = sys_write(fd, line, len);
+        if (n != (isize)len) {
+            sys_close(fd);
+            __atomic_store_n(&g_flushed_seq, seq, __ATOMIC_RELEASE);
+            return (written > 0) ? written : -ENOSPC;
+        }
         written += (int)n;
+        __atomic_store_n(&g_flushed_seq, seq + 1, __ATOMIC_RELEASE);
     }
     sys_close(fd);
-
-    g_flushed_ms = newest;
     return written;
 }

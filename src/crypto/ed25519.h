@@ -17,6 +17,14 @@ bool ed25519_verify(const u8 *msg, usize msg_len,
                     const u8 sig[ED25519_SIG_BYTES],
                     const u8 pubkey[ED25519_PUBKEY_BYTES]);
 
+/* Derive the RFC 8032 public key from a 32-byte seed (SHA-512 + [a]B). */
+void ed25519_pubkey(const u8 seed[32], u8 pubkey[ED25519_PUBKEY_BYTES]);
+
+/* RFC 8032 Ed25519 signing (deterministic, pure integer, zero heap).
+ * Used by the kernel TPM 2.0 attestation quote signer. */
+void ed25519_sign(const u8 seed[32], const u8 *msg, usize msg_len,
+                  u8 sig[ED25519_SIG_BYTES]);
+
 /* Pure-integer FIPS 180-4 SHA-256 (-mno-sse, zero heap) for Ring-0 boot/audit use. */
 void yam_sha256(const void *data, usize len, u8 out[32]);
 

@@ -255,7 +255,7 @@ def main():
             sys.exit(1)
 
         # 1. P5-1: SYS_MADVISE
-        print("[P5-STEP] 1/5 p5_madvise_reclaim...", flush=True)
+        print("[P5-STEP] 1/6 p5_madvise_reclaim...", flush=True)
         tc = time.monotonic()
         ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --madvise", timeout_s=45.0)
         combined = out + "\n" + delta
@@ -265,11 +265,11 @@ def main():
             ok_all = False
         logs.append(f"=== p5_madvise_reclaim (passed={passed}, code={code}) ===\n{out}\n{delta}")
         flush_log()
-        print(f"[P5-STEP] 1/5 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+        print(f"[P5-STEP] 1/6 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
         cases_out.append({"name": "p5_madvise_reclaim", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": line or f"code={code}"})
 
         # 2. P5-5: Kernel YAM_NODE_MEMORY pressure
-        print("[P5-STEP] 2/5 p5_kernel_pressure...", flush=True)
+        print("[P5-STEP] 2/6 p5_kernel_pressure...", flush=True)
         tc = time.monotonic()
         ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --pressure", timeout_s=45.0)
         combined = out + "\n" + delta
@@ -279,11 +279,11 @@ def main():
             ok_all = False
         logs.append(f"=== p5_kernel_pressure (passed={passed}, code={code}) ===\n{out}\n{delta}")
         flush_log()
-        print(f"[P5-STEP] 2/5 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+        print(f"[P5-STEP] 2/6 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
         cases_out.append({"name": "p5_kernel_pressure", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": line or f"code={code}"})
 
         # 3. P5-6: Cgroup v2 quotas + PSI + OOM Reaper Isolation
-        print("[P5-STEP] 3/5 p5_cgroup_psi_oom...", flush=True)
+        print("[P5-STEP] 3/6 p5_cgroup_psi_oom...", flush=True)
         tc = time.monotonic()
         ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --cgroup-psi", timeout_s=60.0)
         combined = out + "\n" + delta
@@ -293,11 +293,25 @@ def main():
             ok_all = False
         logs.append(f"=== p5_cgroup_psi_oom (passed={passed}, code={code}) ===\n{out}\n{delta}")
         flush_log()
-        print(f"[P5-STEP] 3/5 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+        print(f"[P5-STEP] 3/6 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
         cases_out.append({"name": "p5_cgroup_psi_oom", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": line or f"code={code}"})
 
+        # 3b. Phase 3 t5: Uniform cgroup v2 + RLIMIT enforcement across fork/mmap/brk/FD
+        print("[P5-STEP] 3b/6 p5_limits_uniform...", flush=True)
+        tc = time.monotonic()
+        ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --limits", timeout_s=60.0)
+        combined = out + "\n" + delta
+        line = next((ln.strip() for ln in combined.splitlines() if "P5_LIMITS " in ln), "")
+        passed = ok and code == 0 and "P5_LIMITS PASS" in combined
+        if not passed:
+            ok_all = False
+        logs.append(f"=== p5_limits_uniform (passed={passed}, code={code}) ===\n{out}\n{delta}")
+        flush_log()
+        print(f"[P5-STEP] 3b/6 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
+        cases_out.append({"name": "p5_limits_uniform", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": line or f"code={code}"})
+
         # 4. P5-2..P5-5: Spid3r runtime YamGC 3.0 + Zero-GC IoBuf/ArenaSlice (AOT & VM) on YamOS
-        print("[P5-STEP] 4/5 p5_spid3r_yamgc3...", flush=True)
+        print("[P5-STEP] 4/6 p5_spid3r_yamgc3...", flush=True)
         tc = time.monotonic()
         ok_aot, code_aot, out_aot, err_aot, d_aot = q.exec_captured("/bin/spid3r-p5-test", timeout_s=60.0)
         ok_vm, code_vm, out_vm, err_vm, d_vm = q.exec_captured("/usr/bin/spid3r run /usr/share/spid3r/p3/p5_yamgc3.matrix", timeout_s=90.0)
@@ -310,11 +324,11 @@ def main():
             ok_all = False
         logs.append(f"=== p5_spid3r_yamgc3 (passed={passed}, aot={code_aot}, vm={code_vm}) ===\n{out_aot}\n{err_aot}\n{out_vm}\n{err_vm}\n{d_aot}\n{d_vm}")
         flush_log()
-        print(f"[P5-STEP] 4/5 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line_aot} | {line_vm}", flush=True)
+        print(f"[P5-STEP] 4/6 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line_aot} | {line_vm}", flush=True)
         cases_out.append({"name": "p5_spid3r_yamgc3", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": f"{line_aot} | {line_vm}" if (line_aot or line_vm) else f"aot={code_aot} vm={code_vm}"})
 
         # 5. /proc/meminfo & /proc/pressure/{cpu,memory,io} & clean kernel log audit
-        print("[P5-STEP] 5/5 p5_proc_telemetry...", flush=True)
+        print("[P5-STEP] 5/6 p5_proc_telemetry...", flush=True)
         tc = time.monotonic()
         ok1, d1 = q.run_cmd("cat /proc/meminfo", ("MadvFree:", "MadvReclaimed:", "OomKills:"), timeout_s=20.0)
         ok2, d2 = q.run_cmd("cat /proc/pressure/cpu", ("some avg10=", "full avg10="), timeout_s=20.0)
@@ -327,7 +341,7 @@ def main():
             ok_all = False
         logs.append(f"=== p5_proc_telemetry (passed={passed}) ===\n{d1}\n{d2}\n{d3}\n{d4}")
         flush_log()
-        print(f"[P5-STEP] 5/5 done: passed={passed} ({time.monotonic()-tc:.1f}s)", flush=True)
+        print(f"[P5-STEP] 5/6 done: passed={passed} ({time.monotonic()-tc:.1f}s)", flush=True)
         cases_out.append({"name": "p5_proc_telemetry", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": "procfs PSI + meminfo + clean log"})
 
     write_reports("p5", cases_out, time.monotonic() - t0, os.path.join(REPO, "build"))

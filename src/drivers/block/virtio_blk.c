@@ -26,7 +26,7 @@
 #define VIRTIO_BLK_T_FLUSH          4
 #define VIRTIO_BLK_S_OK             0
 
-#define VIRTIO_BLK_MAX_DEVICES      4
+#define VIRTIO_BLK_MAX_DEVICES      8
 #define VIRTIO_BLK_BOUNCE_PAGES     16
 #define VIRTIO_BLK_BOUNCE_BYTES     (VIRTIO_BLK_BOUNCE_PAGES * PAGE_SIZE)
 

@@ -130,11 +130,13 @@ static void rb_erase_color(rb_node_t *node, rb_node_t *parent, rb_root_t *root) 
     while ((!node || rb_is_black(node)) && node != root->rb_node) {
         if (parent->rb_left == node) {
             other = parent->rb_right;
+            if (!other) break;
             if (rb_is_red(other)) {
                 rb_set_black(other);
                 rb_set_parent_color(parent, rb_parent(parent), RB_RED);
                 rb_rotate_left(parent, root);
                 other = parent->rb_right;
+                if (!other) break;
             }
             if (rb_is_black(other->rb_left) && rb_is_black(other->rb_right)) {
                 rb_set_parent_color(other, rb_parent(other), RB_RED);
@@ -156,11 +158,13 @@ static void rb_erase_color(rb_node_t *node, rb_node_t *parent, rb_root_t *root) 
             }
         } else {
             other = parent->rb_left;
+            if (!other) break;
             if (rb_is_red(other)) {
                 rb_set_black(other);
                 rb_set_parent_color(parent, rb_parent(parent), RB_RED);
                 rb_rotate_right(parent, root);
                 other = parent->rb_left;
+                if (!other) break;
             }
             if (rb_is_black(other->rb_left) && rb_is_black(other->rb_right)) {
                 rb_set_parent_color(other, rb_parent(other), RB_RED);

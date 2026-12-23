@@ -12,6 +12,7 @@
 #include "../sched/sched.h"
 #include "../sched/wait.h"
 #include "../cpu/msr.h"
+#include "../cpu/percpu.h"
 #include "../cpu/tsc.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
@@ -54,18 +55,42 @@ static spinlock_t    g_rings_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_YAMRING, "yamr
 extern int  socket_file_tcp_fd(file_t *f);
 extern int  socket_wrap_tcp_fd_public(int tcp_fd, bool nonblock);
 
-static void yr_copy_from_user(void *dst, u64 usrc, usize len) {
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac" ::: "memory");
-    memcpy(dst, (const void *)usrc, len);
-    if (smap) __asm__ volatile ("clac" ::: "memory");
+#define YR_USER_LIMIT 0x0000800000000000ULL
+
+extern i64 uaccess_copy_safe(void *dst, const void *src, u64 len, u64 *fixup_slot, int use_smap);
+
+static bool yr_user_range_ok(u64 addr, usize len) {
+    if (len == 0) return true;
+    if (!addr || addr < 0x1000ULL || addr >= YR_USER_LIMIT) return false;
+    return (u64)len <= YR_USER_LIMIT - addr;
 }
 
-static void yr_copy_to_user(u64 udst, const void *src, usize len) {
-    bool smap = (read_cr4() & CR4_SMAP) != 0;
-    if (smap) __asm__ volatile ("stac" ::: "memory");
+static i64 yr_copy_from_user(void *dst, u64 usrc, usize len) {
+    if (!dst || len == 0) return 0;
+    if (!yr_user_range_ok(usrc, len)) return -14;
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    if (percpu_is_ready()) {
+        return uaccess_copy_safe(dst, (const void *)usrc, (u64)len,
+                                 &this_cpu()->uaccess_fixup_rip, use_smap) == 0 ? 0 : -14;
+    }
+    if (use_smap) __asm__ volatile ("stac" ::: "memory");
+    memcpy(dst, (const void *)usrc, len);
+    if (use_smap) __asm__ volatile ("clac" ::: "memory");
+    return 0;
+}
+
+static i64 yr_copy_to_user(u64 udst, const void *src, usize len) {
+    if (!src || len == 0) return 0;
+    if (!yr_user_range_ok(udst, len)) return -14;
+    int use_smap = ((read_cr4() & CR4_SMAP) != 0) ? 1 : 0;
+    if (percpu_is_ready()) {
+        return uaccess_copy_safe((void *)udst, src, (u64)len,
+                                 &this_cpu()->uaccess_fixup_rip, use_smap) == 0 ? 0 : -14;
+    }
+    if (use_smap) __asm__ volatile ("stac" ::: "memory");
     memcpy((void *)udst, src, len);
-    if (smap) __asm__ volatile ("clac" ::: "memory");
+    if (use_smap) __asm__ volatile ("clac" ::: "memory");
+    return 0;
 }
 
 static void yr_post_cqe(yamring_ctx_t *ctx, u64 user_data, i32 res, u32 flags) {
@@ -76,7 +101,7 @@ static void yr_post_cqe(yamring_ctx_t *ctx, u64 user_data, i32 res, u32 flags) {
         h->dropped++;
         return;
     }
-    yamring_cqe_t *c = &ctx->cqes[tail & h->cq_mask];
+    yamring_cqe_t *c = &ctx->cqes[tail & (ctx->cq_entries - 1u)];
     c->user_data = user_data;
     c->res = res;
     c->flags = flags;
@@ -143,9 +168,9 @@ static i64 yr_sendfile_kernel(int out_fd, int in_fd, i64 *io_off, usize count) {
 
 i64 sys_sendfile(int out_fd, int in_fd, u64 uoffset, usize count) {
     i64 off = 0;
-    if (uoffset) yr_copy_from_user(&off, uoffset, sizeof(off));
+    if (uoffset && yr_copy_from_user(&off, uoffset, sizeof(off)) != 0) return -14;
     i64 rc = yr_sendfile_kernel(out_fd, in_fd, uoffset ? &off : NULL, count);
-    if (uoffset && rc >= 0) yr_copy_to_user(uoffset, &off, sizeof(off));
+    if (uoffset && rc >= 0 && yr_copy_to_user(uoffset, &off, sizeof(off)) != 0) return -14;
     return rc;
 }
 
@@ -195,6 +220,7 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
             if (tcp_available(tfd) <= 0 && !tcp_peer_closed(tfd)) {
                 return false;
             }
+            if (buf_len > 0 && !buf_addr) { *res_out = -14; return true; }
             u8 tmp[4096];
             usize want = buf_len > sizeof(tmp) ? sizeof(tmp) : buf_len;
             bool was_nb = tcp_is_nonblock(tfd);
@@ -202,7 +228,12 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
             int r = tcp_recv(tfd, tmp, want);
             tcp_set_nonblock(tfd, was_nb);
             if (r == -EAGAIN) return false;
-            if (r > 0 && buf_addr) yr_copy_to_user(buf_addr, tmp, (usize)r);
+            if (r > 0 && buf_addr) {
+                if (yr_copy_to_user(buf_addr, tmp, (usize)r) != 0) {
+                    *res_out = -14;
+                    return true;
+                }
+            }
             *res_out = r;
             return true;
         }
@@ -213,12 +244,16 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
             int tfd = socket_file_tcp_fd(f);
             vfs_file_release(f);
             if (tfd < 0) { *res_out = -EINVAL; return true; }
+            if (buf_len > 0 && !buf_addr) { *res_out = -14; return true; }
             u8 kbuf[4096];
             usize total = 0;
             while (total < buf_len) {
                 usize chunk = buf_len - total;
                 if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
-                if (buf_addr) yr_copy_from_user(kbuf, buf_addr + total, chunk);
+                if (yr_copy_from_user(kbuf, buf_addr + total, chunk) != 0) {
+                    *res_out = total > 0 ? (i32)total : -14;
+                    return true;
+                }
                 int w = tcp_send(tfd, kbuf, chunk);
                 if (w <= 0) {
                     if (total == 0) total = (usize)w;
@@ -231,11 +266,17 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
         }
 
         case YAMRING_OP_READ: {
+            if (buf_len > 0 && !buf_addr) { *res_out = -14; return true; }
             u8 tmp[4096];
             usize want = buf_len > sizeof(tmp) ? sizeof(tmp) : buf_len;
             isize r = sys_read(sqe->fd, tmp, want);
             if (r == -EAGAIN) return false;
-            if (r > 0 && buf_addr) yr_copy_to_user(buf_addr, tmp, (usize)r);
+            if (r > 0 && buf_addr) {
+                if (yr_copy_to_user(buf_addr, tmp, (usize)r) != 0) {
+                    *res_out = -14;
+                    return true;
+                }
+            }
             *res_out = (i32)r;
             return true;
         }
@@ -243,7 +284,10 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
         case YAMRING_OP_WRITE: {
             u8 kbuf[4096];
             usize want = buf_len > sizeof(kbuf) ? sizeof(kbuf) : buf_len;
-            if (buf_addr && want > 0) yr_copy_from_user(kbuf, buf_addr, want);
+            if (want > 0) {
+                if (!buf_addr) { *res_out = -14; return true; }
+                if (yr_copy_from_user(kbuf, buf_addr, want) != 0) { *res_out = -14; return true; }
+            }
             *res_out = (i32)sys_write(sqe->fd, kbuf, want);
             return true;
         }
@@ -309,6 +353,7 @@ void yamring_init(void) {
 
 i64 sys_yamring_setup(u32 entries, u64 uparams) {
     if (!uparams) return -EINVAL;
+    if (!yr_user_range_ok(uparams, sizeof(yamring_params_t))) return -14;
     task_t *cur_cap = sched_current();
     if (cur_cap && cur_cap->cap_enforced &&
         !yamgraph_task_check_cap(cur_cap, YAM_CAP_VFS, YAM_PERM_READ)) {
@@ -397,7 +442,11 @@ i64 sys_yamring_setup(u32 entries, u64 uparams) {
     p.cqes_offset = hdr_sz + sq_sz;
     p.sq_size = sq_sz;
     p.cq_size = cq_sz;
-    yr_copy_to_user(uparams, &p, sizeof(p));
+    if (yr_copy_to_user(uparams, &p, sizeof(p)) != 0) {
+        fd_free(fd);
+        vfs_file_release(f);
+        return -14;
+    }
     return fd;
 }
 
@@ -439,9 +488,12 @@ i64 sys_yamring_enter(int ring_fd, u32 to_submit, u32 min_complete, u32 flags) {
     u32 submitted = 0;
     u32 sq_head = __atomic_load_n(&h->sq_head, __ATOMIC_RELAXED);
     u32 sq_tail = __atomic_load_n(&h->sq_tail, __ATOMIC_ACQUIRE);
+    u32 avail = sq_tail - sq_head;
+    if (avail > ctx->sq_entries) avail = ctx->sq_entries;
+    if (to_submit > avail) to_submit = avail;
 
-    while (submitted < to_submit && sq_head != sq_tail) {
-        yamring_sqe_t sqe = ctx->sqes[sq_head & h->sq_mask];
+    while (submitted < to_submit && sq_head != sq_tail && submitted < ctx->sq_entries) {
+        yamring_sqe_t sqe = ctx->sqes[sq_head & (ctx->sq_entries - 1u)];
         sq_head++;
         submitted++;
         h->total_submitted++;
@@ -520,13 +572,31 @@ i64 sys_yamring_ctl(int ring_fd, u32 op, u64 arg, u32 nr_args) {
     i64 rc = -EINVAL;
 
     if (op == YAMRING_CTL_REG_BUFFERS && arg && nr_args <= YAMRING_MAX_FIXED_BUF) {
-        yr_copy_from_user(ctx->fixed_bufs, arg, (usize)nr_args * sizeof(yamring_iovec_t));
-        ctx->fixed_buf_count = nr_args;
-        rc = 0;
+        yamring_iovec_t tmp[YAMRING_MAX_FIXED_BUF];
+        if (nr_args == 0) {
+            ctx->fixed_buf_count = 0;
+            rc = 0;
+        } else if (yr_copy_from_user(tmp, arg, (usize)nr_args * sizeof(yamring_iovec_t)) != 0) {
+            rc = -14;
+        } else {
+            bool ok = true;
+            for (u32 i = 0; i < nr_args; i++) {
+                if (tmp[i].len > 0 && !yr_user_range_ok(tmp[i].base, (usize)tmp[i].len)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                memcpy(ctx->fixed_bufs, tmp, (usize)nr_args * sizeof(yamring_iovec_t));
+                ctx->fixed_buf_count = nr_args;
+                rc = 0;
+            } else {
+                rc = -14;
+            }
+        }
     } else if (op == YAMRING_CTL_STATS && arg) {
         u64 stats[2] = { ctx->hdr->total_submitted, ctx->hdr->total_completed };
-        yr_copy_to_user(arg, stats, sizeof(stats));
-        rc = 0;
+        rc = (yr_copy_to_user(arg, stats, sizeof(stats)) == 0) ? 0 : -14;
     }
 
     vfs_file_release(rf);

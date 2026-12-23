@@ -41,7 +41,8 @@ below is the prose version of some part of it.
 | [yamweb-databases.md](yamweb-databases.md) | `YamWeb` (`HTTP/1.1`, `h2`, `TLS 1.3`, `ACMEv2`, `FastCGI`, `WS`/`SSE`, rolling reload), `pg16d`, `mysqld`, `SQLite 3`, `yamwebctl`, `2 MiB` SHM & `YamFS` PIT snapshots |
 | [cloud-ops-yampods.md](cloud-ops-yampods.md) | `/sbin/yamd` DAG supervisor, `/bin/ypkg3` + atomic `YamFS` A/B boot rollback, `/bin/yamctl` `YamPods` namespaces, musl DB POSIX SDK, `/bin/cloud-init`, `/bin/ysh`, `/bin/yamlog` |
 | [cloud-certification-lts.md](cloud-certification-lts.md) | `1.0.0-LTS`: `NO_HZ` + `kvm-clock` + `virtio-rng` ChaCha20 CSPRNG, `make cloud-images` (EC2/GCE/Proxmox/KVM), `/bin/yam-fuzz`, `/bin/cloud-soak`, `SOURCE_DATE_EPOCH` reproducible builds & signed SPDX/CycloneDX SBOMs |
-| [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input |
+| [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input, AHCI/xHCI, I2C/SPI/GPIO, `igb` NIC baseline |
+| [hcl.md](hcl.md) | Versioned NIC Hardware Compatibility List and `make verify-hcl` probe contract |
 | [probes.md](probes.md) | The four probe scripts and how to add another |
 
 ## Honesty
@@ -49,6 +50,7 @@ below is the prose version of some part of it.
 | Page | Covers |
 | --- | --- |
 | [known-issues.md](known-issues.md) | Everything currently broken, stubbed, or deliberately deferred |
+| [stub-contract.md](stub-contract.md) | Complete inventory of `-ENOSYS` syscalls, stubs, and no-op shims |
 | [roadmap.md](roadmap.md) | Implemented milestones and verification history |
 
 `known-issues.md` is not an appendix — it is the page to read before trusting

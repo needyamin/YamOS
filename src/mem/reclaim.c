@@ -9,6 +9,7 @@
 #include "reclaim.h"
 #include "pmm.h"
 #include "vmm.h"
+#include "swap.h"
 #include "oom.h"
 #include "slab.h"
 #include "heap.h"
@@ -45,6 +46,17 @@ static u64 g_stat_writebacks = 0;
 static u64 g_stat_dirty      = 0;
 static u64 g_lru_clock       = 0;
 static bool g_daemon_started = false;
+static u64 g_stat_mglru_aged = 0;
+static u64 g_stat_mglru_evictions = 0;
+static u64 g_mglru_cycles = 0;
+
+static inline u8 mglru_page_gen(const page_t *pg) {
+    return (u8)((pg->flags & PAGE_GEN_MASK) >> PAGE_GEN_SHIFT);
+}
+static inline void mglru_set_gen(page_t *pg, u8 gen) {
+    if (gen >= MGLRU_NR_GENS) gen = MGLRU_NR_GENS - 1;
+    pg->flags = (pg->flags & ~PAGE_GEN_MASK) | ((u32)gen << PAGE_GEN_SHIFT);
+}
 
 /* ---- FNV-1a Keying ---- */
 static u64 fnv1a_file_key(int mount_idx, const char *path) {
@@ -240,9 +252,39 @@ static void lru_add_inactive_locked(page_t *pg) {
     if (pg->lru_state != PAGE_LRU_NONE) return;
     pg->flags |= PAGE_FLAG_LRU;
     pg->flags &= ~PAGE_FLAG_ACTIVE;
+    mglru_set_gen(pg, 0);
     pg->last_access = ++g_lru_clock;
     lru_push_head(&g_inactive_head, &g_inactive_tail, pg, PAGE_LRU_INACTIVE);
     g_inactive_count++;
+}
+
+/* Multi-generational LRU aging pass: referenced pages are promoted to the
+ * youngest generation (0) and have their hardware reference bit cleared;
+ * unreferenced pages advance one generation (capped at gen 3). */
+u64 mglru_age(void) {
+    u64 aged = 0;
+    u64 f = spin_lock_irqsave(&g_reclaim_lock);
+    g_mglru_cycles++;
+    for (int list = 0; list < 2; list++) {
+        page_t *cur = (list == 0) ? g_active_tail : g_inactive_tail;
+        while (cur) {
+            page_t *prev = cur->lru_prev;
+            if (cur->flags & PAGE_FLAG_REFERENCED) {
+                cur->flags &= ~PAGE_FLAG_REFERENCED;
+                mglru_set_gen(cur, 0);
+            } else {
+                u8 g = mglru_page_gen(cur);
+                if (g < MGLRU_NR_GENS - 1) {
+                    mglru_set_gen(cur, (u8)(g + 1));
+                    aged++;
+                }
+            }
+            cur = prev;
+        }
+    }
+    spin_unlock_irqrestore(&g_reclaim_lock, f);
+    __atomic_fetch_add(&g_stat_mglru_aged, aged, __ATOMIC_RELAXED);
+    return aged;
 }
 
 static void lru_remove_locked(page_t *pg) {
@@ -260,6 +302,7 @@ void pagecache_mark_accessed(page_t *pg) {
     if (!pg) return;
     u64 f = spin_lock_irqsave(&g_reclaim_lock);
     pg->last_access = ++g_lru_clock;
+    mglru_set_gen(pg, 0);
     if (pg->lru_state == PAGE_LRU_INACTIVE) {
         if (pg->flags & PAGE_FLAG_REFERENCED) {
             /* Second hit promotes Inactive -> Active */
@@ -578,6 +621,7 @@ u64 reclaim_shrink(u64 target_pages) {
     if (target_pages == 0) return 0;
     u64 reclaimed = 0;
     u32 empty_passes = 0;
+    (void)mglru_age();
 
     while (reclaimed < target_pages) {
         page_t *cands[MAX_SHRINK_BATCH];
@@ -601,6 +645,8 @@ u64 reclaim_shrink(u64 target_pages) {
                 lru_unlink(&g_active_head, &g_active_tail, pg);
                 if (g_active_count > 0) g_active_count--;
                 pg->flags &= ~PAGE_FLAG_ACTIVE;
+                u8 g = mglru_page_gen(pg);
+                if (g < MGLRU_NR_GENS - 1) mglru_set_gen(pg, (u8)(g + 1));
                 lru_push_head(&g_inactive_head, &g_inactive_tail, pg, PAGE_LRU_INACTIVE);
                 pg->flags |= PAGE_FLAG_LRU;
                 g_inactive_count++;
@@ -608,43 +654,55 @@ u64 reclaim_shrink(u64 target_pages) {
             }
         }
 
-        /* Step 2: Scan Inactive tail for clean, unpinned, cache-only pages */
-        u64 inact_scan = g_inactive_count;
-        u64 scanned = 0;
-        page_t *cur = g_inactive_tail;
-        while (cur && scanned < inact_scan && nc < MAX_SHRINK_BATCH &&
-               (reclaimed + nc) < target_pages) {
-            page_t *prev = cur->lru_prev;
-            scanned++;
+        /* Step 2: Scan Inactive tail for clean, unpinned, cache-only pages.
+         * Pass 0 prefers pages that have aged past the youngest generation;
+         * pass 1 falls back to gen-0 pages only if no older candidates exist. */
+        for (int sel_pass = 0; sel_pass < 2; sel_pass++) {
+            bool allow_young = (sel_pass == 1);
+            u64 inact_scan = g_inactive_count;
+            u64 scanned = 0;
+            page_t *cur = g_inactive_tail;
+            while (cur && scanned < inact_scan && nc < MAX_SHRINK_BATCH &&
+                   (reclaimed + nc) < target_pages) {
+                page_t *prev = cur->lru_prev;
+                scanned++;
 
-            if (cur->flags & PAGE_FLAG_REFERENCED) {
-                /* Give second chance: promote to Active */
-                cur->flags &= ~PAGE_FLAG_REFERENCED;
+                if (cur->flags & PAGE_FLAG_REFERENCED) {
+                    /* Give second chance: promote to Active */
+                    cur->flags &= ~PAGE_FLAG_REFERENCED;
+                    mglru_set_gen(cur, 0);
+                    lru_unlink(&g_inactive_head, &g_inactive_tail, cur);
+                    if (g_inactive_count > 0) g_inactive_count--;
+                    lru_push_head(&g_active_head, &g_active_tail, cur, PAGE_LRU_ACTIVE);
+                    cur->flags |= PAGE_FLAG_LRU | PAGE_FLAG_ACTIVE;
+                    g_active_count++;
+                    rotated++;
+                    cur = prev;
+                    continue;
+                }
+
+                if (!allow_young && mglru_page_gen(cur) == 0) {
+                    cur = prev;
+                    continue;
+                }
+
+                if ((cur->flags & (PAGE_FLAG_DIRTY | PAGE_FLAG_LOCKED | PAGE_FLAG_WRITEBACK)) ||
+                    __atomic_load_n(&cur->refcount, __ATOMIC_ACQUIRE) != 1 ||
+                    cur->mapping == NULL) {
+                    cur = prev;
+                    continue;
+                }
+
                 lru_unlink(&g_inactive_head, &g_inactive_tail, cur);
                 if (g_inactive_count > 0) g_inactive_count--;
-                lru_push_head(&g_active_head, &g_active_tail, cur, PAGE_LRU_ACTIVE);
-                cur->flags |= PAGE_FLAG_LRU | PAGE_FLAG_ACTIVE;
-                g_active_count++;
-                rotated++;
+                cur->flags &= ~(PAGE_FLAG_LRU | PAGE_FLAG_ACTIVE);
+                __atomic_or_fetch(&cur->flags, PAGE_FLAG_LOCKED, __ATOMIC_ACQ_REL);
+                cands[nc] = cur;
+                cand_as[nc] = pagecache_get_as(cur->mapping);
+                nc++;
                 cur = prev;
-                continue;
             }
-
-            if ((cur->flags & (PAGE_FLAG_DIRTY | PAGE_FLAG_LOCKED | PAGE_FLAG_WRITEBACK)) ||
-                __atomic_load_n(&cur->refcount, __ATOMIC_ACQUIRE) != 1 ||
-                cur->mapping == NULL) {
-                cur = prev;
-                continue;
-            }
-
-            lru_unlink(&g_inactive_head, &g_inactive_tail, cur);
-            if (g_inactive_count > 0) g_inactive_count--;
-            cur->flags &= ~(PAGE_FLAG_LRU | PAGE_FLAG_ACTIVE);
-            __atomic_or_fetch(&cur->flags, PAGE_FLAG_LOCKED, __ATOMIC_ACQ_REL);
-            cands[nc] = cur;
-            cand_as[nc] = pagecache_get_as(cur->mapping);
-            nc++;
-            cur = prev;
+            if (nc > 0) break;
         }
         spin_unlock_irqrestore(&g_reclaim_lock, rf);
 
@@ -677,6 +735,7 @@ u64 reclaim_shrink(u64 target_pages) {
                 __atomic_and_fetch(&pg->flags, ~PAGE_FLAG_LOCKED, __ATOMIC_ACQ_REL);
                 pmm_page_unref(page_to_phys(pg));
                 __atomic_fetch_add(&g_stat_evictions, 1, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&g_stat_mglru_evictions, 1, __ATOMIC_RELAXED);
                 reclaimed++;
             } else {
                 u64 r2 = spin_lock_irqsave(&g_reclaim_lock);
@@ -691,27 +750,37 @@ u64 reclaim_shrink(u64 target_pages) {
 }
 
 static u64 pmm_reclaim_hook(u64 target_pages) {
-    u64 madv = vmm_reclaim_madv_free(target_pages);
-    if (madv >= target_pages) {
+    /* Phase 8 t1: swap anonymous pages to zram0 first, then MADV_FREE, then
+     * clean page-cache eviction. PSI pressure notifications stay wired. */
+    u64 sw = vmm_reclaim_swap(target_pages);
+    if (sw >= target_pages) {
         oom_notify_pressure(YAM_PRESSURE_LOW, NULL);
-        return madv;
+        return sw;
     }
-    u64 ev = reclaim_shrink(target_pages - madv);
+    u64 madv = vmm_reclaim_madv_free(target_pages - sw);
+    if (sw + madv >= target_pages) {
+        oom_notify_pressure(YAM_PRESSURE_LOW, NULL);
+        return sw + madv;
+    }
+    u64 ev = reclaim_shrink(target_pages - sw - madv);
     oom_notify_pressure(pmm_is_low_memory() ? YAM_PRESSURE_CRITICAL : YAM_PRESSURE_LOW, NULL);
-    return madv + ev;
+    return sw + madv + ev;
 }
 
 /* ---- Background Writeback & Pressure Reclaim Daemon ---- */
 
 static void pagecache_writeback_task(void *arg) {
     (void)arg;
+    u32 tick = 0;
     for (;;) {
         task_sleep_ms(200);
         if (__atomic_load_n(&g_stat_dirty, __ATOMIC_RELAXED) > 0) {
             (void)pagecache_writeback_all();
         }
+        if ((++tick % 5u) == 0) (void)mglru_age();
         if (pmm_is_low_memory()) {
             oom_notify_pressure(YAM_PRESSURE_CRITICAL, NULL);
+            (void)vmm_reclaim_swap(128);
             (void)vmm_reclaim_madv_free(128);
             (void)reclaim_shrink(128);
         }
@@ -735,16 +804,41 @@ void pagecache_start_daemon(void) {
 
 void pagecache_get_stats(pagecache_stats_t *out) {
     if (!out) return;
+    memset(out, 0, sizeof(*out));
     u64 f = spin_lock_irqsave(&g_reclaim_lock);
     out->active_pages = g_active_count;
     out->inactive_pages = g_inactive_count;
     out->cached_pages = g_active_count + g_inactive_count;
+    for (page_t *pg = g_active_head; pg; pg = pg->lru_next) {
+        u8 g = mglru_page_gen(pg);
+        if (g < MGLRU_NR_GENS) out->mglru_gen_pages[g]++;
+    }
+    for (page_t *pg = g_inactive_head; pg; pg = pg->lru_next) {
+        u8 g = mglru_page_gen(pg);
+        if (g < MGLRU_NR_GENS) out->mglru_gen_pages[g]++;
+    }
     spin_unlock_irqrestore(&g_reclaim_lock, f);
     out->dirty_pages = __atomic_load_n(&g_stat_dirty, __ATOMIC_RELAXED);
     out->hits        = __atomic_load_n(&g_stat_hits, __ATOMIC_RELAXED);
     out->misses      = __atomic_load_n(&g_stat_misses, __ATOMIC_RELAXED);
     out->evictions   = __atomic_load_n(&g_stat_evictions, __ATOMIC_RELAXED);
     out->writebacks  = __atomic_load_n(&g_stat_writebacks, __ATOMIC_RELAXED);
+    out->mglru_aged  = __atomic_load_n(&g_stat_mglru_aged, __ATOMIC_RELAXED);
+    out->mglru_evictions = __atomic_load_n(&g_stat_mglru_evictions, __ATOMIC_RELAXED);
+    u64 total_lookups = out->hits + out->misses;
+    out->hit_rate_permille = total_lookups ? (out->hits * 1000ULL) / total_lookups : 0;
+    /* Fragmentation: number of live address_space objects per cached page,
+     * scaled to a percentage (clamped at 100). Many small caches = higher. */
+    u32 as_count = 0;
+    u64 af = spin_lock_irqsave(&g_as_hash_lock);
+    for (u32 b = 0; b < AS_HASH_BUCKETS; b++) {
+        for (address_space_t *as = g_as_buckets[b]; as; as = as->hash_next) {
+            if (as->active) as_count++;
+        }
+    }
+    spin_unlock_irqrestore(&g_as_hash_lock, af);
+    u64 frag = out->cached_pages ? ((u64)as_count * 100ULL) / out->cached_pages : 0;
+    out->fragmentation_pct = frag > 100ULL ? 100ULL : frag;
 }
 
 /* ---- Self-Test: Radix Page Cache + Dirty Writeback + Clean Eviction ---- */
@@ -818,7 +912,12 @@ void reclaim_self_test(void) {
     int wb = pagecache_writeback_as(as);
     if (wb != 4 || g_test_backing_writes != 4 || g_test_backing[0] != 0xA0) ok = false;
 
-    /* 3. Trigger clean page reclaim (evict all 32 clean pages) */
+    /* 3. Trigger clean page reclaim (evict all 32 clean pages).
+     * Run two MGLRU aging passes first: the first clears the reference
+     * bits set by the reads above, the second advances those now-cold
+     * pages past generation 0 so reclaim can prefer them. */
+    (void)mglru_age();
+    (void)mglru_age();
     u64 ev = reclaim_shrink(64);
     if (ev < 32) ok = false;
 
@@ -842,8 +941,18 @@ void reclaim_self_test(void) {
     u64 dh = s1.hits - s0.hits;
     u64 dm = s1.misses - s0.misses;
     u64 hit_pct = (dh + dm) > 0 ? (dh * 100ULL) / (dh + dm) : 0;
+    bool mglru_ok = (s1.mglru_aged > s0.mglru_aged) &&
+                    (s1.mglru_gen_pages[0] + s1.mglru_gen_pages[1] +
+                     s1.mglru_gen_pages[2] + s1.mglru_gen_pages[3] <= s1.cached_pages);
+    ok = ok && mglru_ok;
 
     kprintf_color(ok ? 0xFF00FF88 : 0xFFFF3333,
                   "[PAGECACHE] Radix hit_rate=%lu%% (%lu/%lu) writebacks=%d evicted=%lu: %s\n",
                   hit_pct, dh, dh + dm, wb, ev, ok ? "PASS" : "[ FAIL ]");
+    kprintf_color(ok ? 0xFF00FF88 : 0xFFFF3333,
+                  "[MGLRU] generations=%d aged=%lu evictions=%lu hit_rate=%lu‰ frag=%lu%%: %s\n",
+                  MGLRU_NR_GENS, (unsigned long)s1.mglru_aged,
+                  (unsigned long)s1.mglru_evictions,
+                  (unsigned long)s1.hit_rate_permille, (unsigned long)s1.fragmentation_pct,
+                  mglru_ok ? "PASS" : "[ FAIL ]");
 }

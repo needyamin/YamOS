@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 #include "../libyam/syscall.h"
+#include "../libyam/posix.h"
 
 #define PAL_EPERM        1
 #define PAL_ENOENT       2
@@ -17,6 +18,22 @@
 #define PAL_ECONNRESET   104
 #define PAL_ETIMEDOUT    110
 #define PAL_ECONNREFUSED 111
+#define PAL_ESRCH        3
+#define PAL_ENOEXEC      8
+#define PAL_EBADF        9
+#define PAL_EACCES       13
+#define PAL_EFAULT       14
+#define PAL_EEXIST       17
+#define PAL_ENOTDIR      20
+#define PAL_EISDIR       21
+#define PAL_ENFILE       23
+#define PAL_EMFILE       24
+#define PAL_ENOSPC       28
+#define PAL_EPIPE        32
+#define PAL_ERANGE       34
+#define PAL_ENAMETOOLONG 36
+#define PAL_ENOTEMPTY    39
+
 
 int *__errno_location(void);
 void *malloc(size_t size);
@@ -26,11 +43,29 @@ void *memset(void *dst, int c, size_t n);
 void *memcpy(void *dst, const void *src, size_t n);
 size_t strlen(const char *s);
 char *strncpy(char *dst, const char *src, size_t n);
+int strcmp(const char *a, const char *b);
+char *getenv(const char *name);
+int open(const char *path, int oflag, ...);
+int close(int fd);
+int dup2(int oldfd, int newfd);
+int chdir(const char *path);
 int64_t read(int fd, void *buf, size_t count);
 int64_t write(int fd, const void *buf, size_t count);
 int64_t readv(int fd, const void *iov, int iovcnt);
 int64_t writev(int fd, const void *iov, int iovcnt);
 void __yam_pal_thread_init(void);
+
+int *__errno_location(void);
+
+static int pal_posix_ret(long rc) {
+    if (rc < 0) {
+        long e = -rc;
+        if (e <= 0 || e >= 4096) e = PAL_EIO;
+        *__errno_location() = (int)e;
+        return -1;
+    }
+    return (int)rc;
+}
 
 extern void (*__init_array_start[])(void);
 extern void (*__init_array_end[])(void);
@@ -81,16 +116,36 @@ int setuid(uint32_t uid) {
 }
 int setgid(uint32_t gid) { (void)gid; return 0; }
 int setgroups(size_t size, const uint32_t *list) { (void)size; (void)list; return 0; }
-int setpgid(int pid, int pgid) { (void)pid; (void)pgid; return 0; }
-int setsid(void) { return getpid(); }
+int setpgid(int pid, int pgid) {
+    long rc = (long)syscall3(SYS_JOB_CTL, YAM_JOB_SETPGID, (uint64_t)(int64_t)pid, (uint64_t)(int64_t)pgid);
+    if (rc < 0) { *__errno_location() = (int)(-rc); return -1; }
+    return 0;
+}
+int getpgrp(void) {
+    long rc = (long)syscall3(SYS_JOB_CTL, YAM_JOB_GETPGRP, 0, 0);
+    if (rc < 0) return pal_posix_ret(rc);
+    return (int)rc;
+}
+int getpgid(int pid) { (void)pid; return getpgrp(); }
+int setsid(void) {
+    long rc = (long)syscall3(SYS_JOB_CTL, YAM_JOB_SETSID, 0, 0);
+    if (rc < 0) { pal_posix_ret(rc); return -1; }
+    return (int)rc;
+}
+int getsid(int pid) {
+    (void)pid;
+    long rc = (long)syscall3(SYS_JOB_CTL, YAM_JOB_GETSID, 0, 0);
+    if (rc < 0) return pal_posix_ret(rc);
+    return (int)rc;
+}
 int fork(void) {
     int rc = (int)syscall0(SYS_FORK);
-    if (rc < 0) *__errno_location() = PAL_ENOMEM;
+    if (rc < 0) { *__errno_location() = PAL_ENOMEM; return -1; }
     return rc;
 }
 int waitpid(int pid, int *status, int options) {
     int rc = (int)syscall3(SYS_WAITPID, (uint64_t)(int64_t)pid, (uint64_t)(uintptr_t)status, (uint64_t)(uint32_t)options);
-    if (rc < 0) *__errno_location() = PAL_EINVAL;
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
     return rc;
 }
 int waitid(int idtype, int id, void *infop, int options) {
@@ -99,14 +154,45 @@ int waitid(int idtype, int id, void *infop, int options) {
     return -1;
 }
 int execvp(const char *file, char *const argv[]) {
-    int rc = (int)syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)file, (uint64_t)(uintptr_t)argv, (uint64_t)(uintptr_t)environ);
+    if (!file || !file[0]) { *__errno_location() = PAL_ENOENT; return -1; }
+    bool has_slash = false;
+    for (const char *p = file; *p; p++) {
+        if (*p == '/') { has_slash = true; break; }
+    }
+    if (has_slash) {
+        syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)file, (uint64_t)(uintptr_t)argv,
+                 (uint64_t)(uintptr_t)environ);
+        *__errno_location() = PAL_ENOENT;
+        return -1;
+    }
+    const char *path = getenv("PATH");
+    if (!path || !path[0]) path = "/bin:/usr/bin:/sbin:/usr/sbin";
+    const char *seg = path;
+    char cand[256];
+    while (*seg) {
+        const char *end = seg;
+        while (*end && *end != ':') end++;
+        size_t dlen = (size_t)(end - seg);
+        size_t flen = strlen(file);
+        if (dlen > 0 && dlen + 1 + flen < sizeof(cand)) {
+            size_t k = 0;
+            for (size_t i = 0; i < dlen; i++) cand[k++] = seg[i];
+            cand[k++] = '/';
+            for (size_t i = 0; i < flen; i++) cand[k++] = file[i];
+            cand[k] = 0;
+            syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)cand, (uint64_t)(uintptr_t)argv,
+                     (uint64_t)(uintptr_t)environ);
+        }
+        if (!*end) break;
+        seg = end + 1;
+    }
     *__errno_location() = PAL_ENOENT;
-    return rc;
+    return -1;
 }
 int kill(int pid, int sig) {
     int rc = (int)syscall2(SYS_KILL, (uint64_t)(int64_t)pid, (uint64_t)(uint32_t)sig);
-    if (rc < 0) *__errno_location() = PAL_EINVAL;
-    return rc;
+    if (rc < 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    return 0;
 }
 int killpg(int pgrp, int sig) { return kill(-pgrp, sig); }
 int pause(void) { syscall1(SYS_SLEEPMS, 50); *__errno_location() = PAL_EINTR; return -1; }
@@ -447,31 +533,341 @@ int64_t sendfile(int out_fd, int in_fd, int64_t *offset, size_t count) {
     if (rc < 0) { *__errno_location() = (int)-rc; return -1; }
     return rc;
 }
-int inotify_init1(int flags) { (void)flags; *__errno_location() = PAL_ENOSYS; return -1; }
-int inotify_add_watch(int fd, const char *pathname, uint32_t mask) { (void)fd; (void)pathname; (void)mask; *__errno_location() = PAL_ENOSYS; return -1; }
+int inotify_init1(int flags);
+int inotify_init(void) { return inotify_init1(0); }
+int inotify_init1(int flags) {
+    long rc = (long)syscall4(SYS_INOTIFY_CTL, YAM_INOTIFY_CTL_INIT,
+                             (uint64_t)(uint32_t)flags, 0, 0);
+    return pal_posix_ret(rc);
+}
+int inotify_add_watch(int fd, const char *pathname, uint32_t mask) {
+    if (!pathname) { *__errno_location() = PAL_EINVAL; return -1; }
+    long rc = (long)syscall4(SYS_INOTIFY_CTL, YAM_INOTIFY_CTL_ADD_WATCH,
+                             (uint64_t)(int64_t)fd, (uint64_t)(uintptr_t)pathname,
+                             (uint64_t)mask);
+    return pal_posix_ret(rc);
+}
+int inotify_rm_watch(int fd, int wd) {
+    long rc = (long)syscall4(SYS_INOTIFY_CTL, YAM_INOTIFY_CTL_RM_WATCH,
+                             (uint64_t)(int64_t)fd, (uint64_t)(int64_t)wd, 0);
+    return pal_posix_ret(rc);
+}
 int dl_iterate_phdr(int (*cb)(void *, size_t, void *), void *data) { (void)cb; (void)data; return 0; }
 void *dlopen(const char *filename, int flags) { (void)filename; (void)flags; *__errno_location() = PAL_ENOSYS; return NULL; }
-void *dlsym(void *handle, const char *symbol) { (void)handle; (void)symbol; return NULL; }
-int dlclose(void *handle) { (void)handle; return 0; }
-int pidfd_getpid(int fd) { (void)fd; *__errno_location() = PAL_ENOSYS; return -1; }
-int pidfd_spawnp(int *pidfd, const char *file, const void *fa, const void *attr, char *const argv[], char *const envp[]) { (void)pidfd; (void)file; (void)fa; (void)attr; (void)argv; (void)envp; *__errno_location() = PAL_ENOSYS; return PAL_ENOSYS; }
-int posix_spawnp(int *pid, const char *file, const void *fa, const void *attr, char *const argv[], char *const envp[]) { (void)pid; (void)file; (void)fa; (void)attr; (void)argv; (void)envp; return PAL_ENOSYS; }
-int posix_spawn_file_actions_init(void *fa) { (void)fa; return 0; }
-int posix_spawn_file_actions_destroy(void *fa) { (void)fa; return 0; }
-int posix_spawn_file_actions_adddup2(void *fa, int fildes, int newfildes) { (void)fa; (void)fildes; (void)newfildes; return 0; }
-int posix_spawn_file_actions_addchdir(void *fa, const char *path) { (void)fa; (void)path; return PAL_ENOSYS; }
-int posix_spawn_file_actions_addchdir_np(void *fa, const char *path) { (void)fa; (void)path; return PAL_ENOSYS; }
-int posix_spawnattr_init(void *attr) { (void)attr; return 0; }
-int posix_spawnattr_destroy(void *attr) { (void)attr; return 0; }
-int posix_spawnattr_setflags(void *attr, short flags) { (void)attr; (void)flags; return 0; }
-int posix_spawnattr_setpgroup(void *attr, int pgroup) { (void)attr; (void)pgroup; return 0; }
-int posix_spawnattr_setsigdefault(void *attr, const void *sigdefault) { (void)attr; (void)sigdefault; return 0; }
-int posix_openpt(int flags) { (void)flags; *__errno_location() = PAL_ENOSYS; return -1; }
-int grantpt(int fd) { (void)fd; return -1; }
-int unlockpt(int fd) { (void)fd; return -1; }
-int ptsname(int fd, char *buf, size_t buflen) { (void)fd; (void)buf; (void)buflen; return -1; }
-int tcgetattr(int fd, void *t) { (void)fd; (void)t; *__errno_location() = PAL_ENOTTY; return -1; }
-int tcsetattr(int fd, int a, const void *t) { (void)fd; (void)a; (void)t; *__errno_location() = PAL_ENOTTY; return -1; }
+void *dlsym(void *handle, const char *symbol) { (void)handle; (void)symbol; *__errno_location() = PAL_ENOSYS; return NULL; }
+int dlclose(void *handle) { (void)handle; *__errno_location() = PAL_ENOSYS; return -1; }
+
+/* ---- pidfd ---- */
+int pidfd_open(int pid, unsigned int flags) {
+    long rc = (long)syscall4(SYS_PIDFD_CTL, YAM_PIDFD_CTL_OPEN,
+                             (uint64_t)(int64_t)pid, (uint64_t)flags, 0);
+    return pal_posix_ret(rc);
+}
+int pidfd_send_signal(int fd, int sig, void *info, unsigned int flags) {
+    (void)info;
+    long rc = (long)syscall4(SYS_PIDFD_CTL, YAM_PIDFD_CTL_SEND_SIGNAL,
+                             (uint64_t)(int64_t)fd, (uint64_t)(int64_t)sig,
+                             (uint64_t)flags);
+    return pal_posix_ret(rc);
+}
+int pidfd_getpid(int fd) {
+    long rc = (long)syscall4(SYS_PIDFD_CTL, YAM_PIDFD_CTL_GETPID,
+                             (uint64_t)(int64_t)fd, 0, 0);
+    return pal_posix_ret(rc);
+}
+
+/* ---- posix_spawn ---- */
+int posix_spawn_file_actions_init(posix_spawn_file_actions_t *fa) {
+    if (!fa) return PAL_EINVAL;
+    memset(fa, 0, sizeof(*fa));
+    fa->used = 1;
+    return 0;
+}
+int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *fa) {
+    if (!fa) return PAL_EINVAL;
+    memset(fa, 0, sizeof(*fa));
+    return 0;
+}
+static yam_spawn_action_t *pal_new_action(posix_spawn_file_actions_t *fa, int *err) {
+    if (!fa || fa->count < 0 || fa->count >= YAM_SPAWN_MAX_ACTIONS) {
+        if (err) *err = PAL_EAGAIN;
+        return NULL;
+    }
+    yam_spawn_action_t *a = &fa->acts[fa->count];
+    memset(a, 0, sizeof(*a));
+    fa->used = 1;
+    if (err) *err = 0;
+    return a;
+}
+int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fa_v, int fildes, int newfildes) {
+    if (fildes < 0 || newfildes < 0) return PAL_EBADF;
+    int err = 0;
+    yam_spawn_action_t *a = pal_new_action((posix_spawn_file_actions_t *)fa_v, &err);
+    if (!a) return err;
+    a->type = YAM_SPAWN_ACTION_DUP2;
+    a->fd = fildes;
+    a->newfd = newfildes;
+    ((posix_spawn_file_actions_t *)fa_v)->count++;
+    return 0;
+}
+int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fa_v, int fildes, const char *path, int oflag, unsigned int mode) {
+    posix_spawn_file_actions_t *fa = fa_v;
+    if (fildes < 0) return PAL_EBADF;
+    if (!path) return PAL_EINVAL;
+    if (strlen(path) >= sizeof(((yam_spawn_action_t *)0)->path)) return PAL_ENAMETOOLONG;
+    int err = 0;
+    yam_spawn_action_t *a = pal_new_action(fa, &err);
+    if (!a) return err;
+    a->type = YAM_SPAWN_ACTION_OPEN;
+    a->fd = fildes;
+    a->flags = oflag;
+    a->mode = (int)mode;
+    strncpy(a->path, path, sizeof(a->path) - 1);
+    fa->count++;
+    return 0;
+}
+int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fa_v, int fildes) {
+    if (fildes < 0) return PAL_EBADF;
+    int err = 0;
+    yam_spawn_action_t *a = pal_new_action((posix_spawn_file_actions_t *)fa_v, &err);
+    if (!a) return err;
+    a->type = YAM_SPAWN_ACTION_CLOSE;
+    a->fd = fildes;
+    ((posix_spawn_file_actions_t *)fa_v)->count++;
+    return 0;
+}
+static int pal_add_chdir(posix_spawn_file_actions_t *fa, const char *path) {
+    if (!path) return PAL_EINVAL;
+    if (strlen(path) >= sizeof(((yam_spawn_action_t *)0)->path)) return PAL_ENAMETOOLONG;
+    int err = 0;
+    yam_spawn_action_t *a = pal_new_action(fa, &err);
+    if (!a) return err;
+    a->type = YAM_SPAWN_ACTION_CHDIR;
+    strncpy(a->path, path, sizeof(a->path) - 1);
+    fa->count++;
+    return 0;
+}
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fa_v, const char *path) {
+    return pal_add_chdir((posix_spawn_file_actions_t *)fa_v, path);
+}
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *fa_v, const char *path) {
+    return pal_add_chdir((posix_spawn_file_actions_t *)fa_v, path);
+}
+int posix_spawnattr_init(posix_spawnattr_t *attr) {
+    if (!attr) return PAL_EINVAL;
+    memset(attr, 0, sizeof(*attr));
+    attr->used = 1;
+    return 0;
+}
+int posix_spawnattr_destroy(posix_spawnattr_t *attr) {
+    if (!attr) return PAL_EINVAL;
+    memset(attr, 0, sizeof(*attr));
+    return 0;
+}
+int posix_spawnattr_setflags(posix_spawnattr_t *attr, short flags) {
+    if (!attr) return PAL_EINVAL;
+    attr->flags = flags;
+    return 0;
+}
+int posix_spawnattr_setpgroup(posix_spawnattr_t *attr, int pgroup) {
+    if (!attr) return PAL_EINVAL;
+    attr->pgroup = pgroup;
+    return 0;
+}
+int posix_spawnattr_setsigdefault(posix_spawnattr_t *attr, const unsigned long *sigdefault) {
+    if (!attr || !sigdefault) return PAL_EINVAL;
+    attr->sigdefault = *sigdefault;
+    return 0;
+}
+int posix_spawnattr_setsigmask(posix_spawnattr_t *attr, const unsigned long *sigmask) {
+    if (!attr || !sigmask) return PAL_EINVAL;
+    attr->sigmask = *sigmask;
+    return 0;
+}
+static int pal_spawn_apply_attr(const posix_spawnattr_t *attr) {
+    if (!attr || !attr->used) return 0;
+    if (attr->flags & POSIX_SPAWN_SETSID) {
+        if (setsid() < 0) return *__errno_location() ? *__errno_location() : PAL_EPERM;
+    }
+    if (attr->flags & POSIX_SPAWN_SETPGROUP) {
+        if (setpgid(0, attr->pgroup) < 0) return *__errno_location() ? *__errno_location() : PAL_EPERM;
+    }
+    return 0;
+}
+static int pal_spawn_apply_actions(const posix_spawn_file_actions_t *fa) {
+    if (!fa) return 0;
+    int n = fa->count;
+    if (n > YAM_SPAWN_MAX_ACTIONS) n = YAM_SPAWN_MAX_ACTIONS;
+    for (int i = 0; i < n; i++) {
+        const yam_spawn_action_t *a = &fa->acts[i];
+        if (a->type == YAM_SPAWN_ACTION_DUP2) {
+            if (dup2(a->fd, a->newfd) < 0) return *__errno_location() ? *__errno_location() : PAL_EBADF;
+        } else if (a->type == YAM_SPAWN_ACTION_OPEN) {
+            int fd = open(a->path, a->flags, (unsigned int)a->mode);
+            if (fd < 0) return *__errno_location() ? *__errno_location() : PAL_ENOENT;
+            if (fd != a->fd) {
+                if (dup2(fd, a->fd) < 0) {
+                    int e = *__errno_location() ? *__errno_location() : PAL_EIO;
+                    close(fd);
+                    return e;
+                }
+                close(fd);
+            }
+        } else if (a->type == YAM_SPAWN_ACTION_CLOSE) {
+            close(a->fd);
+        } else if (a->type == YAM_SPAWN_ACTION_CHDIR) {
+            if (chdir(a->path) < 0) return *__errno_location() ? *__errno_location() : PAL_ENOENT;
+        }
+    }
+    return 0;
+}
+static int pal_spawn_search_path(const char *file, char *out, size_t cap) {
+    if (!file || !file[0]) return PAL_ENOENT;
+    for (const char *p = file; *p; p++) {
+        if (*p == '/') {
+            if (strlen(file) >= cap) return PAL_ENAMETOOLONG;
+            strncpy(out, file, cap - 1);
+            out[cap - 1] = 0;
+            return 0;
+        }
+    }
+    const char *path = getenv("PATH");
+    if (!path || !path[0]) path = "/bin:/usr/bin:/sbin:/usr/sbin";
+    const char *seg = path;
+    while (*seg) {
+        const char *end = seg;
+        while (*end && *end != ':') end++;
+        size_t dlen = (size_t)(end - seg);
+        if (dlen > 0 && dlen + 1 + strlen(file) < cap) {
+            size_t k = 0;
+            for (size_t i = 0; i < dlen; i++) out[k++] = seg[i];
+            out[k++] = '/';
+            for (const char *f = file; *f; f++) out[k++] = *f;
+            out[k] = 0;
+            int fd = open(out, 0);
+            if (fd >= 0) {
+                close(fd);
+                return 0;
+            }
+        }
+        if (!*end) break;
+        seg = end + 1;
+    }
+    return PAL_ENOENT;
+}
+static int pal_spawn_common(int *pid, const char *path, const void *fa_v,
+                            const void *attr_v, char *const argv[],
+                            char *const envp[]) {
+    if (!pid || !path || !path[0]) return PAL_EINVAL;
+    int rc = fork();
+    if (rc < 0) return *__errno_location() ? *__errno_location() : PAL_EAGAIN;
+    if (rc == 0) {
+        int e = pal_spawn_apply_attr((const posix_spawnattr_t *)attr_v);
+        if (e == 0) e = pal_spawn_apply_actions((const posix_spawn_file_actions_t *)fa_v);
+        if (e == 0) {
+            syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)argv,
+                     (uint64_t)(uintptr_t)(envp ? envp : environ));
+            e = *__errno_location() ? *__errno_location() : PAL_ENOEXEC;
+        }
+        _exit(e > 0 && e < 256 ? e : 127);
+    }
+    *pid = rc;
+    return 0;
+}
+int posix_spawn(int *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    return pal_spawn_common(pid, path, fa, attr, argv, envp);
+}
+int posix_spawnp(int *pid, const char *file, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    char resolved[256];
+    int e = pal_spawn_search_path(file, resolved, sizeof(resolved));
+    if (e != 0) return e;
+    return pal_spawn_common(pid, resolved, fa, attr, argv, envp);
+}
+int pidfd_spawn(int *pidfd, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    int pid = 0;
+    int rc = posix_spawn(&pid, path, fa, attr, argv, envp);
+    if (rc != 0) return rc;
+    int pfd = pidfd_open(pid, 0);
+    if (pfd < 0) return *__errno_location() ? *__errno_location() : PAL_EIO;
+    if (pidfd) *pidfd = pfd;
+    return 0;
+}
+int pidfd_spawnp(int *pidfd, const char *file, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+    int pid = 0;
+    int rc = posix_spawnp(&pid, file, fa, attr, argv, envp);
+    if (rc != 0) return rc;
+    int pfd = pidfd_open(pid, 0);
+    if (pfd < 0) return *__errno_location() ? *__errno_location() : PAL_EIO;
+    if (pidfd) *pidfd = pfd;
+    return 0;
+}
+
+/* ---- PTY / termios ---- */
+int posix_openpt(int flags) {
+    long rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_OPEN_MASTER,
+                             (uint64_t)(uint32_t)flags, 0, 0);
+    return pal_posix_ret(rc);
+}
+int grantpt(int fd) {
+    long rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_GRANT, (uint64_t)(int64_t)fd, 0, 0);
+    return pal_posix_ret(rc);
+}
+int unlockpt(int fd) {
+    long rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_UNLOCK, (uint64_t)(int64_t)fd, 0, 0);
+    return pal_posix_ret(rc);
+}
+int ptsname_r(int fd, char *buf, size_t buflen) {
+    if (!buf || buflen == 0) { *__errno_location() = PAL_EINVAL; return -1; }
+    long rc = (long)syscall4(SYS_PTY_CTL, YAM_PTY_PTSNAME,
+                             (uint64_t)(int64_t)fd, (uint64_t)(uintptr_t)buf,
+                             (uint64_t)buflen);
+    return pal_posix_ret(rc);
+}
+char *ptsname(int fd) {
+    static char g_pts_name[64];
+    if (ptsname_r(fd, g_pts_name, sizeof(g_pts_name)) != 0) return NULL;
+    return g_pts_name;
+}
+int tcgetattr(int fd, void *t) {
+    if (!t) { *__errno_location() = PAL_EINVAL; return -1; }
+    long rc = (long)syscall3(SYS_IOCTL, (uint64_t)(int64_t)fd, YAM_TCGETS,
+                             (uint64_t)(uintptr_t)t);
+    return pal_posix_ret(rc);
+}
+int tcsetattr(int fd, int a, const void *t) {
+    if (!t) { *__errno_location() = PAL_EINVAL; return -1; }
+    uint64_t req = YAM_TCSETS;
+    if (a == 1) req = YAM_TCSETSW;
+    else if (a == 2) req = YAM_TCSETSF;
+    long rc = (long)syscall3(SYS_IOCTL, (uint64_t)(int64_t)fd, req,
+                             (uint64_t)(uintptr_t)t);
+    return pal_posix_ret(rc);
+}
+int tcgetpgrp(int fd) {
+    int pg = 0;
+    long rc = (long)syscall3(SYS_IOCTL, (uint64_t)(int64_t)fd, YAM_TIOCGPGRP,
+                             (uint64_t)(uintptr_t)&pg);
+    if (rc < 0) return pal_posix_ret(rc);
+    return pg;
+}
+int tcsetpgrp(int fd, int pgrp) {
+    int p = pgrp;
+    long rc = (long)syscall3(SYS_IOCTL, (uint64_t)(int64_t)fd, YAM_TIOCSPGRP,
+                             (uint64_t)(uintptr_t)&p);
+    return pal_posix_ret(rc);
+}
+void cfmakeraw(void *t_v) {
+    yam_termios_t *t = (yam_termios_t *)t_v;
+    if (!t) return;
+    t->c_iflag &= ~(YAM_IGNBRK | YAM_BRKINT | YAM_PARMRK | YAM_ISTRIP |
+                    YAM_INLCR | YAM_IGNCR | YAM_ICRNL | YAM_IXON);
+    t->c_oflag &= ~YAM_OPOST;
+    t->c_lflag &= ~(YAM_ECHO | YAM_ECHONL | YAM_ICANON | YAM_ISIG | YAM_IEXTEN);
+    t->c_cflag &= ~(YAM_CSIZE | YAM_PARENB);
+    t->c_cflag |= YAM_CS8;
+    t->c_cc[YAM_VMIN] = 1;
+    t->c_cc[YAM_VTIME] = 0;
+}
 int chroot(const char *path) { (void)path; *__errno_location() = PAL_EPERM; return -1; }
 
 /* ---- Minimal unwind / panic-abort symbols ---- */

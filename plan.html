@@ -1,0 +1,1060 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YamOS — Master Engineering &amp; Remediation Plan</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface: #f8f9fa;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #111827;
+    --muted: #4b5563;
+    --code-bg: #f3f4f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --surface: #16181d;
+      --border: #262a33;
+      --border-strong: #343946;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --code-bg: #1d2028;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .container {
+    max-width: 1020px;
+    margin: 0 auto;
+    padding: 28px 20px 64px;
+  }
+  header {
+    border-bottom: 1px solid var(--border-strong);
+    padding-bottom: 18px;
+    margin-bottom: 20px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .subtitle {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13.5px;
+  }
+  .status-bar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    padding: 10px 14px;
+    margin-bottom: 20px;
+  }
+  .counter {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  button, input[type="search"] {
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    padding: 5px 10px;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:hover {
+    background: var(--code-bg);
+  }
+  input[type="search"] {
+    min-width: 210px;
+  }
+  .notes {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 12px 14px;
+    margin-bottom: 22px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .notes strong {
+    color: var(--text);
+  }
+  .notes ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+  }
+  .toc {
+    border: 1px solid var(--border);
+    padding: 10px 14px;
+    margin-bottom: 24px;
+    font-size: 12.5px;
+  }
+  .toc-title {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+  .toc-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 4px 16px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .toc a {
+    color: var(--text);
+    text-decoration: none;
+  }
+  .toc a:hover {
+    text-decoration: underline;
+  }
+  .phase {
+    border: 1px solid var(--border-strong);
+    margin-bottom: 20px;
+    background: var(--bg);
+  }
+  .phase-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 14px;
+  }
+  .phase-header input[type="checkbox"],
+  .task-item input[type="checkbox"] {
+    margin: 3px 0 0;
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+    flex-shrink: 0;
+    accent-color: var(--text);
+  }
+  .phase-heading-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .phase-title {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .phase-title label {
+    cursor: pointer;
+  }
+  .phase-desc {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .phase-count {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .phase.is-checked .phase-title label {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+  .task-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .task-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .task-item:last-child {
+    border-bottom: 0;
+  }
+  .task-item.gate-item {
+    background: var(--surface);
+  }
+  .task-content {
+    flex: 1;
+    min-width: 0;
+  }
+  .task-label {
+    display: block;
+    font-weight: 600;
+    cursor: pointer;
+    line-height: 1.4;
+  }
+  .task-item.is-checked .task-label,
+  .task-item.is-checked .task-detail {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+  .tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
+    margin-right: 6px;
+  }
+  .task-files {
+    display: block;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .task-detail {
+    margin: 4px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    padding: 0 4px;
+  }
+  footer {
+    margin-top: 28px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>YamOS — Master Engineering &amp; Remediation Plan</h1>
+    <p class="subtitle">Code-verified execution plan derived from <code>kernal.html</code> and live repository audit. Covers all existing kernel/userland defects, security hardening gaps, POSIX compatibility stubs, and deferred subsystem expansions.</p>
+  </header>
+
+  <div class="status-bar">
+    <div class="counter" id="progressCounter">Completed: 0 / 0 tasks (0 / 0 phases)</div>
+    <div class="controls">
+      <input type="search" id="filterInput" placeholder="Filter tasks, files, syscalls..." aria-label="Filter tasks">
+      <button type="button" id="resetBtn">Reset</button>
+    </div>
+  </div>
+
+  <div class="notes">
+    <strong>Engineering Invariants &amp; Verified Baseline:</strong>
+    <ul>
+      <li><strong>Ring-0 purity:</strong> Pure integer kernel code (<code>-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel</code>), zero warnings under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>, zero <code>|| true</code> test masking.</li>
+      <li><strong>Spid3r synchronization:</strong> Any task touching <code>../spid3r</code> must complete all 4 mandatory steps in <code>AGENTS.md</code> (<code>bug.html</code>, protection ledgers, <code>master_plan.html</code>, and Spid3r CI gates).</li>
+      <li><strong>Already verified in tree (calibrated out of duplicate work):</strong> TCP 3-way handshake <code>SYN_RCVD</code> accept gating + <code>SO_RCVTIMEO</code>, EEVDF per-CPU RB-tree + idle work-stealing + tickless <code>NO_HZ</code>, 16/16 bit-for-bit reproducible builds + Ed25519-signed SPDX/CycloneDX SBOMs, and kernel Ed25519 trust keyring.</li>
+    </ul>
+  </div>
+
+  <nav class="toc" aria-label="Phases">
+    <div class="toc-title">Execution Phases</div>
+    <ul class="toc-list">
+      <li><a href="#phase-1">Phase 1: Version Truth, Syscall ABI &amp; Contract Drift [P0]</a></li>
+      <li><a href="#phase-2">Phase 2: VFS DAC, Control-Plane Auth &amp; Credentials [P0]</a></li>
+      <li><a href="#phase-3">Phase 3: Usercopy Safety, Thread-Safe errno &amp; Futex/VM [P0]</a></li>
+      <li><a href="#phase-4">Phase 4: Service Supervisor, /dev/fb0 &amp; Clean Shutdown [P1]</a></li>
+      <li><a href="#phase-5">Phase 5: CI Gate Strictness, QEMU Matrix &amp; Fuzzing [P1]</a></li>
+      <li><a href="#phase-6">Phase 6: POSIX &amp; Linux Compatibility Surface [P1]</a></li>
+      <li><a href="#phase-7">Phase 7: OVMF Secure Boot, Seccomp &amp; Volume Crypto [P1]</a></li>
+      <li><a href="#phase-8">Phase 8: Swap/zram, Multi-Disk YamFS, ext4 &amp; AHCI/xHCI [P2]</a></li>
+      <li><a href="#phase-9">Phase 9: IPv6, VLAN, WireGuard, BBRv2, HTTP/3 &amp; NUMA [P2]</a></li>
+      <li><a href="#phase-10">Phase 10: Installer TUI, Cloud Ops, 24h Soak &amp; Multi-Arch [P2]</a></li>
+    </ul>
+  </nav>
+
+  <!-- PHASE 1 -->
+  <section class="phase" id="phase-1">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-1" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-1"><span class="tag">[P0]</span>Phase 1: Version Truth, Syscall ABI Surface &amp; Contract Drift</label></h2>
+        <p class="phase-desc">Eliminate version string drift, close undispatched syscall holes, replace hardcoded boot service assertions, and automate contract checking.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-1">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p1-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p1-t1"><span class="tag">[P0]</span>Unify single-source kernel version reporting in uname and docs</label>
+          <span class="task-files">src/cpu/syscall.c:2905 &middot; src/include/yamos_version.h &middot; docs/build.md:98</span>
+          <p class="task-detail">Include <code>yamos_version.h</code> in <code>sys_uname_user()</code> so <code>u.release</code> emits <code>YAMOS_VERSION</code> (<code>1.0.0-LTS</code>) instead of hardcoded <code>"1.0.0-p10"</code>. Update <code>docs/build.md</code> example from <code>"0.6.0-server"</code> and remove any remaining hardcoded release literals.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p1-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p1-t2"><span class="tag">[P0]</span>Close syscall dispatch table holes and return standard -ENOSYS</label>
+          <span class="task-files">src/kernel/api/syscall.h &middot; src/cpu/syscall.c</span>
+          <p class="task-detail">Wire explicit dispatch entries for <code>SYS_IRQ_SUBSCRIBE</code> (32), <code>SYS_TOUCH_CALIBRATE</code> (56), <code>SYS_TOUCH_GET_SLOTS</code> (57), and <code>SYS_GESTURE_CONFIG</code> (58) (implementing or returning <code>-ENOSYS</code> <code>-38</code> instead of generic <code>-1</code>), and change unknown syscalls in <code>syscall_dispatch_inner()</code> default branch to return <code>-ENOSYS</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p1-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p1-t3"><span class="tag">[P0]</span>Replace hardcoded 10/15 service-count check with manifest-driven verification</label>
+          <span class="task-files">src/os/bin/init.c &middot; scripts/verify_log.py:33</span>
+          <p class="task-detail">Derive expected enabled vs skipped boot services from a single service manifest / structured boot summary line listing exact started and skipped service names rather than relying on literal <code>"System ready - 10/15 services started"</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p1-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p1-t4"><span class="tag">[P1]</span>Normalize stub / ENOSYS error contracts across devfs, libc, PAL, and futex</label>
+          <span class="task-files">src/os/dev/devfs.c &middot; src/os/lib/libc/ &middot; src/os/lib/pal/yam_pal_*.c &middot; src/sched/wait.c</span>
+          <p class="task-detail">Audit every placeholder stub so none return silent success or ambiguous <code>-1</code> without errno; standardize unsupported operations on <code>-ENOSYS</code>/<code>-EOPNOTSUPP</code> and publish a checked-in stub inventory mapping each entry to its implementation phase.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p1-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p1-t5"><span class="tag">[P1]</span>Reconcile architecture/known-issues docs and add automated CI drift checker</label>
+          <span class="task-files">docs/architecture.md &middot; docs/known-issues.md &middot; tools/ci/check_kernel_contracts.py &middot; Makefile</span>
+          <p class="task-detail">Fix outdated doc statements (e.g. demand paging/CoW claims in <code>docs/architecture.md</code>) and add <code>tools/ci/check_kernel_contracts.py</code> to verify version literals, <code>0..SYS_MAX-1</code> syscall dispatch coverage, and service manifest parity on every build.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p1-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p1-gate"><span class="tag">[GATE]</span>Phase 1 Exit Gate: Truthful ABI &amp; Contract Verification</label>
+          <span class="task-files">make verify-log &middot; python3 tools/ci/check_kernel_contracts.py</span>
+          <p class="task-detail">Clean build under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>; <code>uname -r</code> and boot banner match <code>1.0.0-LTS</code>; zero undispatched <code>SYS_*</code> constants; <code>check_kernel_contracts.py</code> and <code>make verify-log</code> pass.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 2 -->
+  <section class="phase" id="phase-2">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-2" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-2"><span class="tag">[P0]</span>Phase 2: VFS Discretionary Access Control, Control-Plane Auth &amp; Credentials</label></h2>
+        <p class="phase-desc">Enforce Unix UID/GID/mode permissions in VFS, gate every privileged control syscall, tighten YamGraph default profiles, and unify Argon2id credential provisioning.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-2">7 / 7</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-t1"><span class="tag">[P0]</span>Enforce owner/group/other mode bits (POSIX DAC) across VFS operations</label>
+          <span class="task-files">src/fs/vfs.c &middot; src/fs/yamfs/yamfs.c &middot; src/sched/sched.h</span>
+          <p class="task-detail">Check task <code>uid</code>/<code>gid</code> against inode <code>uid</code>, <code>gid</code>, and <code>0777</code> mode bits on file open (read/write/trunc), exec, directory search/traversal, unlink, and rename alongside YamGraph capability checks, returning <code>-EACCES</code> on denial.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-t2"><span class="tag">[P0]</span>Authorize chmod, chown, setxattr, and removexattr mutations</label>
+          <span class="task-files">src/fs/vfs.c:3033-3075 &middot; src/cpu/syscall.c:1313-1378</span>
+          <p class="task-detail">Require <code>uid == 0</code> or file owner for <code>sys_chmod</code> (clearing SUID/SGID on non-root writes), restrict <code>sys_chown</code> UID changes strictly to <code>uid == 0</code>, authorize xattr mutations, return <code>-EPERM</code> on violation, and emit audit records.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-t3"><span class="tag">[P0]</span>Enforce open flags (O_NOFOLLOW, O_DIRECTORY, O_EXCL) and chroot-safe symlinks</label>
+          <span class="task-files">src/fs/vfs.c &middot; src/fs/yamfs/yamfs.c</span>
+          <p class="task-detail">Honor <code>O_NOFOLLOW</code> (<code>-ELOOP</code>), <code>O_DIRECTORY</code> (<code>-ENOTDIR</code>), <code>O_EXCL|O_CREAT</code> (<code>-EEXIST</code>), and <code>O_CLOEXEC</code> uniformly; canonicalize symlinks and <code>..</code> relative to <code>task->root_dir</code> so absolute symlinks and mount crossings cannot escape a chroot/pod.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-t4"><span class="tag">[P0]</span>Gate every control-plane syscall opcode with privilege/capability checks and audit</label>
+          <span class="task-files">src/cpu/syscall.c &middot; src/nexus/ns.c &middot; src/os/services/config/ab_boot.c</span>
+          <p class="task-detail">Add explicit <code>uid == 0</code> + <code>syscall_require_cap()</code> authorization and audit events to mutating branches of <code>SYS_CGROUP_CTL</code>, <code>SYS_NET_CTL</code>, <code>SYS_YAMFS_CTL</code>, <code>SYS_YFW_CTL</code>, <code>SYS_NS_CTL</code> (unshare/enter/chroot/hostname), <code>SYS_BOOT_CTL</code> (A/B rollback), and <code>SYS_MEM_PRESSURE</code>; reject unknown opcodes with <code>-EOPNOTSUPP</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-t5"><span class="tag">[P1]</span>Tighten default YamGraph capability profiles to least privilege</label>
+          <span class="task-files">src/nexus/graph.c &middot; src/nexus/capability.c &middot; src/fs/elf.c</span>
+          <p class="task-detail">Separate administrative control rights from standard read/write rights in <code>cap_profile_defaults</code> so <code>YAM_PROFILE_USER</code> and <code>YAM_PROFILE_NET_WORKER</code> cannot exercise kernel control-plane or cross-tenant mutations while preserving service profiles and attenuation.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-t6" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-t6"><span class="tag">[P0]</span>Unify password hashing on Argon2id and remove unconditional default credentials</label>
+          <span class="task-files">src/os/bin/init.c:869 &middot; src/os/apps/authd.matrix:282 &middot; src/os/services/config/yamos_config.c</span>
+          <p class="task-detail">Retire the duplicate stretched-SHA-256 verifier in <code>yamos_config.c</code> in favor of <code>authd</code> Argon2id; lock unprovisioned accounts by default unless explicitly provisioned via NoCloud <code>user-data</code>, interactive <code>setup</code>, or explicit CI test-seed config, with <code>must_change</code> rotation support and buffer zeroization.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p2-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p2-gate"><span class="tag">[GATE]</span>Phase 2 Exit Gate: Negative Authorization &amp; Zero-Trust Red-Team Suite</label>
+          <span class="task-files">src/os/apps/p8_redteam_test.c &middot; make verify-p8 &middot; make verify-p10</span>
+          <p class="task-detail">Unprivileged UID 1000 negative tests receive <code>-EACCES</code>/<code>-EPERM</code> across DAC modes, <code>chmod</code>/<code>chown</code>, chroot symlink escapes, and all control-plane opcodes; audit hash-chain records denials; <code>make verify-p8</code> and <code>make verify-p10</code> pass.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 3 -->
+  <section class="phase" id="phase-3">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-3" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-3"><span class="tag">[P0]</span>Phase 3: Usercopy Safety, Thread-Safe libc errno, Futex &amp; VM Hardening</label></h2>
+        <p class="phase-desc">Eliminate multi-threaded errno races in libc, harden every user pointer/length boundary, complete futex opcodes, and verify zero resource leaks under stress.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-3">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p3-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p3-t1"><span class="tag">[P0]</span>Replace global libc errno with per-thread TLS __errno_location()</label>
+          <span class="task-files">src/os/lib/libc/stdio.c:11 &middot; src/os/lib/libc/include/errno.h &middot; src/os/lib/libc/</span>
+          <p class="task-detail">Back <code>errno</code> via <code>*__errno_location()</code> stored in the thread control block (<code>%fs:0</code>, matching <code>yam_pal_thread.c</code>) and normalize all libc syscall wrappers so negative kernel returns set accurate positive POSIX <code>errno</code> codes.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p3-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p3-t2"><span class="tag">[P0]</span>Audit all syscall user-pointer, string, iovec, and length-overflow boundaries</label>
+          <span class="task-files">src/cpu/syscall.c &middot; src/fs/poll.c &middot; src/ipc/yamring.c</span>
+          <p class="task-detail">Centralize checked user-range, NUL-terminated string copy (returning <code>-EFAULT</code>/<code>-ENAMETOOLONG</code> instead of silent truncation), <code>iovec</code> sum overflow, and array count multiplication helpers across all 152 syscall entry handlers.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p3-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p3-t3"><span class="tag">[P1]</span>Complete futex requeue, wake-op, and robust-list owner-death cleanup</label>
+          <span class="task-files">src/sched/wait.c &middot; src/sched/sched.c</span>
+          <p class="task-detail">Implement <code>FUTEX_REQUEUE</code>, <code>FUTEX_CMP_REQUEUE</code>, and <code>FUTEX_WAKE_OP</code> in <code>sys_futex()</code>, and walk <code>task->robust_list_head</code> on thread exit to set <code>FUTEX_OWNER_DIED</code> and wake waiters cleanly.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p3-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p3-t4"><span class="tag">[P1]</span>Audit process, thread, FD, pipe, epoll, and socket unwind/exhaustion paths</label>
+          <span class="task-files">src/sched/sched.c &middot; src/fs/vfs.c &middot; src/fs/elf.c &middot; src/ipc/pipe.c</span>
+          <p class="task-detail">Verify reference counts and cleanup on failed <code>fork</code>/<code>execve</code>, concurrent <code>O_CLOEXEC</code>, and table full conditions (<code>-EMFILE</code>/<code>-ENFILE</code>/<code>-EAGAIN</code>); expose kernel object allocation counters in <code>/proc/kstats</code> to assert zero post-stress leaks.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p3-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p3-t5"><span class="tag">[P1]</span>Stress-test CoW faults, 2 MiB huge-page splits, TLB shootdowns, OOM, and cgroup limits</label>
+          <span class="task-files">src/mem/vmm.c &middot; src/mem/oom.c &middot; src/sched/cgroup.c</span>
+          <p class="task-detail">Add adversarial multi-threaded fork+CoW+munmap+TLB shootdown stress, allocation-failure injection during page fault handling, and uniform cgroup v2 + per-task RLIMIT enforcement across <code>fork</code>, <code>mmap</code>, <code>brk</code>, and FD creation.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p3-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p3-gate"><span class="tag">[GATE]</span>Phase 3 Exit Gate: Syscall Boundary, Concurrency &amp; VM Zero-Leak Sign-Off</label>
+          <span class="task-files">make verify-p1 &middot; make verify-p4 &middot; make verify-p5</span>
+          <p class="task-detail">Multi-threaded <code>errno</code> isolation, futex requeue/owner-death tests, hostile-pointer syscall fuzzing, and VM/CoW/OOM stress all pass with object and page counters returning to exact baseline and zero lockdep or kernel faults.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 4 -->
+  <section class="phase" id="phase-4">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-4" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-4"><span class="tag">[P1]</span>Phase 4: Service Supervisor, /dev/fb0 Framebuffer &amp; Clean Shutdown</label></h2>
+        <p class="phase-desc">Upgrade cooperative init into an automatic service supervisor, expose structured health, wire /dev/fb0 to the framebuffer driver, and implement graceful shutdown.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-4">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p4-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p4-t1"><span class="tag">[P1]</span>Add automatic service restart, exponential backoff, quarantine, and readiness probes</label>
+          <span class="task-files">src/os/bin/init.c &middot; src/os/apps/yamd.matrix</span>
+          <p class="task-detail">Extend the kernel/init service manager with per-service restart policies (<code>never</code>, <code>on-failure</code>, <code>always</code>), backoff delays, crash-loop quarantine thresholds, critical/optional flags, and readiness checks distinguishing process spawn from port/IPC readiness.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p4-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p4-t2"><span class="tag">[P1]</span>Expose structured /proc/services health and task-crash fault diagnostics</label>
+          <span class="task-files">src/os/proc/procfs.c &middot; src/cpu/idt.c &middot; src/sched/sched.c</span>
+          <p class="task-detail">Publish machine-readable service status in <code>/proc/services</code> (state, PID, restart count, last exit code/signal, skipped reason) and record user-task crash diagnostics (faulting RIP, CR2, error code, syscall number) to syslog and per-subsystem error counters.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p4-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p4-t3"><span class="tag">[P2]</span>Harden syslog rotation/ENOSPC handling and cron job validation</label>
+          <span class="task-files">src/os/bin/init.c</span>
+          <p class="task-detail">Ensure syslog handles disk-full without blocking callers, rotates atomically with timestamps/severity levels, and flushes on shutdown; harden cron parser validation, job serialization, and execution audit logging.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p4-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p4-t4"><span class="tag">[P1]</span>Implement privilege-gated ordered graceful shutdown and reboot</label>
+          <span class="task-files">src/os/bin/init.c &middot; src/fs/vfs.c &middot; src/fs/bcache.c &middot; src/cpu/power.c</span>
+          <p class="task-detail">Stop supervised services in reverse dependency order (<code>SIGTERM</code> then bounded timeout <code>SIGKILL</code>), flush VFS/YamFS transactions and buffer cache, sync block drivers, and invoke ACPI S5 poweroff or clean reset.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p4-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p4-t5"><span class="tag">[P1]</span>Replace /dev/fb0 stubs with real GOP/Limine framebuffer read, write, mmap, and ioctl</label>
+          <span class="task-files">src/os/dev/devfs.c:233-238 &middot; src/drivers/video/framebuffer.c &middot; src/cpu/syscall.c</span>
+          <p class="task-detail">Wire <code>/dev/fb0</code> in <code>devfs.c</code> to the Limine/UEFI GOP linear framebuffer with bounds-checked pixel <code>read</code>/<code>write</code>, userland <code>mmap</code>, and mode/stride query <code>ioctl</code>, falling back cleanly to <code>-ENODEV</code> on headless serial boots.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p4-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p4-gate"><span class="tag">[GATE]</span>Phase 4 Exit Gate: Supervision, Framebuffer &amp; Clean-Reboot Sign-Off</label>
+          <span class="task-files">make verify-p9 &middot; make verify-p10</span>
+          <p class="task-detail">Killed daemon auto-restarts with backoff and quarantines on crash loop; <code>/proc/services</code> matches live state; write-then-graceful-reboot preserves YamFS files with zero dirty blocks; <code>/dev/fb0</code> write/mmap test passes under graphical QEMU and headless boot stays clean.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 5 -->
+  <section class="phase" id="phase-5">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-5" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-5"><span class="tag">[P1]</span>Phase 5: CI Gate Strictness, QEMU Hardware Matrix &amp; Continuous Fuzzing</label></h2>
+        <p class="phase-desc">Eliminate remaining Makefile fallback masks, pin third-party sources by hash, test across BIOS/UEFI/SMP/RAM matrices, and run continuous fuzzers.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-5">5 / 5</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p5-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p5-t1"><span class="tag">[P1]</span>Remove remaining Makefile staging masks and add strict gate report validation</label>
+          <span class="task-files">Makefile &middot; scripts/*.py &middot; tools/ci/run_gates.py</span>
+          <p class="task-detail">Replace remaining <code>2&gt;/dev/null || true</code> staging lines in <code>Makefile</code> with explicit file checks and wrap all <code>verify-*</code> scripts in a runner that fails on non-zero exit, zero executed assertions, or unexpected skipped tests.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p5-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p5-t2"><span class="tag">[P1]</span>Pin third_party vendor trees with SHA-256 lockfile verification</label>
+          <span class="task-files">third_party/ &middot; tools/ci/verify_vendor_lock.py &middot; scripts/generate_sbom.py</span>
+          <p class="task-detail">Record exact upstream tags/commits and tree hashes for mbedTLS, SQLite3, FatFs, and Limine in a checked-in vendor lockfile verified during <code>make sbom</code> and <code>make verify-reproducible</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p5-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p5-t3"><span class="tag">[P1]</span>Add multi-cell QEMU verification matrix (BIOS/UEFI, SMP 1/2/4/8, RAM &amp; NIC/Block)</label>
+          <span class="task-files">scripts/verify_matrix.py &middot; Makefile</span>
+          <p class="task-detail">Execute core boot, SMP, memory, storage, and networking probes across BIOS and UEFI OVMF, 1/2/4/8 vCPUs, 256 MiB low-RAM and 2 GiB profiles, and <code>virtio-blk</code>/<code>virtio-scsi</code>/<code>nvme</code> + <code>virtio-net</code>/<code>e1000</code> combinations.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p5-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p5-t4"><span class="tag">[P1]</span>Expand continuous fuzzing &amp; static analysis for syscalls, VFS/YamFS, and TCP/DNS</label>
+          <span class="task-files">fuzz/ &middot; src/os/apps/yam_fuzz.c &middot; Makefile</span>
+          <p class="task-detail">Add corpus-backed fuzz harnesses for path/symlink traversal, YamFS B+tree/superblock corruption, TCP option/SACK framing, DNS/DHCP packets, and YamFilter rules, plus compiler static-analysis (<code>-fanalyzer</code>) and inline-asm audit checks.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p5-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p5-gate"><span class="tag">[GATE]</span>Phase 5 Exit Gate: Strict Reproducible Matrix &amp; Fuzz CI Green</label>
+          <span class="task-files">make verify-reproducible &middot; make sbom &middot; python3 scripts/verify_matrix.py</span>
+          <p class="task-detail">All <code>verify-log</code> through <code>verify-p11</code> gates, vendor lock check, QEMU hardware matrix cells, static analyzer, and fuzz corpora complete with zero crashes, zero lockdep warnings, and 16/16 bit-for-bit reproducible artifacts.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 6 -->
+  <section class="phase" id="phase-6">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-6" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-6"><span class="tag">[P1]</span>Phase 6: POSIX &amp; Linux Compatibility Surface (PTY, inotify, pidfd, dlopen)</label></h2>
+        <p class="phase-desc">Replace remaining ENOSYS stubs with real pseudo-terminals, filesystem watch events, process descriptors/posix_spawn, runtime dlopen, and opt-in Linux ABI translation.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-6">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p6-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p6-t1"><span class="tag">[P1]</span>Implement /dev/ptmx &amp; /dev/pts/* pseudo-terminals, termios, and job control</label>
+          <span class="task-files">src/os/dev/devfs.c &middot; src/os/dev/vtty.c &middot; src/os/lib/pal/yam_pal_net.c &middot; src/os/apps/yamssh.matrix</span>
+          <p class="task-detail">Add master/slave PTY allocation (<code>posix_openpt</code>, <code>grantpt</code>, <code>unlockpt</code>, <code>ptsname</code>), canonical/raw <code>termios</code> line discipline, <code>TIOCGWINSZ</code>/<code>TIOCSWINSZ</code>, foreground process groups, and <code>SIGINT</code>/<code>SIGTSTP</code>/<code>SIGCONT</code> job control for <code>ysh</code> and <code>yamssh</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p6-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p6-t2"><span class="tag">[P1]</span>Implement inotify file-event notification syscalls and epoll integration</label>
+          <span class="task-files">src/fs/vfs.c &middot; src/fs/poll.c &middot; src/os/lib/pal/yam_pal_net.c</span>
+          <p class="task-detail">Add <code>inotify_init1</code>, <code>inotify_add_watch</code>, and <code>inotify_rm_watch</code> backed by VFS hooks on create, write, close-write, move/rename, delete, and attrib changes, with pollable event queues and explicit <code>IN_Q_OVERFLOW</code> reporting.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p6-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p6-t3"><span class="tag">[P1]</span>Implement pidfd process descriptors and posix_spawn / posix_spawnp</label>
+          <span class="task-files">src/sched/sched.c &middot; src/fs/poll.c &middot; src/os/lib/libc/ &middot; src/os/lib/pal/yam_pal_net.c</span>
+          <p class="task-detail">Implement <code>pidfd_open</code>, <code>pidfd_send_signal</code>, and <code>pidfd_getpid</code> (waking <code>epoll</code> on process exit without PID-reuse races) plus <code>posix_spawn</code>/<code>posix_spawnp</code> supporting <code>dup2</code>, <code>open</code>, <code>close</code>, <code>chdir</code>, signal masks, and pgroup attributes.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p6-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p6-t4"><span class="tag">[P1]</span>Implement runtime dlopen/dlsym/dlclose in ld-yamos.so and libc system()/popen()</label>
+          <span class="task-files">src/os/lib/ldso/ &middot; src/os/lib/libc/stdlib.c &middot; src/os/lib/pal/yam_pal_net.c</span>
+          <p class="task-detail">Extend <code>ld-yamos.so</code> with reference-counted dynamic shared-object loading, relocation, constructor/destructor execution, and <code>dlopen</code>/<code>dlsym</code>/<code>dlclose</code>/<code>dlerror</code>; implement <code>system()</code> and <code>popen()</code> via <code>/bin/ysh -c</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p6-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p6-t5"><span class="tag">[P2]</span>Add opt-in ABI_PERSONALITY_LINUX syscall translation layer</label>
+          <span class="task-files">src/fs/elf.c &middot; src/cpu/syscall.c</span>
+          <p class="task-detail">Detect standard Linux x86_64 ELF binaries (<code>ELFOSABI_LINUX</code> / <code>.note.ABI-tag</code>) and dispatch through an opt-in Linux x86_64 syscall-number and struct-layout translation table covering core static/musl CLI and server utilities.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p6-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p6-gate"><span class="tag">[GATE]</span>Phase 6 Exit Gate: POSIX &amp; Linux Compatibility Conformance Suite</label>
+          <span class="task-files">make verify-p2 &middot; new posix conformance probe</span>
+          <p class="task-detail">Interactive PTY Ctrl-C/Ctrl-Z job control, <code>inotify</code>+<code>epoll</code> directory watcher, <code>pidfd</code>+<code>posix_spawnp</code> redirection/chdir, <code>dlopen</code> load/unload cycle, <code>system()</code>, and curated static Linux x86_64 binary smoke tests all pass with zero leaks.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 7 -->
+  <section class="phase" id="phase-7">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-7" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-7"><span class="tag">[P1]</span>Phase 7: Production Security — Live OVMF Secure Boot, Seccomp &amp; Volume Crypto</label></h2>
+        <p class="phase-desc">Verify UEFI Secure Boot live under OVMF firmware, decouple release signing keys from the repo, add per-process syscall filtering, and support encrypted storage + TPM 2.0.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-7">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p7-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p7-t1"><span class="tag">[P1]</span>Run live OVMF UEFI Secure Boot enforcement tests in CI</label>
+          <span class="task-files">Dockerfile &middot; scripts/p8_probe.py &middot; scripts/enroll_ovmf_vars.py</span>
+          <p class="task-detail">Bundle OVMF Secure Boot firmware in the build container, enroll custom <code>PK</code>/<code>KEK</code>/<code>db</code> into an OVMF vars flash image, boot the PE/COFF-signed EFI image to shell, and verify firmware rejection of unsigned and tampered kernels.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p7-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p7-t2"><span class="tag">[P0]</span>Externalize release signing keys and add key rotation / revocation lifecycle</label>
+          <span class="task-files">tools/ypkg/ &middot; scripts/sign_boot_modules.py &middot; src/security/keyring.c</span>
+          <p class="task-detail">Remove committed private release seeds from the repository (generating ephemeral dev keys locally under <code>build/keys/</code> when external KMS/env keys are absent), support multi-key IDs plus revocation lists in <code>keyring.c</code>, and add a CI secret-scan gate.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p7-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p7-t3"><span class="tag">[P1]</span>Implement irreversible per-task syscall sandboxing (seccomp-lite)</label>
+          <span class="task-files">src/cpu/syscall.c &middot; src/sched/sched.h &middot; src/security/audit.c</span>
+          <p class="task-detail">Add a sealable per-task syscall policy bitmap/rule table (<code>ALLOW</code>, <code>ERRNO</code>, <code>KILL</code>, <code>AUDIT</code>) inherited across <code>fork</code>/<code>execve</code> under <code>no_new_privs</code>, and apply strict syscall allowlists to <code>yamssh</code>, <code>yamweb</code>, <code>authd</code>, and <code>mtls-admin</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p7-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p7-t4"><span class="tag">[P2]</span>Add authenticated data-at-rest volume encryption backed by the kernel keyring</label>
+          <span class="task-files">src/security/keyring.c &middot; src/drivers/block/block.c &middot; src/fs/yamfs/yamfs.c</span>
+          <p class="task-detail">Extend <code>keyring.c</code> with access-controlled symmetric volume keys, implement sector/extent authenticated encryption (AES-256-XTS or ChaCha20-Poly1305) with boot/admin passphrase or sealed-key unlock, and zeroize key material on lock/unmount.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p7-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p7-t5"><span class="tag">[P2]</span>Implement TPM 2.0 CRB/TIS measured boot and signed remote attestation quotes</label>
+          <span class="task-files">src/drivers/crypto/tpm2.c &middot; src/boot/yamboot.c &middot; scripts/p8_probe.py</span>
+          <p class="task-detail">Add a TPM 2.0 driver tested against QEMU <code>swtpm</code>, extend PCRs for kernel, boot manifest, and cmdline, maintain a binary event log, and expose signed PCR quotes for remote attestation verification.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p7-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p7-gate"><span class="tag">[GATE]</span>Phase 7 Exit Gate: Production Trust Chain &amp; Sandbox Verification</label>
+          <span class="task-files">make verify-p8 &middot; secret scan &middot; OVMF + swtpm CI probes</span>
+          <p class="task-detail">Live OVMF Secure Boot accepts signed ISO and blocks tampered EFI; repo secret scan finds zero private keys; key-rotation drill passes; seccomp sandbox blocks forbidden syscalls with audit logs; encrypted volume and <code>swtpm</code> attestation probes pass.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 8 -->
+  <section class="phase" id="phase-8">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-8" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-8"><span class="tag">[P2]</span>Phase 8: Swap/zram Reclaim, Multi-Disk YamFS, ext4 &amp; AHCI/xHCI Hardware</label></h2>
+        <p class="phase-desc">Prevent OOM under anonymous memory pressure via zram/swap, add multi-disk RAID-1/RAID-Z and ext4 interoperability, and support physical AHCI SATA and USB xHCI buses.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-8">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p8-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p8-t1"><span class="tag">[P1]</span>Implement zram compressed RAM swap, block swap-out/in, and MGLRU page reclaim</label>
+          <span class="task-files">src/mem/reclaim.c &middot; src/mem/vmm.c &middot; src/drivers/block/zram.c</span>
+          <p class="task-detail">Add swap PTE encoding, an LZ4-lite integer-only <code>zram0</code> compressed swap device plus optional disk swap partition, and multi-generational LRU page aging integrated with PSI, cgroup memory limits, and page-cache hit/fragmentation telemetry.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p8-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p8-t2"><span class="tag">[P2]</span>Implement YamFS multi-disk Mirror / RAID-Z pools, online scrub, and self-repair</label>
+          <span class="task-files">src/fs/yamfs/yamfs.c &middot; src/kernel/yamfs_engine.c &middot; src/os/apps/yamfsctl.c</span>
+          <p class="task-detail">Support multi-device YamFS pools (2-way mirror and single-parity stripe), degraded reads when a disk fails, online xxHash64/CRC32C scrub with automatic bad-block healing from surviving replicas, and hot-replace rebuilds.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p8-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p8-t3"><span class="tag">[P2]</span>Add ext4 + JBD2 filesystem interoperability driver</label>
+          <span class="task-files">src/fs/ext4/ &middot; src/fs/vfs.c</span>
+          <p class="task-detail">Implement extent-based ext4 mounting (directories, regular files, symlinks, xattrs, POSIX permissions) starting with verified read-only support and adding JBD2 journal-ordered crash-safe writes validated by host <code>e2fsck -fn</code>.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p8-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p8-t4"><span class="tag">[P2]</span>Add PCI AHCI/SATA and USB 3.0 xHCI storage &amp; HID drivers with hotplug</label>
+          <span class="task-files">src/drivers/block/ahci.c &middot; src/drivers/usb/xhci.c &middot; src/drivers/bus/pci.c</span>
+          <p class="task-detail">Implement AHCI HBA port/DMA command-list block I/O and xHCI command/transfer/event rings for USB Mass Storage (BOT) and USB HID keyboard/mouse, handling hotplug attach and surprise removal cleanly without panics.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p8-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p8-t5"><span class="tag">[P2]</span>Add low-speed bus frameworks (I2C, SPI, GPIO) and ACPI thermal/power methods</label>
+          <span class="task-files">src/drivers/bus/ &middot; src/cpu/acpi.c</span>
+          <p class="task-detail">Provide controller abstractions and capability-gated devfs/ioctl access for I2C/SMBus, SPI, and GPIO alongside bounded ACPI AML evaluation for power button, thermal zones, and battery status.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p8-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p8-gate"><span class="tag">[GATE]</span>Phase 8 Exit Gate: Storage Resilience, Reclaim &amp; Bus Matrix Certified</label>
+          <span class="task-files">make verify-p4 &middot; make verify-p6 &middot; make verify-p8-hw &middot; AHCI/xHCI/ext4 QEMU gates</span>
+          <p class="task-detail">Anonymous memory overcommit swaps cleanly to <code>zram0</code> without OOM; YamFS mirror survives disk loss and repairs corrupted blocks on scrub; ext4 rw volume passes host <code>e2fsck</code>; QEMU AHCI and xHCI disks pass hotplug I/O stress.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 9 -->
+  <section class="phase" id="phase-9">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-9" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-9"><span class="tag">[P2]</span>Phase 9: Dual-Stack Networking (IPv6, VLAN, WireGuard, BBRv2, HTTP/3) &amp; Scale</label></h2>
+        <p class="phase-desc">Expand networking to IPv6, 802.1Q VLANs, WireGuard tunnels, pluggable BBRv2, and QUIC/HTTP/3 + Wasm workers while scaling across LA57, NUMA, and multi-queue CPUs.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-9">7 / 7</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-t1"><span class="tag">[P1]</span>Implement dual-stack IPv6, ICMPv6, NDP, SLAAC, DHCPv6, and IPv6 YamFilter</label>
+          <span class="task-files">src/net/ipv6.c &middot; src/net/tcp.c &middot; src/net/udp.c &middot; src/net/yamfilter/yamfilter.c</span>
+          <p class="task-detail">Add IPv6 packet routing, Neighbor Discovery, SLAAC/DHCPv6 address assignment, <code>AF_INET6</code> dual-stack TCP/UDP sockets, DNS <code>AAAA</code> resolution, and stateful IPv6 firewall rules in YamFilter.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-t2"><span class="tag">[P2]</span>Add IEEE 802.1Q VLAN virtual interfaces and per-VLAN firewall matching</label>
+          <span class="task-files">src/net/net.c &middot; src/cpu/syscall.c &middot; src/net/yamfilter/yamfilter.c</span>
+          <p class="task-detail">Support 802.1Q tag stripping/insertion, <code>eth0.&lt;vid&gt;</code> sub-interface creation via <code>SYS_NET_CTL</code>, and VLAN ID isolation rules in YamFilter.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-t3"><span class="tag">[P2]</span>Implement WireGuard-compatible encrypted tunnel interfaces (wg0)</label>
+          <span class="task-files">src/net/wireguard.c &middot; src/crypto/ &middot; src/os/apps/cli/ynet.matrix</span>
+          <p class="task-detail">Implement WireGuard <code>Noise_IK</code> handshake, ChaCha20-Poly1305 transport framing, anti-replay sliding window, timer keepalive/rekey, and peer routing interoperable with standard WireGuard peers.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-t4"><span class="tag">[P2]</span>Add pluggable TCP congestion control framework and integer BBRv2 pacing</label>
+          <span class="task-files">src/net/tcp.c &middot; src/net/net_socket.h</span>
+          <p class="task-detail">Refactor congestion control behind a function-pointer ops table keeping integer CUBIC as default and adding pure-integer BBRv2 bandwidth/RTT probing selectable per-socket (<code>TCP_CONGESTION</code>) and globally.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-t5"><span class="tag">[P2]</span>Add QUIC / HTTP/3 transport and capability-sandboxed Wasm edge workers to yamweb</label>
+          <span class="task-files">src/os/apps/yamweb.matrix &middot; src/os/lib/pal/yam_pal_p9.c</span>
+          <p class="task-detail">Add UDP QUIC TLS 1.3 stream multiplexing + HTTP/3 framing to <code>yamweb</code> along with fuel/memory-bounded Wasm request workers isolated by per-route YamGraph capabilities.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-t6" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-t6"><span class="tag">[P2]</span>Add periodic active-CPU balancer, /proc/metrics trace ring, LA57 paging, and NUMA</label>
+          <span class="task-files">src/sched/sched.c &middot; src/mem/pmm.c &middot; src/mem/vmm.c &middot; src/cpu/acpi.c</span>
+          <p class="task-detail">Complement idle work-stealing with periodic imbalanced-load migration, export low-overhead syscall/VM/IRQ latency histograms and a bounded trace ring, support CPUID-detected 5-level paging (<code>LA57</code>), and parse ACPI <code>SRAT</code>/<code>SLIT</code> for node-local PMM allocation.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p9-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p9-gate"><span class="tag">[GATE]</span>Phase 9 Exit Gate: Modern Protocol Interop &amp; High-Core/NUMA Scale Sign-Off</label>
+          <span class="task-files">make verify-p7 &middot; make verify-p9 &middot; QEMU LA57/NUMA &amp; benchmark gates</span>
+          <p class="task-detail">IPv6, 802.1Q VLAN, WireGuard peer interop, BBRv2 selection, and <code>yamweb</code> HTTP/3 + Wasm worker sandbox tests pass; QEMU boots cleanly with both <code>la57=on</code>/<code>off</code> and multi-node NUMA; benchmark baselines and regression thresholds pass.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <!-- PHASE 10 -->
+  <section class="phase" id="phase-10">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="cb-phase-10" checked>
+      <div class="phase-heading-wrap">
+        <h2 class="phase-title"><label for="cb-phase-10"><span class="tag">[P2]</span>Phase 10: Installer TUI, Cloud Publication, 24h Soak, Bare-Metal NICs &amp; Multi-Arch</label></h2>
+        <p class="phase-desc">Deliver interactive/unattended disk installation, automated cloud image publishing, full 24-hour soak certification, server NIC drivers, and AArch64/RISC-V ports.</p>
+      </div>
+      <span class="phase-count" data-phase-count="phase-10">6 / 6</span>
+    </div>
+    <ul class="task-list">
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p10-t1" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p10-t1"><span class="tag">[P1]</span>Build interactive installer TUI and unattended answer-file installer</label>
+          <span class="task-files">src/os/services/installer/installer.c &middot; src/os/apps/cli/</span>
+          <p class="task-detail">Provide a full-screen ANSI/VTTY installer TUI plus unattended config-file mode covering disk selection, GPT partitioning, YamFS formatting (optional encryption), Limine BIOS/UEFI deployment, network config, Argon2id admin setup, and opt-in DB/web service profiles.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p10-t2" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p10-t2"><span class="tag">[P2]</span>Automate cloud image signing, dry-run validation, and provider upload pipeline</label>
+          <span class="task-files">scripts/build_cloud_images.py &middot; scripts/publish_cloud_images.py</span>
+          <p class="task-detail">Add a release publication tool with credential-free dry-run artifact/signature verification and automated upload + boot smoke-check flows for AWS EC2 AMI, GCE, Proxmox VE, and KVM qcow2 artifacts.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p10-t3" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p10-t3"><span class="tag">[P1]</span>Execute automated 24h+ mixed-workload soak and leak/latency drift reporting</label>
+          <span class="task-files">Makefile (soak-24h) &middot; src/os/apps/cloud_soak.c &middot; scripts/run_soak.py</span>
+          <p class="task-detail">Run a 24-hour mixed workload (fork/exec, YamGC pressure, SQLite/PG16/MySQL transactions, YamFS snapshots, YamWeb TLS/HTTP churn, daemon restarts) recording periodic RSS, FD, slab, and p99 latency snapshots with zero-drift pass criteria.</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p10-t4" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p10-t4"><span class="tag">[P2]</span>Add bare-metal 10/25/100GbE server NIC driver baseline and HCL probe suite</label>
+          <span class="task-files">src/drivers/net/ &middot; docs/hcl.md</span>
+          <p class="task-detail">Extend the multi-queue NAPI/RSS NIC layer with a physical server NIC family (e.g. Intel <code>ixgbe</code>/<code>igb</code>), build a live hardware-certification probe image, and publish a versioned Hardware Compatibility List (<code>docs/hcl.md</code>).</p>
+        </div>
+      </li>
+      <li class="task-item">
+        <input type="checkbox" class="task-cb" id="cb-p10-t5" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p10-t5"><span class="tag">[P2]</span>Extract arch HAL boundary and bootstrap AArch64 &amp; RISC-V 64 QEMU virt ports</label>
+          <span class="task-files">src/arch/x86_64/ &middot; src/arch/aarch64/ &middot; src/arch/riscv64/ &middot; Makefile</span>
+          <p class="task-detail">Isolate x86_64-specific CPU/MMU/IRQ code behind a clean architecture interface and bring up AArch64 (GICv3, generic timer, 4-level MMU, PL011/virtio, device-tree SBC boot) and RISC-V 64 (Sv39/Sv48, SBI, PLIC) kernels booting to shell on QEMU <code>virt</code>.</p>
+        </div>
+      </li>
+      <li class="task-item gate-item">
+        <input type="checkbox" class="task-cb" id="cb-p10-gate" checked>
+        <div class="task-content">
+          <label class="task-label" for="cb-p10-gate"><span class="tag">[GATE]</span>Phase 10 Exit Gate: Full Project Remediation &amp; Multi-Platform Release Sign-Off</label>
+          <span class="task-files">make verify-p11 &middot; installer boot &middot; 24h soak report &middot; multi-arch smoke gates</span>
+          <p class="task-detail">TUI and unattended fresh-disk installs boot cleanly; cloud publication dry-run validates all signed images; 24-hour soak completes with zero leaks or panics; HCL probe and AArch64/RISC-V QEMU <code>virt</code> smoke boots pass alongside all x86_64 gates.</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <footer>
+    YamOS Engineering Plan &middot; Progress persisted locally in <code>localStorage</code> (<code>yamos_master_plan_v1</code>).
+  </footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'yamos_master_plan_v2';
+  var phases = Array.prototype.slice.call(document.querySelectorAll('.phase'));
+  var allTaskCbs = Array.prototype.slice.call(document.querySelectorAll('.task-cb'));
+  var counterEl = document.getElementById('progressCounter');
+  var resetBtn = document.getElementById('resetBtn');
+  var filterInput = document.getElementById('filterInput');
+
+  var stored = {};
+  try {
+    var raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') stored = parsed;
+    }
+  } catch (_) {
+    stored = {};
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    } catch (_) {}
+  }
+
+  function applyItemVisual(cb) {
+    var item = cb.closest('.task-item');
+    if (item) item.classList.toggle('is-checked', cb.checked);
+  }
+
+  function syncAll() {
+    var doneTasks = 0;
+    var totalTasks = allTaskCbs.length;
+    var donePhases = 0;
+    var totalPhases = phases.length;
+
+    phases.forEach(function (phaseEl) {
+      var phaseCb = phaseEl.querySelector('.phase-cb');
+      var childCbs = Array.prototype.slice.call(phaseEl.querySelectorAll('.task-cb'));
+      var childDone = 0;
+      childCbs.forEach(function (cb) {
+        applyItemVisual(cb);
+        if (cb.checked) childDone += 1;
+      });
+      doneTasks += childDone;
+
+      var allChecked = childCbs.length > 0 && childDone === childCbs.length;
+      var someChecked = childDone > 0 && childDone < childCbs.length;
+
+      if (phaseCb) {
+        phaseCb.checked = allChecked;
+        phaseCb.indeterminate = someChecked;
+      }
+      phaseEl.classList.toggle('is-checked', allChecked);
+      if (allChecked) donePhases += 1;
+
+      var countEl = phaseEl.querySelector('[data-phase-count]');
+      if (countEl) countEl.textContent = childDone + ' / ' + childCbs.length;
+    });
+
+    if (counterEl) {
+      counterEl.textContent = 'Completed: ' + doneTasks + ' / ' + totalTasks + ' tasks (' + donePhases + ' / ' + totalPhases + ' phases)';
+    }
+  }
+
+  // Initialize preserving HTML checked defaults when no explicit value is stored in localStorage
+  allTaskCbs.forEach(function (cb) {
+    if (Object.prototype.hasOwnProperty.call(stored, cb.id)) {
+      cb.checked = !!stored[cb.id];
+    } else {
+      cb.checked = cb.defaultChecked;
+    }
+    cb.addEventListener('change', function () {
+      stored[cb.id] = cb.checked;
+      save();
+      syncAll();
+    });
+  });
+
+  phases.forEach(function (phaseEl) {
+    var phaseCb = phaseEl.querySelector('.phase-cb');
+    var childCbs = Array.prototype.slice.call(phaseEl.querySelectorAll('.task-cb'));
+    if (!phaseCb) return;
+    phaseCb.addEventListener('change', function () {
+      var target = phaseCb.checked;
+      childCbs.forEach(function (cb) {
+        cb.checked = target;
+        stored[cb.id] = target;
+      });
+      save();
+      syncAll();
+    });
+  });
+
+  if (resetBtn) {
+    resetBtn.addEventListener('click', function () {
+      stored = {};
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      allTaskCbs.forEach(function (cb) {
+        cb.checked = cb.defaultChecked;
+      });
+      syncAll();
+    });
+  }
+
+  if (filterInput) {
+    filterInput.addEventListener('input', function () {
+      var q = filterInput.value.trim().toLowerCase();
+      phases.forEach(function (phaseEl) {
+        var items = Array.prototype.slice.call(phaseEl.querySelectorAll('.task-item'));
+        var phaseTitle = (phaseEl.querySelector('.phase-title').textContent || '').toLowerCase();
+        var phaseMatch = q && phaseTitle.indexOf(q) !== -1;
+        var anyVisible = false;
+        items.forEach(function (item) {
+          var txt = (item.textContent || '').toLowerCase();
+          var show = !q || phaseMatch || txt.indexOf(q) !== -1;
+          item.hidden = !show;
+          if (show) anyVisible = true;
+        });
+        phaseEl.hidden = !anyVisible;
+      });
+    });
+  }
+
+  syncAll();
+})();
+</script>
+</body>
+</html>

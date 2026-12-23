@@ -5,7 +5,9 @@
 #include "unistd.h"
 #include "fcntl.h"
 #include "time.h"
+#include "errno.h"
 #include "sys/mman.h"
+#include "sys/resource.h"
 #include "../libyam/syscall.h"
 
 void _start(int argc, char **argv, char **envp);
@@ -506,6 +508,306 @@ static int test_pagecache_reclaim(void) {
     return 0;
 }
 
+/* ---- 6. Phase 3 t5: CoW/TLB stress, huge split, fail-inject, RLIMIT, kstats ---- */
+
+typedef struct {
+    u64 file_allocs, file_frees;
+    u64 files_allocs, files_frees;
+    u64 pipe_allocs, pipe_frees;
+    u64 sock_allocs, sock_frees;
+    u64 graph_nodes;
+    u64 pmm_free_pages;
+    u64 slab_pages;
+    u64 pagecache_pages;
+} kstats_t;
+
+static int kstats_get_u64(const char *buf, const char *key, u64 *out) {
+    size_t klen = strlen(key);
+    const char *p = buf;
+    while (*p) {
+        while (*p == ' ' || *p == '\n' || *p == '\t') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != '=' && *p != ' ' && *p != '\n') p++;
+        if (*p == '=' && (size_t)(p - start) == klen && memcmp(start, key, klen) == 0) {
+            p++;
+            u64 v = 0;
+            while (*p >= '0' && *p <= '9') { v = v * 10u + (u64)(*p - '0'); p++; }
+            *out = v;
+            return 0;
+        }
+        while (*p && *p != ' ' && *p != '\n') p++;
+    }
+    return -1;
+}
+
+static int read_kstats(kstats_t *ks) {
+    memset(ks, 0, sizeof(*ks));
+    int fd = open("/proc/kstats", O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[1024];
+    memset(buf, 0, sizeof(buf));
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    if (kstats_get_u64(buf, "file_allocs", &ks->file_allocs) < 0) return -1;
+    kstats_get_u64(buf, "file_frees", &ks->file_frees);
+    kstats_get_u64(buf, "files_struct_allocs", &ks->files_allocs);
+    kstats_get_u64(buf, "files_struct_frees", &ks->files_frees);
+    kstats_get_u64(buf, "pipe_allocs", &ks->pipe_allocs);
+    kstats_get_u64(buf, "pipe_frees", &ks->pipe_frees);
+    kstats_get_u64(buf, "sock_allocs", &ks->sock_allocs);
+    kstats_get_u64(buf, "sock_frees", &ks->sock_frees);
+    kstats_get_u64(buf, "graph_nodes", &ks->graph_nodes);
+    kstats_get_u64(buf, "pmm_free_pages", &ks->pmm_free_pages);
+    kstats_get_u64(buf, "slab_pages", &ks->slab_pages);
+    kstats_get_u64(buf, "pagecache_pages", &ks->pagecache_pages);
+    return 0;
+}
+
+typedef struct {
+    int tid;
+    int err;
+} stress_arg_t;
+
+static void *stress_worker(void *arg) {
+    stress_arg_t *sa = (stress_arg_t *)arg;
+    enum { PAGES = 128, ITERS = 8 };
+    const usize bytes = (usize)PAGES * 4096ULL;
+    for (int it = 0; it < ITERS; it++) {
+        volatile u64 *p = (volatile u64 *)mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED || !p) { sa->err = 1; return NULL; }
+        u64 pat = 0x5A5A000000000000ULL ^ ((u64)sa->tid << 16) ^ (u64)it;
+        for (int i = 0; i < PAGES; i += 4) p[(usize)i * 512] = pat ^ (u64)i;
+        pid_t c = fork();
+        if (c < 0) { munmap((void *)p, bytes); sa->err = 2; return NULL; }
+        if (c == 0) {
+            for (int i = 0; i < PAGES; i += 4) p[(usize)i * 512] = ~pat ^ (u64)i;
+            for (int i = 0; i < PAGES; i += 4) {
+                if (p[(usize)i * 512] != (~pat ^ (u64)i)) _exit(3);
+            }
+            _exit(0);
+        }
+        /* Parent concurrently re-reads its CoW pages while child writes -> TLB shootdowns */
+        for (int i = 0; i < PAGES; i += 4) {
+            if (p[(usize)i * 512] != (pat ^ (u64)i)) { sa->err = 4; break; }
+        }
+        int st = 0;
+        waitpid(c, &st, 0);
+        munmap((void *)p, bytes);
+        if (sa->err || ((st >> 8) & 0xFF) != 0) {
+            if (!sa->err) sa->err = 5;
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static int test_cow_tlb_stress(void) {
+    enum { NTH = 8 };
+    pthread_t th[NTH];
+    stress_arg_t args[NTH];
+    for (int i = 0; i < NTH; i++) {
+        args[i].tid = i;
+        args[i].err = 0;
+        if (pthread_create(&th[i], NULL, stress_worker, &args[i]) != 0) {
+            printf("P4_STRESS FAIL pthread_create %d\n", i);
+            return 1;
+        }
+    }
+    for (int i = 0; i < NTH; i++) {
+        pthread_join(th[i], NULL);
+        if (args[i].err != 0) {
+            printf("P4_STRESS FAIL cow worker %d err=%d\n", i, args[i].err);
+            return 2;
+        }
+    }
+
+    /* 2 MiB huge-page CoW split under fork */
+    yam_mem_info_t before, after;
+    get_mem_info(&before);
+    const usize huge_sz = 4ULL * 1024ULL * 1024ULL;
+    volatile u64 *hp = (volatile u64 *)mmap(NULL, huge_sz, PROT_READ | PROT_WRITE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB, -1, 0);
+    if (hp == MAP_FAILED || !hp) {
+        printf("P4_STRESS FAIL huge mmap\n");
+        return 3;
+    }
+    for (usize off = 0; off < huge_sz; off += (2ULL * 1024ULL * 1024ULL)) {
+        hp[off / sizeof(u64)] = 0x1111000000000000ULL ^ (u64)off;
+    }
+    pid_t hc = fork();
+    if (hc < 0) { munmap((void *)hp, huge_sz); return 4; }
+    if (hc == 0) {
+        for (usize off = 0; off < huge_sz; off += (2ULL * 1024ULL * 1024ULL)) {
+            hp[off / sizeof(u64)] = 0x2222000000000000ULL ^ (u64)off;
+            if (hp[off / sizeof(u64)] != (0x2222000000000000ULL ^ (u64)off)) _exit(1);
+        }
+        _exit(0);
+    }
+    int hst = 0;
+    waitpid(hc, &hst, 0);
+    for (usize off = 0; off < huge_sz; off += (2ULL * 1024ULL * 1024ULL)) {
+        if (hp[off / sizeof(u64)] != (0x1111000000000000ULL ^ (u64)off)) {
+            munmap((void *)hp, huge_sz);
+            printf("P4_STRESS FAIL huge parent value\n");
+            return 5;
+        }
+    }
+    munmap((void *)hp, huge_sz);
+    get_mem_info(&after);
+    if (hst != 0 || (after.huge_faults - before.huge_faults) < 2 ||
+        (after.cow_faults - before.cow_faults) < 2) {
+        printf("P4_STRESS FAIL huge split st=%d dh=%lu dc=%lu\n",
+               hst, (unsigned long)(after.huge_faults - before.huge_faults),
+               (unsigned long)(after.cow_faults - before.cow_faults));
+        return 6;
+    }
+    return 0;
+}
+
+static int test_fail_inject(void) {
+    yam_fail_inject_stats_t s0, s1;
+    memset(&s0, 0, sizeof(s0));
+    memset(&s1, 0, sizeof(s1));
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_FAIL_STATS, (u64)(usize)&s0, 0) != 0) {
+        printf("P4_STRESS FAIL fail_stats\n");
+        return 1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) return 2;
+    if (pid == 0) {
+        const usize bytes = 512ULL * 4096ULL;
+        u8 *p = (u8 *)mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED || !p) _exit(10);
+        if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_FAIL_INJECT, 1, 0) != 0) _exit(11);
+        for (usize i = 0; i < bytes; i += 4096) p[i] = (u8)(i >> 12);
+        _exit(12); /* should have been killed by SIGSEGV on injected fault */
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (syscall3(SYS_MEM_PRESSURE, YAM_PRESSURE_OP_FAIL_STATS, (u64)(usize)&s1, 0) != 0) {
+        printf("P4_STRESS FAIL fail_stats2\n");
+        return 3;
+    }
+    if (st == 0 || s1.fired <= s0.fired) {
+        printf("P4_STRESS FAIL fail_inject st=%d fired=%lu->%lu\n",
+               st, (unsigned long)s0.fired, (unsigned long)s1.fired);
+        return 4;
+    }
+    return 0;
+}
+
+static int test_rlimit_enforcement(void) {
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+        /* RLIMIT_AS: 32 MiB cap, 64 MiB request must fail, 1 MiB succeeds */
+        struct rlimit ras;
+        ras.rlim_cur = 32ULL * 1024 * 1024;
+        ras.rlim_max = 32ULL * 1024 * 1024;
+        if (setrlimit(RLIMIT_AS, &ras) != 0) _exit(10);
+        void *big = mmap(NULL, 64ULL * 1024 * 1024, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (big != MAP_FAILED) _exit(11);
+        void *ok = mmap(NULL, 1024 * 1024, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (ok == MAP_FAILED || !ok) _exit(12);
+        munmap(ok, 1024 * 1024);
+
+        /* RLIMIT_DATA: 64 KiB cap, brk growth beyond must return current brk */
+        struct rlimit rdata;
+        rdata.rlim_cur = 64ULL * 1024;
+        rdata.rlim_max = 64ULL * 1024;
+        if (setrlimit(RLIMIT_DATA, &rdata) != 0) _exit(13);
+        u64 b0 = syscall1(SYS_BRK, 0);
+        u64 b1 = syscall1(SYS_BRK, b0 + 1024 * 1024);
+        if (b1 != b0) _exit(14);
+
+        /* RLIMIT_NPROC: 1 process; second fork blocked with -EAGAIN/-1 */
+        struct rlimit rnp;
+        rnp.rlim_cur = 1;
+        rnp.rlim_max = 1;
+        if (setrlimit(RLIMIT_NPROC, &rnp) != 0) _exit(15);
+        pid_t c1 = fork();
+        if (c1 < 0) _exit(16);
+        if (c1 == 0) _exit(0);
+        pid_t c2 = fork();
+        if (c2 == 0) _exit(0);
+        if (c2 > 0) _exit(17);
+        int st1 = 0;
+        waitpid(c1, &st1, 0);
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (((st >> 8) & 0xFF) != 0) {
+        printf("P4_STRESS FAIL rlimit child code=%d\n", (st >> 8) & 0xFF);
+        return 2;
+    }
+    return 0;
+}
+
+static int test_stress_suite(void) {
+    kstats_t base, k1, k2, end;
+    if (read_kstats(&base) != 0) {
+        printf("P4_STRESS FAIL /proc/kstats unavailable\n");
+        return 1;
+    }
+    if (test_cow_tlb_stress() != 0) return 2;
+    (void)read_kstats(&k1);
+    if (test_fail_inject() != 0) return 3;
+    (void)read_kstats(&k2);
+    if (test_rlimit_enforcement() != 0) return 4;
+
+    /* Settle deferred reaps / deferred page frees and assert counters back to baseline */
+    int stable = 0;
+    for (int t = 0; t < 50; t++) {
+        syscall1(SYS_SLEEPMS, 20);
+        for (int y = 0; y < 4; y++) syscall0(SYS_YIELD);
+        if (read_kstats(&end) != 0) {
+            printf("P4_STRESS FAIL kstats read after\n");
+            return 5;
+        }
+        i64 slab_delta = (i64)end.slab_pages - (i64)base.slab_pages;
+        i64 non_slab_page_delta = (i64)(end.pmm_free_pages + end.slab_pages) -
+                                  (i64)(base.pmm_free_pages + base.slab_pages);
+        if ((end.file_allocs - end.file_frees) == (base.file_allocs - base.file_frees) &&
+            (end.files_allocs - end.files_frees) == (base.files_allocs - base.files_frees) &&
+            (end.pipe_allocs - end.pipe_frees) == (base.pipe_allocs - base.pipe_frees) &&
+            (end.sock_allocs - end.sock_frees) == (base.sock_allocs - base.sock_frees) &&
+            end.graph_nodes == base.graph_nodes &&
+            end.pagecache_pages == base.pagecache_pages &&
+            non_slab_page_delta == 0 &&
+            slab_delta >= 0 && slab_delta <= 64) {
+            stable = 1;
+            break;
+        }
+    }
+    if (!stable) {
+        printf("P4_STRESS FAIL leak file=%ld fs=%ld pipe=%ld sock=%ld graph=%ld pages=%ld "
+               "(cow=%ld fail=%ld rlim=%ld slab=%ld pc=%ld)\n",
+               (long)((end.file_allocs - end.file_frees) - (base.file_allocs - base.file_frees)),
+               (long)((end.files_allocs - end.files_frees) - (base.files_allocs - base.files_frees)),
+               (long)((end.pipe_allocs - end.pipe_frees) - (base.pipe_allocs - base.pipe_frees)),
+               (long)((end.sock_allocs - end.sock_frees) - (base.sock_allocs - base.sock_frees)),
+               (long)(end.graph_nodes - base.graph_nodes),
+               (long)(end.pmm_free_pages - base.pmm_free_pages),
+               (long)(k1.pmm_free_pages - base.pmm_free_pages),
+               (long)(k2.pmm_free_pages - k1.pmm_free_pages),
+               (long)(end.pmm_free_pages - k2.pmm_free_pages),
+               (long)(end.slab_pages - base.slab_pages),
+               (long)(end.pagecache_pages - base.pagecache_pages));
+        return 6;
+    }
+    printf("P4_STRESS PASS cow_tlb=ok huge_split=ok fail_inject=ok rlimit=ok "
+           "file_objs=0 files_structs=0 pipes=0 socks=0 page_delta=0\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--info") == 0) {
         yam_mem_info_t info;
@@ -550,6 +852,9 @@ int main(int argc, char **argv) {
     }
     if (argc == 1 || strcmp(argv[1], "--pagecache") == 0) {
         if ((rc = test_pagecache_reclaim()) != 0) return rc;
+    }
+    if (argc == 1 || strcmp(argv[1], "--stress") == 0) {
+        if ((rc = test_stress_suite()) != 0) return rc;
     }
 
     if (argc == 1) {

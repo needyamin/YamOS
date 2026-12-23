@@ -43,4 +43,16 @@ u32  fb_get_width(void);
 u32  fb_get_height(void);
 u32  fb_get_pitch(void);
 
+/* Phase 4: /dev/fb0 support. A headless serial boot has no GOP framebuffer,
+ * so fb_is_ready() is false and fb_get_phys() returns 0. */
+bool  fb_is_ready(void);
+u32   fb_get_bpp(void);
+u64   fb_get_phys(void);       /* physical base of the linear framebuffer */
+usize fb_get_byte_size(void);  /* pitch * height */
+
+/* Bounds-checked byte access into the linear framebuffer. Offsets past the
+ * end yield 0 bytes; partial requests are clamped to the end of the buffer. */
+isize fb_read_bytes(usize off, void *buf, usize count);
+isize fb_write_bytes(usize off, const void *buf, usize count);
+
 #endif /* _DRIVERS_FRAMEBUFFER_H */

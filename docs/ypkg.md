@@ -23,12 +23,13 @@ Format `YAMOSYPKG3` (adding Ed25519 `payload_ed25519` verification against the c
 upgraded. Example, `packages/yamtool.ypkg`:
 
 ```
-YAMOSYPKG2
+YAMOSYPKG3
 name=yamtool
 version=1
 payload_url=https://raw.githubusercontent.com/needyamin/YamOS/main/packages/payload/yamtool
 payload_sha256=ca195dba412f19c7afcfe51e5921981d10d3b8fa6c25203b55b63134d85a8b24
 payload_sig=3046022100eef9dfbe...
+payload_ed25519=5f0a...
 signer=yamos-dev
 ```
 
@@ -73,10 +74,13 @@ Only after all five does the binary get written and marked executable.
 tools/ypkg/make-package.sh <payload> <name> <version> <payload_url> <outdir>
 ```
 
-`tools/ypkg/dev-signing-key.pem` is a **development** key, committed so the flow
-is reproducible. A release build must use a different key whose private half
-never leaves the signing host, and the kernel must be rebuilt with the matching
-public key — the script's own header says so.
+No private signing key is committed to the repository. `make ensure-keys`
+(`scripts/ensure_signing_keys.py`) resolves the active key from environment/KMS
+(`YAMOS_SIGNING_ECDSA_KEY`, `YAMOS_KMS_DIR`) or generates an ephemeral
+development key under `build/keys/dev-signing-key.pem` (gitignored) so the flow
+stays reproducible in CI. A release build must inject a KMS-held key whose
+private half never leaves the signing host, and the kernel must be rebuilt with
+the matching public key.
 
 ## Where things land
 
@@ -103,4 +107,4 @@ verified, binary present and runnable after reboot.
 | `packages/yamtool.ypkg` | Reference manifest |
 | `packages/payload/` | Reference payload |
 | `tools/ypkg/make-package.sh` | Package builder and signer |
-| `tools/ypkg/dev-signing-key.pem` | Development signing key (public half is in the kernel) |
+| `scripts/ensure_signing_keys.py` | Resolves KMS/env keys or materialises ephemeral dev keys under `build/keys/` (gitignored) |

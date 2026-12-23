@@ -3,6 +3,7 @@
 
 #include <nexus/types.h>
 #include "../libyam/syscall.h"
+#include "../errno.h"
 
 #define PROT_NONE  0x0
 #define PROT_READ  0x1
@@ -33,23 +34,28 @@
 #define MS_SYNC       4
 
 static inline void *mmap(void *addr, usize length, int prot, int flags, int fd, long offset) {
-    return (void *)syscall6(SYS_MMAP, (u64)addr, (u64)length, (u64)prot, (u64)flags, (u64)fd, (u64)offset);
+    long rc = (long)syscall6(SYS_MMAP, (u64)addr, (u64)length, (u64)prot, (u64)flags, (u64)fd, (u64)offset);
+    if (rc < 0) {
+        errno = (rc == -1) ? ENOMEM : (int)(-rc);
+        return MAP_FAILED;
+    }
+    return (void *)rc;
 }
 
 static inline int munmap(void *addr, usize length) {
-    return (int)syscall2(SYS_MUNMAP, (u64)addr, (u64)length);
+    return (int)__yam_errno_ret((long)syscall2(SYS_MUNMAP, (u64)addr, (u64)length));
 }
 
 static inline int msync(void *addr, usize length, int flags) {
-    return (int)(i64)syscall3(SYS_MSYNC, (u64)(uintptr_t)addr, (u64)length, (u64)(u32)flags);
+    return (int)__yam_errno_ret((long)syscall3(SYS_MSYNC, (u64)(uintptr_t)addr, (u64)length, (u64)(u32)flags));
 }
 
 static inline int mprotect(void *addr, usize len, int prot) {
-    return (int)syscall3(SYS_MPROTECT, (u64)addr, (u64)len, (u64)prot);
+    return (int)__yam_errno_ret((long)syscall3(SYS_MPROTECT, (u64)addr, (u64)len, (u64)prot));
 }
 
 static inline int madvise(void *addr, usize length, int advice) {
-    return (int)(i64)syscall3(SYS_MADVISE, (u64)(uintptr_t)addr, (u64)length, (u64)(u32)advice);
+    return (int)__yam_errno_ret((long)syscall3(SYS_MADVISE, (u64)(uintptr_t)addr, (u64)length, (u64)(u32)advice));
 }
 
 #endif

@@ -13,15 +13,25 @@
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
 #include "../sched/sched.h"
+#include "../include/nexus/errno.h"
 
 static kmem_cache_t *g_pipe_cache = NULL;
+static u64 g_pipe_allocs = 0;
+static u64 g_pipe_frees = 0;
+
+void pipe_get_object_stats(u64 *allocs, u64 *frees) {
+    if (allocs) *allocs = __atomic_load_n(&g_pipe_allocs, __ATOMIC_RELAXED);
+    if (frees)  *frees  = __atomic_load_n(&g_pipe_frees, __ATOMIC_RELAXED);
+}
 
 static pipe_t *pipe_alloc_obj(void) {
     if (!g_pipe_cache) {
         g_pipe_cache = kmem_cache_create("pipe_t", sizeof(pipe_t), 16);
     }
-    if (g_pipe_cache) return (pipe_t *)kmem_cache_alloc(g_pipe_cache);
-    return (pipe_t *)kmalloc(sizeof(pipe_t));
+    pipe_t *p = g_pipe_cache ? (pipe_t *)kmem_cache_alloc(g_pipe_cache)
+                             : (pipe_t *)kmalloc(sizeof(pipe_t));
+    if (p) __atomic_fetch_add(&g_pipe_allocs, 1, __ATOMIC_RELAXED);
+    return p;
 }
 
 static void pipe_free_obj(pipe_t *p) {
@@ -32,6 +42,7 @@ static void pipe_free_obj(pipe_t *p) {
     }
     if (g_pipe_cache) kmem_cache_free(g_pipe_cache, p);
     else kfree(p);
+    __atomic_fetch_add(&g_pipe_frees, 1, __ATOMIC_RELAXED);
 }
 
 /* ---- Pipe File Operations ---- */
@@ -212,14 +223,14 @@ int sys_pipe(int fds[2]) {
     if (rfd < 0) {
         vfs_file_release(wf);
         vfs_file_release(rf);
-        return -1;
+        return -EMFILE;
     }
     int wfd = fd_alloc(wf);
     if (wfd < 0) {
         fd_free(rfd);
         vfs_file_release(wf);
         vfs_file_release(rf);
-        return -1;
+        return -EMFILE;
     }
 
     fds[0] = rfd;

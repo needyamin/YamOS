@@ -5,11 +5,11 @@
 #include "stdio.h"
 #include "string.h"
 #include "stdlib.h"
+#include "errno.h"
 #include "../libyam/syscall.h"
 #include <stdarg.h>
 
-/* errno per-task (simplified: global for now) */
-int errno = 0;
+/* errno lives in the per-thread TLS control block (see errno.h). */
 
 /* ---- FILE struct ---- */
 struct _FILE {
@@ -19,6 +19,7 @@ struct _FILE {
     bool has_unget;
     bool eof;
     bool err;
+    int  child_pid; /* popen() child, -1 otherwise */
 };
 
 static struct _FILE g_files[64];
@@ -26,7 +27,7 @@ static bool g_files_init = false;
 
 static void files_init(void) {
     if (g_files_init) return;
-    for (int i = 0; i < 64; i++) g_files[i].fd = -1;
+    for (int i = 0; i < 64; i++) { g_files[i].fd = -1; g_files[i].child_pid = -1; }
     g_files[0].fd = 0; /* stdin  */
     g_files[1].fd = 1; /* stdout */
     g_files[2].fd = 2; /* stderr */
@@ -42,7 +43,7 @@ FILE *fopen(const char *path, const char *mode) {
     if (mode[1] == '+') { flags |= 2; m = 2; }
 
     int fd = (int)syscall2(SYS_OPEN, (u64)path, (u64)flags);
-    if (fd < 0) return NULL;
+    if (fd < 0) { __yam_errno_ret(fd); return NULL; }
 
     for (int i = 3; i < 64; i++) {
         if (g_files[i].fd < 0) {
@@ -51,18 +52,20 @@ FILE *fopen(const char *path, const char *mode) {
             g_files[i].has_unget = false;
             g_files[i].eof = false;
             g_files[i].err = false;
+            g_files[i].child_pid = -1;
             return &g_files[i];
         }
     }
     syscall1(SYS_CLOSE, (u64)fd);
+    errno = EMFILE;
     return NULL;
 }
 
 int fclose(FILE *fp) {
-    if (!fp || fp->fd < 0) return -1;
-    syscall1(SYS_CLOSE, (u64)fp->fd);
+    if (!fp || fp->fd < 0) { errno = EBADF; return -1; }
+    long rc = (long)syscall1(SYS_CLOSE, (u64)fp->fd);
     fp->fd = -1;
-    return 0;
+    return (int)__yam_errno_ret(rc);
 }
 
 FILE *fdopen(int fd, const char *mode) {
@@ -80,6 +83,7 @@ FILE *fdopen(int fd, const char *mode) {
             g_files[i].has_unget = false;
             g_files[i].eof = false;
             g_files[i].err = false;
+            g_files[i].child_pid = -1;
             return &g_files[i];
         }
     }
@@ -90,7 +94,7 @@ usize fread(void *buf, usize size, usize count, FILE *fp) {
     if (!fp || fp->fd < 0 || fp->eof) return 0;
     usize total = size * count;
     long n = (long)syscall3(SYS_READ, (u64)fp->fd, (u64)buf, (u64)total);
-    if (n < 0) { fp->err = true; return 0; }
+    if (n < 0) { __yam_errno_ret(n); fp->err = true; return 0; }
     if (n == 0) { fp->eof = true; return 0; }
     return (usize)n / size;
 }
@@ -99,7 +103,7 @@ usize fwrite(const void *buf, usize size, usize count, FILE *fp) {
     if (!fp || fp->fd < 0) return 0;
     usize total = size * count;
     long n = (long)syscall3(SYS_WRITE_FD, (u64)fp->fd, (u64)buf, (u64)total);
-    if (n < 0) { fp->err = true; return 0; }
+    if (n < 0) { __yam_errno_ret(n); fp->err = true; return 0; }
     return (usize)n / size;
 }
 
@@ -109,7 +113,7 @@ char *fgets(char *buf, int n, FILE *fp) {
     while (i < n - 1) {
         char c;
         long r = (long)syscall3(SYS_READ, (u64)fp->fd, (u64)&c, 1);
-        if (r < 0) { fp->err = true; break; }
+        if (r < 0) { __yam_errno_ret(r); fp->err = true; break; }
         if (r == 0) { fp->eof = true; break; }
         buf[i++] = c;
         if (c == '\n') break;
@@ -138,6 +142,7 @@ int getc(FILE *fp) {
     unsigned char c;
     long r = (long)syscall3(SYS_READ, (u64)fp->fd, (u64)&c, 1);
     if (r < 0) {
+        __yam_errno_ret(r);
         fp->err = true;
         return EOF;
     }
@@ -157,8 +162,8 @@ void clearerr(FILE *fp) {
     fp->err = false;
 }
 long ftell(FILE *fp) {
-    if (!fp || fp->fd < 0) return -1;
-    return (long)syscall3(SYS_LSEEK, (u64)fp->fd, 0, 1);
+    if (!fp || fp->fd < 0) { errno = EBADF; return -1; }
+    return __yam_errno_ret((long)syscall3(SYS_LSEEK, (u64)fp->fd, 0, 1));
 }
 void rewind(FILE *fp) {
     if (!fp || fp->fd < 0) return;
@@ -303,9 +308,9 @@ int vfprintf(FILE *fp, const char *fmt, va_list args) {
     return n;
 }
 int fputs(const char *s, FILE *fp) {
-    if (!fp || fp->fd < 0 || !s) return -1;
+    if (!fp || fp->fd < 0 || !s) { errno = EINVAL; return -1; }
     usize l = strlen(s);
-    return (int)syscall3(SYS_WRITE_FD, (u64)fp->fd, (u64)s, (u64)l);
+    return (int)__yam_errno_ret((long)syscall3(SYS_WRITE_FD, (u64)fp->fd, (u64)s, (u64)l));
 }
 int fputc(int c, FILE *fp) {
     unsigned char ch = (unsigned char)c;
@@ -338,3 +343,68 @@ int fflush(FILE *fp) { (void)fp; return 0; }
 FILE *const stdin  = &g_files[0];
 FILE *const stdout = &g_files[1];
 FILE *const stderr = &g_files[2];
+
+/* ---- popen / pclose (Phase 6 t4: runs /bin/ysh -c <command>) ---- */
+FILE *popen(const char *command, const char *type) {
+    files_init();
+    if (!command || !type || (type[0] != 'r' && type[0] != 'w')) {
+        errno = EINVAL;
+        return NULL;
+    }
+    int pfd[2];
+    if ((long)syscall1(SYS_PIPE, (u64)(usize)pfd) != 0) {
+        errno = EMFILE;
+        return NULL;
+    }
+    long pid = (long)syscall0(SYS_FORK);
+    if (pid < 0) {
+        syscall1(SYS_CLOSE, (u64)pfd[0]);
+        syscall1(SYS_CLOSE, (u64)pfd[1]);
+        errno = EAGAIN;
+        return NULL;
+    }
+    if (pid == 0) {
+        if (type[0] == 'r') {
+            syscall1(SYS_CLOSE, (u64)pfd[0]);
+            syscall2(SYS_DUP2, (u64)pfd[1], 1);
+            if (pfd[1] > 2) syscall1(SYS_CLOSE, (u64)pfd[1]);
+        } else {
+            syscall1(SYS_CLOSE, (u64)pfd[1]);
+            syscall2(SYS_DUP2, (u64)pfd[0], 0);
+            if (pfd[0] > 2) syscall1(SYS_CLOSE, (u64)pfd[0]);
+        }
+        char *argv[4];
+        argv[0] = (char *)"/bin/ysh";
+        argv[1] = (char *)"-c";
+        argv[2] = (char *)command;
+        argv[3] = NULL;
+        syscall3(SYS_EXECVE, (u64)(usize)"/bin/ysh", (u64)(usize)argv, 0);
+        syscall1(SYS_EXIT, 127);
+        for (;;) { }
+    }
+    int parent_fd = (type[0] == 'r') ? pfd[0] : pfd[1];
+    int child_fd  = (type[0] == 'r') ? pfd[1] : pfd[0];
+    syscall1(SYS_CLOSE, (u64)child_fd);
+    FILE *fp = fdopen(parent_fd, type);
+    if (!fp) {
+        syscall1(SYS_CLOSE, (u64)parent_fd);
+        errno = EMFILE;
+        return NULL;
+    }
+    fp->child_pid = (int)pid;
+    return fp;
+}
+
+int pclose(FILE *fp) {
+    if (!fp || fp->child_pid <= 0) {
+        errno = ECHILD;
+        return -1;
+    }
+    int pid = fp->child_pid;
+    fclose(fp);
+    fp->child_pid = -1;
+    int st = 0;
+    long w = (long)syscall3(SYS_WAITPID, (u64)pid, (u64)(usize)&st, 0);
+    if (w < 0) return -1;
+    return (int)((st >> 8) & 0xff);
+}

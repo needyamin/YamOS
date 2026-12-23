@@ -50,10 +50,12 @@ def b64u(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+from ensure_signing_keys import ensure_ed25519  # noqa: E402
+
+
 def build_signed_repo():
-    seed_hex = open(os.path.join(REPO, "tools", "ypkg", "spid3r-runtime-ed25519.seed"), "r", encoding="utf-8").read().strip()
-    seed = bytes.fromhex(seed_hex)
-    pub_hex = ed25519_pubkey(seed).hex()
+    _, seed, pub = ensure_ed25519(verbose=False)
+    pub_hex = pub.hex()
 
     def make_pkg(name: str, version: str, deps_csv: str, payload: str, tamper: bool = False):
         sha_b64u = b64u(hashlib.sha256(payload.encode("utf-8")).digest())
@@ -398,13 +400,48 @@ def main() -> int:
                 "YAMD PASS daemon_pid=" in y_start and
                 '"dag_order":["net","db","tick"]' in y_st1 and
                 '"restarts":1' in y_st2 and
-                '"restarted"' in y_jrn
+                '"restarted"' in y_jrn and
+                '"readiness":"spawned"' in y_st1 and
+                '"readiness":"ready"' in y_st1 and
+                '"readiness":"armed"' in y_st1 and
+                '"critical":true' in y_st1 and
+                '"quarantined":false' in y_st1
             )
             # Check restart latency < 200ms in y_st2 JSON
             m_lat = re.search(r'"name":"net"[^}]*"last_restart_ms":(\d+)', y_st2)
             lat_ok = bool(m_lat and int(m_lat.group(1)) < 200)
             record("yamd_dag_watchdog_restart", yamd_ok and lat_ok,
                    f"dag={'net->db->tick' if 'net\",\"db\",\"tick' in y_st1 else 'bad'} restart={'"restarts":1' in y_st2} lat_ms={m_lat.group(1) if m_lat else 'N/A'}")
+
+            # 3b. Phase 4: crash-loop quarantine + critical/optional + readiness metadata
+            q.run_cmd("mkdir /etc/yamos/crashsvc", timeout_s=5.0)
+            q.run_cmd('/bin/ysh -c echo name = "crash" > /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
+            q.run_cmd('/bin/ysh -c echo type = "service" >> /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
+            q.run_cmd('/bin/ysh -c echo exec = "/bin/hello" >> /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
+            q.run_cmd('/bin/ysh -c echo restart = "always" >> /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
+            q.run_cmd('/bin/ysh -c echo backoff_ms = 10 >> /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
+            q.run_cmd('/bin/ysh -c echo critical = false >> /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
+            yq_start = q.run_cmd("/sbin/yamd run --units /etc/yamos/crashsvc --daemon",
+                                 wait_marker="YAMD PASS daemon_pid=", timeout_s=20.0)
+            time.sleep(1.5)
+            yq_st  = q.run_cmd("/sbin/yamd status --json", wait_marker="dag_order", timeout_s=15.0)
+            yq_jrn = q.run_cmd("/sbin/yamd journal crash --json", wait_marker="quarantined", timeout_s=15.0)
+            q.run_cmd("/sbin/yamd stop-all", wait_marker="YAMD STOPPED", timeout_s=15.0)
+            quar_ok = (
+                "YAMD PASS daemon_pid=" in yq_start and
+                '"name":"crash"' in yq_st and
+                '"status":"quarantined"' in yq_st and
+                '"quarantined":true' in yq_st and
+                '"critical":false' in yq_st and
+                '"readiness":"quarantined"' in yq_st and
+                '"restarts":4' in yq_st and
+                '"event":"quarantined"' in yq_jrn and
+                'crashes=5' in yq_jrn and 'critical=0' in yq_jrn
+            )
+            record("yamd_crash_loop_quarantine", quar_ok,
+                   f"status={'quarantined' if '\"status\":\"quarantined\"' in yq_st else 'bad'} "
+                   f"restarts={'4' if '\"restarts\":4' in yq_st else '?'} "
+                   f"journal={'crashes=5' if 'crashes=5' in yq_jrn else 'missing'}")
 
             # 4. P10-3 /bin/yamctl YamPods isolation + db-posix-test inside Pod
             pod_img = q.run_cmd("/bin/yamctl image build base_pod --vol /mnt/yamfs", wait_marker="YAMPOD IMAGE", timeout_s=15.0)

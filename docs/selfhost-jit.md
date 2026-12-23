@@ -11,7 +11,7 @@ This subsystem brings native Spid3r bytecode execution, kernel `binfmt` dispatch
 
 ## `SEC-B` Ed25519 Keyring & `W^X` / `YAM_PERM_EXEC` Gate
 
-- `src/crypto/ed25519.{h,c}` & `src/security/keyring.{h,c}`: Pure integer (`-mno-sse`) RFC 8032 Ed25519 + FIPS 180-4 SHA-512 keyring verifier pinned with `tools/ypkg/spid3r-runtime-ed25519.pub` and validated by `keyring_self_test()` at boot.
+- `src/crypto/ed25519.{h,c}` & `src/security/keyring.{h,c}`: Pure integer (`-mno-sse`) RFC 8032 Ed25519 + FIPS 180-4 SHA-512 keyring verifier pinned with `tools/ypkg/spid3r-runtime-ed25519.pub` (public only; the matching private seed is materialised under `build/keys/` at build time, never committed) and validated by `keyring_self_test()` at boot.
 - `SYS_KEYRING_VERIFY` (`102`) & `spid3r verify-runtime`: Defaults `SPID3R_RUNTIME_REQUIRE_PIN=1` on `x86_64-unknown-yamos`. Verifies both SHA-256 checksum of `/usr/lib/libspid3r_lang.a` and the `SEC-B` Ed25519 signature in `runtime-manifest.json`; any 1-byte library or signature tamper exits `4` (`error[corrupt]`) and emits a `[SEC-AUDIT]` kernel event.
 - `src/mem/vmm.{h,c}` & `SYS_JIT_CAP` (`103`): Enforces strict `W^X` (`PROT_WRITE | PROT_EXEC` always rejected with `-EPERM`) and `YAM_PERM_EXEC` capability checks in `YamGraph` (`src/sched/sched.{h,c}`, `src/os/apps/p3_wx_test.c`).
 

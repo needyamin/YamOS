@@ -87,5 +87,45 @@ void  yamfs_select_subvol(yamfs_vol_t *vol, int snap_idx);
 void  yamfs_get_info(yamfs_vol_t *vol, yamfs_info_t *out);
 int   yamfs_corrupt_extent_for_test(yamfs_vol_t *vol, const char *path, u64 offset);
 int   yamfs_scrub(yamfs_vol_t *vol, u64 *checked_blocks_out, u64 *errors_out);
+/* Phase 8 t2: multi-device pools (mirror / RAID-Z1), scrub & hot rebuild */
+#define YAMFS_POOL_SINGLE    0u
+#define YAMFS_POOL_MIRROR    1u
+#define YAMFS_POOL_RAIDZ     2u
+#define YAMFS_POOL_MAX_MEMBERS 4u
+
+typedef struct {
+    u32  mode;
+    u32  members;
+    u32  online;
+    u32  degraded_reads;
+    u64  repairs;
+    u64  errors;
+    char member_names[YAMFS_POOL_MAX_MEMBERS][32];
+} yamfs_pool_info_t;
+
+int   yamfs_pool_format(block_device_t **devs, u32 ndevs, u32 mode);
+bool  yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **out);
+int   yamfs_pool_scrub(yamfs_vol_t *vol, u64 *checked, u64 *repaired, u64 *errors);
+int   yamfs_pool_rebuild(yamfs_vol_t *vol, u32 slot, block_device_t *newdev);
+void  yamfs_pool_get_info(yamfs_vol_t *vol, yamfs_pool_info_t *out);
+block_device_t *yamfs_volume_device(yamfs_vol_t *vol);
+int   yamfs_volume_set_member_offline(yamfs_vol_t *vol, u32 slot);
+
+/* Phase 5 corpus fuzz harness: parse an untrusted 4 KiB block in memory. */
+int   yamfs_fuzz_parse(const u8 *data, usize len);
+
+/* Phase 7 t4: authenticated encrypted volumes (block-layer ChaCha20-Poly1305).
+ * Keys come from the kernel keyring (access controlled, zeroized on lock). */
+bool  yamfs_format_encrypted(block_device_t *dev, u64 part_start_lba, u64 part_sectors,
+                             const u8 key[32]);
+bool  yamfs_mount_encrypted(block_device_t *dev, u64 part_start_lba, u64 part_sectors,
+                            const u8 key[32], yamfs_vol_t **out);
+int   yamfs_volume_unlock_passphrase(block_device_t *dev, const char *volume,
+                                     const char *passphrase, u32 uid);
+int   yamfs_volume_unlock_keyring(block_device_t *dev, const char *volume, u32 uid);
+int   yamfs_volume_lock(block_device_t *dev, const char *volume);
+bool  yamfs_volume_is_encrypted(const yamfs_vol_t *vol);
+void  yamfs_volume_bind_keyring(yamfs_vol_t *vol, const char *volume);
+void  yamfs_crypto_self_test(void);
 
 #endif /* YAM_FS_YAMFS_H */

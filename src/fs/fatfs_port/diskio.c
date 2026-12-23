@@ -20,6 +20,7 @@
 typedef struct {
     block_device_t *dev;
     u64             start_lba;
+    u64             limit_sectors;   /* 0 = to end of device; set while formatting a partition */
     bool            mounted;
 } fatfs_drive_t;
 
@@ -33,7 +34,10 @@ int fatfs_disk_register(block_device_t *dev, u64 start_lba) {
 
     /* Reuse an entry for the same device+offset so remounts do not leak slots. */
     for (i = 0; i < FATFS_MAX_DRIVES; i++) {
-        if (g_drives[i].dev == dev && g_drives[i].start_lba == start_lba) return i;
+        if (g_drives[i].dev == dev && g_drives[i].start_lba == start_lba) {
+            g_drives[i].mounted = true;
+            return i;
+        }
     }
     for (i = 0; i < FATFS_MAX_DRIVES; i++) {
         if (!g_drives[i].dev) {
@@ -50,7 +54,13 @@ void fatfs_disk_unregister(int pdrv) {
     if (pdrv < 0 || pdrv >= FATFS_MAX_DRIVES) return;
     g_drives[pdrv].dev = NULL;
     g_drives[pdrv].start_lba = 0;
+    g_drives[pdrv].limit_sectors = 0;
     g_drives[pdrv].mounted = false;
+}
+
+void fatfs_disk_set_limit(int pdrv, u64 sectors) {
+    if (pdrv < 0 || pdrv >= FATFS_MAX_DRIVES) return;
+    g_drives[pdrv].limit_sectors = sectors;
 }
 
 /* ---- FatFs entry points ------------------------------------------------ */
@@ -107,7 +117,13 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff) {
 
     case GET_SECTOR_COUNT:
         if (!buff) return RES_PARERR;
-        *(LBA_t *)buff = (LBA_t)d->dev->sector_count;
+        if (d->limit_sectors) {
+            *(LBA_t *)buff = (LBA_t)d->limit_sectors;
+        } else {
+            u64 avail = (d->dev->sector_count > d->start_lba)
+                            ? (d->dev->sector_count - d->start_lba) : 0;
+            *(LBA_t *)buff = (LBA_t)avail;
+        }
         return RES_OK;
 
     case GET_SECTOR_SIZE:

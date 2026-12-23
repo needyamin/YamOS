@@ -4,9 +4,9 @@ YamOS `1.0.0-LTS` (`YAMOS_VERSION`) is hardened for production cloud hypervisors
 
 ## `P11-1` — Hypervisor Runtime (`NO_HZ`, `kvm-clock`, `virtio-rng`)
 
-- **CPUID & KVM PV detection** (`src/cpu/cpuid.h`, `src/cpu/cpuid.c`): detects `in_hypervisor`, `KVMKVMKVM` leaves (`0x40000000..0x40000100`: `has_kvm_clock`, `has_kvm_clock2`, `has_kvm_nop_iodelay`, `has_kvm_pv_eoi`, `has_kvm_clock_stable`), and `RDSEED` (`has_rdseed`).
-- **Paravirtual clocksource** (`src/cpu/tsc.h`, `src/cpu/tsc.c`): implements `kvmclock_init_bsp()`, `kvmclock_init_ap()`, seq-locked `pvclock_vcpu_time_info` reads, and `CLKSRC_KVMCLOCK` with HPET/TSC fallback (`clock_kvm_active()`, `clock_hypervisor_name()`).
-- **Tickless `NO_HZ` & one-shot timers** (`src/cpu/apic.h`, `src/cpu/apic.c`, `src/sched/sched.h`, `src/sched/sched.c`, `src/drivers/timer/pit.h`, `src/drivers/timer/pit.c`):
+- **CPUID & KVM PV detection** (`src/arch/x86_64/cpuid.h`, `src/arch/x86_64/cpuid.c`): detects `in_hypervisor`, `KVMKVMKVM` leaves (`0x40000000..0x40000100`: `has_kvm_clock`, `has_kvm_clock2`, `has_kvm_nop_iodelay`, `has_kvm_pv_eoi`, `has_kvm_clock_stable`), and `RDSEED` (`has_rdseed`).
+- **Paravirtual clocksource** (`src/arch/x86_64/tsc.h`, `src/arch/x86_64/tsc.c`): implements `kvmclock_init_bsp()`, `kvmclock_init_ap()`, seq-locked `pvclock_vcpu_time_info` reads, and `CLKSRC_KVMCLOCK` with HPET/TSC fallback (`clock_kvm_active()`, `clock_hypervisor_name()`).
+- **Tickless `NO_HZ` & one-shot timers** (`src/arch/x86_64/apic.h`, `src/arch/x86_64/apic.c`, `src/sched/sched.h`, `src/sched/sched.c`, `src/drivers/timer/pit.h`, `src/drivers/timer/pit.c`):
   - Uses `IA32_TSC_DEADLINE` (`0x6E0`) one-shot mode when advertised by CPUID, falling back cleanly to `lapic-oneshot` under QEMU TCG.
   - Advances PIT ticks atomically across `NO_HZ` idle sleeps (`pit_tick_advance()`, `pit_sync_ticks_at_least()`), ensures active task timers on `switch_to()` (`apic_timer_ensure_active()`), pins `init_shell_task` to CPU 0 (`src/os/bin/init.c`), and avoids busy spin-yielding in `net_coop_yield()` (`src/net/net.c`).
 - **`virtio-rng` & ChaCha20 CSPRNG** (`src/drivers/crypto/virtio_rng.h`, `src/drivers/crypto/virtio_rng.c`, `src/os/dev/devfs.c`):

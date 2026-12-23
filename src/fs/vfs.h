@@ -105,6 +105,11 @@ void vfs_init(void);
 void vfs_mount(const char *device, const char *mount_point, const char *fs_type);
 void vfs_unmount(const char *mount_point);
 
+/* Phase 8 t3: mount a pre-opened ext4 volume at mount_point. */
+struct block_device;
+bool vfs_mount_ext4_block(struct block_device *dev, u64 start_lba, u64 sectors,
+                          const char *mount_point, void *vol);
+
 /* File Descriptor & files_struct APIs */
 file_t         *vfs_file_alloc(void);
 void            vfs_file_retain(file_t *file);
@@ -120,6 +125,8 @@ int fd_alloc(file_t *file);
 file_t *fd_get(int fd);
 file_t *fd_get_ref(int fd);
 file_t *vfs_file_get_for_mmap(int fd, struct address_space **as_out);
+/* Phase 4: returns true when fd is /dev/fb0 backed by a live GOP framebuffer. */
+bool vfs_fb_mmap_info(int fd, u64 *phys_out, usize *size_out);
 void fd_free(int fd);
 int fd_get_flags(int fd);
 int fd_set_flags(int fd, u32 flags);
@@ -127,6 +134,12 @@ void vfs_task_retain_fds(struct task *t);
 bool vfs_task_close_fds(struct task *t);
 void vfs_task_close_cloexec_fds(struct task *t);
 
+/* Kernel object lifetime counters (Phase 3 t4 leak assertions) */
+void vfs_get_object_stats(u64 *file_allocs, u64 *file_frees,
+                          u64 *files_allocs, u64 *files_frees);
+
+int    vfs_canonicalize_path_public(const char *pathname, bool follow_last,
+                                   char *out, usize out_cap);
 int    sys_open(const char *pathname, u32 flags);
 int    sys_close(int fd);
 int    sys_dup(int fd);
@@ -144,8 +157,11 @@ isize  sys_readlink(const char *pathname, char *buf, usize bufsiz);
 int    sys_link(const char *oldpath, const char *newpath);
 int    sys_chmod(const char *pathname, u32 mode);
 int    sys_chown(const char *pathname, u32 uid, u32 gid);
+int    sys_exec_check(const char *pathname);
 int    sys_fsync(int fd);
 int    sys_fdatasync(int fd);
+/* Phase 4 t4: sync all active mounts (YamFS transactions + block-backed FAT32). */
+int    vfs_sync_all(void);
 int    sys_flock(int fd, int operation);
 int    vfs_fcntl_flock(int fd, int cmd, yam_flock_t *fl);
 int    sys_setxattr(const char *pathname, const char *name, const void *val, usize size, int flags);
@@ -153,6 +169,12 @@ isize  sys_getxattr(const char *pathname, const char *name, void *val, usize siz
 isize  sys_listxattr(const char *pathname, char *list, usize size);
 int    sys_removexattr(const char *pathname, const char *name);
 i64    sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len);
+/* Phase 10 t1: installer partition format/mount helpers */
+i64    vfs_installer_mkfs(const char *devname, u64 start_lba, u64 sectors,
+                          const char *mp, bool fat32, bool encrypt,
+                          const char *passphrase);
+i64    vfs_installer_unmount(const char *mp);
+isize  vfs_installer_read_secret(const char *path, void *buf, usize cap);
 int    sys_chdir(const char *pathname);
 isize  sys_getcwd(char *buf, usize size);
 isize  sys_read(int fd, void *buf, usize count);
