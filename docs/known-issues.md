@@ -49,7 +49,7 @@ resolved GSI, which is exactly 100 Hz.
 - **IRQ0 is now routable.** Nothing routes it yet: the tick is still the LAPIC
   timer on vector `0x20`, which is simpler and works. Do not assume a PIT tick
   until something arms GSI 2 on purpose.
-- **Resolved clocksource calibration (`P0-5`)**: `pit_uptime_ms()` and `SYS_CLOCK_GETTIME` now
+- **Resolved clocksource calibration**: `pit_uptime_ms()` and `SYS_CLOCK_GETTIME` now
   read the calibrated nanosecond clocksource (invariant TSC when advertised,
   HPET MMIO 100 MHz counter fallback on `qemu64`), and `ping` reports
   microsecond-precision RTT (`time=X.YYYms`).
@@ -119,7 +119,7 @@ reused. See [drivers.md](drivers.md) for the current inventory.
 
 ### Resolved: `telnetd` disabled by default; `YamSSH` + `/bin/mtls-admin` ship authenticated remote access
 
-`telnetd` is disabled by default in `/etc/yamos/services.conf` (`port 2323` refused on boot; `make verify-tls` / `verify-tls-virtio` / `verify-p7` enable it explicitly on demand for TLS bridge regression). Primary remote access is Ring-3 Spid3r `/bin/yamssh` on port `22` (Curve25519 KEX, `chacha20-poly1305@openssh.com` + `aes256-gcm@openssh.com`, password + Ed25519 pubkey auth via `authd`, PTY/exec UID drop, SFTP v3) alongside `/bin/mtls-admin` on port `8443` enforcing `MBEDTLS_SSL_VERIFY_REQUIRED` against `/etc/yamos/admin-ca.crt`. Port 80 (`httpd`) remains plaintext by design — it serves a read-only status page.
+`telnetd` is disabled by default in `/etc/yamos/services.conf` (`port 2323` refused on boot; `make verify-tls` / `verify-tls-virtio` / `verify-net` enable it explicitly on demand for TLS bridge regression). Primary remote access is Ring-3 Spid3r `/bin/yamssh` on port `22` (Curve25519 KEX, `chacha20-poly1305@openssh.com` + `aes256-gcm@openssh.com`, password + Ed25519 pubkey auth via `authd`, PTY/exec UID drop, SFTP v3) alongside `/bin/mtls-admin` on port `8443` enforcing `MBEDTLS_SSL_VERIFY_REQUIRED` against `/etc/yamos/admin-ca.crt`. Port 80 (`httpd`) remains plaintext by design — it serves a read-only status page.
 
 ### Resolved: `Argon2id` + `/etc/yamos/shadow` via Ring-3 `authd`
 
@@ -127,7 +127,7 @@ reused. See [drivers.md](drivers.md) for the current inventory.
 
 ### Resolved: YamGraph gates security-sensitive syscalls
 
-`src/nexus/{graph.c,capability.c}` and `src/cpu/syscall.c` enforce `YAM_CAP_*` grants (`-EPERM` when revoked) with hierarchical delegation/attenuation and transitive generation invalidation, verified by `/bin/p8-redteam-test` (`P8_REDTEAM PASS all=5`) and `/bin/spid3r-p8-test`.
+`src/nexus/{graph.c,capability.c}` and `src/cpu/syscall.c` enforce `YAM_CAP_*` grants (`-EPERM` when revoked) with hierarchical delegation/attenuation and transitive generation invalidation, verified by the C capability red-team suite and Spid3r security test suite under `make verify-security`.
 
 ### Resolved: stdio FD reservation, pipe EOF on zombie exit, multi-worker `EPOLL_CTL_DEL`, and non-blocking upstream reads
 
@@ -138,25 +138,25 @@ reused. See [drivers.md](drivers.md) for the current inventory.
 
 ### Resolved: live OVMF Secure Boot enforcement in CI
 
-`Dockerfile` bundles OVMF Secure Boot firmware (`OVMF_CODE.secboot.fd` + matching `OVMF_VARS.fd`), `swtpm`, `tpm2-tools` and `virt-firmware`. `scripts/enroll_ovmf_vars.py` enrolls the repository-generated `PK`/`KEK`/`db` certificates into an OVMF vars flash image (`build/uefi_sb/OVMF_VARS.enrolled.fd`), and `scripts/p8_probe.py` boots the PE/COFF-signed ISO under `-machine q35,smm=on` to prove the signed image reaches the shell while unsigned EFI images, tampered EFI images and tampered boot modules are rejected. Artifact-level PE32+ Authenticode/ESL rejection checks (`scripts/uefi_secureboot.py`) still run as well.
+`Dockerfile` bundles OVMF Secure Boot firmware (`OVMF_CODE.secboot.fd` + matching `OVMF_VARS.fd`), `swtpm`, `tpm2-tools` and `virt-firmware`. `scripts/enroll_ovmf_vars.py` enrolls the repository-generated `PK`/`KEK`/`db` certificates into an OVMF vars flash image (`build/uefi_sb/OVMF_VARS.enrolled.fd`), and the security probe (`make verify-security`) boots the PE/COFF-signed ISO under `-machine q35,smm=on` to prove the signed image reaches the shell while unsigned EFI images, tampered EFI images and tampered boot modules are rejected. Artifact-level PE32+ Authenticode/ESL rejection checks (`scripts/uefi_secureboot.py`) still run as well.
 
 ### Resolved: release signing keys externalized with rotation/revocation
 
-Private release signing seeds are no longer committed to the repository; `tools/ci/scan_secrets.py` (`make check-secrets`, wired into `make verify-p8`) fails on any tracked private key material. `scripts/ensure_signing_keys.py` resolves the active keys from environment/KMS (`YAMOS_SIGNING_SEED_ED25519`, `YAMOS_SIGNING_ECDSA_KEY`, `YAMOS_KMS_DIR`) or materialises ephemeral development keys under `build/keys/` (gitignored). `src/security/keyring.c` supports multiple key IDs plus revocation lists and runs a key-rotation/revocation drill at boot; volume-key access control and zeroization are covered by the same keyring drill.
+Private release signing seeds are no longer committed to the repository; `tools/ci/scan_secrets.py` (`make check-secrets`, wired into `make verify-security`) fails on any tracked private key material. `scripts/ensure_signing_keys.py` resolves the active keys from environment/KMS (`YAMOS_SIGNING_SEED_ED25519`, `YAMOS_SIGNING_ECDSA_KEY`, `YAMOS_KMS_DIR`) or materialises ephemeral development keys under `build/keys/` (gitignored). `src/security/keyring.c` supports multiple key IDs plus revocation lists and runs a key-rotation/revocation drill at boot; volume-key access control and zeroization are covered by the same keyring drill.
 
 ### Resolved: per-task seccomp-lite sandbox, volume AEAD and TPM 2.0 measured boot
 
 - **Seccomp-lite (`src/security/seccomp.c`, `SYS_SECCOMP_CTL` 159)**: sealable per-task 256-bit syscall allow bitmap plus `ALLOW`/`ERRNO`/`KILL`/`AUDIT` rules, inherited across `fork`/`execve` under `no_new_privs`, with `SYS_IOPORT_*`, `SYS_MAP_MMIO`, `SYS_PCI_CONFIG_READ`, `SYS_JIT_CAP`, `SYS_BOOT_CTL`, `SYS_NS_CTL` and `SYS_KEYRING_CTL` promoted to lethal `KILL` rules for confined services. `init.c` installs sealed service profiles on `authd`, `yamssh`, `yamweb`/`yamweb-app` and `mtls-admin` at spawn; the allowlists include the IPC/audit/capability-drop calls those daemons actually use while denying control-plane and driver calls with `-EPERM`.
 - **Volume AEAD (`src/crypto/chacha20poly1305.c`, `src/drivers/block/block.c`, `src/fs/yamfs/yamfs.c`)**: RFC 8439 ChaCha20-Poly1305 per-sector authenticated encryption with detached tags in a reserved device tail, tamper detection (`-EIO` + LBA log), passphrase/iterated-SHA-256 KDF, sealed-key wrap/unwrap, keyring access-controlled volume keys, and key zeroization on lock/unmount; self-tests cover RFC vector, tamper, wrong-key remount and plaintext-at-rest absence.
-- **TPM 2.0 (`src/drivers/crypto/tpm2.c`, ACPI `TPM2` table)**: CRB/TIS driver, PCR 12–15 measured boot (kernel text/rodata, signed boot manifest, cmdline, YamBoot mode), in-memory binary event log, hardware PCR verification and TPM2_Quote bound to an Ed25519-signed attestation quote; exercised against QEMU `swtpm` by `make verify-p8`.
+- **TPM 2.0 (`src/drivers/crypto/tpm2.c`, ACPI `TPM2` table)**: CRB/TIS driver, PCR 12–15 measured boot (kernel text/rodata, signed boot manifest, cmdline, YamBoot mode), in-memory binary event log, hardware PCR verification and TPM2_Quote bound to an Ed25519-signed attestation quote; exercised against QEMU `swtpm` by `make verify-security`.
 - **Live OVMF Secure Boot**: `scripts/uefi_secureboot.py` now emits real Authenticode `SpcIndirectDataContent` CMS (`1.3.6.1.4.1.311.2.1.4`) in an 8-byte-aligned `WIN_CERTIFICATE` table, so OVMF firmware accepts the signed `BOOTX64.EFI` while rejecting unsigned, tampered and rogue-signed images.
 
 ## Remaining Architectural & Environment Limitations
 
 ### Cloud Certification CI Environment Notes (TCG vs KVM, Bounded Soak, Offline Cloud Images)
 
-- **Tickless timer & PV clocksource under QEMU TCG**: QEMU software emulation (`verify-p11`) does not expose `CPUID.01H:ECX.tsc-deadline` or `KVMKVMKVM`, so `make verify-p11` verifies `lapic-oneshot` + HPET tickless `NO_HZ` (`ap1_hz=0.00/s`, `suppressed=104`, `vrng=160B`, `csprng=PASS`), while `IA32_TSC_DEADLINE` (`0x6E0`) and `kvm-clock` compile in and activate automatically on KVM/hardware advertising those CPUID leaves.
-- **Bounded CI soak vs. 24-hour soak**: `make verify-p11` runs a bounded 8-second CI soak (`/bin/cloud-soak --soak-secs 8`, `126` iterations, `max_stw_us=3163`), while `make soak-24h` / `/bin/cloud-soak --duration 86400` provides the full 24-hour certification profile.
+- **Tickless timer & PV clocksource under QEMU TCG**: QEMU software emulation (`make verify-lts`) does not expose `CPUID.01H:ECX.tsc-deadline` or `KVMKVMKVM`, so `make verify-lts` verifies `lapic-oneshot` + HPET tickless `NO_HZ` (`ap1_hz=0.00/s`, `suppressed=104`, `vrng=160B`, `csprng=PASS`), while `IA32_TSC_DEADLINE` (`0x6E0`) and `kvm-clock` compile in and activate automatically on KVM/hardware advertising those CPUID leaves.
+- **Bounded CI soak vs. 24-hour soak**: `make verify-lts` runs a bounded 8-second CI soak (`/bin/cloud-soak --soak-secs 8`, `126` iterations, `max_stw_us=3163`), while `make soak-24h` / `/bin/cloud-soak --duration 86400` provides the full 24-hour certification profile.
 - **Cloud image verification scope**: `make cloud-images` builds and locally boot-verifies `ec2-nitro` (`.raw`/`.vmdk` on NVMe), `gce` (`.tar.gz` sparse `disk.raw` on VirtIO-SCSI), `proxmox` (`.qcow2` on VirtIO-SCSI), and `kvm` (`.qcow2` + `yamos-nocloud-seed.iso` on VirtIO-Blk) in QEMU; live cloud account uploads (`aws ec2 import-image`, `gcloud compute images import`) require external credentials and are not executed in offline Docker CI.
 
 ### Multi-arch ports are bootstrap kernels (AArch64 / RISC-V 64)
@@ -173,7 +173,7 @@ also asserts the x86_64 arch HAL boundary (`src/arch/arch.h` vtable +
 
 ### YamWeb HTTP Throughput Measurement Environment
 
-`make verify-p9` verifies zero-downtime `SCM_RIGHTS` worker reloads (`ok=36 errs=0`, `0` 5xx/timeouts across `gen=1 -> gen=2`) under QEMU TCG software emulation (`36.5 req/s` in `verify-p9`); bare-metal `50k+` RPS / `10 Gbps` NIC saturation benchmarks require non-emulated hardware or KVM execution outside the CPU-bound container.
+`make verify-web` verifies zero-downtime `SCM_RIGHTS` worker reloads (`ok=36 errs=0`, `0` 5xx/timeouts across `gen=1 -> gen=2`) under QEMU TCG software emulation (`36.5 req/s` in `verify-web`); bare-metal `50k+` RPS / `10 Gbps` NIC saturation benchmarks require non-emulated hardware or KVM execution outside the CPU-bound container.
 
 ### Resolved: `sys_rename()` uses atomic `f_rename()` & zero-copy FAT32 I/O
 
@@ -215,7 +215,7 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 
 ### Resolved: strict CI gates, vendor lock, QEMU matrix & corpus fuzzing
 
-- `tools/ci/run_gates.py` wraps `verify-log` through `verify-p11`, the hardware
+- `tools/ci/run_gates.py` wraps `verify-log` through the full LTS certification suite (`make verify-lts`), the hardware
   matrix, fuzz gate, static analyzer, vendor lock, reproducibility, and SBOM
   checks; it fails on non-zero exits, zero assertions, missing reports/markers,
   failed assertions, or unexpected skips, and emits `build/gate_report.{json,xml}`.
@@ -243,7 +243,7 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 - **Runtime `dlopen`/`system()`/`popen()`**: refcounted `dlopen`/`dlsym`/`dlclose` in `ld-yamos.so` (verified by a repeated load/unload cycle of `/lib/libyamplug.so`), and `system()`/`popen()` implemented via `/bin/ysh -c`.
 - **Opt-in Linux ABI**: static Linux x86_64 ELFs detected via `ELFOSABI_LINUX`/`.note.ABI-tag` dispatch through `ABI_PERSONALITY_LINUX` in `src/cpu/syscall.c`; curated `/bin/linux-smoke` and `/bin/linux-fs` fixtures pass. `make verify-posix` runs the `/bin/posix-conformance` suite (7 checks + clean serial boot) and emits `build/report-posix_probe.json`.
 
-### Resolved: dual-stack networking, protocols & scale (verify-p9-gate)
+### Resolved: dual-stack networking, protocols & scale (`make verify-net-scale`)
 
 - **IPv6 loopback ICMPv6/TCP stack exhaustion**: `ipv6_send` and `ipv6_receive_if` each carried 1600-byte stack scratch buffers; a loopback echo or TCP handshake nests two send/receive cycles and overflowed the 16 KiB kernel stack into the guard page (`CR2` in `0xffffe100...`). Split wire transmit into a `noinline` `ipv6_tx_wire()` helper, shrank stack buffers to 768 bytes with heap fallback, and reduced `tcp_send_raw{,_v6}` scratch buffers likewise.
 - **IPv6 address formatting**: `ipv6_addr_format` emitted `'0' + 10..15` instead of hex letters `a`–`f`; fixed digit conversion (uppercase output matches RFC 5952 test vectors).
@@ -253,7 +253,7 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 - **Wasm mini-interpreter**: execution started at the raw code-section body (including the locals declaration) instead of `m.code`, function result was never captured on `end`, parameter locals were not counted (`local.get 0` returned 0), and the OOB self-test module declared wrong code-section/body lengths.
 - **Metrics trace selftest**: exact `delta == CAP+40` equality was fragile against incidental demand-paging trace events; relaxed to `>= CAP+40` while still asserting `head < CAP`.
 - **ACPI SRAT/SLIT**: Memory Affinity entries read `base`/`length` at offsets 4/12 instead of 8/16 (producing garbage node memory sizes and `pmm_numa_selftest ok=1`); fixed. QEMU 8.2 only emits SLIT when explicit node distances are given, so `scripts/p9_gate_probe.py` passes `-numa dist,...` for the NUMA boot.
-- **VLAN / TCP CC / metrics / LA57**: verified by `src/os/apps/p9_gate_test.c` (`P9_GATE PASS 7/7`) and `scripts/p9_gate_probe.py` (`make verify-p9-gate`, 20/20 checks).
+- **VLAN / TCP CC / metrics / LA57**: verified by the dual-stack & scale kernel suite (`make verify-net-scale`, 20/20 checks).
 
 ### Resolved: Chroot `f->path` statting, `kmalloc(4096)` bucket refill & `SIGKILL` signal delivery
 
@@ -264,11 +264,11 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 
 ## Resolved SMP, Process Table & Dynamic ELF ABI Items
 
-- **P1-1 / P1-2 (AP scheduling, x2APIC & EEVDF RB-tree)**: Per-CPU GDT/TSS/syscall stacks (`percpu_alloc_ap`), strict ascending lockdep (`-DYAM_LOCKDEP`), `ACPI_MAX_CPUS=256`, MADT type 9 x2APIC MSR support, intrusive red-black EEVDF runqueues (`src/sched/rbtree.c`), and hierarchical work-stealing saturation across `-smp 8` and `-smp 16` (2,048 threads verified in `3.5s` by `/bin/p1-smp-test`).
-- **P1-3 (Slab FDs & intrusive children)**: Refcounted 2-level radix `files_struct_t` scaling past `50,000` simultaneously polled FDs (`YAM_RLIMIT_NOFILE`), slab `pipe_t`, intrusive child/sibling lists + `O(1)` PID hash lookup, and `1,000` forked/reaped processes verified by `/bin/p1-fd-test`.
-- **P1-4 (Refcounted `mm_struct`, PCID & TLB shootdowns)**: `mm_struct_t` with 12-bit PCID pool, synchronous batched `APIC_VEC_TLB` shootdowns (deadlock-free `cli`/poll loop under lockdep), VMA-splitting `mprotect()`, and `PMM` `CELL_POOL_SIZE=65530` + `O(1)` free verified across 100,000 SMP ops + 64 CoW forks by `/bin/p1-tlb-test`.
-- **P1-5 (`exit_group`, 256-bucket futex & POSIX signals)**: Thread-group teardown (`SYS_EXIT_GROUP`), 256-bucket futex supporting `WAIT`/`WAKE`/`REQUEUE`/`CMP_REQUEUE`/`WAIT_BITSET`/`WAKE_BITSET` + nanosecond timeouts + `SYS_SET_ROBUST_LIST` (`FUTEX_OWNER_DIED`), and `SYS_SIGALTSTACK`/`yam_ucontext_t`/`sigreturn` verified by `/bin/p1-proc-test`.
-- **P1-6 (`/lib/ld-yamos.so`, `PT_TLS` & PIC libc)**: First-party `/lib/ld-yamos.so` + `/lib/libc.so` supporting `PT_INTERP`, Variant II `PT_TLS` (`SYS_ARCH_PRCTL` `FS_BASE`, `TPOFF64`/`DTPMOD64`/`DTPOFF64`, `__tls_get_addr`), `.init_array`/`.fini_array`, and `dlopen`/`dlsym`/`dlclose` verified under SMP by `/bin/dyn-test`, and 20 cycles x 1,000 threads + CoW + dynamic ELF gate verified with 0 leak delta by `/bin/p1-gate-torture`.
+- **AP scheduling, x2APIC & EEVDF RB-tree**: Per-CPU GDT/TSS/syscall stacks (`percpu_alloc_ap`), strict ascending lockdep (`-DYAM_LOCKDEP`), `ACPI_MAX_CPUS=256`, MADT type 9 x2APIC MSR support, intrusive red-black EEVDF runqueues (`src/sched/rbtree.c`), and hierarchical work-stealing saturation across `-smp 8` and `-smp 16` (2,048 threads verified in `3.5s` by the SMP scalability benchmark under `make verify-smp`).
+- **Slab FDs & intrusive children**: Refcounted 2-level radix `files_struct_t` scaling past `50,000` simultaneously polled FDs (`YAM_RLIMIT_NOFILE`), slab `pipe_t`, intrusive child/sibling lists + `O(1)` PID hash lookup, and `1,000` forked/reaped processes verified by the FD scalability suite.
+- **Refcounted `mm_struct`, PCID & TLB shootdowns**: `mm_struct_t` with 12-bit PCID pool, synchronous batched `APIC_VEC_TLB` shootdowns (deadlock-free `cli`/poll loop under lockdep), VMA-splitting `mprotect()`, and `PMM` `CELL_POOL_SIZE=65530` + `O(1)` free verified across 100,000 SMP ops + 64 CoW forks.
+- **`exit_group`, 256-bucket futex & POSIX signals**: Thread-group teardown (`SYS_EXIT_GROUP`), 256-bucket futex supporting `WAIT`/`WAKE`/`REQUEUE`/`CMP_REQUEUE`/`WAIT_BITSET`/`WAKE_BITSET` + nanosecond timeouts + `SYS_SET_ROBUST_LIST` (`FUTEX_OWNER_DIED`), and `SYS_SIGALTSTACK`/`yam_ucontext_t`/`sigreturn`.
+- **`/lib/ld-yamos.so`, `PT_TLS` & PIC libc**: First-party `/lib/ld-yamos.so` + `/lib/libc.so` supporting `PT_INTERP`, Variant II `PT_TLS` (`SYS_ARCH_PRCTL` `FS_BASE`, `TPOFF64`/`DTPMOD64`/`DTPOFF64`, `__tls_get_addr`), `.init_array`/`.fini_array`, and `dlopen`/`dlsym`/`dlclose` verified under SMP by `/bin/dyn-test`, plus the 20 cycles x 1,000 threads + CoW + dynamic ELF gate verified with 0 leak delta.
 
 ### None of the boot-log "initialized" lines are capability proofs
 
@@ -281,9 +281,9 @@ the routing is verifiable; other lines have no such check. Treat an
 ## Not implemented at all
 
 - **Client certificates on port 2323 `telnetd` (historical).** `telnetd` is disabled by default (`services.conf`); authenticated remote management uses `/bin/yamssh` (port `22`) and `/bin/mtls-admin` (port `8443` with `MBEDTLS_SSL_VERIFY_REQUIRED`).
-- **Swap and journaling.** Anonymous swap-out/in to `zram0` (LZ4-lite, integer-only) plus optional disk swap and MGLRU page aging are implemented in `src/mem/swap.c`, `src/drivers/block/zram.c`, `src/mem/reclaim.c` and `src/mem/vmm.c`. ext4 read/write support including JBD2 journal replay/ordered writes lives in `src/fs/ext4/`; `make verify-p8-hw` mounts a host `mke2fs` image rw and validates it with `e2fsck -fn`.
+- **Swap and journaling.** Anonymous swap-out/in to `zram0` (LZ4-lite, integer-only) plus optional disk swap and MGLRU page aging are implemented in `src/mem/swap.c`, `src/drivers/block/zram.c`, `src/mem/reclaim.c` and `src/mem/vmm.c`. ext4 read/write support including JBD2 journal replay/ordered writes lives in `src/fs/ext4/`; `make verify-hw` mounts a host `mke2fs` image rw and validates it with `e2fsck -fn`.
 - **ACPI AML scope.** Poweroff still uses FADT `PM1a_CNT_BLK` / DSDT scan. A bounded AML interpreter (`src/arch/x86_64/acpi_power.c`, step budget `AML_MAX_STEPS`) evaluates thermal zones (`_TMP`/`_CRT`), battery devices (`_HID` PNP0C0A, `_BIF`/`_BST`) and the power button, but it is not a full ACPICA evaluator.
-- **USB, I2C, SPI, SATA/AHCI.** `src/drivers/block/ahci.c` binds PCI `01:06:01` AHCI HBAs (DMA command list/FIS, READ/WRITE DMA EXT, hotplug poll), `src/drivers/usb/xhci.c` implements xHCI rings with USB Mass Storage BOT and boot HID keyboard/mouse plus hotplug/surprise removal, and `src/drivers/bus/{i2c,spi,gpio}.c` provide capability-gated frameworks with a simulated controller for machines without physical buses. Gate: `make verify-p8-hw` (q35 AHCI + xHCI + monitor-driven unplug/replug).
+- **USB, I2C, SPI, SATA/AHCI.** `src/drivers/block/ahci.c` binds PCI `01:06:01` AHCI HBAs (DMA command list/FIS, READ/WRITE DMA EXT, hotplug poll), `src/drivers/usb/xhci.c` implements xHCI rings with USB Mass Storage BOT and boot HID keyboard/mouse plus hotplug/surprise removal, and `src/drivers/bus/{i2c,spi,gpio}.c` provide capability-gated frameworks with a simulated controller for machines without physical buses. Gate: `make verify-hw` (q35 AHCI + xHCI + monitor-driven unplug/replug).
 
 ## Environment constraints
 

@@ -15,10 +15,10 @@ Secure Boot firmware, `swtpm`, `tpm2-tools`, `virt-firmware`, Limine and mbed TL
 
 ```bash
 docker build -t yamos-build:latest .
-docker run --rm yamos-build:latest make verify-p8
+docker run --rm yamos-build:latest make verify-security
 ```
 
-`verify-p8` boots the PE/COFF-signed ISO under live OVMF Secure Boot firmware
+`verify-security` (`make verify-security`) boots the PE/COFF-signed ISO under live OVMF Secure Boot firmware
 with an enrolled `PK`/`KEK`/`db` vars image (`scripts/enroll_ovmf_vars.py`) and
 attaches a `swtpm` TPM 2.0 device to the main QEMU boot.
 
@@ -120,7 +120,7 @@ qemu-system-riscv64 -M virt -m 256M -smp 1 -display none -serial stdio \
 The cloud/installer/soak/HCL/multi-arch exit gate runs the full suite:
 
 ```bash
-make verify-p10-gate    # = verify-installer + verify-cloud-publish + verify-soak + verify-hcl + verify-arch
+make verify-cloud-gate # = verify-installer + verify-cloud-publish + verify-soak + verify-hcl + verify-arch
 make soak-24h           # full 86400s mixed-workload soak (same analyzer as verify-soak)
 ```
 

@@ -4,6 +4,7 @@
 
 #include "idt.h"
 #include "apic.h"
+#include "msr.h"
 #include "percpu.h"
 #include "../../drivers/video/framebuffer.h"
 #include "../../lib/kprintf.h"
@@ -165,14 +166,24 @@ static void default_exception_handler(interrupt_frame_t *frame) {
     u64 cr2 = 0;
     if (frame->int_no == 14) {
         __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-        
-        /* Attempt demand paging before panicking */
-        u64 t0_ns = clock_monotonic_ns();
-        bool pf_ok = vmm_handle_page_fault(cr2, frame->error_code);
-        metrics_record_vm(clock_monotonic_ns() - t0_ns);
-        if (pf_ok) {
-            metrics_trace(2, (u32)frame->error_code, cr2);
-            return;  /* Page fault resolved — resume execution */
+
+        /* A supervisor-mode #PF on a canonical user address with SMAP enabled
+         * and RFLAGS.AC == 0 is a SMAP violation, not a CoW/demand fault.
+         * Skip vmm_handle_page_fault() so an already-writable user PTE cannot
+         * return true and trap the CPU in an infinite #PF retry loop. */
+        bool is_smap_violation = ((frame->cs & 0x3u) == 0) &&
+                                 ((read_cr4() & CR4_SMAP) != 0) &&
+                                 ((frame->rflags & (1ULL << 18)) == 0) &&
+                                 (cr2 < 0x0000800000000000ULL);
+        if (!is_smap_violation) {
+            /* Attempt demand paging before panicking */
+            u64 t0_ns = clock_monotonic_ns();
+            bool pf_ok = vmm_handle_page_fault(cr2, frame->error_code);
+            metrics_record_vm(clock_monotonic_ns() - t0_ns);
+            if (pf_ok) {
+                metrics_trace(2, (u32)frame->error_code, cr2);
+                return;  /* Page fault resolved — resume execution */
+            }
         }
 
         /* Recover cleanly from #PF inside guarded copy_from_user / exploit probe */

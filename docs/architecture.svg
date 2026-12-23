@@ -1,404 +1,280 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="1148"
-     viewBox="0 0 1480 1148" role="img"
-     aria-label="YamOS Spid3r-Native Cloud Server OS Architecture: verified platform layers (Tier-0/Tier-1 jit-x86, Stage-3 spid3r-self, libyam_pal, 256-CPU EEVDF, W^X/Ed25519), Ring-0 kernel subsystems, live drivers, storage, and verified gates.">
-  <title>YamOS — Spid3r-Native Cloud Server OS Architecture</title>
-  <desc>3-Tier architecture of the verified x86_64 platform: Ring-3 Spid3r userland, Ring-0 zero-GC helpers, pure-integer kernel subsystems, live drivers, and verification gates.</desc>
-
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1180" width="100%" height="100%" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
   <defs>
-    <style><![CDATA[
-      text { font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
-      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
-      .center { text-anchor: middle; }
-      .end { text-anchor: end; }
-      .ink { fill: #18181B; }
-      .body { fill: #52525B; }
-      .muted { fill: #78716C; }
-      .red { fill: #D92D20; }
-      .red-deep { fill: #B42318; }
-      .red-soft { fill: #991B1B; }
-      .white { fill: #FFFFFF; }
-      .green { fill: #15803D; }
-      .warm { fill: #D6D3D1; }
-      .coral { fill: #FDA4AF; }
-    ]]></style>
-
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFF9F8"/>
-      <stop offset="0.55" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#FFF3F1"/>
-    </linearGradient>
-
-    <radialGradient id="glow" cx="0.08" cy="0.02" r="0.62">
-      <stop offset="0" stop-color="#FF2D20" stop-opacity="0.11"/>
-      <stop offset="1" stop-color="#FF2D20" stop-opacity="0"/>
-    </radialGradient>
-
-    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FF6257"/>
-      <stop offset="1" stop-color="#FF2D20"/>
-    </linearGradient>
-
-    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1" fill="#FF2D20" opacity="0.11"/>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="0.85" fill="#E4E4E7" />
     </pattern>
 
-    <filter id="shadow" x="-12%" y="-12%" width="124%" height="132%">
-      <feDropShadow dx="0" dy="6" stdDeviation="11" flood-color="#1C1917" flood-opacity="0.07"/>
+    <filter id="card-shadow" x="-2%" y="-4%" width="104%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#09090B" flood-opacity="0.06" />
     </filter>
 
-    <filter id="shadow-sm" x="-10%" y="-10%" width="120%" height="128%">
-      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#1C1917" flood-opacity="0.05"/>
-    </filter>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D92D20" />
+      <stop offset="100%" stop-color="#F97316" />
+    </linearGradient>
 
-    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5"
-            markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#FF2D20"/>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#D92D20" />
     </marker>
-
-    <marker id="arrow-dark" viewBox="0 0 10 10" refX="8" refY="5"
-            markerWidth="6" markerHeight="6" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#18181B"/>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#52525B" />
     </marker>
   </defs>
 
-  <!-- ===================== Canvas ===================== -->
-  <rect x="0" y="0" width="1480" height="1148" fill="url(#bg)"/>
-  <rect x="0" y="0" width="1480" height="320" fill="url(#glow)"/>
-  <rect x="0" y="0" width="1480" height="118" fill="url(#dots)" opacity="0.55"/>
+  <!-- Canvas Background -->
+  <rect width="1480" height="1180" rx="16" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.5" />
+  <rect width="1480" height="1180" rx="16" fill="url(#grid)" />
 
-  <!-- ===================== Header & Legend ===================== -->
-  <rect x="44" y="27" width="46" height="46" rx="13" fill="url(#brand)"/>
-  <text x="67" y="59.5" class="center white" font-size="24" font-weight="900">Y</text>
+  <!-- Top Accent Stripe -->
+  <rect x="40" y="20" width="1400" height="4" rx="2" fill="url(#accent-grad)" />
 
-  <text x="104" y="52" class="ink" font-size="24" font-weight="800" letter-spacing="-0.4">YamOS — Spid3r-Native Cloud Server OS Architecture</text>
-  <text x="104" y="77" class="body" font-size="11.3">x86_64 · 3-Tier Execution Split (ASM/C Tier A · Zero-GC Spid3r Tier B · Managed Spid3r Tier C) · AWS EC2 · GCP · Proxmox · KVM</text>
+  <!-- HEADER -->
+  <g transform="translate(40, 38)">
+    <!-- Emblem -->
+    <rect x="0" y="2" width="52" height="52" rx="12" fill="#D92D20" filter="url(#card-shadow)" />
+    <path d="M14 14 L26 28 L38 14 M26 28 L26 42" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none" />
 
-  <rect x="1060" y="24" width="376" height="84" rx="14" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow-sm)"/>
+    <text x="68" y="27" font-size="25" font-weight="800" fill="#18181B" letter-spacing="-0.6">YamOS 1.0.0-LTS — System Architecture</text>
+    <text x="68" y="49" font-size="13.5" font-weight="500" fill="#52525B">Hybrid C11 / x86_64 Assembly Kernel + Dual-Tier Spid3r (.matrix) Execution  ·  Capability-Isolated Server OS</text>
 
-  <rect x="1076" y="39" width="12" height="12" rx="3" fill="#FFF1EF" stroke="#FF2D20" stroke-width="1.6"/>
-  <text x="1095" y="49" class="ink" font-size="10.2" font-weight="600">Verified &amp; Live</text>
+    <!-- Metric Pills -->
+    <g transform="translate(888, 6)">
+      <rect x="0" y="0" width="192" height="44" rx="8" fill="#FFFFFF" stroke="#E4E4E7" filter="url(#card-shadow)" />
+      <text x="96" y="18" text-anchor="middle" font-size="11.5" font-weight="700" fill="#D92D20">SYS_MAX = 169 ABI</text>
+      <text x="96" y="34" text-anchor="middle" font-size="10.5" fill="#52525B">147 Handlers · 4 ENOSYS · 18 Rsv</text>
 
-  <rect x="1076" y="63" width="12" height="12" rx="3" fill="#F5F5F4" stroke="#78716C" stroke-width="1.4" stroke-dasharray="3 2"/>
-  <text x="1095" y="73" class="ink" font-size="10.2" font-weight="600">Vendored / External</text>
+      <rect x="204" y="0" width="186" height="44" rx="8" fill="#FFFFFF" stroke="#E4E4E7" filter="url(#card-shadow)" />
+      <text x="297" y="18" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0F766E">360 C/H · 11 ASM · 32 .matrix</text>
+      <text x="297" y="34" text-anchor="middle" font-size="10.5" fill="#52525B">3 Ring-0 · 29 Ring-3 Spid3r</text>
 
-  <line x1="1250" y1="45" x2="1266" y2="45" stroke="#18181B" stroke-width="1.7" marker-end="url(#arrow-dark)"/>
-  <text x="1274" y="49" class="ink" font-size="10.2" font-weight="600">Control / Data Flow</text>
-
-  <line x1="44" y1="116" x2="1436" y2="116" stroke="#F1D9D5" stroke-width="1"/>
-
-  <!-- ===================== LEFT RAIL ===================== -->
-  <!-- 3-Tier Execution Model -->
-  <rect x="44" y="136" width="250" height="328" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="64" y="163" class="red" font-size="9.2" font-weight="800" letter-spacing="1.25">EXECUTION MODEL</text>
-  <text x="64" y="184" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">3-Tier Execution Split</text>
-  <text x="64" y="200" class="muted" font-size="10.2">Zero GC in Ring-0; full GC in Ring-3</text>
-
-  <rect x="60" y="214" width="218" height="70" rx="12" fill="#FFF1EF" stroke="#FFB4AC"/>
-  <rect x="60" y="226" width="3" height="46" rx="1.5" fill="#FF2D20"/>
-  <text x="74" y="233" class="red-deep" font-size="10.7" font-weight="800">Tier C · ~75% — Managed Spid3r</text>
-  <text x="74" y="250" class="body" font-size="9">spvm, jit-x86, 7 CLI tools,</text>
-  <text x="74" y="264" class="body" font-size="9">PAL/stdlib · W^X · SEC-B pins</text>
-
-  <rect x="60" y="290" width="218" height="70" rx="12" fill="#FFFFFF" stroke="#E7E5E4"/>
-  <rect x="60" y="302" width="3" height="46" rx="1.5" fill="#18181B"/>
-  <text x="74" y="309" class="ink" font-size="10.7" font-weight="800">Tier B · ~10% — Zero-GC Spid3r</text>
-  <text x="74" y="326" class="body" font-size="9">--profile=kernel (-mno-sse),</text>
-  <text x="74" y="340" class="body" font-size="9">spid3r_khelper Ring-0 helpers</text>
-
-  <rect x="60" y="366" width="218" height="70" rx="12" fill="#1C1917" stroke="#1C1917"/>
-  <text x="74" y="385" class="white" font-size="10.7" font-weight="800">Tier A · ~15% — ASM &amp; C11 Core</text>
-  <text x="74" y="401" class="warm" font-size="9">ISR, syscall, context, PMM/VMM,</text>
-  <text x="74" y="415" class="warm" font-size="9">EEVDF, locks, drivers, DMA/IRQ</text>
-
-  <!-- Security & Verification Surface -->
-  <rect x="44" y="480" width="250" height="280" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="64" y="506" class="red" font-size="9.2" font-weight="800" letter-spacing="1.25">TRUST &amp; HARDENING</text>
-  <text x="64" y="527" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">Security &amp; Trust Chain</text>
-
-  <rect x="60" y="542" width="218" height="58" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="72" y="560" class="ink" font-size="10.2" font-weight="700">Kernel Ed25519 + SHA-512</text>
-  <text x="72" y="575" class="body" font-size="8.7">Pure -mno-sse keyring · SYS_KEYRING_VERIFY</text>
-  <text x="72" y="588" class="body" font-size="8.7">SEC-B exit 4 + [SEC-AUDIT] on tamper</text>
-
-  <rect x="60" y="608" width="218" height="58" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="72" y="626" class="ink" font-size="10.2" font-weight="700">Hard W^X &amp; YAM_PERM_EXEC</text>
-  <text x="72" y="641" class="body" font-size="8.7">RWX mmap/mprotect always -EPERM</text>
-  <text x="72" y="654" class="body" font-size="8.7">SYS_JIT_CAP token + --sandbox lock</text>
-
-  <rect x="60" y="674" width="218" height="58" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="72" y="692" class="ink" font-size="10.2" font-weight="700">/dev/urandom &amp; TLS 1.3</text>
-  <text x="72" y="707" class="body" font-size="8.7">ChaCha20 CSPRNG (TSC + RDRAND)</text>
-  <text x="72" y="720" class="body" font-size="8.7">mbed TLS AES-256-GCM + ECDSA P-256</text>
-
-  <!-- Verified Snapshot -->
-  <rect x="44" y="776" width="250" height="216" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="64" y="802" class="red" font-size="9.2" font-weight="800" letter-spacing="1.25">CURRENT STATE</text>
-  <text x="64" y="823" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">Verified Snapshot</text>
-  <text x="64" y="839" class="muted" font-size="9.8">28/28 tasks and exit gates complete</text>
-
-  <text x="64" y="864" class="red" font-size="11.5" font-weight="800">28/28</text>
-  <text x="118" y="864" class="body" font-size="9.4">Verified engineering gates</text>
-  <line x1="64" y1="872" x2="274" y2="872" stroke="#F1EFED" stroke-width="1"/>
-
-  <text x="64" y="888" class="red" font-size="11.5" font-weight="800">8/8</text>
-  <text x="118" y="888" class="body" font-size="9.4">PID 1 services live</text>
-  <line x1="64" y1="896" x2="274" y2="896" stroke="#F1EFED" stroke-width="1"/>
-
-  <text x="64" y="912" class="red" font-size="11.5" font-weight="800">76/76</text>
-  <text x="118" y="912" class="body" font-size="9.4">Spid3r AOT conformance parity</text>
-  <line x1="64" y1="920" x2="274" y2="920" stroke="#F1EFED" stroke-width="1"/>
-
-  <text x="64" y="936" class="red" font-size="11.5" font-weight="800">25/25</text>
-  <text x="118" y="936" class="body" font-size="9.4">Spid3r examples passing</text>
-  <line x1="64" y1="944" x2="274" y2="944" stroke="#F1EFED" stroke-width="1"/>
-
-  <text x="64" y="960" class="red" font-size="11.5" font-weight="800">7/7</text>
-  <text x="118" y="960" class="body" font-size="9.4">CLI JSON telemetry probes</text>
-
-  <!-- Left Rail Connectors -->
-  <g stroke="#FF2D20" stroke-width="1.7" fill="none">
-    <line x1="295" y1="300" x2="311" y2="300" marker-end="url(#arrow-red)"/>
-    <line x1="295" y1="620" x2="311" y2="620" marker-end="url(#arrow-red)"/>
-    <line x1="295" y1="884" x2="311" y2="884" marker-end="url(#arrow-red)"/>
+      <rect x="402" y="0" width="110" height="44" rx="8" fill="#18181B" filter="url(#card-shadow)" />
+      <text x="457" y="18" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FFFFFF">LOCKDEP</text>
+      <text x="457" y="34" text-anchor="middle" font-size="10.5" fill="#FCA5A5">W^X · VT-d</text>
+    </g>
   </g>
 
-  <!-- ===================== CENTER STACK ===================== -->
-  <!-- BAND 1: TIER C RING-3 USERSPACE & WORKLOADS -->
-  <rect x="314" y="136" width="820" height="136" rx="16" fill="#FFF6F5" stroke="#FFC9C2" stroke-width="1.2" filter="url(#shadow-sm)"/>
-  <rect x="332" y="151" width="28" height="20" rx="6" fill="#FF2D20"/>
-  <text x="346" y="165" class="center white" font-size="9.5" font-weight="800">01</text>
-  <text x="370" y="166" class="ink" font-size="13" font-weight="800" letter-spacing="-0.2">Tier C — Ring-3 Spid3r Userland &amp; Workloads</text>
-  <text x="1116" y="165" class="end mono red-deep" font-size="10">/lib/ld-yamos.so · PT_TLS · XSAVE/AVX2</text>
+  <!-- BAND 1: HARDWARE, FIRMWARE & CLOUD HYPERVISORS -->
+  <g>
+    <text x="740" y="124" text-anchor="middle" font-size="11" font-weight="800" fill="#71717A" letter-spacing="1.6">HARDWARE · FIRMWARE · CLOUD HYPERVISORS</text>
 
-  <rect x="332" y="184" width="190" height="70" rx="12" fill="#FFFFFF" stroke="#FFD6D1"/>
-  <text x="344" y="203" class="ink" font-size="11" font-weight="700">/usr/bin/spid3r &amp; spvm</text>
-  <text x="344" y="219" class="body" font-size="9.1">65-op Tier-0 VM · 25/25 examples</text>
-  <text x="344" y="233" class="body" font-size="9.1">Tier-1 jit-x86 (1.84x / 2.51x)</text>
-  <text x="344" y="247" class="red" font-size="8.8" font-weight="700">W^X RW-&gt;RX + SEC-B verify</text>
+    <g transform="translate(40, 134)">
+      <rect x="0" y="0" width="335" height="76" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2" filter="url(#card-shadow)" />
+      <rect x="0" y="0" width="5" height="76" rx="2.5" fill="#7C3AED" />
+      <text x="18" y="23" font-size="13" font-weight="700" fill="#18181B">Firmware &amp; Measured Boot</text>
+      <text x="18" y="42" font-size="11.5" fill="#52525B">Limine BIOS &amp; UEFI Secure Boot (OVMF PK/KEK/db)</text>
+      <text x="18" y="59" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#7C3AED">TPM 2.0 CRB (PCR 12-15) · Signed Manifest</text>
 
-  <rect x="530" y="184" width="190" height="70" rx="12" fill="#FFFFFF" stroke="#FFD6D1"/>
-  <text x="542" y="203" class="ink" font-size="11" font-weight="700">spid3r-self.matrixc</text>
-  <text x="542" y="219" class="body" font-size="9.1">Offline Stage-3 self-hosting</text>
-  <text x="542" y="233" class="body" font-size="9.1">Stage2 == Stage3 SHA-256</text>
-  <text x="542" y="247" class="red" font-size="8.8" font-weight="700">5,795,127 B · MATCH=1</text>
+      <rect x="355" y="0" width="335" height="76" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2" filter="url(#card-shadow)" />
+      <rect x="355" y="0" width="5" height="76" rx="2.5" fill="#D92D20" />
+      <text x="373" y="23" font-size="13" font-weight="700" fill="#18181B">CPU Topology, MMU &amp; IOMMU</text>
+      <text x="373" y="42" font-size="11.5" fill="#52525B">x86_64 x2APIC (&lt;=256 CPUs) · LA57 · SRAT/SLIT NUMA</text>
+      <text x="373" y="59" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D92D20">KASLR · SMEP · SMAP · UMIP · VT-d DMAR</text>
 
-  <rect x="728" y="184" width="190" height="70" rx="12" fill="#FFFFFF" stroke="#FFD6D1"/>
-  <text x="740" y="203" class="ink" font-size="11" font-weight="700">Native Spid3r AOT CLI</text>
-  <text x="740" y="219" class="body" font-size="9.1">yps · ytop · ynet · ymem</text>
-  <text x="740" y="233" class="body" font-size="9.1">ylog · yconf · yamtool (--json)</text>
-  <text x="740" y="247" class="red" font-size="8.8" font-weight="700">7/7 telemetry probes PASS</text>
+      <rect x="710" y="0" width="335" height="76" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2" filter="url(#card-shadow)" />
+      <rect x="710" y="0" width="5" height="76" rx="2.5" fill="#0F766E" />
+      <text x="728" y="23" font-size="13" font-weight="700" fill="#18181B">Storage, PCIe &amp; Peripheral Buses</text>
+      <text x="728" y="42" font-size="11.5" fill="#52525B">PCIe ECAM / MSI-X · NVMe · AHCI SATA · xHCI USB</text>
+      <text x="728" y="59" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#0F766E">VirtIO-Blk/SCSI · I2C/SPI/GPIO · Volume AEAD</text>
 
-  <rect x="926" y="184" width="190" height="70" rx="12" fill="#FFFFFF" stroke="#FFD6D1"/>
-  <text x="938" y="203" class="ink" font-size="11" font-weight="700">PAL &amp; Spid3r Stdlib</text>
-  <text x="938" y="219" class="body" font-size="9.1">libspid3r_lang.a + libyam_pal.a</text>
-  <text x="938" y="233" class="body" font-size="9.1">stdlib/yamos.matrix bindings</text>
-  <text x="938" y="247" class="red" font-size="8.8" font-weight="700">76/76 AOT conformance PASS</text>
-
-  <!-- BAND 2: SYSCALL / BINFMT / CAPABILITY BOUNDARY -->
-  <rect x="314" y="288" width="820" height="54" rx="14" fill="#1C1917" stroke="#1C1917"/>
-  <rect x="332" y="302" width="3" height="26" rx="1.5" fill="#FF2D20"/>
-  <text x="724" y="310" class="center white" font-size="12.2" font-weight="700">SYSCALL / SYSRET &amp; YamGraph Boundary · 103+ Syscalls · SMAP/SMEP · .matrixc &amp; #! Kernel binfmt</text>
-  <text x="724" y="328" class="center mono coral" font-size="9.8">SYS_KEYRING_VERIFY · SYS_JIT_CAP · Bounce I/O (sys_read_user/sys_write_user)</text>
-
-  <!-- BAND 3: TIER B ZERO-GC SPID3R & KERNEL SERVICES -->
-  <rect x="314" y="358" width="820" height="132" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow-sm)"/>
-  <rect x="332" y="371" width="28" height="20" rx="6" fill="#FF2D20"/>
-  <text x="346" y="385" class="center white" font-size="9.5" font-weight="800">02</text>
-  <text x="370" y="385" class="ink" font-size="13" font-weight="800" letter-spacing="-0.2">Tier B — Ring-0 Zero-GC Spid3r (--profile=kernel) &amp; System Services</text>
-
-  <rect x="332" y="398" width="389" height="72" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="344" y="418" class="ink" font-size="10.8" font-weight="700">spid3r_khelper.o (Live)</text>
-  <text x="344" y="434" class="body" font-size="9.2">0 SSE/AVX regs · 0 red-zone</text>
-  <text x="344" y="448" class="body" font-size="9.2">0 GC trampolines · MMIO/MSR</text>
-  <text x="344" y="462" class="red" font-size="8.8" font-weight="700">[SPID3R-R0] selftest PASS</text>
-
-  <rect x="729" y="398" width="389" height="72" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="741" y="418" class="ink" font-size="10.8" font-weight="700">PID 1 Services (8/8 Live)</text>
-  <text x="741" y="434" class="body" font-size="9.2">init · shell · net-init · dhcpd</text>
-  <text x="741" y="448" class="body" font-size="9.2">syslog · cron · httpd (:80)</text>
-  <text x="741" y="462" class="body" font-size="9.2">telnetd (:2323 TLS 1.3) · ypkg</text>
-
-  <!-- BAND 4: TIER A CORE KERNEL SUBSYSTEMS -->
-  <rect x="314" y="506" width="820" height="210" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow-sm)"/>
-  <rect x="332" y="519" width="28" height="20" rx="6" fill="#FF2D20"/>
-  <text x="346" y="533" class="center white" font-size="9.5" font-weight="800">03</text>
-  <text x="370" y="533" class="ink" font-size="13" font-weight="800" letter-spacing="-0.2">Tier A — Ring-0 Pure-Integer Kernel Subsystems (-mno-sse -mcmodel=kernel -DYAM_LOCKDEP)</text>
-
-  <!-- Row 1 -->
-  <rect x="332" y="546" width="256" height="70" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="344" y="564" class="ink" font-size="11" font-weight="700">sched (EEVDF · SMP)</text>
-  <text x="344" y="580" class="body" font-size="9.2">RB-tree EEVDF · 256 CPUs · x2APIC</text>
-  <text x="344" y="594" class="body" font-size="9.2">Wait queues · Clone/Futex threads</text>
-
-  <rect x="596" y="546" width="256" height="70" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="608" y="564" class="ink" font-size="11" font-weight="700">mem (PMM · VMM · Slab)</text>
-  <text x="608" y="580" class="body" font-size="9.2">Zone PMM + O(1) 4 KiB page cache</text>
-  <text x="608" y="594" class="body" font-size="9.2">CoW · Guard pages · 12-bit PCID TLB</text>
-
-  <rect x="860" y="546" width="258" height="70" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="872" y="564" class="ink" font-size="11" font-weight="700">fs (VFS · FatFs · ELF64)</text>
-  <text x="872" y="580" class="body" font-size="9.2">Dynamic radix FD · procfs_read_at EOF</text>
-  <text x="872" y="594" class="body" font-size="9.2">Static + ld-yamos.so · .matrixc binfmt</text>
-
-  <!-- Row 2 -->
-  <rect x="332" y="624" width="256" height="70" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="344" y="642" class="ink" font-size="11" font-weight="700">net (TCP/IP · mbed TLS)</text>
-  <text x="344" y="658" class="body" font-size="9.2">NIC seam · ARP/IP/ICMP/UDP/TCP</text>
-  <text x="344" y="672" class="body" font-size="9.2">DHCP · DNS · HTTPS · TLS 1.3 :2323</text>
-
-  <rect x="596" y="624" width="256" height="70" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="608" y="642" class="ink" font-size="11" font-weight="700">nexus &amp; crypto (Security)</text>
-  <text x="608" y="658" class="body" font-size="9.2">YamGraph nodes/edges/channels</text>
-  <text x="608" y="672" class="body" font-size="9.2">Ed25519 keyring · W^X · [SEC-AUDIT]</text>
-
-  <rect x="860" y="624" width="258" height="70" rx="12" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <text x="872" y="642" class="ink" font-size="11" font-weight="700">ipc &amp; diagnostics</text>
-  <text x="872" y="658" class="body" font-size="9.2">Pipes · message queues · wait queues</text>
-  <text x="872" y="672" class="body" font-size="9.2">Runtime lockdep hierarchy · ksyms</text>
-  <text x="872" y="685" class="body" font-size="8.8">Symbolicated panic stack unwind</text>
-
-  <!-- BAND 5: DRIVERS & HARDWARE -->
-  <rect x="314" y="732" width="820" height="98" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow-sm)"/>
-  <rect x="332" y="746" width="28" height="20" rx="6" fill="#FF2D20"/>
-  <text x="346" y="760" class="center white" font-size="9.5" font-weight="800">04</text>
-  <text x="370" y="760" class="ink" font-size="13" font-weight="800" letter-spacing="-0.2">Driver Plane — Live Devices</text>
-
-  <g font-size="9.8" text-anchor="middle">
-    <rect x="332" y="776" width="124" height="32" rx="8" fill="#FAFAF9" stroke="#E7E5E4"/>
-    <text x="394" y="796" class="mono ink">virtio-net</text>
-    <rect x="464" y="776" width="124" height="32" rx="8" fill="#FAFAF9" stroke="#E7E5E4"/>
-    <text x="526" y="796" class="mono ink">e1000</text>
-    <rect x="596" y="776" width="124" height="32" rx="8" fill="#FAFAF9" stroke="#E7E5E4"/>
-    <text x="658" y="796" class="mono ink">virtio-blk</text>
-    <rect x="728" y="776" width="124" height="32" rx="8" fill="#FAFAF9" stroke="#E7E5E4"/>
-    <text x="790" y="796" class="mono ink">PCI Legacy</text>
-    <rect x="860" y="776" width="126" height="32" rx="8" fill="#FAFAF9" stroke="#E7E5E4"/>
-    <text x="923" y="796" class="mono ink">COM1 / VTTY</text>
-    <rect x="994" y="776" width="124" height="32" rx="8" fill="#FAFAF9" stroke="#E7E5E4"/>
-    <text x="1056" y="796" class="mono ink">HPET/PIT/PS2</text>
+      <rect x="1065" y="0" width="335" height="76" rx="10" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.2" filter="url(#card-shadow)" />
+      <rect x="1065" y="0" width="5" height="76" rx="2.5" fill="#2563EB" />
+      <text x="1083" y="23" font-size="13" font-weight="700" fill="#18181B">NICs, Entropy &amp; Cloud Targets</text>
+      <text x="1083" y="42" font-size="11.5" fill="#52525B">Multi-Queue VirtIO-Net · Intel igb · AWS ENA · gVNIC</text>
+      <text x="1083" y="59" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#2563EB">EC2 · GCE · Proxmox VE · KVM NoCloud ISO</text>
+    </g>
   </g>
 
-  <!-- BAND 6: CPU & BOOT FOUNDATION -->
-  <rect x="314" y="846" width="820" height="146" rx="16" fill="#F5F5F4" stroke="#D6D3D1" stroke-width="1.2" filter="url(#shadow-sm)"/>
-  <rect x="332" y="860" width="28" height="20" rx="6" fill="#FF2D20"/>
-  <text x="346" y="874" class="center white" font-size="9.5" font-weight="800">05</text>
-  <text x="370" y="874" class="ink" font-size="13" font-weight="800" letter-spacing="-0.2">x86_64 CPU, Interrupts &amp; Limine Boot Handoff</text>
-
-  <g font-size="9.4" text-anchor="middle">
-    <rect x="332" y="888" width="124" height="30" rx="8" fill="#FFFFFF" stroke="#D6D3D1"/>
-    <text x="394" y="907" class="mono ink">GDT · IDT · ISR</text>
-    <rect x="464" y="888" width="124" height="30" rx="8" fill="#FFFFFF" stroke="#D6D3D1"/>
-    <text x="526" y="907" class="mono ink">LAPIC · x2APIC</text>
-    <rect x="596" y="888" width="124" height="30" rx="8" fill="#FFFFFF" stroke="#D6D3D1"/>
-    <text x="658" y="907" class="mono ink">IO-APIC MADT</text>
-    <rect x="728" y="888" width="124" height="30" rx="8" fill="#FFFFFF" stroke="#D6D3D1"/>
-    <text x="790" y="907" class="mono ink">XSAVE / AVX2</text>
-    <rect x="860" y="888" width="126" height="30" rx="8" fill="#FFFFFF" stroke="#D6D3D1"/>
-    <text x="923" y="907" class="mono ink">TSC 80 ppm</text>
-    <rect x="994" y="888" width="124" height="30" rx="8" fill="#FFFFFF" stroke="#D6D3D1"/>
-    <text x="1056" y="907" class="mono ink">ACPI FADT + S5</text>
+  <!-- Vertical Connectors Band 1 -> Band 2 -->
+  <g stroke="#52525B" stroke-width="1.6" fill="none" marker-end="url(#arrow-slate)">
+    <line x1="207" y1="210" x2="207" y2="238" />
+    <line x1="562" y1="210" x2="562" y2="238" />
+    <line x1="917" y1="210" x2="917" y2="238" />
+    <line x1="1272" y1="210" x2="1272" y2="238" />
   </g>
 
-  <rect x="332" y="930" width="786" height="46" rx="10" fill="#1C1917"/>
-  <text x="725" y="949" class="center white" font-size="11.4" font-weight="700">Limine Bootloader (BIOS / UEFI ISO)</text>
-  <text x="725" y="966" class="center warm" font-size="9.4">ELF64 load · initrd modules · HHDM · Limine memmap · RSDP · SMP AP wakeup (tested 4/8/16 CPUs, ceiling 256)</text>
+  <!-- BAND 2: RING-0 KERNEL -->
+  <g>
+    <rect x="40" y="242" width="1400" height="296" rx="14" fill="#FFFFFF" stroke="#D92D20" stroke-width="1.8" filter="url(#card-shadow)" />
 
-  <!-- Vertical Center Stack Arrows -->
-  <g stroke="#FF2D20" stroke-width="1.8" fill="none">
-    <line x1="724" y1="274" x2="724" y2="286" marker-end="url(#arrow-red)"/>
-    <line x1="724" y1="344" x2="724" y2="356" marker-end="url(#arrow-red)"/>
-    <line x1="724" y1="492" x2="724" y2="504" marker-end="url(#arrow-red)"/>
-    <line x1="724" y1="718" x2="724" y2="730" marker-end="url(#arrow-red)"/>
-    <line x1="724" y1="832" x2="724" y2="844" marker-end="url(#arrow-red)"/>
+    <!-- Kernel Banner -->
+    <rect x="56" y="254" width="1368" height="32" rx="7" fill="#FEF2F2" stroke="#FECACA" stroke-width="1" />
+    <text x="72" y="274" font-size="12" font-weight="800" fill="#991B1B" letter-spacing="0.4">RING-0 KERNEL  ·  Pure Integer Core (-mno-sse -mno-red-zone -mcmodel=kernel)  ·  Zero Warnings (-Werror -DYAM_LOCKDEP)</text>
+    <rect x="1152" y="259" width="260" height="22" rx="5" fill="#D92D20" />
+    <text x="1282" y="274" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, Consolas, monospace" fill="#FFFFFF">HAL: src/arch/{x86_64, aarch64, riscv64}</text>
+
+    <!-- Row 2A: 4 Kernel Pillars -->
+    <!-- Card 1 -->
+    <g transform="translate(56, 298)">
+      <rect x="0" y="0" width="330" height="126" rx="9" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="14" y="22" font-size="13" font-weight="700" fill="#18181B">Scheduler, SMP &amp; Isolation</text>
+      <text x="14" y="42" font-size="11.5" fill="#3F3F46">• EEVDF RB-tree runqueues &amp; idle stealing</text>
+      <text x="14" y="59" font-size="11.5" fill="#3F3F46">• Tickless NO_HZ + LAPIC/TSC-deadline</text>
+      <text x="14" y="76" font-size="11.5" fill="#3F3F46">• 256-bucket Futex + robust list + Signals</text>
+      <text x="14" y="93" font-size="11.5" fill="#3F3F46">• Cgroup v2 (cpu/mem/pids/io) &amp; PSI metrics</text>
+      <text x="14" y="110" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D92D20">PID/MNT/NET/IPC/UTS/USER namespaces</text>
+    </g>
+
+    <!-- Card 2 -->
+    <g transform="translate(402, 298)">
+      <rect x="0" y="0" width="330" height="126" rx="9" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="14" y="22" font-size="13" font-weight="700" fill="#18181B">Memory, Hugepages &amp; Reclaim</text>
+      <text x="14" y="42" font-size="11.5" fill="#3F3F46">• Sparse 64 TiB vmemmap + 4 KiB PMM</text>
+      <text x="14" y="59" font-size="11.5" fill="#3F3F46">• Buddy + Per-CPU PCP + Slab + NUMA</text>
+      <text x="14" y="76" font-size="11.5" fill="#3F3F46">• Demand paging, CoW fork, 2M SHM &amp; PCID</text>
+      <text x="14" y="93" font-size="11.5" fill="#3F3F46">• MADV_FREE, MGLRU aging &amp; zram0 swap</text>
+      <text x="14" y="110" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D92D20">YAM_NODE_MEMORY OOM/pressure channel</text>
+    </g>
+
+    <!-- Card 3 -->
+    <g transform="translate(748, 298)">
+      <rect x="0" y="0" width="330" height="126" rx="9" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="14" y="22" font-size="13" font-weight="700" fill="#18181B">YamGraph &amp; Zero-Trust Security</text>
+      <text x="14" y="42" font-size="11.5" fill="#3F3F46">• Mandatory syscall capability monitor</text>
+      <text x="14" y="59" font-size="11.5" fill="#3F3F46">• Hierarchical delegate / attenuate / revoke</text>
+      <text x="14" y="76" font-size="11.5" fill="#3F3F46">• Sealable per-task seccomp-lite sandbox</text>
+      <text x="14" y="93" font-size="11.5" fill="#3F3F46">• Ed25519 keyring + TPM2 PCR attestation</text>
+      <text x="14" y="110" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D92D20">SHA-256 hash-chained audit.yamlog</text>
+    </g>
+
+    <!-- Card 4 -->
+    <g transform="translate(1094, 298)">
+      <rect x="0" y="0" width="330" height="126" rx="9" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="14" y="22" font-size="13" font-weight="700" fill="#18181B">VFS, YamFS &amp; POSIX Surfaces</text>
+      <text x="14" y="42" font-size="11.5" fill="#3F3F46">• YamFS CoW B+tree + O(1) PIT snapshots</text>
+      <text x="14" y="59" font-size="11.5" fill="#3F3F46">• FAT32 (FatFs) · ext4 (JBD2) · devfs</text>
+      <text x="14" y="76" font-size="11.5" fill="#3F3F46">• inotify, pidfd, /dev/ptmx PTY &amp; DAC</text>
+      <text x="14" y="93" font-size="11.5" fill="#3F3F46">• /proc/{meminfo,metrics,pressure,entropy}</text>
+      <text x="14" y="110" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D92D20">Linux ELF ABI personality dispatch</text>
+    </g>
+
+    <!-- Row 2B: Embedded Spid3r Ring-0 & Network Stack -->
+    <g transform="translate(56, 436)">
+      <rect x="0" y="0" width="676" height="86" rx="9" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.4" />
+      <text x="16" y="22" font-size="12.5" font-weight="800" fill="#065F46">Ring-0 Embedded Spid3r Engines (--profile=kernel · Zero-GC · No-SSE · Static ELF64)</text>
+      <text x="16" y="44" font-size="11.5" font-family="ui-monospace, Consolas, monospace" fill="#064E3B">src/kernel/spid3r_khelper.matrix  ·  src/kernel/yamfilter.matrix  ·  src/kernel/yamfs_engine.matrix</text>
+      <text x="16" y="65" font-size="11.5" fill="#047857">Enforced at compile time (AST rejects GC heap/closures/try) &amp; binary audit (nm/objdump zero SSE/red-zone)</text>
+
+      <rect x="692" y="0" width="676" height="86" rx="9" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.4" />
+      <text x="708" y="22" font-size="12.5" font-weight="800" fill="#1E40AF">Multi-Queue Network Stack &amp; O(1) Event Dispatch</text>
+      <text x="708" y="44" font-size="11.5" fill="#1E3A8A">• NAPI/RSS · 131k TCP (CUBIC · integer BBRv2 · SACK · SYN cookies) · O(1) epoll &amp; YamRing</text>
+      <text x="708" y="65" font-size="11.5" fill="#1D4ED8">• Dual-stack IPv4/IPv6 (NDP/SLAAC) · 802.1Q VLAN · WireGuard (wg0) · veth/podbr0 · /dev/urandom CSPRNG</text>
+    </g>
   </g>
 
-  <!-- ===================== RIGHT RAIL ===================== -->
-  <!-- Verified Verification Gates -->
-  <rect x="1154" y="136" width="282" height="334" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="1172" y="162" class="red" font-size="9.2" font-weight="800" letter-spacing="1.25">QUALITY GATES</text>
-  <text x="1172" y="183" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">Verified Gates</text>
-  <text x="1172" y="199" class="muted" font-size="9.8">Real QEMU runs · zero || true masking</text>
-
-  <rect x="1170" y="210" width="250" height="52" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <rect x="1170" y="221" width="3" height="30" rx="1.5" fill="#16A34A"/>
-  <text x="1182" y="226" class="ink" font-size="10.4" font-weight="700">Truth &amp; Clock</text>
-  <text x="1182" y="240" class="body" font-size="8.9">80.51 ppm TSC drift · 64K S5 rename</text>
-  <text x="1182" y="253" class="body" font-size="8.9">4 symbolicated panic frames · PASS</text>
-  <rect x="1368" y="215" width="44" height="16" rx="8" fill="#DCFCE7"/>
-  <text x="1390" y="226.5" class="center green" font-size="8" font-weight="800">PASS</text>
-
-  <rect x="1170" y="270" width="250" height="52" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <rect x="1170" y="281" width="3" height="30" rx="1.5" fill="#16A34A"/>
-  <text x="1182" y="286" class="ink" font-size="10.4" font-weight="700">SMP &amp; POSIX ABI</text>
-  <text x="1182" y="300" class="body" font-size="8.9">4/8/16 CPUs · 50k FDs · 20k threads</text>
-  <text x="1182" y="313" class="body" font-size="8.9">ld-yamos.so + PT_TLS · leak_delta=0</text>
-  <rect x="1368" y="275" width="44" height="16" rx="8" fill="#DCFCE7"/>
-  <text x="1390" y="286.5" class="center green" font-size="8" font-weight="800">PASS</text>
-
-  <rect x="1170" y="330" width="250" height="52" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <rect x="1170" y="341" width="3" height="30" rx="1.5" fill="#16A34A"/>
-  <text x="1182" y="346" class="ink" font-size="10.4" font-weight="700">Spid3r PAL &amp; Ring-0</text>
-  <text x="1182" y="360" class="body" font-size="8.9">spid3r_khelper.o 0 SSE/red-zone/GC</text>
-  <text x="1182" y="373" class="body" font-size="8.9">76/76 AOT conformance + XSAVE PASS</text>
-  <rect x="1368" y="335" width="44" height="16" rx="8" fill="#DCFCE7"/>
-  <text x="1390" y="346.5" class="center green" font-size="8" font-weight="800">PASS</text>
-
-  <rect x="1170" y="390" width="250" height="64" rx="10" fill="#FAFAF9" stroke="#E7E5E4"/>
-  <rect x="1170" y="404" width="3" height="36" rx="1.5" fill="#16A34A"/>
-  <text x="1182" y="406" class="ink" font-size="10.4" font-weight="700">Self-Host &amp; Tier-1 JIT</text>
-  <text x="1182" y="420" class="body" font-size="8.9">25/25 examples · .matrixc/#! binfmt</text>
-  <text x="1182" y="433" class="body" font-size="8.9">Stage-3 MATCH=1 · jit-x86 1.84x/2.51x</text>
-  <text x="1182" y="446" class="body" font-size="8.9">SEC-B Ed25519 · 7/7 CLI JSON PASS</text>
-  <rect x="1368" y="395" width="44" height="16" rx="8" fill="#DCFCE7"/>
-  <text x="1390" y="406.5" class="center green" font-size="8" font-weight="800">PASS</text>
-
-  <!-- Storage & Mounts -->
-  <rect x="1154" y="486" width="282" height="154" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="1172" y="512" class="red" font-size="9.2" font-weight="800" letter-spacing="1.25">FILESYSTEMS</text>
-  <text x="1172" y="533" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">Storage &amp; Mounts</text>
-  <text x="1172" y="556" class="ink" font-size="10" font-weight="700">FAT32 Runtime Volume (vd0)</text>
-  <text x="1172" y="572" class="body" font-size="9.2">Promoted: /usr/bin, /usr/lib, /etc/yamos</text>
-  <text x="1172" y="587" class="mono body" font-size="8.8">/usr/share/spid3r/{examples,selfhost}</text>
-  <text x="1172" y="608" class="ink" font-size="10" font-weight="700">RAMFS Root &amp; Pseudo-FS</text>
-  <text x="1172" y="624" class="body" font-size="9.2">/tmp (32 MiB cap) · /proc · /dev</text>
-
-  <!-- Vendored Components -->
-  <rect x="1154" y="656" width="282" height="184" rx="16" fill="#FAFAF9" stroke="#D6D3D1" stroke-width="1.2" stroke-dasharray="5 4" filter="url(#shadow-sm)"/>
-  <text x="1172" y="682" class="muted" font-size="9.2" font-weight="800" letter-spacing="1.25">THIRD PARTY</text>
-  <text x="1172" y="703" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">Vendored &amp; External</text>
-  <text x="1172" y="725" class="ink" font-size="10" font-weight="700">Spid3r Toolchain (Sibling Repo)</text>
-  <text x="1172" y="740" class="mono body" font-size="8.6">libspid3r_lang.a + spid3r-self.matrixc</text>
-  <text x="1172" y="760" class="ink" font-size="10" font-weight="700">mbed TLS 3.6.2 (third_party/)</text>
-  <text x="1172" y="775" class="body" font-size="9.2">TLS 1.3 client &amp; :2323 server</text>
-  <text x="1172" y="796" class="ink" font-size="10" font-weight="700">FatFs R0.16 (third_party/)</text>
-  <text x="1172" y="811" class="body" font-size="9.2">FAT32 LFN filesystem backing vd0</text>
-  <text x="1172" y="830" class="ink" font-size="10" font-weight="700">Limine + libgcc</text>
-
-  <!-- Quality Invariants -->
-  <rect x="1154" y="856" width="282" height="142" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="1172" y="880" class="red" font-size="9.2" font-weight="800" letter-spacing="1.25">INVARIANTS</text>
-  <text x="1172" y="898" class="ink" font-size="14.5" font-weight="800" letter-spacing="-0.25">Build &amp; Honesty Gates</text>
-  <text x="1172" y="914" class="mono body" font-size="8.9">-Wall -Wextra -Werror -DYAM_LOCKDEP</text>
-  <text x="1172" y="928" class="body" font-size="8.8">Pure-integer Ring-0 (-mno-sse -mno-red-zone)</text>
-  <text x="1172" y="942" class="body" font-size="9">Zero PANIC / EXCEPTION / [LOCKDEP]</text>
-  <text x="1172" y="956" class="body" font-size="8.8">verify-log · verify-tls(-virtio) · verify-irq</text>
-  <text x="1172" y="970" class="body" font-size="8.8">verify-p0 · verify-p1 · verify-p2 · verify-p3</text>
-  <text x="1172" y="986" class="red-soft" font-size="9.2" font-weight="700">Current gaps -&gt; docs/known-issues.md</text>
-
-  <!-- Right Rail Connectors -->
-  <g stroke="#FF2D20" stroke-width="1.7" fill="none">
-    <line x1="1150" y1="303" x2="1137" y2="303" marker-end="url(#arrow-red)"/>
-    <line x1="1150" y1="563" x2="1137" y2="563" marker-end="url(#arrow-red)"/>
-    <line x1="1150" y1="748" x2="1137" y2="748" marker-end="url(#arrow-red)"/>
-    <line x1="1150" y1="927" x2="1137" y2="927" marker-end="url(#arrow-red)"/>
+  <!-- SYSCALL & ABI BRIDGE -->
+  <g stroke="#D92D20" stroke-width="2" fill="none">
+    <line x1="360" y1="538" x2="360" y2="554" marker-end="url(#arrow-red)" />
+    <line x1="740" y1="538" x2="740" y2="554" marker-end="url(#arrow-red)" />
+    <line x1="1120" y1="538" x2="1120" y2="554" marker-end="url(#arrow-red)" />
+    <line x1="360" y1="608" x2="360" y2="624" marker-end="url(#arrow-red)" />
+    <line x1="740" y1="608" x2="740" y2="624" marker-end="url(#arrow-red)" />
+    <line x1="1120" y1="608" x2="1120" y2="624" marker-end="url(#arrow-red)" />
   </g>
 
-  <!-- ===================== Footer: Verified State ===================== -->
-  <rect x="44" y="1020" width="1392" height="104" rx="16" fill="#FFFFFF" stroke="#E7E5E4" stroke-width="1.2" filter="url(#shadow)"/>
-  <rect x="64" y="1036" width="3" height="72" rx="1.5" fill="#FF2D20"/>
-  <text x="80" y="1042" class="ink" font-size="12.2" font-weight="800">Status Contract: What Is Verified Today (28/28 Tasks)</text>
-  <text x="80" y="1062" class="body" font-size="9.9">Live today: 4/8/16-CPU EEVDF, ld-yamos.so + PT_TLS, XSAVE/AVX2, Ring-0 Spid3r (--profile=kernel), /usr/bin/{spid3r,spvm}, jit-x86 (W^X), .matrixc/#! binfmt, SEC-B Ed25519 pins,</text>
-  <text x="80" y="1076" class="body" font-size="9.9">offline Stage-3 self-host, 7/7 AOT CLI tools, and O(1) PMM 4 KiB page cache.</text>
-  <text x="80" y="1098" class="red-soft" font-size="9.4">Known open gaps documented in docs/known-issues.md (e.g., port 2323 still lacks client-cert mutual auth; networking runs polled).</text>
+  <g transform="translate(80, 554)">
+    <rect x="0" y="0" width="1320" height="54" rx="10" fill="#18181B" stroke="#D92D20" stroke-width="1.6" filter="url(#card-shadow)" />
+    <text x="660" y="22" text-anchor="middle" font-size="12.5" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">SYSCALL / SYSRET &amp; YAMGRAPH CAPABILITY BOUNDARY  (SYS_MAX = 169  ·  0..168)</text>
+    <text x="660" y="41" text-anchor="middle" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D4D4D8">SMAP uaccess fixup · /lib/ld-yamos.so (PT_TLS + dlopen) · Lockless 256B Channels · .matrixc / #! binfmt · PIE ASLR</text>
+  </g>
+
+  <!-- BAND 3: RING-3 USERLAND -->
+  <g>
+    <rect x="40" y="626" width="1400" height="442" rx="14" fill="#FFFFFF" stroke="#D4D4D8" stroke-width="1.5" filter="url(#card-shadow)" />
+
+    <rect x="56" y="638" width="1368" height="32" rx="7" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1" />
+    <text x="72" y="658" font-size="12" font-weight="800" fill="#18181B" letter-spacing="0.4">RING-3 USERLAND  ·  Spid3r AOT &amp; Tiered VM/JIT (29 .matrix Modules) + Native C/musl Services</text>
+    <rect x="1152" y="643" width="260" height="22" rx="5" fill="#18181B" />
+    <text x="1282" y="658" text-anchor="middle" font-size="11" font-weight="700" font-family="ui-monospace, Consolas, monospace" fill="#FFFFFF">15 Manifest Services via yamd</text>
+
+    <!-- Row 3A: 3 Columns -->
+    <!-- Col 1: Spid3r PAL & Runtime -->
+    <g transform="translate(56, 682)">
+      <rect x="0" y="0" width="444" height="200" rx="10" fill="#FAFAFA" stroke="#0F766E" stroke-width="1.3" />
+      <rect x="0" y="0" width="444" height="32" rx="10" fill="#0F766E" />
+      <rect x="0" y="18" width="444" height="14" fill="#0F766E" />
+      <text x="16" y="21" font-size="12.5" font-weight="700" fill="#FFFFFF">Spid3r PAL, Compiler &amp; Tier-1 JIT Runtime</text>
+
+      <text x="16" y="54" font-size="11.5" fill="#18181B" font-weight="600">• Target Triple: <tspan font-family="ui-monospace, Consolas, monospace" fill="#0F766E">x86_64-unknown-yamos</tspan> (libyam_pal.a)</text>
+      <text x="16" y="75" font-size="11.5" fill="#3F3F46">• Native <tspan font-family="ui-monospace, Consolas, monospace">/usr/bin/spid3r</tspan> &amp; <tspan font-family="ui-monospace, Consolas, monospace">spvm</tspan> bytecode VM + XSAVE/AVX2</text>
+      <text x="16" y="96" font-size="11.5" fill="#3F3F46">• Tier-1 x86-64 JIT (<tspan font-family="ui-monospace, Consolas, monospace">W^X</tspan> RW-&gt;RX gated by YAM_PERM_EXEC)</text>
+      <text x="16" y="117" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">SEC-B</tspan> Ed25519 keyring pinning on runtime-manifest.json</text>
+      <text x="16" y="138" font-size="11.5" fill="#3F3F46">• Offline Stage-3 self-hosted compiler fixed point (MATCH=1)</text>
+      <text x="16" y="159" font-size="11.5" fill="#3F3F46">• YamGC 3.0 card tables + off-heap zero-GC <tspan font-family="ui-monospace, Consolas, monospace">IoBuf</tspan> / ArenaSlice</text>
+      <text x="16" y="182" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#0F766E">XSAVE/AVX2 context save · musl DB POSIX (dladdr/msync/locales)</text>
+    </g>
+
+    <!-- Col 2: Security & Auth Services -->
+    <g transform="translate(518, 682)">
+      <rect x="0" y="0" width="444" height="200" rx="10" fill="#FAFAFA" stroke="#D92D20" stroke-width="1.3" />
+      <rect x="0" y="0" width="444" height="32" rx="10" fill="#D92D20" />
+      <rect x="0" y="18" width="444" height="14" fill="#D92D20" />
+      <text x="16" y="21" font-size="12.5" font-weight="700" fill="#FFFFFF">Identity, Remote Access &amp; DAG Supervisor</text>
+
+      <text x="16" y="54" font-size="11.5" fill="#18181B" font-weight="600">• <tspan font-family="ui-monospace, Consolas, monospace">authd.matrix</tspan>: Shadow DB (Argon2id · TOTP · Ed25519 keys)</text>
+      <text x="16" y="75" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">yamssh.matrix</tspan>: OpenSSH-compat SSHv2 (:22) + SFTP v3</text>
+      <text x="16" y="96" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">mtls-admin</tspan>: Mutual-TLS admin gateway (:8443, uid=1000)</text>
+      <text x="16" y="117" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">telnetd</tspan>: Default-disabled in services.conf (TLS opt-in)</text>
+      <text x="16" y="138" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">/sbin/yamd</tspan>: Topological DAG supervisor + 40 ms backoff</text>
+      <text x="16" y="159" font-size="11.5" fill="#3F3F46">• Socket &amp; timer activation + sealed seccomp-lite profiles</text>
+      <text x="16" y="182" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#D92D20">Services: syslog · cron · httpd · dhcpd · net-init · yfw · yaudit</text>
+    </g>
+
+    <!-- Col 3: YamWeb & Databases -->
+    <g transform="translate(980, 682)">
+      <rect x="0" y="0" width="444" height="200" rx="10" fill="#FAFAFA" stroke="#2563EB" stroke-width="1.3" />
+      <rect x="0" y="0" width="444" height="32" rx="10" fill="#2563EB" />
+      <rect x="0" y="18" width="444" height="14" fill="#2563EB" />
+      <text x="16" y="21" font-size="12.5" font-weight="700" fill="#FFFFFF">YamWeb Edge Engine &amp; Native Databases</text>
+
+      <text x="16" y="54" font-size="11.5" fill="#18181B" font-weight="600">• <tspan font-family="ui-monospace, Consolas, monospace">yamweb.matrix</tspan>: Multi-worker HTTP/1.1, h2, TLS 1.3 &amp; HTTP/3</text>
+      <text x="16" y="75" font-size="11.5" fill="#3F3F46">• RFC 8555 ACMEv2 (http-01 / tls-alpn-01 / dns-01) + SNI reload</text>
+      <text x="16" y="96" font-size="11.5" fill="#3F3F46">• Zero-downtime <tspan font-family="ui-monospace, Consolas, monospace">SCM_RIGHTS</tspan> reload + WAF + OpenMetrics</text>
+      <text x="16" y="117" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">yamweb-app</tspan>: FastCGI (:9000), WS (/ws), SSE (/events) &amp; Wasm</text>
+      <text x="16" y="138" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">pg16d</tspan> (PG 16.4 :5432) · <tspan font-family="ui-monospace, Consolas, monospace">mysqld</tspan> (MySQL 8.4 :3306) · SQLite 3.45</text>
+      <text x="16" y="159" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">yamwebctl.matrix</tspan>: Vhosts + YamFS PIT snapshot/rollback</text>
+      <text x="16" y="182" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#2563EB">2 MiB hugepage SHM buffer pools + ACID durability on NVMe YamFS</text>
+    </g>
+
+    <!-- Row 3B: Cloud Ops, CLIs & Verification -->
+    <!-- Card 1 -->
+    <g transform="translate(56, 896)">
+      <rect x="0" y="0" width="444" height="156" rx="10" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="16" y="24" font-size="13" font-weight="700" fill="#18181B">Cloud Ops, Packaging, Pods &amp; Installer</text>
+      <text x="16" y="47" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">/bin/ypkg3</tspan>: SAT solver, Ed25519 pins &amp; A/B YamFS rollback</text>
+      <text x="16" y="67" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">/bin/yamctl</tspan>: YamPods containers (chroot + veth + cgroups)</text>
+      <text x="16" y="87" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">/bin/cloud-init</tspan>: EC2 IMDSv2, GCE metadata &amp; NoCloud ISO</text>
+      <text x="16" y="107" font-size="11.5" fill="#3F3F46">• Interactive TUI &amp; unattended GPT/Limine/AEAD installer</text>
+      <text x="16" y="132" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#52525B">Scripts: build_cloud_images.py · publish_cloud_images.py</text>
+    </g>
+
+    <!-- Card 2 -->
+    <g transform="translate(518, 896)">
+      <rect x="0" y="0" width="444" height="156" rx="10" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="16" y="24" font-size="13" font-weight="700" fill="#18181B">Spid3r CLI Tools, Telemetry &amp; Supply Chain</text>
+      <text x="16" y="47" font-size="11.5" fill="#3F3F46">• AOT CLIs: <tspan font-family="ui-monospace, Consolas, monospace">yps ytop ynet ymem ylog yconf yamtool</tspan> (--json)</text>
+      <text x="16" y="67" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">/bin/ysh</tspan> pipelines + <tspan font-family="ui-monospace, Consolas, monospace">/bin/yamlog</tspan> Prometheus &amp; trace ring</text>
+      <text x="16" y="87" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">/bin/yam-fuzz</tspan> kernel harnesses + <tspan font-family="ui-monospace, Consolas, monospace">/bin/cloud-soak</tspan> (24h)</text>
+      <text x="16" y="107" font-size="11.5" fill="#3F3F46">• Bit-for-bit reproducible builds (<tspan font-family="ui-monospace, Consolas, monospace">SOURCE_DATE_EPOCH</tspan>)</text>
+      <text x="16" y="132" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#52525B">Ed25519-signed SPDX 2.3 &amp; CycloneDX 1.5 SBOMs + vendor.lock</text>
+    </g>
+
+    <!-- Card 3 -->
+    <g transform="translate(980, 896)">
+      <rect x="0" y="0" width="444" height="156" rx="10" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="1.2" />
+      <text x="16" y="24" font-size="13" font-weight="700" fill="#18181B">CI Verification Suites &amp; Multi-Arch HAL</text>
+      <text x="16" y="47" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">verify-security</tspan> (27/27) · <tspan font-family="ui-monospace, Consolas, monospace">verify-web</tspan> (13/13)</text>
+      <text x="16" y="67" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">verify-cloud-ops</tspan> (10/10) · <tspan font-family="ui-monospace, Consolas, monospace">verify-lts</tspan> (10/10)</text>
+      <text x="16" y="87" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">verify-net-scale</tspan> (20/20) · <tspan font-family="ui-monospace, Consolas, monospace">verify-cloud-gate</tspan> (79/79)</text>
+      <text x="16" y="107" font-size="11.5" fill="#3F3F46">• <tspan font-family="ui-monospace, Consolas, monospace">verify-arch</tspan> (27/27): AArch64 (GICv3) &amp; RISC-V 64 (Sv39)</text>
+      <text x="16" y="132" font-size="11" font-family="ui-monospace, Consolas, monospace" fill="#52525B">Strict check-contracts · check-secrets · matrix · fanalyzer</text>
+    </g>
+  </g>
+
+  <!-- FOOTER: ARCHITECTURAL SCOPE & HONEST BOUNDARIES -->
+  <g transform="translate(40, 1084)">
+    <rect x="0" y="0" width="1400" height="72" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.2" />
+    <text x="18" y="23" font-size="12.5" font-weight="800" fill="#92400E">ARCHITECTURAL SCOPE &amp; VERIFIED BOUNDARIES</text>
+    <text x="18" y="43" font-size="11.5" fill="#78350F">• Full Ring-3 userland, VFS/YamFS, networking, databases, YamWeb &amp; YamPods run on x86_64. AArch64 and RISC-V 64 ports are bootable QEMU virt bootstrap kernels (DTB, MMU, timer, serial shell).</text>
+    <text x="18" y="60" font-size="11.5" fill="#78350F">• Tickless IA32_TSC_DEADLINE and kvm-clock auto-activate on KVM/bare metal; QEMU TCG software emulation exercises lapic-oneshot + HPET fallback and bounded 8s CI soak (full 24h soak via make soak-24h).</text>
+  </g>
 </svg>

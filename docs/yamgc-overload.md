@@ -20,12 +20,12 @@ The overload control plane connects YamOS's kernel memory-management subsystem d
   - Tracks `some`/`full` microseconds and EWMA `avg10`/`avg60`/`avg300` basis points in `/proc/pressure/{cpu,memory,io}`, plus `MadvFree`, `MadvReclaimed`, and `OomKills` in `/proc/meminfo` (`SYS_MEM_INFO = 104`).
   - Deterministic cgroup-scoped OOM reaper (`oom_kill_cgroup` / `oom_kill_worst`, `LOCK_RANK_OOM = 32`) scores non-essential tasks and protects PID `<= 2`, `init`, `kwritebackd`, and `compositor`.
 
-## Verification Summary (`make verify-p5`)
+## Verification Summary (`make verify-reclaim`)
 
-Executed via [scripts/p5_probe.py](file:///c:/Users/needyamin/OneDrive/Desktop/YamOS/scripts/p5_probe.py), [src/os/apps/p5_overload_test.c](file:///c:/Users/needyamin/OneDrive/Desktop/YamOS/src/os/apps/p5_overload_test.c), and [src/os/apps/spid3r_p5_test.matrix](file:///c:/Users/needyamin/OneDrive/Desktop/YamOS/src/os/apps/spid3r_p5_test.matrix) under `-Wall -Wextra -Werror -DYAM_LOCKDEP`:
+Executed under `-Wall -Wextra -Werror -DYAM_LOCKDEP`:
 
-- **`p5_madvise_reclaim`**: `P5_MADVISE PASS reuse_pf=0 madv_reaped=4032 rss_drop=99% peak_kb=32832` (`MADV_FREE` reuse triggered `0` page faults; pressure reaped `4032` un-dirtied pages).
-- **`p5_kernel_pressure`**: `P5_PRESSURE PASS chan=38 msg_type=2 seq=1 reaped=4096 rec=100% oom=0` (critical watermark delivered over `yam.memory.pressure`, cooperative user reclaim recovered `4096` pages with `0` OOM kills).
-- **`p5_cgroup_psi_oom`**: `P5_CGROUP PASS pids_max=ok cpu_thr=40000us cg_b_oom=1 bomb_reap=88ms tenant_a_alive=ok psi_cpu=50000us psi_mem=271000us` (`pids.max`, `cpu.max`, and `memory.max` enforced; Tenant B memory bomb reaped cleanly while Tenant A stayed alive).
-- **`p5_spid3r_yamgc3`**: `P5_SPID3R PASS iobuf_gc_delta=0 card_marks=2 stw_us=381 pressure_seq=260 | P5_VM_SPID3R PASS gc_delta=0 card_marks=1 stw_us=385` (both AOT and `spvm` VM ran with `0` GC cell churn on `IoBuf`, active card-table barriers, sub-millisecond STW snapshot times, and live `YAM_NODE_MEMORY` pressure trimming).
-- **`p5_proc_telemetry`**: Verified live `/proc/meminfo` (`MadvFree`, `MadvReclaimed`, `OomKills`) and `/proc/pressure/{cpu,memory,io}` telemetry with zero `PANIC`, `EXCEPTION`, or `[LOCKDEP]` diagnostics.
+- **`madvise_reclaim`**: `MADVISE PASS reuse_pf=0 madv_reaped=4032 rss_drop=99% peak_kb=32832` (`MADV_FREE` reuse triggered `0` page faults; pressure reaped `4032` un-dirtied pages).
+- **`kernel_pressure`**: `PRESSURE PASS chan=38 msg_type=2 seq=1 reaped=4096 rec=100% oom=0` (critical watermark delivered over `yam.memory.pressure`, cooperative user reclaim recovered `4096` pages with `0` OOM kills).
+- **`cgroup_psi_oom`**: `CGROUP PASS pids_max=ok cpu_thr=40000us cg_b_oom=1 bomb_reap=88ms tenant_a_alive=ok psi_cpu=50000us psi_mem=271000us` (`pids.max`, `cpu.max`, and `memory.max` enforced; Tenant B memory bomb reaped cleanly while Tenant A stayed alive).
+- **`spid3r_yamgc3`**: `SPID3R PASS iobuf_gc_delta=0 card_marks=2 stw_us=381 pressure_seq=260 | VM_SPID3R PASS gc_delta=0 card_marks=1 stw_us=385` (both AOT and `spvm` VM ran with `0` GC cell churn on `IoBuf`, active card-table barriers, sub-millisecond STW snapshot times, and live `YAM_NODE_MEMORY` pressure trimming).
+- **`proc_telemetry`**: Verified live `/proc/meminfo` (`MadvFree`, `MadvReclaimed`, `OomKills`) and `/proc/pressure/{cpu,memory,io}` telemetry with zero `PANIC`, `EXCEPTION`, or `[LOCKDEP]` diagnostics.

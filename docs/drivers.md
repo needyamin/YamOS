@@ -32,7 +32,7 @@ transfers, USB Mass Storage Bulk-Only Transport (SCSI INQUIRY / READ CAPACITY /
 READ(10) / WRITE(10)) exposed as `usb0`, and boot-protocol HID keyboard/mouse
 feeding evdev and the console keyboard buffer. `SYS_BUS_CTL HOTPLUG_POLL`
 services HID interrupt transfers and attaches/detaches devices without
-panicking. Verified by `make verify-p8-hw` (qemu-xhci + usb-storage + usb-kbd,
+panicking. Verified by `make verify-hw` (qemu-xhci + usb-storage + usb-kbd,
 with monitor-driven unplug/replug).
 
 ## Block storage
@@ -61,7 +61,7 @@ programs per-port command list / FIS receive / command-table DMA memory, issues
 ATA IDENTIFY DEVICE, READ/WRITE DMA EXT and FLUSH CACHE EXT, and registers each
 SATA disk as `ahci0`, `ahci1`, ... `ahci_hotplug_poll()` handles attach and
 surprise removal (I/O on a detached port fails cleanly with `-1`). Verified on
-q35 with `ide-hd` attached to the built-in ich9-ahci in `make verify-p8-hw`.
+q35 with `ide-hd` attached to the built-in ich9-ahci in `make verify-hw`.
 
 `block_dump()` prints the inventory at boot, and `mounts` in the shell shows
 which device backs which mount.

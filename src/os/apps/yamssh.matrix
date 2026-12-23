@@ -646,6 +646,54 @@ fn normalize_pty_crlf(s: string) -> string {
 
 // ---- Command / PTY Execution ----
 
+fn resolve_ssh_path(cwd: string, raw: string, home: string) -> string {
+    let base_cwd = if cwd == "" { "/" } else { cwd };
+    let base_home = if home == "" { "/" } else { home };
+    let p = raw.trim();
+    if p == "" { return base_cwd; }
+    if p == "~" {
+        p = base_home;
+    } else if p.starts_with("~/") {
+        if base_home == "/" {
+            p = "/" + p.slice(2, p.len());
+        } else {
+            p = base_home + "/" + p.slice(2, p.len());
+        }
+    } else if not p.starts_with("/") {
+        if base_cwd == "/" {
+            p = "/" + p;
+        } else {
+            p = base_cwd + "/" + p;
+        }
+    }
+
+    let parts = p.split("/");
+    let stack = [];
+    for seg in parts {
+        if seg == "" || seg == "." {
+            continue;
+        } else if seg == ".." {
+            if stack.len() > 0 {
+                let ns = [];
+                let k = 0;
+                while k < stack.len() - 1 {
+                    ns.push(stack[k]);
+                    k = k + 1;
+                }
+                stack = ns;
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+    if stack.len() == 0 { return "/"; }
+    let out = "";
+    for seg in stack {
+        out = out + "/" + seg;
+    }
+    return out;
+}
+
 fn exec_session_cmd(cmd: string, sess: map) -> list {
     let c = cmd.trim();
     if c == "" { return [0, ""]; }
@@ -655,20 +703,35 @@ fn exec_session_cmd(cmd: string, sess: map) -> list {
         if sess["agent"] { out = out + " ssh_agent=1"; }
         return [0, out + "\n"];
     }
-    if c == "pwd" { return [0, sess["home"] + "\n"]; }
+    if c == "pwd" { return [0, sess["cwd"] + "\n"]; }
+    if c == "cd" || c.starts_with("cd ") {
+        let arg = if c == "cd" { sess["home"] } else { c.slice(3, c.len()).trim() };
+        if arg == "" { arg = sess["home"]; }
+        let target = resolve_ssh_path(sess["cwd"], arg, sess["home"]);
+        let lr = list_dir(target);
+        if lr.is_err() {
+            if c == "cd" && target != "/" && list_dir("/").is_ok() {
+                sess["cwd"] = "/";
+                return [0, ""];
+            }
+            return [1, "cd: cannot access '" + arg + "': No such directory\n"];
+        }
+        sess["cwd"] = target;
+        return [0, ""];
+    }
     if c == "ver" { return [0, "YamOS Zero-Trust Kernel (YamSSH/1.0)\n"]; }
     if c == "uname" || c == "uname -a" {
         return [0, "YamOS v1.0.0-LTS (YamGraph resource graph x86_64)\n"];
     }
     if c == "help" {
-        return [0, "YamSSH built-ins: help, ver, uname, whoami, id, pwd, ls [dir], cat <file>, echo <text>, exit\nSystem binaries (/bin/*): yps, ytop, ymem, ynet, yconf, yfw, yaudit, yamctl, yamd, yamlog, yamwebctl\n"];
+        return [0, "YamSSH built-ins: help, ver, uname, whoami, id, pwd, cd [dir], ls [dir], cat <file>, echo <text>, exit\nSystem binaries (/bin/*): yps, ytop, ymem, ynet, yconf, yfw, yaudit, yamctl, yamd, yamlog, yamwebctl\n"];
     }
     if c == "echo SSH_AGENT_OK" && sess["agent"] { return [0, "SSH_AGENT_OK\n"]; }
     if c == "echo" { return [0, "\n"]; }
     if c.starts_with("echo ") { return [0, c.slice(5, c.len()) + "\n"]; }
     if c == "ls" || c.starts_with("ls ") {
-        let path = if c == "ls" { "/" } else { c.slice(3, c.len()).trim() };
-        if path == "" { path = "/"; }
+        let raw_p = if c == "ls" { "" } else { c.slice(3, c.len()).trim() };
+        let path = resolve_ssh_path(sess["cwd"], raw_p, sess["home"]);
         let lr = list_dir(path);
         if lr.is_err() { return [1, "ls: cannot access '" + path + "'\n"]; }
         let items = lr.unwrap();
@@ -677,7 +740,8 @@ fn exec_session_cmd(cmd: string, sess: map) -> list {
         return [0, out];
     }
     if c.starts_with("cat ") {
-        let path = c.slice(4, c.len()).trim();
+        let raw_p = c.slice(4, c.len()).trim();
+        let path = resolve_ssh_path(sess["cwd"], raw_p, sess["home"]);
         if path == "/etc/yamos/shadow" { return [1, "cat: permission denied\n"]; }
         let rd = read_file(path);
         if rd.is_err() { return [1, "cat: cannot read '" + path + "'\n"]; }
@@ -696,6 +760,9 @@ fn exec_session_cmd(cmd: string, sess: map) -> list {
     if colon < 0 { return [1, res + "\n"]; }
     let code = parse_uint(res.slice(0, colon), 1);
     let body = res.slice(colon + 1, res.len());
+    if code == 127 && body == "" {
+        return [127, "yamssh: command not found: " + c + "\n"];
+    }
     return [code, body];
 }
 
@@ -761,6 +828,7 @@ fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
     sess["uid"] = 1000;
     sess["gid"] = 1000;
     sess["home"] = "/";
+    sess["cwd"] = "/";
     sess["agent"] = false;
 
     let auth_tries = 0;
@@ -797,6 +865,7 @@ fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
                 sess["uid"]  = parse_uint(rp[1], 1000);
                 sess["gid"]  = parse_uint(rp[2], 1000);
                 sess["home"] = rp[3];
+                sess["cwd"]  = if rp[3] != "" && list_dir(rp[3]).is_ok() { rp[3] } else { "/" };
                 authed = true;
                 let _a = yamos_audit_log("SSH_LOGIN", "password login user=" + user + " cipher=" + st["cipher_c2s"]);
                 let _ok = send_packet(conn, st, "34"); // SSH_MSG_USERAUTH_SUCCESS
@@ -854,6 +923,7 @@ fn handle_ssh_client(conn: int, host_sk: string, host_pk: string) {
                 sess["uid"]  = parse_uint(rp[1], 1000);
                 sess["gid"]  = parse_uint(rp[2], 1000);
                 sess["home"] = rp[3];
+                sess["cwd"]  = if rp[3] != "" && list_dir(rp[3]).is_ok() { rp[3] } else { "/" };
                 authed = true;
                 let _a = yamos_audit_log("SSH_LOGIN", "ed25519 key login user=" + user + " cipher=" + st["cipher_c2s"]);
                 let _ok = send_packet(conn, st, "34");

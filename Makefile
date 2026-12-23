@@ -256,7 +256,7 @@ USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only check-contracts check-vendor-lock check-secrets ensure-keys analyze verify-matrix verify-fuzz verify-all verify-log verify-tls verify-tls-virtio verify-irq verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p8-hw verify-p9 verify-p9-gate verify-p10 verify-p11 verify-hcl verify-installer verify-cloud-publish verify-soak verify-arch verify-p10-gate verify-posix cloud-images sbom verify-reproducible soak-24h sysroot-pal debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only check-contracts check-vendor-lock check-secrets ensure-keys analyze verify-matrix verify-fuzz verify-all verify-log verify-tls verify-tls-virtio verify-irq verify-clock verify-clock-drift verify-smp verify-spid3r-pal verify-selfhost verify-mm verify-reclaim verify-storage verify-net verify-security verify-hw verify-web verify-net-scale verify-cloud-ops verify-cloud-gate verify-lts verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p8-hw verify-p9 verify-p9-gate verify-p10 verify-p11 verify-hcl verify-installer verify-cloud-publish verify-soak verify-arch verify-p10-gate verify-posix cloud-images sbom verify-reproducible soak-24h sysroot-pal debug iso setup
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -1052,15 +1052,13 @@ run-serial-only: $(KERNEL_ISO) $(DISK_IMG)
 		-no-reboot \
 		-no-shutdown
 
-# Phase 7 stage C. Needs host forwarding, so it cannot share verify-log's boot.
+# TLS remote console gate on e1000 (needs host forwarding, separate boot).
 verify-tls: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Driving a real TLS handshake against port 2323 (e1000)"
 	@YAMOS_NIC=e1000 bash scripts/tls_probe.sh
 
-# Phase 2 gate. The same probe on virtio-net: DHCP -> ARP -> TCP -> TLS ->
-# console proves the whole stack on the new driver, not just that a ping came
-# back. The probe also asserts that virtio-net is the driver that bound, so a
-# passing run cannot be e1000 doing the work.
+# VirtIO-net TLS gate: DHCP -> ARP -> TCP -> TLS -> console proves the whole
+# stack on virtio-net and asserts that virtio-net is the bound driver.
 verify-tls-virtio: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Driving a real TLS handshake against port 2323 (virtio-net)"
 	@YAMOS_NIC=virtio-net bash scripts/tls_probe.sh
@@ -1074,8 +1072,25 @@ verify-irq: $(KERNEL_ISO) $(DISK_IMG)
 
 DRIFT_SECS ?= 2
 
+verify-clock: verify-p0
+verify-clock-drift: verify-p0-drift
+verify-smp: verify-p1
+verify-spid3r-pal: verify-p2
+verify-selfhost: verify-p3
+verify-mm: verify-p4
+verify-reclaim: verify-p5
+verify-storage: verify-p6
+verify-net: verify-p7
+verify-security: verify-p8
+verify-hw: verify-p8-hw
+verify-web: verify-p9
+verify-net-scale: verify-p9-gate
+verify-cloud-ops: verify-p10
+verify-cloud-gate: verify-p10-gate
+verify-lts: verify-p11
+
 verify-p0: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 0 end-to-end runtime probes (drift=$(DRIFT_SECS)s)"
+	@echo "[VERIFY] Running runtime ABI, VFS, PMM & clock probes (drift=$(DRIFT_SECS)s)"
 	@python3 scripts/p0_probe.py --drift-seconds $(DRIFT_SECS)
 
 verify-p0-drift: $(KERNEL_ISO) $(DISK_IMG)
@@ -1083,74 +1098,74 @@ verify-p0-drift: $(KERNEL_ISO) $(DISK_IMG)
 	@python3 scripts/p0_probe.py --only drift --drift-seconds 60
 
 verify-p1: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 1 SMP/FD/TLB/Proc/Dyn/Gate probes"
+	@echo "[VERIFY] Running SMP/FD/TLB/Proc/Dyn/Gate probes"
 	@python3 scripts/p1_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p2: $(KERNEL_ISO) $(DISK_IMG) $(P2_CONF_DISK)
-	@echo "[VERIFY] Running Phase 2 Spid3r PAL/Kernel/XSAVE/Conformance probes"
+	@echo "[VERIFY] Running Spid3r PAL/Kernel/XSAVE/Conformance probes"
 	@python3 scripts/p2_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --conf-disk $(P2_CONF_DISK)
 
 verify-p3: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
-	@echo "[VERIFY] Running Phase 3 Self-Hosted Spid3r / Tier-1 JIT / binfmt / CLI probes"
+	@echo "[VERIFY] Running Self-Hosted Spid3r / Tier-1 JIT / binfmt / CLI probes"
 	@python3 scripts/p3_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 verify-p4: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 4 Cloud Huge-RAM (64G + 4T vmemmap), PCP, Demand Paging & Page Cache probes"
+	@echo "[VERIFY] Running Huge-RAM (64G + 4T vmemmap), PCP, Demand Paging & Page Cache probes"
 	@python3 scripts/p4_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p5: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
-	@echo "[VERIFY] Running Phase 5 Memory Reclamation, YamGC 3.0, Off-Heap Buffers, Pressure Signaling & Cgroup/PSI probes"
+	@echo "[VERIFY] Running Memory Reclamation, YamGC 3.0, Off-Heap Buffers, Pressure Signaling & Cgroup/PSI probes"
 	@python3 scripts/p5_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 verify-p6: $(KERNEL_ISO)
-	@echo "[VERIFY] Running Phase 6 Cloud Storage (ECAM/MSI-X, VirtIO 1.2 + SCSI, NVMe + GPT, POSIX VFS + FatFs /boot/efi, YamFS CoW + SIGKILL Crash Gate)"
+	@echo "[VERIFY] Running Cloud Storage (ECAM/MSI-X, VirtIO 1.2 + SCSI, NVMe + GPT, POSIX VFS + FatFs /boot/efi, YamFS CoW + SIGKILL Crash Gate)"
 	@python3 scripts/p6_probe.py --iso $(KERNEL_ISO)
 
 verify-p7: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 7 Cloud Networking (MQ VirtIO-net/ENA/gVNIC, NetNS/Bridge/Veth, 100k epoll/YamRing, SYN cookies, YamFilter & Ring-3 TLS)"
+	@echo "[VERIFY] Running Cloud Networking (MQ VirtIO-net/ENA/gVNIC, NetNS/Bridge/Veth, 100k epoll/YamRing, SYN cookies, YamFilter & Ring-3 TLS)"
 	@python3 scripts/p7_probe.py $(KERNEL_ISO) $(DISK_IMG) $(SERVER_CERT)
 
 verify-p8: check-secrets $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 8/7 Zero-Trust & Production Security Gate (VT-d IOMMU, SMEP/SMAP/UMIP/KASLR/PIE/W^X, Spid3r Authd/YamSSH/SFTP, mTLS, Audit, OVMF Secure Boot, Seccomp, Volume Crypto, TPM2)"
+	@echo "[VERIFY] Running Zero-Trust & Production Security Gate (VT-d IOMMU, SMEP/SMAP/UMIP/KASLR/PIE/W^X, Spid3r Authd/YamSSH/SFTP, mTLS, Audit, OVMF Secure Boot, Seccomp, Volume Crypto, TPM2)"
 	@python3 scripts/p8_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
-# Phase 8 storage/resilience gate (q35 AHCI + xHCI USB MSC/HID + YamFS pools +
+# Storage/resilience hardware gate (q35 AHCI + xHCI USB MSC/HID + YamFS pools +
 # ext4 host e2fsck + swap/zram/MGLRU + I2C/SPI/GPIO/ACPI).
 verify-p8-hw: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 8 Hardware & Storage Gate (zram/swap/MGLRU, YamFS mirror+RAID-Z pools, ext4 + e2fsck, AHCI SATA, xHCI USB MSC/HID hotplug, I2C/SPI/GPIO/ACPI)"
+	@echo "[VERIFY] Running Hardware & Storage Gate (zram/swap/MGLRU, YamFS mirror+RAID-Z pools, ext4 + e2fsck, AHCI SATA, xHCI USB MSC/HID hotplug, I2C/SPI/GPIO/ACPI)"
 	@python3 scripts/p8_hw_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
-# Phase 10 t4: NIC Hardware Compatibility List probe (QEMU igb + e1000 regression)
+# NIC Hardware Compatibility List probe (QEMU igb + e1000 regression)
 verify-hcl: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 10 NIC HCL probe (Intel igb 82576 live bind, catalog completeness, e1000 regression)"
+	@echo "[VERIFY] Running NIC HCL probe (Intel igb 82576 live bind, catalog completeness, e1000 regression)"
 	@python3 scripts/hcl_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
-# Phase 10 t1: interactive TUI + unattended answer-file disk installer
+# Interactive TUI + unattended answer-file disk installer gate
 verify-installer: $(KERNEL_ISO)
-	@echo "[VERIFY] Running Phase 10 disk installer gate (unattended + TUI + BIOS/UEFI boot + encrypted volume)"
+	@echo "[VERIFY] Running disk installer gate (unattended + TUI + BIOS/UEFI boot + encrypted volume)"
 	@python3 scripts/installer_probe.py --iso $(KERNEL_ISO)
 
 verify-p9-gate: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 9 Exit Gate: IPv6/VLAN/WireGuard/BBRv2/QUIC+H3/Wasm/metrics+LA57+NUMA"
+	@echo "[VERIFY] Running Dual-Stack Networking & Scale Gate: IPv6/VLAN/WireGuard/BBRv2/QUIC+H3/Wasm/metrics+LA57+NUMA"
 	@python3 scripts/p9_gate_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p9: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 9 YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & Database Stack (SQLite3+PG16+MySQL8.4+DbPool+2M SHM+YamFS PIT)"
+	@echo "[VERIFY] Running YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & Database Stack (SQLite3+PG16+MySQL8.4+DbPool+2M SHM+YamFS PIT)"
 	@python3 scripts/p9_probe.py $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 4 Gate: /dev/fb0 framebuffer (graphical/headless) & graceful shutdown persistence"
+	@echo "[VERIFY] Running Framebuffer (/dev/fb0 graphical/headless) & graceful shutdown persistence gate"
 	@python3 scripts/p4_gate_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 verify-p10: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 10 Cloud Ops (/sbin/yamd DAG, /bin/ypkg3 + Atomic A/B Rollback, /bin/yamctl YamPods, Musl DB POSIX, /bin/cloud-init, /bin/ysh, /bin/yamlog)"
+	@echo "[VERIFY] Running Cloud Ops (/sbin/yamd DAG, /bin/ypkg3 + Atomic A/B Rollback, /bin/yamctl YamPods, Musl DB POSIX, /bin/cloud-init, /bin/ysh, /bin/yamlog)"
 	@python3 scripts/p10_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 cloud-images: $(KERNEL_ISO)
 	@echo "[CLOUD] Generating reproducible AWS EC2, GCE, Proxmox VE, and KVM VPS images..."
 	@python3 scripts/cloud_images/build_cloud_images.py --epoch $(SOURCE_DATE_EPOCH)
 
-# Phase 10 t2: signed cloud image validation + credential-free publication dry-run
+# Signed cloud image validation + credential-free publication dry-run
 verify-cloud-publish: cloud-images
-	@echo "[VERIFY] Running Phase 10 cloud image publication pipeline (Ed25519 SHA256SUMS + provider metadata + dry-run upload plan + negative self-tests)"
+	@echo "[VERIFY] Running cloud image publication pipeline (Ed25519 SHA256SUMS + provider metadata + dry-run upload plan + negative self-tests)"
 	@python3 scripts/publish_cloud_images.py --dir $(BUILD_DIR)/cloud --dry-run --selftest --report $(BUILD_DIR)/publish_report.json
 
 sbom: $(KERNEL_ISO)
@@ -1165,56 +1180,56 @@ soak-24h: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[SOAK]  Running full 24-hour (86400s) mixed-workload soak + leak/latency drift report..."
 	@python3 scripts/run_soak.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 86400
 
-# Phase 10 t3: bounded CI soak gate (same analyzer as soak-24h, 20s window)
+# Bounded CI soak gate (same analyzer as soak-24h, 20s window)
 verify-soak: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 10 bounded mixed-workload soak gate (cloud-soak + leak/latency drift analyzer)"
+	@echo "[VERIFY] Running bounded mixed-workload soak gate (cloud-soak + leak/latency drift analyzer)"
 	@python3 scripts/run_soak.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 20
 
-# Phase 10 t5: arch HAL boundary + AArch64 / RISC-V 64 QEMU virt smoke gate
+# Arch HAL boundary + AArch64 / RISC-V 64 QEMU virt smoke gate
 verify-arch:
-	@echo "[VERIFY] Running Phase 10 multi-arch gate (x86_64 HAL boundary + AArch64 QEMU virt + RISC-V 64 QEMU virt)"
+	@echo "[VERIFY] Running multi-arch gate (x86_64 HAL boundary + AArch64 QEMU virt + RISC-V 64 QEMU virt)"
 	@python3 scripts/arch_smoke.py
 
-# Phase 10 exit gate: installer + cloud publication + soak + NIC HCL + multi-arch
+# Cloud / Installer / Soak / HCL / Multi-Arch composite gate
 verify-p10-gate: verify-installer verify-cloud-publish verify-soak verify-hcl verify-arch
-	@echo "[P10-GATE] RESULT: PASS installer + cloud-publish + soak + hcl + arch"
+	@echo "[CLOUD-GATE] RESULT: PASS installer + cloud-publish + soak + hcl + arch"
 
 verify-p11: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 11 Cloud Certification, Cloud Images, NO_HZ/kvm-clock/virtio-rng, Chaos/Fuzz/Soak, Reproducibility & SBOM Gate"
+	@echo "[VERIFY] Running LTS Cloud Certification, Cloud Images, NO_HZ/kvm-clock/virtio-rng, Chaos/Fuzz/Soak, Reproducibility & SBOM Gate"
 	@python3 scripts/p11_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 verify-posix: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 6 POSIX & Linux Compatibility Conformance (PTY/job-control, inotify+epoll, pidfd+posix_spawn, dlopen, system/popen, Linux ABI smoke)"
+	@echo "[VERIFY] Running POSIX & Linux Compatibility Conformance (PTY/job-control, inotify+epoll, pidfd+posix_spawn, dlopen, system/popen, Linux ABI smoke)"
 	@python3 scripts/posix_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 check-contracts:
 	@python3 tools/ci/check_kernel_contracts.py
 
-# Phase 7 t2: fail if any tracked file contains private signing material.
+# Secret scan: fail if any tracked file contains private signing material.
 check-secrets:
 	@python3 tools/ci/scan_secrets.py --json
 
-# Phase 5: third_party vendor trees must match the checked-in SHA-256 lockfile.
+# Vendor lock: third_party vendor trees must match the checked-in SHA-256 lockfile.
 check-vendor-lock:
 	@python3 tools/ci/verify_vendor_lock.py
 
-# Phase 5: GCC -fanalyzer path-sensitive static analysis + inline-asm audit.
+# Static analysis: GCC -fanalyzer path-sensitive check + inline-asm audit.
 # Both tools write structured reports (build/report-analyze.json,
 # build/report-inline-asm.json) consumed by tools/ci/run_gates.py.
 analyze:
 	@python3 tools/ci/check_static_analysis.py
 	@python3 tools/ci/check_inline_asm.py
 
-# Phase 5: multi-cell QEMU hardware matrix (BIOS/UEFI, SMP 1/2/4/8, 256M/2G,
+# Multi-cell QEMU hardware matrix (BIOS/UEFI, SMP 1/2/4/8, 256M/2G,
 # virtio-blk/virtio-scsi/nvme x virtio-net/e1000).
 verify-matrix: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 5 QEMU Hardware Matrix (BIOS/UEFI, SMP 1/2/4/8, 256M/2G, Block/NIC combinations)"
+	@echo "[VERIFY] Running QEMU Hardware Matrix (BIOS/UEFI, SMP 1/2/4/8, 256M/2G, Block/NIC combinations)"
 	@python3 scripts/verify_matrix.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
-# Phase 5: corpus-backed in-guest fuzz harnesses (paths/symlinks, YamFS blocks,
+# Corpus-backed in-guest fuzz harnesses (paths/symlinks, YamFS blocks,
 # TCP options/SACK, DNS/DHCP packets, YamFilter rules) + syscall/network storm.
 verify-fuzz: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running Phase 5 Corpus Fuzz Gate (/bin/yam-fuzz)"
+	@echo "[VERIFY] Running Corpus Fuzz Gate (/bin/yam-fuzz)"
 	@python3 scripts/fuzz_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Strict wrapper over every verify-* / analyze / vendor / SBOM / repro gate.

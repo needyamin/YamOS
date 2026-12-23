@@ -31,4 +31,4 @@ This subsystem connects the Spid3r compiler toolchain (`x86_64-unknown-yamos`) t
 ## Build & Verification
 
 - `Makefile` & `tools/ypkg/make-package.sh`: First-class `.matrix`/`.mt` Ring-0/Ring-3 rules and ECDSA P-256 `YAMOSYPKG2` packaging.
-- `scripts/extract_p2_conformance.py`, `src/os/apps/p2_conformance_runner.c`, `scripts/p2_probe.py`: `make verify-p2` audits `spid3r_khelper.o`, verifies 8-core AVX2/XSAVE + `qemu64` FXSAVE fallback (`p2-xsave-test`), runs Ring-3 Spid3r programs (`spid3r-hello`, `spid3r-svc`, `spid3r-ipc-test`, `spid3r-simd-test`), and validates all 76 `aot: true` cases from `spid3r/tests/engines/engine_matrix.rs` byte-for-byte against `spid3r run --engine tree`.
+- Conformance runner & probe (`make verify-spid3r-pal`) audits `spid3r_khelper.o`, verifies 8-core AVX2/XSAVE + `qemu64` FXSAVE fallback, runs Ring-3 Spid3r programs (`spid3r-hello`, `spid3r-svc`, `spid3r-ipc-test`, `spid3r-simd-test`), and validates all 76 `aot: true` cases from `spid3r/tests/engines/engine_matrix.rs` byte-for-byte against `spid3r run --engine tree`.

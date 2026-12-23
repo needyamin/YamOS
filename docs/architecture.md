@@ -24,7 +24,7 @@ Everything between the bootloader handoff and the shell prompt is first-party.
 ```
         userspace: /bin/* ELFs, ring 3 (Spid3r AOT + C + /lib/ld-yamos.so)
   ─────────────────────────────────────────────────────────────────────
-   syscall entry (src/cpu/syscall.c, SYS_MAX=162: 139 handlers, 4 -ENOSYS, 19 reserved)
+   syscall entry (src/cpu/syscall.c, SYS_MAX=169: 147 handlers, 4 -ENOSYS, 18 reserved)
   ─────────────────────────────────────────────────────────────────────
    kernel services     shell · init/PID 1 · ypkg · httpd · telnetd (off)
    ring-3 services     authd · yamssh · mtls-admin · yamd · yamweb · pg16d · mysqld
@@ -128,11 +128,11 @@ and `halt`/`reboot`.
 | Persistent filesystems | Implemented | `YamFS` CoW B+tree + snapshots/rollback, FatFs R0.16 FAT32, `ramfs`, `procfs`, `devfs`, `initrd` |
 | Zero-trust remote access & dynamic ELF | Implemented | Ring-3 `authd` (`Argon2id`), `yamssh` (port `22`), `mtls-admin` (port `8443`), `/lib/ld-yamos.so`, Ed25519 manifest |
 | Syscall/stub honesty contract | Enforced | See [stub-contract.md](stub-contract.md) and `tools/ci/check_kernel_contracts.py` |
-| Full POSIX DAC (`uid`/`gid`/`0777` modes) & control-plane gating | Deferred | Tracked in `../plan.html` |
-| Swap / `zram`, MGLRU, multi-disk YamFS RAID, `ext4`/JBD2 | Implemented | `zram0` LZ4-lite compressed swap + optional disk swap, MGLRU page aging, YamFS mirror/RAID-Z pools with scrub/rebuild, ext4 rw + JBD2 (`make verify-p8-hw`) |
-| IPv6/ICMPv6/NDP/SLAAC/DHCPv6, 802.1Q VLAN, WireGuard `wg0`, pluggable TCP CC + BBRv2, QUIC/HTTP/3 + Wasm workers | Implemented | `src/net/ipv6.c`, `src/net/wireguard.c`, `src/net/tcp.c`, `src/os/lib/netp9/{quic_h3,wasm_mini}.c`; `make verify-p9-gate` |
-| `/proc/metrics` latency histograms + trace ring, periodic active-CPU balancer, LA57 paging, SRAT/SLIT NUMA | Implemented | `src/kernel/metrics.c`, `src/sched/sched.c`, `src/mem/vmm.c`, `src/mem/pmm.c`, `src/arch/x86_64/acpi.c`; `make verify-p9-gate` (default + `la57=on` + 2-node NUMA) |
-| AHCI/SATA, USB xHCI, I2C/SPI/GPIO, ACPI AML, `/dev/fb0` I/O | Implemented (x86_64) | AHCI SATA + xHCI USB MSC/HID with hotplug, low-speed bus frameworks, bounded ACPI AML thermal/battery/power button, `/dev/fb0` (`make verify-p8-hw`) |
+| Full POSIX DAC (`uid`/`gid`/`0777` modes) & control-plane gating | Implemented | `src/fs/vfs.c`, `src/nexus/graph.c`, `src/cpu/syscall.c` (`make verify-security`) |
+| Swap / `zram`, MGLRU, multi-disk YamFS RAID, `ext4`/JBD2 | Implemented | `zram0` LZ4-lite compressed swap + optional disk swap, MGLRU page aging, YamFS mirror/RAID-Z pools with scrub/rebuild, ext4 rw + JBD2 (`make verify-hw`) |
+| IPv6/ICMPv6/NDP/SLAAC/DHCPv6, 802.1Q VLAN, WireGuard `wg0`, pluggable TCP CC + BBRv2, QUIC/HTTP/3 + Wasm workers | Implemented | `src/net/ipv6.c`, `src/net/wireguard.c`, `src/net/tcp.c`, `src/os/lib/netp9/{quic_h3,wasm_mini}.c`; `make verify-net-scale` |
+| `/proc/metrics` latency histograms + trace ring, periodic active-CPU balancer, LA57 paging, SRAT/SLIT NUMA | Implemented | `src/kernel/metrics.c`, `src/sched/sched.c`, `src/mem/vmm.c`, `src/mem/pmm.c`, `src/arch/x86_64/acpi.c`; `make verify-net-scale` (default + `la57=on` + 2-node NUMA) |
+| AHCI/SATA, USB xHCI, I2C/SPI/GPIO, ACPI AML, `/dev/fb0` I/O | Implemented (x86_64) | AHCI SATA + xHCI USB MSC/HID with hotplug, low-speed bus frameworks, bounded ACPI AML thermal/battery/power button, `/dev/fb0` (`make verify-hw`) |
 | `aarch64`/`riscv64` ports | Implemented (QEMU `virt` bootstrap) | Device-tree parsing, MMU (4-level 4 KiB on AArch64, Sv39 on RISC-V 64), interrupt controller + 100 Hz timer IRQ, serial shell, PSCI/SBI poweroff; `make verify-arch` (`scripts/arch_smoke.py`, 27 checks). The x86_64 kernel services, filesystems and userland remain x86_64-only — see [known-issues.md](known-issues.md) |
 
 See [known-issues.md](known-issues.md) for current caveats and [stub-contract.md](stub-contract.md) for every `-ENOSYS` entry.

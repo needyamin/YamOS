@@ -19,9 +19,9 @@ with `bound=0`.
 
 | Driver | Family | PCI vendor:device IDs | Link speed | Queues | Support | Live-verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| `virtio-net` | VirtIO 1.x (modern + transitional) | `1af4:1000`, `1af4:1041` | 10 Gb/s | 8 | datapath | QEMU (`verify-p7`, `verify-p9-gate`, matrix) |
-| `ena` | AWS Elastic Network Adapter (Nitro) | `1d0f:ec20`, `1d0f:ec21` | 25 Gb/s | 8 | datapath | Cloud image smoke (`verify-p11`) |
-| `gvnic` | Google VirtIO NIC (gVNIC) | `1ae0:0042` | 10 Gb/s | 8 | datapath | Cloud image smoke (`verify-p11`) |
+| `virtio-net` | VirtIO 1.x (modern + transitional) | `1af4:1000`, `1af4:1041` | 10 Gb/s | 8 | datapath | QEMU (`verify-net`, `verify-net-scale`, matrix) |
+| `ena` | AWS Elastic Network Adapter (Nitro) | `1d0f:ec20`, `1d0f:ec21` | 25 Gb/s | 8 | datapath | Cloud image smoke (`verify-lts`) |
+| `gvnic` | Google VirtIO NIC (gVNIC) | `1ae0:0042` | 10 Gb/s | 8 | datapath | Cloud image smoke (`verify-lts`) |
 | `e1000` | Intel 82540EM/82545EM/82574-compatible | `8086:100e`, `8086:100f`, `8086:1004` | 1 Gb/s | 1 | datapath | QEMU (`verify-log`, `verify-matrix`, `verify-hcl`) |
 | `igb` | Intel 82575/82576/82580/I350/I210/I211 | `8086:10c9`, `10e6`, `10e7`, `10e8`, `150e`, `1521`, `1533`, `1539` | 1 Gb/s | 8 (queue-0 active) | datapath | QEMU `-device igb` (`verify-hcl`) |
 | `ixgbe` | Intel 82598/82599/X540/X550/X552 | `8086:10b6`, `10db`, `10fb`, `10fc`, `1528`, `1563`, `15ac`, `15ad`, `15ae` | 10 Gb/s | 64 (queue-0 active) | datapath | QEMU `-device igb` catalog + code review; **not yet exercised on QEMU** (QEMU 8.2 has no ixgbe model) or bare metal |
@@ -56,10 +56,10 @@ These are covered by their own gates; see `docs/drivers.md` and
 
 | Class | Devices | Gate |
 | --- | --- | --- |
-| Block | VirtIO-blk, VirtIO-SCSI, NVMe, AHCI SATA, xHCI USB MSC | `verify-p6`, `verify-p8-hw` |
-| Platform | q35 + ACPI FADT/DSDT AML, HPET/APIC, I2C/SPI/GPIO, zram/swap/MGLRU | `verify-p8-hw` |
-| Firmware | Limine BIOS + UEFI (OVMF Secure Boot, swtpm TPM 2.0) | `verify-p7` / `verify-p8` |
-| Input | xHCI HID boot keyboard/mouse, PS/2 keyboard | `verify-p8-hw`, `verify-irq` |
+| Block | VirtIO-blk, VirtIO-SCSI, NVMe, AHCI SATA, xHCI USB MSC | `verify-storage`, `verify-hw` |
+| Platform | q35 + ACPI FADT/DSDT AML, HPET/APIC, I2C/SPI/GPIO, zram/swap/MGLRU | `verify-hw` |
+| Firmware | Limine BIOS + UEFI (OVMF Secure Boot, swtpm TPM 2.0) | `verify-net` / `verify-security` |
+| Input | xHCI HID boot keyboard/mouse, PS/2 keyboard | `verify-hw`, `verify-irq` |
 
 ## 3. Certification probe
 

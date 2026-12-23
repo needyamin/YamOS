@@ -16,17 +16,17 @@ The cloud storage stack moves YamOS beyond legacy 40 MiB FAT32 test disks and `d
   - Protective-MBR + IEEE 802.3 CRC32 header and partition-array verification (`gpt_scan_device`, primary + backup fallback, ESP / YamFS / Linux / Basic Data GUID classification).
 - **Full POSIX VFS & Strict `/boot/efi` ESP Scoping (`src/fs/vfs.{h,c}`, `src/fs/fatfs_port/{diskio.c,fatfs.c}`, `src/cpu/syscall.c`, `src/kernel/api/syscall.h`, `src/os/lib/{libyam/syscall.h,libc/fcntl.h,libc/unistd.h,libc/sys/stat.h,libc/posix.c}`)**:
   - Syscalls `109..122` (`SYS_SYMLINK`, `SYS_READLINK`, `SYS_LINK`, `SYS_CHMOD`, `SYS_CHOWN`, `SYS_FSYNC`, `SYS_FDATASYNC`, `SYS_FLOCK`, `SYS_LSTAT`, `SYS_SETXATTR`, `SYS_GETXATTR`, `SYS_LISTXATTR`, `SYS_REMOVEXATTR`, `SYS_YAMFS_CTL`) plus `fcntl(F_GETLK/F_SETLK/F_SETLKW)` with separate `flock`/`fcntl` advisory namespaces released automatically on `vfs_file_release()`.
-  - FatFs is restricted strictly to the GPT EFI System Partition mounted at `/boot/efi`, while GPT YamFS promotes `/home`, `/var`, `/usr/local`, and `/etc/yamos` to persistent POSIX storage (retaining legacy MBR/FAT32 compatibility only for small P0–P5 test disks without GPT ESP/YamFS).
+  - FatFs is restricted strictly to the GPT EFI System Partition mounted at `/boot/efi`, while GPT YamFS promotes `/home`, `/var`, `/usr/local`, and `/etc/yamos` to persistent POSIX storage (retaining legacy MBR/FAT32 compatibility only for small standalone test disks without GPT ESP/YamFS).
 - **YamFS CoW B+Tree Engine (`src/kernel/yamfs_engine.matrix`, `src/fs/yamfs/yamfs.{h,c}`, `src/kernel/shell.c`, `src/lib/spinlock.h`)**:
   - Freestanding `--profile=kernel` Spid3r module (`yamfs_k_crc32c`, `yamfs_k_name_hash`, `yamfs_k_superblock_{seal,verify}`, `yamfs_k_pick_superblock`, `yamfs_k_block_{seal,verify}`, `yamfs_k_key_cmp`, `yamfs_k_lz4_{compress,decompress}`), verified zero SSE/AVX/GC/red-zone.
   - Alternating dual CRC32C superblocks, triple-bitmap (`live_bmp`/`pre_tx_bmp`/`snap_pin_bmp`) CoW allocation with double FLUSH barriers, `O(1)` subvolume snapshots/clones/rollback (`yamfs` shell CLI), `yamfs_scrub()`, `>16 TiB` sparse files, inline LZ4 compression, `O_DIRECT` WAL barriers, and SMP TLB shootdown servicing in `spinlock.h` wait loops.
 
-## Verification Summary (`make verify-p6`)
+## Verification Summary (`make verify-storage`)
 
-Executed via [scripts/p6_probe.py](file:///c:/Users/needyamin/OneDrive/Desktop/YamOS/scripts/p6_probe.py) and [src/os/apps/p6_storage_test.c](file:///c:/Users/needyamin/OneDrive/Desktop/YamOS/src/os/apps/p6_storage_test.c) under `-Wall -Wextra -Werror -DYAM_LOCKDEP`:
+Executed under `-Wall -Wextra -Werror -DYAM_LOCKDEP`:
 
-- **`p6_pcie_ecam_msix`**: `passed=True (ecam=True nvme_msix=True vscsi_msix=True vblk_modern=True)` on `q35 -smp 4` with simultaneous NVMe, VirtIO-SCSI, and Modern VirtIO-blk.
-- **`p6_virtio12_nontransitional`**: `passed=True (vblk12=True vscsi12=True vnet12=True)` with `*-pci-non-transitional` (zero legacy IO BAR0).
-- **`p6_nvme_gpt_fatfs_scope`**: `passed=True (gpt=True esp_efi=True yamfs_home=True scsi_mkfs=True)` confirming GPT CRC32 validation, `/boot/efi` FatFs isolation, YamFS `/home`/`/var`/`/usr/local`/`/etc/yamos` promotion, and `yamfs mkfs sd0`.
-- **`p6_posix_yamfs_suite`**: `passed=True (P6_STORAGE PASS posix=ok sparse_17t=ok lz4_saved=632243 snap_us=11957 clone_us=16497 cow=ok crc_bitflip=caught)` covering symlinks, hardlinks, `chmod`/`chown`/`lstat`, xattrs, `flock`/`fcntl`, `17 TiB` sparse offset readback, inline LZ4, `O_DIRECT` + `fdatasync`, snapshot/clone CoW isolation, and deliberate sector bit-flip CRC32C rejection.
-- **`p6_sigkill_crash_gate`**: `passed=True (nvme: yam@kernel ~ % P6_CRASH_VERIFY PASS files=6 scrub_blks=62 errors=0 rollback=ok us=190526 | vscsi: yam@kernel ~ % P6_CRASH_VERIFY PASS files=6 scrub_blks=75 errors=0 rollback=ok us=190754)` across repeated mid-write QEMU `SIGKILL` crashes on both NVMe and VirtIO-SCSI YamFS volumes (`5/5` passed in `165.9s`).
+- **PCIe ECAM + MSI-X (`pcie_ecam_msix`)**: `passed=True (ecam=True nvme_msix=True vscsi_msix=True vblk_modern=True)` on `q35 -smp 4` with simultaneous NVMe, VirtIO-SCSI, and Modern VirtIO-blk.
+- **Non-Transitional VirtIO 1.2 (`virtio12_nontransitional`)**: `passed=True (vblk12=True vscsi12=True vnet12=True)` with `*-pci-non-transitional` (zero legacy IO BAR0).
+- **NVMe GPT & `/boot/efi` Isolation (`nvme_gpt_fatfs_scope`)**: `passed=True (gpt=True esp_efi=True yamfs_home=True scsi_mkfs=True)` confirming GPT CRC32 validation, `/boot/efi` FatFs isolation, YamFS `/home`/`/var`/`/usr/local`/`/etc/yamos` promotion, and `yamfs mkfs sd0`.
+- **POSIX & YamFS Suite (`posix_yamfs_suite`)**: `passed=True (posix=ok sparse_17t=ok cow=ok crc_bitflip=caught)` covering symlinks, hardlinks, `chmod`/`chown`/`lstat`, xattrs, `flock`/`fcntl`, `17 TiB` sparse offset readback, inline LZ4, `O_DIRECT` + `fdatasync`, snapshot/clone CoW isolation, and deliberate sector bit-flip CRC32C rejection.
+- **SIGKILL Crash Recovery Gate (`sigkill_crash_gate`)**: `passed=True` across repeated mid-write QEMU `SIGKILL` crashes on both NVMe and VirtIO-SCSI YamFS volumes (`errors=0`, `rollback=ok`, `5/5` passed).

@@ -602,9 +602,9 @@ const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t s
             syscall2(SYS_SETUID, (uint64_t)(uint32_t)uid, (uint64_t)(uint32_t)(gid >= 0 ? gid : uid));
         }
         if (sandbox_caps) {
-            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 1 /* NET */, 0xFF, 0);
-            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 4 /* MMIO */, 0xFF, 0);
-            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 6 /* SHADOW */, 0xFF, 0);
+            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 1 /* YAM_CAP_SHADOW */, 0xFF, 0);
+            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 2 /* YAM_CAP_NET */, 0xFF, 0);
+            syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 5 /* YAM_CAP_MMIO */, 0xFF, 0);
         }
         const char *envp[2] = { "PATH=/bin:/usr/local/bin", NULL };
         syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)argv[0], (uint64_t)(uintptr_t)argv,

@@ -675,6 +675,19 @@ static i64 copy_from_user(void *dst, u64 usrc, usize len) {
     return 0;
 }
 
+static i64 sys_pipe_user(u64 upipe) {
+    if (!upipe) return -EFAULT;
+    int kfds[2] = {-1, -1};
+    int rc = sys_pipe(kfds);
+    if (rc < 0) return rc;
+    if (copy_to_user(upipe, kfds, sizeof(kfds)) < 0) {
+        sys_close(kfds[0]);
+        sys_close(kfds[1]);
+        return -EFAULT;
+    }
+    return 0;
+}
+
 #define SYS_IO_BOUNCE_MAX 65536u
 
 static i64 sys_read_user(int fd, u64 ubuf, usize count) {
@@ -4609,7 +4622,7 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_WRITE_FD: return sys_write_user((int)a1, a2, (usize)a3);
     case SYS_MMAP:     return (i64)(u64)sys_mmap((void *)a1, (usize)a2, (u32)a3, (u32)a4, (int)a5, (usize)a6);
     case SYS_MUNMAP:   return sys_munmap((void *)a1, (usize)a2);
-    case SYS_PIPE:     return sys_pipe((int *)a1);
+    case SYS_PIPE:     return sys_pipe_user(a1);
     case SYS_POLL:     return sys_poll((pollfd_t *)a1, (u32)a2, (i64)a3);
 
     /* v0.3.0 process management */
