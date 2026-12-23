@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>YamOS Admin</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e11d48'/%3E%3Cpath d='M9 9l7 8.5L23 9M16 17.5V24' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+<script>(function(){try{var t=localStorage.getItem('yam_admin_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<style>
+:root{
+  --bg:#090d14;--bg2:#0d1320;--panel:#111827;--panel2:#162033;--panel3:#1c2940;
+  --border:#233046;--border2:#2e3f5c;--text:#f1f5f9;--muted:#94a3b8;--dim:#64748b;
+  --accent:#e11d48;--accent2:#f43f5e;--accent-soft:rgba(225,29,72,.14);
+  --ok:#10b981;--ok-soft:rgba(16,185,129,.13);
+  --sky:#38bdf8;--sky-soft:rgba(56,189,248,.13);
+  --warn:#f59e0b;--warn-soft:rgba(245,158,11,.13);
+  --err:#ef4444;--err-soft:rgba(239,68,68,.13);
+  --shadow:0 12px 32px rgba(0,0,0,.32);
+  --glow:radial-gradient(900px 420px at 8% -8%,rgba(225,29,72,.16),transparent 62%),radial-gradient(700px 360px at 95% 0%,rgba(56,189,248,.08),transparent 60%);
+  --mono:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;
+  --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --r:12px;--rs:8px;
+}
+html[data-theme="light"]{
+  --bg:#f3f5f8;--bg2:#ebeef4;--panel:#ffffff;--panel2:#f8fafc;--panel3:#f1f5f9;
+  --border:#e2e8f0;--border2:#cbd5e1;--text:#0f172a;--muted:#475569;--dim:#64748b;
+  --accent:#e11d48;--accent2:#be123c;--accent-soft:rgba(225,29,72,.09);
+  --ok:#059669;--ok-soft:rgba(5,150,105,.10);
+  --sky:#0284c7;--sky-soft:rgba(2,132,199,.10);
+  --warn:#d97706;--warn-soft:rgba(217,119,6,.10);
+  --err:#dc2626;--err-soft:rgba(220,38,38,.09);
+  --shadow:0 10px 26px rgba(15,23,42,.08);
+  --glow:radial-gradient(900px 380px at 6% -10%,rgba(225,29,72,.07),transparent 60%),radial-gradient(640px 300px at 94% 0%,rgba(2,132,199,.06),transparent 58%);
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%;background:var(--bg);background-image:var(--glow);background-attachment:fixed;color:var(--text);font:14px/1.45 var(--sans);overflow-x:hidden;-webkit-font-smoothing:antialiased}
+.hidden{display:none!important}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.num{font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)}
+.dim{color:var(--dim)}
+
+/* Boot Splash (frame 0 zero-FOUC) */
+#bootSplash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);background-image:var(--glow);transition:opacity .25s ease,visibility .25s ease}
+#bootSplash.fade{opacity:0;visibility:hidden;pointer-events:none}
+.splash-logo{width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,var(--accent),#f97316);display:flex;align-items:center;justify-content:center;box-shadow:0 12px 30px rgba(225,29,72,.36);animation:pulseMark 1.5s ease-in-out infinite}
+.splash-bar{width:140px;height:3px;border-radius:99px;background:var(--panel3);overflow:hidden}
+.splash-bar>i{display:block;height:100%;width:45%;border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--sky));animation:slideBar 1s ease-in-out infinite}
+@keyframes pulseMark{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+@keyframes slideBar{0%{transform:translateX(-110%)}100%{transform:translateX(320%)}}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+@keyframes dotPulse{0%,100%{opacity:1}50%{opacity:.45}}
+
+/* Controls */
+button,input,select,textarea{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:var(--rs);padding:8px 11px;transition:border-color .15s,background .15s,box-shadow .15s,transform .08s}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;font-weight:500;user-select:none}
+button:hover{background:var(--panel3);border-color:var(--border2)}
+button:active{transform:translateY(1px)}
+button.primary{background:linear-gradient(135deg,var(--accent),#f43f5e);border-color:var(--accent);color:#fff;font-weight:600;box-shadow:0 4px 14px rgba(225,29,72,.28)}
+button.primary:hover{filter:brightness(1.07)}
+button.danger{background:var(--err-soft);border-color:rgba(239,68,68,.42);color:var(--err)}
+button.danger:hover{background:rgba(239,68,68,.22)}
+button.sm{padding:5px 10px;font-size:12px;border-radius:7px}
+button.icon-btn{padding:7px;border-radius:8px;width:34px;height:34px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+svg.ic{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+
+/* Badges */
+.badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:.02em;border:1px solid var(--border);white-space:nowrap}
+.b-ok{color:var(--ok);border-color:rgba(16,185,129,.35);background:var(--ok-soft)}
+.b-warn{color:var(--warn);border-color:rgba(245,158,11,.35);background:var(--warn-soft)}
+.b-err{color:var(--err);border-color:rgba(239,68,68,.35);background:var(--err-soft)}
+.b-info{color:var(--sky);border-color:rgba(56,189,248,.35);background:var(--sky-soft)}
+.live-dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.live-dot.pulse{animation:dotPulse 1.8s ease-in-out infinite}
+
+/* Auth Screen */
+.auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;animation:fadeUp .28s ease}
+.auth-card{width:100%;max-width:410px;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:30px;box-shadow:var(--shadow)}
+.auth-brand{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+.logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#f97316);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 18px rgba(225,29,72,.3)}
+.logo svg{width:20px;height:20px}
+.field{margin-bottom:13px}
+.field label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin-bottom:5px}
+.field input,.field select,.field textarea{width:100%}
+.alert{padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:14px;border:1px solid rgba(239,68,68,.4);background:var(--err-soft);color:var(--err)}
+
+/* App Layout */
+.app{display:flex;min-height:100vh;animation:fadeUp .24s ease}
+.drawer-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:45;opacity:0;transition:opacity .2s ease}
+.drawer-backdrop.open{display:block;opacity:1}
+.side{width:248px;flex-shrink:0;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;z-index:50;transition:transform .24s cubic-bezier(.4,0,.2,1)}
+.side-head{height:64px;padding:0 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:11px}
+.side-head .logo{width:32px;height:32px;border-radius:9px}
+.side-head b{font-size:15px;letter-spacing:-.01em;display:block}
+.nav{padding:12px 10px;flex:1;overflow-y:auto}
+.nav-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);padding:10px 12px 6px}
+.nav button{display:flex;width:100%;align-items:center;justify-content:flex-start;gap:10px;background:transparent;border:1px solid transparent;border-radius:9px;padding:9px 12px;margin-bottom:2px;color:var(--muted);font-weight:500;font-size:13.5px}
+.nav button:hover{background:var(--panel2);color:var(--text)}
+.nav button.active{background:var(--accent-soft);color:var(--text);border-color:rgba(225,29,72,.28);font-weight:600}
+.nav button.active svg.ic{color:var(--accent2)}
+.side-foot{padding:12px 14px;border-top:1px solid var(--border);background:var(--bg2);font-size:12px;display:flex;flex-direction:column;gap:4px}
+.side-foot-row{display:flex;justify-content:space-between;gap:8px;align-items:center}
+
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.topbar{height:64px;background:rgba(17,24,39,.82);backdrop-filter:blur(12px);border-bottom:1px solid var(--border);padding:0 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;z-index:30}
+html[data-theme="light"] .topbar{background:rgba(255,255,255,.88)}
+.topbar-l,.topbar-r{display:flex;align-items:center;gap:10px;min-width:0}
+#menuBtn{display:none}
+#pageTitle{font-size:16px;font-weight:700;letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.content{padding:20px 22px 32px;max-width:1440px;width:100%;margin:0 auto;animation:fadeUp .2s ease}
+.content.swap{animation:fadeUp .18s ease}
+
+/* Grids & Cards */
+.grid{display:grid;gap:14px;margin-bottom:14px}
+.g-kpi{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g-charts{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g-split{grid-template-columns:1.15fr 1fr}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);padding:16px 18px;box-shadow:0 2px 10px rgba(0,0,0,.08);min-width:0}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.card-h h3{margin:0;font-size:14px;font-weight:650;display:flex;align-items:center;gap:8px}
+.kpi{position:relative;overflow:hidden;padding:16px 18px}
+.kpi::after{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:var(--k-bar,var(--accent));opacity:.85}
+.kpi-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.kpi-k{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.kpi-ic{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--k-soft,var(--accent-soft));color:var(--k-bar,var(--accent2))}
+.kpi-v{font-size:24px;font-weight:750;letter-spacing:-.02em;line-height:1.15}
+.kpi-s{font-size:12px;color:var(--muted);margin-top:4px}
+
+/* Donut Gauge & Sparklines */
+.donut-wrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.donut-svg{width:138px;height:138px;flex-shrink:0}
+.donut-track{fill:none;stroke:var(--panel3);stroke-width:12}
+.donut-fill{fill:none;stroke:var(--accent);stroke-width:12;stroke-linecap:round;transform:rotate(-90deg);transform-origin:50% 50%;transition:stroke-dashoffset .45s cubic-bezier(.4,0,.2,1),stroke .3s}
+.donut-pct{font-size:26px;font-weight:800;fill:var(--text);font-family:var(--mono)}
+.donut-sub{font-size:10px;fill:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.stat-list{flex:1;min-width:140px;display:flex;flex-direction:column;gap:8px}
+.stat-row{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;padding:6px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:8px}
+.spark-svg{width:100%;height:96px;display:block;overflow:visible}
+.spark-foot{display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:6px;font-family:var(--mono)}
+.legend{display:inline-flex;align-items:center;gap:10px;font-size:11px;color:var(--muted)}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+
+/* Service Matrix */
+.svc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px}
+.svc-tile{display:flex;flex-direction:column;gap:4px;padding:9px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:9px;cursor:pointer;text-align:left;transition:border-color .15s,background .15s,transform .1s}
+.svc-tile:hover{border-color:var(--border2);background:var(--panel3);transform:translateY(-1px)}
+.svc-tile-top{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%}
+.svc-dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex-shrink:0}
+.svc-dot.on{background:var(--ok);box-shadow:0 0 8px rgba(16,185,129,.55)}
+.svc-dot.bad{background:var(--err);box-shadow:0 0 8px rgba(239,68,68,.55)}
+.svc-name{font-size:12px;font-weight:600;color:var(--text);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svc-meta{font-size:10.5px;color:var(--muted);font-family:var(--mono)}
+
+/* Bars & Tables */
+.bar{height:7px;background:var(--panel3);border-radius:99px;overflow:hidden;margin-top:6px}
+.bar>span{display:block;height:100%;border-radius:99px;background:var(--accent);transition:width .35s ease}
+.psi-row{margin-bottom:10px}
+.psi-row:last-child{margin-bottom:0}
+.psi-head{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.table-wrap{overflow:auto;max-height:520px;border:1px solid var(--border);border-radius:9px;background:var(--panel)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:9px 11px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle;white-space:nowrap}
+th{background:var(--panel2);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0;z-index:2}
+tbody tr:hover{background:var(--panel2)}
+tr:last-child td{border-bottom:none}
+.term{background:#05080f;color:#a7f3d0;border:1px solid var(--border);border-radius:9px;padding:13px;font:12.5px/1.52 var(--mono);height:360px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0}
+
+/* Skeleton Loader */
+.skel{height:18px;border-radius:7px;background:linear-gradient(90deg,var(--panel2) 25%,var(--panel3) 50%,var(--panel2) 75%);background-size:200% 100%;animation:shimmer 1.15s infinite}
+.skel-card{height:112px;border-radius:var(--r)}
+
+/* Toast & Modal */
+.toast-box{position:fixed;bottom:18px;right:18px;display:flex;flex-direction:column;gap:8px;z-index:120;max-width:calc(100vw - 36px)}
+.toast{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--ok);padding:10px 14px;border-radius:9px;box-shadow:var(--shadow);font-size:13px;animation:fadeUp .18s ease}
+.toast.err{border-left-color:var(--err)}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:110;padding:18px}
+.modal{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:22px;box-shadow:var(--shadow);animation:fadeUp .18s ease}
+
+/* Responsive Breakpoints */
+@media(max-width:1180px){
+  .g-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g-charts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g-split{grid-template-columns:1fr}
+}
+@media(max-width:1023px){
+  #menuBtn{display:inline-flex}
+  .side{position:fixed;left:0;top:0;bottom:0;transform:translateX(-100%);box-shadow:var(--shadow)}
+  .side.open{transform:translateX(0)}
+  .topbar{padding:0 14px}
+  .content{padding:14px 14px 28px}
+}
+@media(max-width:680px){
+  .g-kpi,.g-charts,.g2{grid-template-columns:1fr}
+  .hide-sm{display:none!important}
+  .topbar-r select{padding:5px 7px;font-size:12px}
+  .svc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+</head>
+<body>
+
+<div id="bootSplash" aria-live="polite">
+  <div class="splash-logo">
+    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 8.5L19 5M12 13.5V19"/></svg>
+  </div>
+  <div style="font-weight:700;font-size:15px;letter-spacing:-.01em">YamOS Admin</div>
+  <div class="splash-bar"><i></i></div>
+</div>
+
+<div id="authScreen" class="auth-wrap hidden">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 8.5L19 5M12 13.5V19"/></svg>
+      </div>
+      <div>
+        <div style="font-size:19px;font-weight:800;letter-spacing:-.02em">YamOS Admin</div>
+        <div id="authSub" class="muted" style="font-size:12.5px">Sign in with an administrator account</div>
+      </div>
+    </div>
+    <div id="authErr" class="alert hidden"></div>
+    <form id="loginForm">
+      <div class="field"><label for="lUser">Username</label><input id="lUser" autocomplete="username" required placeholder="root"></div>
+      <div class="field"><label for="lPass">Password</label><input id="lPass" type="password" autocomplete="current-password" required placeholder="Enter password"></div>
+      <div class="field"><label for="lTotp">TOTP Code (optional)</label><input id="lTotp" inputmode="numeric" placeholder="6-digit code if enabled"></div>
+      <button class="primary" style="width:100%;margin-top:6px;padding:10px" type="submit">Sign In</button>
+    </form>
+    <form id="setupForm" class="hidden">
+      <div class="field"><label for="sHost">Hostname</label><input id="sHost" value="yamos" required></div>
+      <div class="field"><label for="sUser">Admin Username</label><input id="sUser" value="root" required></div>
+      <div class="field"><label for="sPass">Admin Password (min 4 chars)</label><input id="sPass" type="password" required minlength="4"></div>
+      <button class="primary" style="width:100%;margin-top:6px;padding:10px" type="submit">Initialize YamOS</button>
+    </form>
+  </div>
+</div>
+
+<div id="drawerBackdrop" class="drawer-backdrop"></div>
+
+<div id="appShell" class="app hidden">
+  <aside class="side" id="sidebar">
+    <div class="side-head">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 8.5L19 5M12 13.5V19"/></svg>
+      </div>
+      <div><b>YamOS Admin</b><span id="sideVer" class="muted mono" style="font-size:11px">1.0.0-LTS</span></div>
+    </div>
+    <nav class="nav" id="nav">
+      <div class="nav-label">Monitor</div>
+      <button data-tab="overview" class="active"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</button>
+      <button data-tab="services"><svg class="ic" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>Services</button>
+      <button data-tab="tasks"><svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>Processes</button>
+      <div class="nav-label">System</div>
+      <button data-tab="net"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Network &amp; Firewall</button>
+      <button data-tab="storage"><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>Storage &amp; Files</button>
+      <button data-tab="users"><svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users</button>
+      <button data-tab="packages"><svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>Packages</button>
+      <div class="nav-label">Security &amp; Ops</div>
+      <button data-tab="logs"><svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>Logs &amp; Audit</button>
+      <button data-tab="console"><svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Console</button>
+    </nav>
+    <div class="side-foot">
+      <div class="side-foot-row"><span class="dim">Host</span><span id="sideHost" class="mono">-</span></div>
+      <div class="side-foot-row"><span class="dim">User</span><span id="sideUser" class="mono">-</span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-l">
+        <button id="menuBtn" class="icon-btn" type="button" aria-label="Open menu">
+          <svg class="ic" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <span id="pageTitle">Overview</span>
+        <span id="connBadge" class="badge b-ok"><span class="live-dot pulse"></span>LIVE</span>
+      </div>
+      <div class="topbar-r">
+        <select id="refreshSel" aria-label="Auto refresh interval">
+          <option value="2000">2s</option>
+          <option value="5000" selected>5s</option>
+          <option value="0">Off</option>
+        </select>
+        <button id="refreshBtn" class="sm" type="button" title="Refresh"><svg class="ic" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span class="hide-sm">Refresh</span></button>
+        <button id="themeBtn" class="icon-btn" type="button" title="Toggle theme" aria-label="Toggle theme"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+        <button id="logoutBtn" class="sm" type="button"><svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span class="hide-sm">Logout</span></button>
+      </div>
+    </header>
+    <main class="content" id="viewRoot"></main>
+  </div>
+</div>
+
+<div id="modalBg" class="modal-bg hidden">
+  <div class="modal">
+    <h3 id="modalTitle" style="margin:0 0 8px;font-size:16px">Confirm</h3>
+    <p id="modalBody" class="muted" style="margin:0 0 18px"></p>
+    <div class="row" style="justify-content:flex-end">
+      <button id="modalCancel" type="button">Cancel</button>
+      <button id="modalOk" class="danger" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+<div id="toasts" class="toast-box"></div>
+
+<script>
+(function(){
+'use strict';
+var MAX_PTS = 30;
+var S = {
+  csrf:'', user:'', tab:'overview', renderedTab:'', timer:null,
+  fsPath:'/', termLog:'', logFilter:'', taskFilter:'',
+  hist:{ mem:[], sw:[], rx:[], tx:[], lastSw:null, lastRx:null, lastTx:null, lastTs:null }
+};
+var $ = function(id){ return document.getElementById(id); };
+var esc = function(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); };
+
+function toast(msg, err){
+  var d=document.createElement('div');
+  d.className='toast'+(err?' err':'');
+  d.textContent=msg;
+  $('toasts').appendChild(d);
+  setTimeout(function(){ d.remove(); }, 3400);
+}
+function confirmBox(title, body, cb){
+  $('modalTitle').textContent=title;
+  $('modalBody').textContent=body;
+  $('modalBg').classList.remove('hidden');
+  $('modalCancel').onclick=function(){ $('modalBg').classList.add('hidden'); };
+  $('modalOk').onclick=function(){ $('modalBg').classList.add('hidden'); cb(); };
+}
+function hideSplash(){
+  var sp=$('bootSplash');
+  if(!sp) return;
+  sp.classList.add('fade');
+  setTimeout(function(){ sp.classList.add('hidden'); }, 280);
+}
+function setDrawer(open){
+  $('sidebar').classList.toggle('open', !!open);
+  $('drawerBackdrop').classList.toggle('open', !!open);
+}
+function fmtBytes(b){
+  b=Number(b||0);
+  if(b>=1073741824) return (b/1073741824).toFixed(2)+' GiB';
+  if(b>=1048576) return (b/1048576).toFixed(1)+' MiB';
+  if(b>=1024) return (b/1024).toFixed(1)+' KiB';
+  return b+' B';
+}
+function fmtUp(ms){
+  var s=Math.floor((ms||0)/1000), h=Math.floor(s/3600), m=Math.floor((s%3600)/60);
+  return h+'h '+m+'m '+(s%60)+'s';
+}
+function parsePsiAvg(txt, key){
+  var m = String(txt||'').match(new RegExp(key+'=([0-9.]+)'));
+  return m ? Math.max(0, Math.min(100, parseFloat(m[1])||0)) : 0;
+}
+function pushHist(arr, v){
+  arr.push(v);
+  if(arr.length>MAX_PTS) arr.shift();
+}
+function sparkPaths(arr, maxFixed){
+  var W=300, H=90, P=6;
+  var vals = arr.length ? arr : [0];
+  var maxV = maxFixed != null ? maxFixed : Math.max(1, Math.max.apply(null, vals));
+  var minV = maxFixed != null ? 0 : Math.min.apply(null, vals);
+  var span = Math.max(1, maxV - minV);
+  var step = vals.length > 1 ? (W / (MAX_PTS - 1)) : 0;
+  var startX = W - (vals.length - 1) * step;
+  var pts = [];
+  for(var i=0;i<vals.length;i++){
+    var x = vals.length === 1 ? W : (startX + i * step);
+    var norm = Math.max(0, Math.min(1, (vals[i] - minV) / span));
+    var y = (H - P) - norm * (H - P * 2);
+    pts.push(x.toFixed(1)+','+y.toFixed(1));
+  }
+  var line = 'M'+pts.join(' L');
+  var firstX = pts[0].split(',')[0];
+  var lastX = pts[pts.length-1].split(',')[0];
+  var area = line + ' L'+lastX+','+H+' L'+firstX+','+H+' Z';
+  return { line:line, area:area, max:maxV, min:minV, last:vals[vals.length-1] };
+}
+function isEditingInside(el){
+  var ae=document.activeElement;
+  if(!ae || !el || !el.contains(ae)) return false;
+  var tag=ae.tagName;
+  return tag==='INPUT' || tag==='TEXTAREA' || tag==='SELECT';
+}
+
+async function api(path, opts){
+  opts=opts||{};
+  var headers=Object.assign({}, opts.headers||{});
+  if(opts.method==='POST'){
+    headers['Content-Type']='application/json';
+    if(S.csrf) headers['X-Yam-CSRF']=S.csrf;
+  }
+  var r=await fetch(path,{method:opts.method||'GET',headers:headers,body:opts.body?JSON.stringify(opts.body):undefined,credentials:'same-origin'});
+  var data={};
+  try{ data=await r.json(); }catch(e){}
+  if(r.status===401 && path!=='/api/admin/login'){
+    showAuth(false);
+    throw new Error(data.error||'Session expired');
+  }
+  if(!r.ok) throw new Error(data.error||('HTTP '+r.status));
+  return data;
+}
+
+function showAuth(needsSetup){
+  if(S.timer){ clearInterval(S.timer); S.timer=null; }
+  setDrawer(false);
+  $('appShell').classList.add('hidden');
+  $('authScreen').classList.remove('hidden');
+  $('loginForm').classList.toggle('hidden', !!needsSetup);
+  $('setupForm').classList.toggle('hidden', !needsSetup);
+  $('authSub').textContent=needsSetup?'First boot: create administrator account':'Sign in with an administrator account';
+  hideSplash();
+}
+function showApp(sess){
+  S.csrf=sess.csrf||'';
+  S.user=sess.user||'root';
+  $('sideUser').textContent=S.user;
+  if(sess.version) $('sideVer').textContent=sess.version;
+  if(sess.hostname) $('sideHost').textContent=sess.hostname;
+  $('authScreen').classList.add('hidden');
+  $('appShell').classList.remove('hidden');
+  hideSplash();
+  resetTimer();
+  loadTab(S.tab);
+}
+function resetTimer(){
+  if(S.timer){ clearInterval(S.timer); S.timer=null; }
+  var ms=Number($('refreshSel').value||0);
+  if(ms>0) S.timer=setInterval(function(){
+    if(S.tab==='overview'||S.tab==='services'||S.tab==='tasks'||S.tab==='net'||S.tab==='logs') loadTab(S.tab, true);
+  }, ms);
+}
+function renderSkeleton(){
+  $('viewRoot').innerHTML =
+    '<div class="grid g-kpi">' +
+      '<div class="skel skel-card"></div><div class="skel skel-card"></div>' +
+      '<div class="skel skel-card"></div><div class="skel skel-card"></div>' +
+    '</div>' +
+    '<div class="grid g2"><div class="skel" style="height:220px;border-radius:12px"></div><div class="skel" style="height:220px;border-radius:12px"></div></div>';
+}
+
+/* ---- Overview (in-place SVG charts & donut gauge) ---- */
+function mountOverviewSkeleton(){
+  $('viewRoot').innerHTML =
+    '<div class="grid g-kpi">' +
+      '<div class="card kpi" style="--k-bar:var(--accent);--k-soft:var(--accent-soft)"><div class="kpi-top"><span class="kpi-k">Uptime</span><span class="kpi-ic"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg></span></div><div class="kpi-v mono" id="kUp">-</div><div class="kpi-s" id="kArch">-</div></div>' +
+      '<div class="card kpi" style="--k-bar:var(--sky);--k-soft:var(--sky-soft)"><div class="kpi-top"><span class="kpi-k">Memory Used</span><span class="kpi-ic"><svg class="ic" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg></span></div><div class="kpi-v mono" id="kMem">-</div><div class="kpi-s mono" id="kMemSub">-</div></div>' +
+      '<div class="card kpi" style="--k-bar:var(--ok);--k-soft:var(--ok-soft)"><div class="kpi-top"><span class="kpi-k">CPU &amp; Tasks</span><span class="kpi-ic"><svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></span></div><div class="kpi-v mono" id="kCpu">-</div><div class="kpi-s mono" id="kCpuSub">-</div></div>' +
+      '<div class="card kpi" style="--k-bar:var(--warn);--k-soft:var(--warn-soft)"><div class="kpi-top"><span class="kpi-k">Services Up</span><span class="kpi-ic"><svg class="ic" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg></span></div><div class="kpi-v mono" id="kSvc">-</div><div class="kpi-s mono" id="kGraph">-</div></div>' +
+    '</div>' +
+
+    '<div class="grid g-charts">' +
+      '<div class="card"><div class="card-h"><h3>Memory Trend (%)</h3><span class="badge b-info mono" id="chMemNow">0%</span></div>' +
+        '<svg class="spark-svg" viewBox="0 0 300 90" preserveAspectRatio="none"><defs><linearGradient id="gMem" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38bdf8" stop-opacity=".38"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/></linearGradient></defs><line x1="0" y1="45" x2="300" y2="45" stroke="var(--border)" stroke-dasharray="3,4"/><path id="pMemArea" fill="url(#gMem)"/><path id="pMemLine" fill="none" stroke="var(--sky)" stroke-width="2.2" stroke-linejoin="round"/></svg>' +
+        '<div class="spark-foot"><span id="chMemMin">0%</span><span>30 samples</span><span id="chMemMax">100%</span></div></div>' +
+
+      '<div class="card"><div class="card-h"><h3>Context Switches / s</h3><span class="badge b-ok mono" id="chSwNow">0/s</span></div>' +
+        '<svg class="spark-svg" viewBox="0 0 300 90" preserveAspectRatio="none"><defs><linearGradient id="gSw" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e11d48" stop-opacity=".36"/><stop offset="100%" stop-color="#e11d48" stop-opacity="0"/></linearGradient></defs><line x1="0" y1="45" x2="300" y2="45" stroke="var(--border)" stroke-dasharray="3,4"/><path id="pSwArea" fill="url(#gSw)"/><path id="pSwLine" fill="none" stroke="var(--accent2)" stroke-width="2.2" stroke-linejoin="round"/></svg>' +
+        '<div class="spark-foot"><span id="chSwMin">0</span><span>scheduler rate</span><span id="chSwMax">1</span></div></div>' +
+
+      '<div class="card"><div class="card-h"><h3>Network Packets / s</h3><span class="legend"><span><i style="background:var(--ok)"></i>RX</span><span><i style="background:var(--sky)"></i>TX</span></span></div>' +
+        '<svg class="spark-svg" viewBox="0 0 300 90" preserveAspectRatio="none"><defs><linearGradient id="gRx" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#10b981" stop-opacity=".32"/><stop offset="100%" stop-color="#10b981" stop-opacity="0"/></linearGradient></defs><line x1="0" y1="45" x2="300" y2="45" stroke="var(--border)" stroke-dasharray="3,4"/><path id="pRxArea" fill="url(#gRx)"/><path id="pRxLine" fill="none" stroke="var(--ok)" stroke-width="2" stroke-linejoin="round"/><path id="pTxLine" fill="none" stroke="var(--sky)" stroke-width="2" stroke-dasharray="4,3" stroke-linejoin="round"/></svg>' +
+        '<div class="spark-foot"><span id="chRxNow">RX 0/s</span><span id="chTxNow">TX 0/s</span></div></div>' +
+    '</div>' +
+
+    '<div class="grid g-split">' +
+      '<div class="card"><div class="card-h"><h3>Memory Allocation</h3><span class="badge b-ok" id="ovRng">CSPRNG OK</span></div>' +
+        '<div class="donut-wrap">' +
+          '<svg class="donut-svg" viewBox="0 0 120 120">' +
+            '<circle class="donut-track" cx="60" cy="60" r="46"/>' +
+            '<circle class="donut-fill" id="memDonut" cx="60" cy="60" r="46" stroke-dasharray="289.03" stroke-dashoffset="289.03"/>' +
+            '<text class="donut-pct" x="60" y="58" text-anchor="middle" dominant-baseline="central" id="memDonutPct">0%</text>' +
+            '<text class="donut-sub" x="60" y="76" text-anchor="middle">USED</text>' +
+          '</svg>' +
+          '<div class="stat-list">' +
+            '<div class="stat-row"><span class="muted">Used</span><span class="mono" id="mUsed">-</span></div>' +
+            '<div class="stat-row"><span class="muted">Free</span><span class="mono" id="mFree">-</span></div>' +
+            '<div class="stat-row"><span class="muted">Total</span><span class="mono" id="mTotal">-</span></div>' +
+            '<div class="stat-row"><span class="muted">NIC</span><span class="mono" id="mNic">-</span></div>' +
+          '</div>' +
+        '</div>' +
+        '<div style="margin-top:16px">' +
+          '<div class="psi-row"><div class="psi-head"><span>CPU Pressure (avg10)</span><span class="mono" id="psiCpuLbl">0%</span></div><div class="bar"><span id="psiCpuBar" style="width:0%;background:var(--ok)"></span></div></div>' +
+          '<div class="psi-row"><div class="psi-head"><span>Memory Pressure (avg10)</span><span class="mono" id="psiMemLbl">0%</span></div><div class="bar"><span id="psiMemBar" style="width:0%;background:var(--sky)"></span></div></div>' +
+          '<div class="psi-row"><div class="psi-head"><span>I/O Pressure (avg10)</span><span class="mono" id="psiIoLbl">0%</span></div><div class="bar"><span id="psiIoBar" style="width:0%;background:var(--warn)"></span></div></div>' +
+        '</div></div>' +
+
+      '<div class="card"><div class="card-h"><h3>System Controls</h3><span class="mono muted" style="font-size:12px" id="ovNetAddr">-</span></div>' +
+        '<div class="field"><label for="ovHost">Hostname</label><div class="row"><input id="ovHost" style="flex:1;min-width:140px"><button id="ovHostBtn" class="primary sm" type="button">Save Hostname</button></div></div>' +
+        '<div class="row" style="margin-top:14px">' +
+          '<button id="ovFlush" class="sm" type="button">Flush Logs</button>' +
+          '<button id="ovOpenConsole" class="sm" type="button">Open Console</button>' +
+          '<button id="ovReboot" class="danger sm" type="button">Reboot</button>' +
+          '<button id="ovShut" class="danger sm" type="button">Shutdown</button>' +
+        '</div>' +
+        '<div style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px">' +
+          '<div class="card-h" style="margin-bottom:10px"><h3>Service Health Matrix</h3><span class="muted mono" style="font-size:11px">click tile to manage</span></div>' +
+          '<div class="svc-grid" id="ovSvcGrid"></div>' +
+        '</div></div>' +
+    '</div>';
+
+  $('ovHostBtn').onclick=async function(){
+    try{ await api('/api/admin/hostname',{method:'POST',body:{hostname:$('ovHost').value}}); toast('Hostname updated'); loadOverview(true); }catch(e){ toast(e.message,true); }
+  };
+  $('ovFlush').onclick=async function(){
+    try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); }
+  };
+  $('ovOpenConsole').onclick=function(){ loadTab('console'); };
+  $('ovReboot').onclick=function(){ confirmBox('Reboot YamOS','Flush filesystems and reboot the OS now?',async function(){
+    try{ await api('/api/admin/power',{method:'POST',body:{action:'reboot'}}); toast('Rebooting...'); }catch(e){ toast(e.message,true); }
+  }); };
+  $('ovShut').onclick=function(){ confirmBox('Shutdown YamOS','Stop all services and power off via ACPI S5?',async function(){
+    try{ await api('/api/admin/power',{method:'POST',body:{action:'shutdown'}}); toast('Shutting down...'); }catch(e){ toast(e.message,true); }
+  }); };
+}
+
+async function loadOverview(silent){
+  if(S.renderedTab!=='overview' || !$('kUp')){
+    mountOverviewSkeleton();
+    S.renderedTab='overview';
+  }
+  var res = await Promise.all([api('/api/admin/overview'), api('/api/admin/net'), api('/api/admin/services')]);
+  var d=res[0], nr=res[1], sr=res[2];
+  $('sideHost').textContent=d.hostname;
+  $('sideVer').textContent=d.version;
+
+  var memPct = d.mem_total_bytes ? Math.round((d.mem_used_bytes/d.mem_total_bytes)*100) : 0;
+  var nowTs = Date.now();
+  var dt = (S.hist.lastTs && nowTs > S.hist.lastTs) ? (nowTs - S.hist.lastTs)/1000 : 1;
+  var swRate = S.hist.lastSw != null ? Math.max(0, Math.round((d.ctx_switches - S.hist.lastSw)/dt)) : 0;
+  var rxRate = S.hist.lastRx != null ? Math.max(0, Math.round((nr.iface.rx_packets - S.hist.lastRx)/dt)) : 0;
+  var txRate = S.hist.lastTx != null ? Math.max(0, Math.round((nr.iface.tx_packets - S.hist.lastTx)/dt)) : 0;
+  S.hist.lastSw = d.ctx_switches;
+  S.hist.lastRx = nr.iface.rx_packets;
+  S.hist.lastTx = nr.iface.tx_packets;
+  S.hist.lastTs = nowTs;
+  pushHist(S.hist.mem, memPct);
+  pushHist(S.hist.sw, swRate);
+  pushHist(S.hist.rx, rxRate);
+  pushHist(S.hist.tx, txRate);
+
+  $('kUp').textContent=fmtUp(d.uptime_ms);
+  $('kArch').textContent=d.arch+' \u00b7 '+d.model;
+  $('kMem').textContent=memPct+'%';
+  $('kMemSub').textContent=fmtBytes(d.mem_used_bytes)+' / '+fmtBytes(d.mem_total_bytes);
+  $('kCpu').textContent=d.cpus+' vCPU';
+  $('kCpuSub').textContent=d.tasks_total+' tasks ('+d.tasks_running+' run)';
+  $('kSvc').textContent=d.services_running+' / '+d.services_total;
+  $('kGraph').textContent='YamGraph '+d.yamgraph_nodes+'N / '+d.yamgraph_edges+'E';
+
+  var circ = 289.03;
+  var off = circ * (1 - Math.max(0, Math.min(100, memPct))/100);
+  $('memDonut').style.strokeDashoffset = off.toFixed(2);
+  $('memDonut').style.stroke = memPct>85?'var(--err)':(memPct>65?'var(--warn)':'var(--accent)');
+  $('memDonutPct').textContent = memPct+'%';
+  $('mUsed').textContent = fmtBytes(d.mem_used_bytes);
+  $('mFree').textContent = fmtBytes(d.mem_free_bytes);
+  $('mTotal').textContent = fmtBytes(d.mem_total_bytes);
+  $('mNic').textContent = d.net.driver+' ('+(d.net.up?'up':'down')+')';
+  $('ovNetAddr').textContent = d.net.ip+' \u00b7 '+d.net.mac;
+  $('ovRng').className = 'badge '+(d.csprng_health?'b-ok':'b-warn');
+  $('ovRng').textContent = 'CSPRNG '+(d.csprng_health?'OK':'INIT')+' \u00b7 '+d.csprng_reseeds;
+  if(!silent || document.activeElement !== $('ovHost')) $('ovHost').value = d.hostname;
+
+  var pMem = sparkPaths(S.hist.mem, 100);
+  $('pMemArea').setAttribute('d', pMem.area);
+  $('pMemLine').setAttribute('d', pMem.line);
+  $('chMemNow').textContent = memPct+'%';
+
+  var pSw = sparkPaths(S.hist.sw, null);
+  $('pSwArea').setAttribute('d', pSw.area);
+  $('pSwLine').setAttribute('d', pSw.line);
+  $('chSwNow').textContent = swRate+'/s';
+  $('chSwMin').textContent = Math.round(pSw.min);
+  $('chSwMax').textContent = Math.round(pSw.max);
+
+  var netMax = Math.max(1, Math.max.apply(null, S.hist.rx.concat(S.hist.tx)));
+  var pRx = sparkPaths(S.hist.rx, netMax);
+  var pTx = sparkPaths(S.hist.tx, netMax);
+  $('pRxArea').setAttribute('d', pRx.area);
+  $('pRxLine').setAttribute('d', pRx.line);
+  $('pTxLine').setAttribute('d', pTx.line);
+  $('chRxNow').textContent = 'RX '+rxRate+'/s';
+  $('chTxNow').textContent = 'TX '+txRate+'/s';
+
+  var pc = parsePsiAvg(d.psi.cpu,'avg10'), pm = parsePsiAvg(d.psi.memory,'avg10'), pi = parsePsiAvg(d.psi.io,'avg10');
+  $('psiCpuLbl').textContent = pc.toFixed(1)+'%'; $('psiCpuBar').style.width = Math.min(100,pc)+'%';
+  $('psiMemLbl').textContent = pm.toFixed(1)+'%'; $('psiMemBar').style.width = Math.min(100,pm)+'%';
+  $('psiIoLbl').textContent  = pi.toFixed(1)+'%'; $('psiIoBar').style.width  = Math.min(100,pi)+'%';
+
+  $('ovSvcGrid').innerHTML = sr.services.map(function(s){
+    var dc = s.state==='running'?'on':(s.state==='failed'||s.state==='quarantined'?'bad':'');
+    return '<button type="button" class="svc-tile" data-goto="services">' +
+      '<div class="svc-tile-top"><span class="svc-name">'+esc(s.name)+'</span><span class="svc-dot '+dc+'"></span></div>' +
+      '<div class="svc-meta">'+esc(s.state)+(s.pid?' \u00b7 #'+s.pid:'')+'</div></button>';
+  }).join('');
+  $('ovSvcGrid').querySelectorAll('[data-goto]').forEach(function(el){
+    el.onclick=function(){ loadTab(el.dataset.goto); };
+  });
+}
+
+async function loadServices(silent){
+  var prev = $('viewRoot').querySelector('.table-wrap');
+  var sy = prev ? prev.scrollTop : 0;
+  var d = await api('/api/admin/services');
+  S.renderedTab='services';
+  var rows = d.services.map(function(s){
+    var cls = s.state==='running'?'b-ok':(s.state==='failed'||s.state==='quarantined'?'b-err':'b-warn');
+    return '<tr><td class="mono"><b>'+esc(s.name)+'</b></td>' +
+      '<td><span class="badge '+cls+'">'+esc(s.state)+'</span></td>' +
+      '<td class="mono">'+(s.pid||'-')+'</td>' +
+      '<td class="mono">'+s.restarts+'</td>' +
+      '<td class="mono">'+esc(s.policy)+'</td>' +
+      '<td><button class="sm" type="button" data-svc="'+esc(s.name)+'" data-act="'+(s.enabled?'disable':'enable')+'">'+(s.enabled?'Enabled':'Disabled')+'</button></td>' +
+      '<td><div class="row">' +
+        (s.running ? '<button class="sm" type="button" data-svc="'+esc(s.name)+'" data-act="restart">Restart</button><button class="sm danger" type="button" data-svc="'+esc(s.name)+'" data-act="stop">Stop</button>'
+                   : '<button class="sm primary" type="button" data-svc="'+esc(s.name)+'" data-act="start">Start</button>') +
+      '</div></td></tr>';
+  }).join('');
+  $('viewRoot').innerHTML = '<div class="card"><div class="card-h"><h3>Manifest Services ('+d.services.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>Service</th><th>State</th><th>PID</th><th>Restarts</th><th>Policy</th><th>Autostart</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  var tw = $('viewRoot').querySelector('.table-wrap'); if(tw && silent) tw.scrollTop = sy;
+  $('viewRoot').querySelectorAll('[data-svc]').forEach(function(b){
+    b.onclick=async function(){
+      var n=b.dataset.svc, a=b.dataset.act;
+      try{ await api('/api/admin/services',{method:'POST',body:{name:n,action:a}}); toast(n+': '+a); loadServices(); }catch(e){ toast(e.message,true); }
+    };
+  });
+}
+
+async function loadTasks(silent){
+  if(silent && document.activeElement===$('tFilter')) return;
+  var prev = $('viewRoot').querySelector('.table-wrap');
+  var sy = prev ? prev.scrollTop : 0;
+  var d = await api('/api/admin/tasks');
+  S.renderedTab='tasks';
+  var f = (S.taskFilter||'').toLowerCase();
+  var list = d.tasks.filter(function(t){ return !f || t.name.toLowerCase().indexOf(f)!==-1 || String(t.pid)===f; });
+  var rows = list.map(function(t){
+    return '<tr><td class="mono">'+t.pid+'</td><td class="mono">'+t.ppid+'</td><td class="mono"><b>'+esc(t.name)+'</b></td>' +
+      '<td><span class="badge '+(t.state==='running'?'b-ok':'b-info')+'">'+esc(t.state)+'</span></td>' +
+      '<td class="mono">'+(t.is_user?'user':'kern')+'</td><td class="mono">'+t.uid+'</td><td class="mono">'+t.cpu+'</td>' +
+      '<td class="mono">'+t.nice+'</td><td class="mono">'+t.rss_kb+' KiB</td><td class="mono">'+t.ticks+'</td>' +
+      '<td>'+(t.pid>2?'<div class="row"><button class="sm" type="button" data-nice="'+t.pid+'" data-cur="'+t.nice+'">Nice</button><button class="sm" type="button" data-sig="'+t.pid+'" data-s="15">TERM</button><button class="sm danger" type="button" data-sig="'+t.pid+'" data-s="9">KILL</button></div>':'<span class="dim">protected</span>')+'</td></tr>';
+  }).join('');
+  $('viewRoot').innerHTML = '<div class="card"><div class="card-h"><h3>Processes ('+d.summary.total+' total, '+d.summary.running+' running)</h3><input id="tFilter" placeholder="Filter name or PID..." value="'+esc(S.taskFilter)+'" style="width:220px;max-width:100%"></div>' +
+    '<div class="table-wrap"><table><thead><tr><th>PID</th><th>PPID</th><th>Name</th><th>State</th><th>Ring</th><th>UID</th><th>CPU</th><th>Nice</th><th>RSS</th><th>Ticks</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  var tw = $('viewRoot').querySelector('.table-wrap'); if(tw && silent) tw.scrollTop = sy;
+  $('tFilter').oninput=function(){ S.taskFilter=this.value; loadTasks(); };
+  $('viewRoot').querySelectorAll('[data-sig]').forEach(function(b){
+    b.onclick=async function(){
+      var pid=Number(b.dataset.sig), sig=Number(b.dataset.s);
+      try{ await api('/api/admin/tasks',{method:'POST',body:{pid:pid,action:'signal',sig:sig}}); toast('Signal '+sig+' -> PID '+pid); loadTasks(); }catch(e){ toast(e.message,true); }
+    };
+  });
+  $('viewRoot').querySelectorAll('[data-nice]').forEach(function(b){
+    b.onclick=async function(){
+      var pid=Number(b.dataset.nice), v=prompt('New nice (-20..19):', b.dataset.cur);
+      if(v===null) return;
+      try{ await api('/api/admin/tasks',{method:'POST',body:{pid:pid,action:'nice',nice:Number(v)}}); toast('Nice updated'); loadTasks(); }catch(e){ toast(e.message,true); }
+    };
+  });
+}
+
+async function loadNet(silent){
+  if(silent && isEditingInside($('viewRoot'))) return;
+  var res = await Promise.all([api('/api/admin/net'), api('/api/admin/firewall')]);
+  var nr=res[0], fr=res[1];
+  S.renderedTab='net';
+  var actNames=['ALLOW','DROP','LIMIT','MASQ'], dirNames=['ANY','IN','OUT','FWD'], prNames={0:'ANY',1:'ICMP',6:'TCP',17:'UDP'};
+  var sockRows = nr.sockets.map(function(s){
+    return '<tr><td class="mono">'+esc(s.proto)+'</td><td class="mono">'+esc(s.local_ip)+':'+s.local_port+'</td><td class="mono">'+esc(s.remote_ip)+':'+s.remote_port+'</td><td><span class="badge '+(s.state==='LISTEN'||s.state==='ESTABLISHED'?'b-ok':'b-info')+'">'+esc(s.state)+'</span></td><td class="mono">'+s.rx_queued+'</td></tr>';
+  }).join('') || '<tr><td colspan="5" class="muted">No active sockets</td></tr>';
+  var ruleRows = fr.rules.map(function(r){
+    return '<tr><td class="mono">'+r.id+'</td><td><span class="badge '+(r.action===1?'b-err':'b-ok')+'">'+(actNames[r.action]||r.action)+'</span></td><td class="mono">'+(dirNames[r.dir]||r.dir)+'</td><td class="mono">'+(prNames[r.proto]||r.proto)+'</td><td class="mono">'+esc(r.src_ip)+'</td><td class="mono">'+esc(r.dst_ip)+':'+r.dst_port+'</td><td class="mono">'+r.hits+' / '+r.drops+'</td><td><button class="sm danger" type="button" data-yfwdel="'+r.id+'">Del</button></td></tr>';
+  }).join('') || '<tr><td colspan="8" class="muted">No rules</td></tr>';
+  $('viewRoot').innerHTML =
+    '<div class="grid g2">' +
+      '<div class="card"><div class="card-h"><h3>Interface ('+esc(nr.iface.driver)+')</h3><span class="badge '+(nr.iface.up?'b-ok':'b-err')+'">'+(nr.iface.up?'UP':'DOWN')+'</span></div>' +
+        '<div class="muted mono" style="font-size:12px;margin-bottom:12px">'+esc(nr.iface.ip)+' / '+esc(nr.iface.mask)+' &middot; RX '+nr.iface.rx_packets+' &middot; TX '+nr.iface.tx_packets+' pkts</div>' +
+        '<form id="netForm">' +
+          '<div class="field"><label>Mode</label><select id="nMode"><option value="dhcp"'+(nr.config.mode==='dhcp'?' selected':'')+'>DHCP</option><option value="static"'+(nr.config.mode==='static'?' selected':'')+'>Static</option></select></div>' +
+          '<div class="row"><div class="field" style="flex:2;min-width:140px"><label>IPv4</label><input id="nIp" value="'+esc(nr.config.ip==='0.0.0.0'?nr.iface.ip:nr.config.ip)+'"></div><div class="field" style="width:86px"><label>Prefix</label><input id="nPfx" type="number" min="0" max="32" value="'+(nr.config.prefix||24)+'"></div></div>' +
+          '<div class="row"><div class="field" style="flex:1;min-width:120px"><label>Gateway</label><input id="nGw" value="'+esc(nr.config.gateway==='0.0.0.0'?nr.iface.gateway:nr.config.gateway)+'"></div><div class="field" style="flex:1;min-width:120px"><label>DNS</label><input id="nDns" value="'+esc(nr.config.dns==='0.0.0.0'?nr.iface.dns:nr.config.dns)+'"></div></div>' +
+          '<button class="primary sm" type="submit">Save Network Config</button>' +
+        '</form></div>' +
+      '<div class="card"><div class="card-h"><h3>YamFilter Firewall</h3><button id="yfwFlush" class="sm danger" type="button">Flush All</button></div>' +
+        '<div class="muted mono" style="font-size:12px;margin-bottom:12px">Inspected: '+fr.stats.inspected+' &middot; Dropped: '+fr.stats.dropped+' &middot; Conntrack: '+fr.stats.conntrack+'</div>' +
+        '<form id="yfwForm" class="row">' +
+          '<select id="fAct"><option value="0">ALLOW</option><option value="1">DROP</option><option value="2">LIMIT</option></select>' +
+          '<select id="fDir"><option value="1">IN</option><option value="2">OUT</option><option value="0">ANY</option></select>' +
+          '<select id="fPro"><option value="6">TCP</option><option value="17">UDP</option><option value="1">ICMP</option><option value="0">ANY</option></select>' +
+          '<input id="fPort" type="number" placeholder="Dst Port" style="width:100px">' +
+          '<input id="fSrc" placeholder="Src IP (opt)" style="width:132px">' +
+          '<button class="primary sm" type="submit">Add Rule</button>' +
+        '</form></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>Firewall Rules ('+fr.rules.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>ID</th><th>Action</th><th>Dir</th><th>Proto</th><th>Src</th><th>Dst:Port</th><th>Hits/Drops</th><th></th></tr></thead><tbody>'+ruleRows+'</tbody></table></div></div>' +
+    '<div class="card"><div class="card-h"><h3>Active Sockets ('+nr.sockets.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>Proto</th><th>Local</th><th>Remote</th><th>State</th><th>RX Q</th></tr></thead><tbody>'+sockRows+'</tbody></table></div></div>';
+  $('netForm').onsubmit=async function(e){
+    e.preventDefault();
+    try{ await api('/api/admin/net/config',{method:'POST',body:{mode:$('nMode').value,ip:$('nIp').value,prefix:Number($('nPfx').value),gateway:$('nGw').value,dns:$('nDns').value}}); toast('Network config saved'); loadNet(); }catch(err){ toast(err.message,true); }
+  };
+  $('yfwForm').onsubmit=async function(e){
+    e.preventDefault();
+    try{ await api('/api/admin/firewall',{method:'POST',body:{action:'add',rule_action:Number($('fAct').value),dir:Number($('fDir').value),proto:Number($('fPro').value),dst_port:Number($('fPort').value||0),src_ip:$('fSrc').value}}); toast('Rule added'); loadNet(); }catch(err){ toast(err.message,true); }
+  };
+  $('yfwFlush').onclick=function(){ confirmBox('Flush Firewall','Remove all YamFilter rules?',async function(){
+    try{ await api('/api/admin/firewall',{method:'POST',body:{action:'flush'}}); toast('Firewall flushed'); loadNet(); }catch(err){ toast(err.message,true); }
+  }); };
+  $('viewRoot').querySelectorAll('[data-yfwdel]').forEach(function(b){
+    b.onclick=async function(){
+      try{ await api('/api/admin/firewall',{method:'POST',body:{action:'del',id:Number(b.dataset.yfwdel)}}); toast('Rule deleted'); loadNet(); }catch(err){ toast(err.message,true); }
+    };
+  });
+}
+
+async function loadStorage(){
+  var res = await Promise.all([api('/api/admin/storage'), api('/api/admin/fs/list?path='+encodeURIComponent(S.fsPath))]);
+  var st=res[0], fs=res[1];
+  S.renderedTab='storage';
+  var blkRows = st.blocks.map(function(b){
+    return '<tr><td class="mono"><b>'+esc(b.name)+'</b></td><td class="mono">'+esc(b.kind)+'</td><td class="mono">'+b.size_mb+' MiB</td><td class="mono">'+b.sectors+' x '+b.sector_size+'</td><td>'+(b.encrypted?'<span class="badge b-ok">AEAD</span>':'<span class="badge b-info">plain</span>')+'</td></tr>';
+  }).join('');
+  var mntRows = st.mounts.map(function(m){
+    return '<tr><td class="mono"><b>'+esc(m.mount_point)+'</b></td><td class="mono">'+esc(m.fs_type)+'</td><td class="mono">'+esc(m.device)+'</td><td>'+(m.block_backed?'<span class="badge b-ok">persistent</span>':'<span class="badge b-warn">volatile</span>')+'</td></tr>';
+  }).join('');
+  var dirRows = fs.entries.map(function(e){
+    var full = (S.fsPath==='/'?'':S.fsPath)+'/'+e.name;
+    return '<tr><td class="mono">'+(e.is_dir?'[D] ':'[F] ')+'<a href="#" data-open="'+esc(full)+'" data-dir="'+(e.is_dir?1:0)+'" style="color:var(--text);text-decoration:none">'+esc(e.name)+'</a></td><td class="mono">'+(e.is_dir?'-':fmtBytes(e.size))+'</td><td>'+(e.is_dir?'':'<button class="sm danger" type="button" data-del="'+esc(full)+'">Del</button>')+'</td></tr>';
+  }).join('') || '<tr><td colspan="3" class="muted">(empty directory)</td></tr>';
+  $('viewRoot').innerHTML =
+    '<div class="grid g2">' +
+      '<div class="card"><div class="card-h"><h3>Block Devices</h3></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Kind</th><th>Size</th><th>Geometry</th><th>Crypto</th></tr></thead><tbody>'+blkRows+'</tbody></table></div></div>' +
+      '<div class="card"><div class="card-h"><h3>Mounts</h3></div><div class="table-wrap"><table><thead><tr><th>Mount</th><th>FS</th><th>Device</th><th>Durability</th></tr></thead><tbody>'+mntRows+'</tbody></table></div></div>' +
+    '</div>' +
+    '<div class="card"><div class="card-h"><h3>File Explorer</h3><div class="row"><input id="fsPathIn" class="mono" value="'+esc(S.fsPath)+'" style="width:240px;max-width:100%"><button id="fsGo" class="sm" type="button">Go</button><button id="fsUp" class="sm" type="button">Up</button><button id="fsMkdir" class="sm" type="button">New Dir</button><button id="fsNew" class="sm primary" type="button">New File</button></div></div>' +
+      '<div class="grid g2" style="margin-bottom:0">' +
+        '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th></th></tr></thead><tbody>'+dirRows+'</tbody></table></div>' +
+        '<div><div class="row" style="margin-bottom:8px"><input id="edPath" class="mono" placeholder="/tmp/file.txt" style="flex:1;min-width:120px"><button id="edSave" class="primary sm" type="button">Save</button></div><textarea id="edBody" class="mono" rows="14" style="width:100%" placeholder="Select a file to inspect or edit..."></textarea></div>' +
+      '</div></div>';
+  $('fsGo').onclick=function(){ S.fsPath=$('fsPathIn').value.trim()||'/'; loadStorage(); };
+  $('fsUp').onclick=function(){ var p=S.fsPath.replace(/\/+$/,''); var i=p.lastIndexOf('/'); S.fsPath=i>0?p.slice(0,i):'/'; loadStorage(); };
+  $('fsMkdir').onclick=async function(){
+    var n=prompt('New folder name:'); if(!n) return;
+    var p=(S.fsPath==='/'?'':S.fsPath)+'/'+n;
+    try{ await api('/api/admin/fs/mkdir',{method:'POST',body:{path:p}}); toast('Created '+p); loadStorage(); }catch(e){ toast(e.message,true); }
+  };
+  $('fsNew').onclick=function(){ $('edPath').value=(S.fsPath==='/'?'':S.fsPath)+'/newfile.txt'; $('edBody').value=''; $('edPath').focus(); };
+  $('edSave').onclick=async function(){
+    try{ var r=await api('/api/admin/fs/write',{method:'POST',body:{path:$('edPath').value,content:$('edBody').value}}); toast('Saved '+r.bytes+' bytes'); loadStorage(); }catch(e){ toast(e.message,true); }
+  };
+  $('viewRoot').querySelectorAll('[data-open]').forEach(function(a){
+    a.onclick=async function(e){
+      e.preventDefault();
+      var p=a.dataset.open;
+      if(a.dataset.dir==='1'){ S.fsPath=p; loadStorage(); return; }
+      try{ var r=await api('/api/admin/fs/read?path='+encodeURIComponent(p)); $('edPath').value=r.path; $('edBody').value=r.content; if(r.truncated) toast('File truncated at 32 KiB'); }catch(err){ toast(err.message,true); }
+    };
+  });
+  $('viewRoot').querySelectorAll('[data-del]').forEach(function(b){
+    b.onclick=function(){ var p=b.dataset.del; confirmBox('Delete File','Delete '+p+'?',async function(){
+      try{ await api('/api/admin/fs/delete',{method:'POST',body:{path:p}}); toast('Deleted '+p); loadStorage(); }catch(e){ toast(e.message,true); }
+    }); };
+  });
+}
+
+async function loadUsers(){
+  var d = await api('/api/admin/users');
+  S.renderedTab='users';
+  var rows = d.users.map(function(u){
+    return '<tr><td class="mono"><b>'+esc(u.name)+'</b></td><td class="mono">'+u.uid+':'+u.gid+'</td><td class="mono">'+esc(u.home)+'</td><td><span class="badge '+(u.admin?'b-warn':'b-info')+'">'+(u.admin?'admin':'user')+'</span></td><td><div class="row"><button class="sm" type="button" data-pw="'+esc(u.name)+'">Password</button><button class="sm" type="button" data-key="'+esc(u.name)+'">SSH Key</button>'+(u.name!=='root'&&u.name!==S.user?'<button class="sm danger" type="button" data-udel="'+esc(u.name)+'">Delete</button>':'')+'</div></td></tr>';
+  }).join('');
+  $('viewRoot').innerHTML =
+    '<div class="grid g2">' +
+      '<div class="card"><div class="card-h"><h3>Accounts ('+d.users.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>User</th><th>UID:GID</th><th>Home</th><th>Role</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>' +
+      '<div class="card"><div class="card-h"><h3>Create Account</h3></div><form id="uForm">' +
+        '<div class="field"><label>Username</label><input id="uName" required></div>' +
+        '<div class="field"><label>Password (min 4 chars)</label><input id="uPass" type="password" required minlength="4"></div>' +
+        '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="uAdmin" type="checkbox" style="width:auto">Administrator</label></div>' +
+        '<button class="primary sm" type="submit">Create User</button></form></div>' +
+    '</div>';
+  $('uForm').onsubmit=async function(e){
+    e.preventDefault();
+    try{ await api('/api/admin/users',{method:'POST',body:{action:'create',user:$('uName').value,password:$('uPass').value,admin:$('uAdmin').checked}}); toast('User created'); loadUsers(); }catch(err){ toast(err.message,true); }
+  };
+  $('viewRoot').querySelectorAll('[data-pw]').forEach(function(b){
+    b.onclick=async function(){
+      var pw=prompt('New password for '+b.dataset.pw+':'); if(!pw) return;
+      try{ await api('/api/admin/users',{method:'POST',body:{action:'passwd',user:b.dataset.pw,password:pw}}); toast('Password updated'); }catch(e){ toast(e.message,true); }
+    };
+  });
+  $('viewRoot').querySelectorAll('[data-key]').forEach(function(b){
+    b.onclick=async function(){
+      var k=prompt('Ed25519 pubkey hex (64 chars) for '+b.dataset.key+':'); if(!k) return;
+      try{ await api('/api/admin/users',{method:'POST',body:{action:'sshkey',user:b.dataset.key,pubkey_hex:k.trim()}}); toast('SSH key saved'); }catch(e){ toast(e.message,true); }
+    };
+  });
+  $('viewRoot').querySelectorAll('[data-udel]').forEach(function(b){
+    b.onclick=function(){ confirmBox('Delete User','Delete account '+b.dataset.udel+'?',async function(){
+      try{ await api('/api/admin/users',{method:'POST',body:{action:'delete',user:b.dataset.udel}}); toast('Deleted '+b.dataset.udel); loadUsers(); }catch(e){ toast(e.message,true); }
+    }); };
+  });
+}
+
+async function loadPackages(){
+  var d = await api('/api/admin/packages');
+  S.renderedTab='packages';
+  var rows = d.packages.map(function(p){
+    return '<tr><td class="mono"><b>'+esc(p.name)+'</b></td><td class="mono">'+esc(p.version)+'</td><td class="mono">'+esc(p.install_path)+'</td><td><button class="sm danger" type="button" data-prm="'+esc(p.name)+'">Remove</button></td></tr>';
+  }).join('') || '<tr><td colspan="4" class="muted">No cached packages yet</td></tr>';
+  $('viewRoot').innerHTML = '<div class="card"><div class="card-h"><h3>ypkg Packages</h3><span class="badge '+(d.index_ready?'b-ok':'b-warn')+'">'+(d.index_ready?'INDEX READY':'NO INDEX')+'</span></div>' +
+    '<form id="pkgRef" class="row" style="margin-bottom:14px"><input id="pkgUrl" placeholder="https://example.com/yamos/index.txt" style="flex:1;min-width:180px"><button class="primary sm" type="submit">Refresh Index</button></form>' +
+    '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Version</th><th>Install Path</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  $('pkgRef').onsubmit=async function(e){
+    e.preventDefault();
+    try{ var r=await api('/api/admin/packages',{method:'POST',body:{action:'refresh',url:$('pkgUrl').value}}); toast(r.message||'Index refreshed'); loadPackages(); }catch(err){ toast(err.message,true); }
+  };
+  $('viewRoot').querySelectorAll('[data-prm]').forEach(function(b){
+    b.onclick=async function(){
+      try{ await api('/api/admin/packages',{method:'POST',body:{action:'remove',name:b.dataset.prm}}); toast('Removed '+b.dataset.prm); loadPackages(); }catch(e){ toast(e.message,true); }
+    };
+  });
+}
+
+async function loadLogs(silent){
+  if(silent && document.activeElement===$('lFilt')) return;
+  var terms = $('viewRoot').querySelectorAll('.term');
+  var s0 = terms[0] ? terms[0].scrollTop : null;
+  var s1 = terms[1] ? terms[1].scrollTop : null;
+  var res = await Promise.all([api('/api/admin/logs'), api('/api/admin/audit')]);
+  var l=res[0], a=res[1];
+  S.renderedTab='logs';
+  var f = (S.logFilter||'').toLowerCase();
+  var lines = l.lines.filter(function(x){ return !f || x.text.toLowerCase().indexOf(f)!==-1; })
+    .map(function(x){ return '['+(x.ms/1000).toFixed(3).padStart(9,' ')+'] '+x.text; }).join('\n');
+  var aud = a.lines.slice(-100).join('\n') || '(no audit entries)';
+  $('viewRoot').innerHTML =
+    '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>Kernel Log Ring ('+l.total+' lines)</h3><div class="row"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear</button></div></div><pre class="term">'+esc(lines)+'</pre></div>' +
+    '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+')</h3></div><pre class="term" style="height:240px">'+esc(aud)+'</pre></div>';
+  var nterms = $('viewRoot').querySelectorAll('.term');
+  if(nterms[0]) nterms[0].scrollTop = (silent && s0!=null) ? s0 : nterms[0].scrollHeight;
+  if(nterms[1]) nterms[1].scrollTop = (silent && s1!=null) ? s1 : nterms[1].scrollHeight;
+  $('lFilt').oninput=function(){ S.logFilter=this.value; loadLogs(); };
+  $('lFlush').onclick=async function(){ try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); } };
+  $('lClr').onclick=async function(){ try{ await api('/api/admin/logs',{method:'POST',body:{action:'clear'}}); toast('Log ring cleared'); loadLogs(); }catch(e){ toast(e.message,true); } };
+}
+
+function loadConsole(){
+  S.renderedTab='console';
+  $('viewRoot').innerHTML =
+    '<div class="card"><div class="card-h"><h3>YamOS Command Console</h3></div>' +
+      '<div class="muted" style="font-size:12.5px;margin-bottom:10px">Built-ins: <span class="mono">ver</span>, <span class="mono">uname -a</span>, <span class="mono">uptime</span>, <span class="mono">hostname</span>, <span class="mono">whoami</span>, <span class="mono">mem</span>, <span class="mono">mounts</span> &middot; Or run <span class="mono">/bin/*</span> (e.g. <span class="mono">spid3r-hello</span>, <span class="mono">yaudit --verify</span>).</div>' +
+      '<pre id="termOut" class="term">'+esc(S.termLog||'YamOS Admin Console ready.\n')+'</pre>' +
+      '<form id="termForm" class="row" style="margin-top:10px"><input id="termIn" class="mono" placeholder="Enter command..." style="flex:1;min-width:160px"><button class="primary sm" type="submit">Run</button><button id="termClr" class="sm" type="button">Clear</button></form>' +
+    '</div>';
+  $('termOut').scrollTop = $('termOut').scrollHeight;
+  $('termClr').onclick=function(){ S.termLog=''; $('termOut').textContent=''; };
+  $('termForm').onsubmit=async function(e){
+    e.preventDefault();
+    var cmd=$('termIn').value.trim(); if(!cmd) return;
+    $('termIn').value='';
+    S.termLog += '$ '+cmd+'\n';
+    $('termOut').textContent=S.termLog;
+    try{
+      var r=await api('/api/admin/exec',{method:'POST',body:{cmd:cmd}});
+      S.termLog += (r.output||'') + (r.exit_code!==0?'[exit '+r.exit_code+(r.timed_out?' timeout':'')+']\n':'');
+    }catch(err){ S.termLog += '[error] '+err.message+'\n'; }
+    $('termOut').textContent=S.termLog;
+    $('termOut').scrollTop=$('termOut').scrollHeight;
+  };
+}
+
+var loaders = { overview:loadOverview, services:loadServices, tasks:loadTasks, net:loadNet, storage:loadStorage, users:loadUsers, packages:loadPackages, logs:loadLogs, console:loadConsole };
+var titles  = { overview:'Overview', services:'Services', tasks:'Processes', net:'Network & Firewall', storage:'Storage & Files', users:'Users', packages:'Packages', logs:'Logs & Audit', console:'Console' };
+
+async function loadTab(tab, silent){
+  var changing = (S.tab !== tab || S.renderedTab !== tab);
+  S.tab = tab;
+  setDrawer(false);
+  $('pageTitle').textContent = titles[tab]||tab;
+  $('nav').querySelectorAll('button').forEach(function(b){ b.classList.toggle('active', b.dataset.tab===tab); });
+  if(changing && !silent && tab!=='overview' && tab!=='console'){
+    renderSkeleton();
+  }
+  if(changing && !silent){
+    var vr=$('viewRoot');
+    vr.classList.remove('swap');
+    void vr.offsetWidth;
+    vr.classList.add('swap');
+  }
+  try{
+    await loaders[tab](silent);
+    $('connBadge').className='badge b-ok';
+    $('connBadge').innerHTML='<span class="live-dot pulse"></span>LIVE';
+  }catch(e){
+    $('connBadge').className='badge b-err';
+    $('connBadge').innerHTML='<span class="live-dot"></span>ERR';
+    if(!silent) toast(e.message, true);
+  }
+}
+
+/* ---- Events ---- */
+$('menuBtn').onclick=function(){ setDrawer(!$('sidebar').classList.contains('open')); };
+$('drawerBackdrop').onclick=function(){ setDrawer(false); };
+$('nav').querySelectorAll('button').forEach(function(b){ b.onclick=function(){ loadTab(b.dataset.tab); }; });
+$('refreshBtn').onclick=function(){ loadTab(S.tab); };
+$('refreshSel').onchange=resetTimer;
+$('themeBtn').onclick=function(){
+  var t = document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  try{ localStorage.setItem('yam_admin_theme', t); }catch(e){}
+};
+$('logoutBtn').onclick=async function(){
+  try{ await api('/api/admin/logout',{method:'POST'}); }catch(e){}
+  S.csrf=''; S.renderedTab=''; showAuth(false);
+};
+$('loginForm').onsubmit=async function(e){
+  e.preventDefault(); $('authErr').classList.add('hidden');
+  try{
+    var d=await api('/api/admin/login',{method:'POST',body:{user:$('lUser').value.trim(),password:$('lPass').value,totp:$('lTotp').value.trim()}});
+    $('lPass').value=''; $('lTotp').value='';
+    showApp(d);
+  }catch(err){ $('authErr').textContent=err.message; $('authErr').classList.remove('hidden'); }
+};
+$('setupForm').onsubmit=async function(e){
+  e.preventDefault(); $('authErr').classList.add('hidden');
+  try{
+    var d=await api('/api/admin/setup',{method:'POST',body:{hostname:$('sHost').value.trim(),user:$('sUser').value.trim(),password:$('sPass').value}});
+    $('sPass').value='';
+    showApp(d);
+  }catch(err){ $('authErr').textContent=err.message; $('authErr').classList.remove('hidden'); }
+};
+
+api('/api/admin/session').then(function(s){
+  if(s.version) $('sideVer').textContent=s.version;
+  if(s.hostname) $('sideHost').textContent=s.hostname;
+  if(s.authenticated) showApp(s);
+  else showAuth(s.needs_setup);
+}).catch(function(){ showAuth(false); });
+})();
+</script>
+</body>
+</html>

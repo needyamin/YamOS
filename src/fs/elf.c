@@ -84,6 +84,7 @@ typedef struct {
     bool parent_enforced;
     u32 parent_caps[YAM_CAP_SLOT_COUNT];
     u64 parent_edges[YAM_CAP_SLOT_COUNT];
+    char stdio_out_path[64];
 } elf_bootstrap_arg_t;
 
 typedef struct {
@@ -94,6 +95,7 @@ typedef struct {
     bool parent_enforced;
     u32 parent_caps[YAM_CAP_SLOT_COUNT];
     u64 parent_edges[YAM_CAP_SLOT_COUNT];
+    char stdio_out_path[64];
 } elf_ldso_bootstrap_arg_t;
 
 static void elf_apply_child_caps(task_t *self, yam_cap_profile_t profile,
@@ -125,8 +127,11 @@ static void elf_user_entry(void *arg) {
     bool parent_enforced = ba->parent_enforced;
     u32 parent_caps[YAM_CAP_SLOT_COUNT];
     u64 parent_edges[YAM_CAP_SLOT_COUNT];
+    char out_path[64];
     memcpy(parent_caps, ba->parent_caps, sizeof(parent_caps));
     memcpy(parent_edges, ba->parent_edges, sizeof(parent_edges));
+    memcpy(out_path, ba->stdio_out_path, sizeof(out_path));
+    out_path[sizeof(out_path) - 1] = 0;
 
     static u32 elf_entry_logs = 0;
     if (__atomic_fetch_add(&elf_entry_logs, 1, __ATOMIC_RELAXED) < 16) {
@@ -143,6 +148,14 @@ static void elf_user_entry(void *arg) {
     vmm_switch_mm(old_mm, mm);
 
     kfree(ba);
+    if (out_path[0]) {
+        int ofd = sys_open(out_path, 1u | 0x0040u | 0x0200u); /* O_WRONLY|O_CREAT|O_TRUNC */
+        if (ofd >= 0) {
+            sys_dup2(ofd, 1);
+            sys_dup2(ofd, 2);
+            if (ofd > 2) sys_close(ofd);
+        }
+    }
     enter_user_mode(entry, stack_top, argc, argv, envp);
 }
 
@@ -155,8 +168,11 @@ static void elf_user_entry_ldso(void *arg) {
     bool parent_enforced = ba->parent_enforced;
     u32 parent_caps[YAM_CAP_SLOT_COUNT];
     u64 parent_edges[YAM_CAP_SLOT_COUNT];
+    char out_path[64];
     memcpy(parent_caps, ba->parent_caps, sizeof(parent_caps));
     memcpy(parent_edges, ba->parent_edges, sizeof(parent_edges));
+    memcpy(out_path, ba->stdio_out_path, sizeof(out_path));
+    out_path[sizeof(out_path) - 1] = 0;
 
     static u32 elf_ldso_logs = 0;
     if (__atomic_fetch_add(&elf_ldso_logs, 1, __ATOMIC_RELAXED) < 16) {
@@ -173,6 +189,14 @@ static void elf_user_entry_ldso(void *arg) {
     vmm_switch_mm(old_mm, mm);
 
     kfree(ba);
+    if (out_path[0]) {
+        int ofd = sys_open(out_path, 1u | 0x0040u | 0x0200u); /* O_WRONLY|O_CREAT|O_TRUNC */
+        if (ofd >= 0) {
+            sys_dup2(ofd, 1);
+            sys_dup2(ofd, 2);
+            if (ofd > 2) sys_close(ofd);
+        }
+    }
     enter_user_mode_ldso(entry, stack_top);
 }
 
@@ -974,9 +998,10 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
   return 0;
 }
 
-i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name,
-                        int argc, const char *const argv[],
-                        const char *const envp[]) {
+static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const char *name,
+                                  int argc, const char *const argv[],
+                                  const char *const envp[],
+                                  const char *stdio_out_path) {
     const elf64_ehdr_t *ehdr = (const elf64_ehdr_t *)file_data;
 
     /* ---- Validate ELF header ---- */
@@ -1150,6 +1175,11 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
       ba->mm = mm;
       ba->stack_top = user_rsp;
       ba->cap_profile = elf_profile_for_name(name);
+      ba->stdio_out_path[0] = 0;
+      if (stdio_out_path && stdio_out_path[0]) {
+        strncpy(ba->stdio_out_path, stdio_out_path, sizeof(ba->stdio_out_path) - 1);
+        ba->stdio_out_path[sizeof(ba->stdio_out_path) - 1] = 0;
+      }
       {
         task_t *p = sched_current();
         ba->parent_enforced = (p && p->cap_enforced) ? true : false;
@@ -1256,6 +1286,11 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
     ba->envp = envp_user;
     ba->tls_base = tls_base;
     ba->cap_profile = elf_profile_for_name(name);
+    ba->stdio_out_path[0] = 0;
+    if (stdio_out_path && stdio_out_path[0]) {
+        strncpy(ba->stdio_out_path, stdio_out_path, sizeof(ba->stdio_out_path) - 1);
+        ba->stdio_out_path[sizeof(ba->stdio_out_path) - 1] = 0;
+    }
     {
         task_t *p = sched_current();
         ba->parent_enforced = (p && p->cap_enforced) ? true : false;
@@ -1286,6 +1321,12 @@ i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name
                       name, t->id, ehdr->e_entry);
     }
     return (i64)t->id;
+}
+
+i64 elf_spawn_argv_envp(const void *file_data, usize file_size, const char *name,
+                        int argc, const char *const argv[],
+                        const char *const envp[]) {
+    return elf_spawn_argv_envp_ex(file_data, file_size, name, argc, argv, envp, NULL);
 }
 
 i64 elf_spawn_argv(const void *file_data, usize file_size, const char *name,
@@ -1515,9 +1556,10 @@ static bool elf_resolve_executable(const char *name, char *out, usize out_cap) {
     return false;
 }
 
-i64 elf_spawn_path_argv_envp(const char *path, int argc,
-                             const char *const argv[],
-                             const char *const envp[]) {
+static i64 elf_spawn_path_argv_envp_ex(const char *path, int argc,
+                                       const char *const argv[],
+                                       const char *const envp[],
+                                       const char *stdio_out_path) {
     if (!path || !*path) return -1;
 
     char cur_path[256];
@@ -1558,8 +1600,8 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
             usize interp_sz = 0;
             u8 *ibuf = elf_read_whole_file(interp_buf, &interp_sz);
             if (!ibuf) return -1;
-            i64 pid = elf_spawn_argv_envp(ibuf, interp_sz, elf_basename(interp_buf),
-                                          next_argc, next_argv, envp);
+            i64 pid = elf_spawn_argv_envp_ex(ibuf, interp_sz, elf_basename(interp_buf),
+                                             next_argc, next_argv, envp, stdio_out_path);
             kfree(ibuf);
             if (pid >= 0) {
                 kprintf("[ELF] spawn path='%s' (via %s) -> pid=%ld bytes=%lu\n",
@@ -1568,7 +1610,8 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
             return pid;
         }
 
-        i64 pid = elf_spawn_argv_envp(buf, size, elf_basename(cur_path), argc, argv, envp);
+        i64 pid = elf_spawn_argv_envp_ex(buf, size, elf_basename(cur_path),
+                                         argc, argv, envp, stdio_out_path);
         kfree(buf);
         if (pid >= 0) {
             kprintf("[ELF] spawn path='%s' -> pid=%ld bytes=%lu\n", cur_path, pid, size);
@@ -1576,6 +1619,35 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
         return pid;
     }
     return -1;
+}
+
+i64 elf_spawn_path_argv_envp(const char *path, int argc,
+                             const char *const argv[],
+                             const char *const envp[]) {
+    return elf_spawn_path_argv_envp_ex(path, argc, argv, envp, NULL);
+}
+
+i64 elf_spawn_resolved_capture(const char *name, int argc,
+                               const char *const argv[],
+                               const char *out_path) {
+    char resolved[256];
+    if (!elf_resolve_executable(name, resolved, sizeof(resolved))) {
+        kprintf("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
+        return -1;
+    }
+
+    const char *fallback[17];
+    if (argc <= 0 || !argv) {
+        fallback[0] = resolved;
+        fallback[1] = NULL;
+        return elf_spawn_path_argv_envp_ex(resolved, 1, fallback, NULL, out_path);
+    }
+
+    fallback[0] = resolved;
+    int capped = argc > 16 ? 16 : argc;
+    for (int i = 1; i < capped; i++) fallback[i] = argv[i];
+    fallback[capped] = NULL;
+    return elf_spawn_path_argv_envp_ex(resolved, capped, fallback, NULL, out_path);
 }
 
 i64 elf_spawn_resolved_argv_envp(const char *name, int argc,

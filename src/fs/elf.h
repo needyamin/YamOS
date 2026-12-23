@@ -177,5 +177,8 @@ i64  elf_spawn_resolved_argv_envp(const char *name, int argc,
 i64  elf_exec_resolved_argv_envp(const char *name, int argc,
                                  const char *const argv[],
                                  const char *const envp[]);
+i64  elf_spawn_resolved_capture(const char *name, int argc,
+                                const char *const argv[],
+                                const char *out_path);
 
 #endif /* _FS_ELF_H */

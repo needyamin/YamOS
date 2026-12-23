@@ -79,6 +79,8 @@ TLS_KEY_EMBED_SRC  := $(BUILD_DIR)/net/yamos_key_pem.c
 TLS_KEY_EMBED_OBJ  := $(BUILD_DIR)/net/yamos_key_pem.o
 ADMIN_CA_EMBED_SRC := $(BUILD_DIR)/net/yamos_admin_ca_pem.c
 ADMIN_CA_EMBED_OBJ := $(BUILD_DIR)/net/yamos_admin_ca_pem.o
+ADMIN_UI_EMBED_SRC := $(BUILD_DIR)/os/services/httpd/admin_ui_html.c
+ADMIN_UI_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/admin_ui_html.o
 
 # Source files (Exclude OS-level apps, drivers, and userspace libs from kernel build; services are kept)
 # Multi-arch ports (src/arch/aarch64, src/arch/riscv64) are built by their own targets.
@@ -267,7 +269,7 @@ all: $(KERNEL_ELF)
 iso: $(KERNEL_ISO)
 
 # Link kernel
-$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ) $(ADMIN_CA_EMBED_OBJ)
+$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ) $(ADMIN_CA_EMBED_OBJ) $(ADMIN_UI_EMBED_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $^ -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[LINK] $@"
@@ -328,6 +330,15 @@ $(ADMIN_CA_EMBED_SRC): $(ADMIN_CA_CERT)
 	xxd -i $< | sed 's/build_net_yamos_admin_ca_crt/yamos_admin_ca_pem/g' > $@
 
 $(ADMIN_CA_EMBED_OBJ): $(ADMIN_CA_EMBED_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+$(ADMIN_UI_EMBED_SRC): src/os/services/httpd/admin_ui.html
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/src_os_services_httpd_admin_ui_html/admin_ui_html/g' > $@
+
+$(ADMIN_UI_EMBED_OBJ): $(ADMIN_UI_EMBED_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 	@echo "[EMBED] $<"
@@ -1240,6 +1251,12 @@ verify-all:
 # (zero || true masking) with JSON + JUnit XML output in build/.
 verify-log: check-contracts $(KERNEL_ISO) $(DISK_IMG)
 	@python3 scripts/verify_log.py --nic $(NIC) --iso $(KERNEL_ISO) --disk $(DISK_IMG) --log build/verify.log
+
+# Web Admin Dashboard (/admin + /api/admin/*) verification gate (SMAP active).
+.PHONY: verify-admin
+verify-admin: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Web Admin Dashboard Gate (/admin + /api/admin/*)"
+	@python3 scripts/admin_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # ============================================================================
 #  Setup (install dependencies on Debian/Ubuntu/WSL)

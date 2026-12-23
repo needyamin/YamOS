@@ -1966,6 +1966,41 @@ usize sched_format_procs(char *buf, usize cap) {
     return used;
 }
 
+u32 sched_snapshot_tasks(sched_task_snapshot_t *out, u32 max) {
+    if (!out || max == 0) return 0;
+    u32 count = 0;
+    u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+    for (u32 b = 0; b < PID_HASH_BUCKETS && count < max; b++) {
+        for (task_t *t = g_pid_hash[b]; t && count < max; t = t->pid_hash_next) {
+            if (t->state == TASK_DEAD) continue;
+            sched_task_snapshot_t *dst = &out[count];
+            dst->pid = t->id;
+            dst->ppid = t->parent ? t->parent->id : 0;
+            dst->uid = t->uid;
+            dst->cpu = t->cpu;
+            dst->nice = t->nice;
+            dst->state = (u8)t->state;
+            dst->is_user = t->mm ? 1 : 0;
+            u64 rss = __atomic_load_n(&t->rss_pages, __ATOMIC_RELAXED);
+            if (t->mm) {
+                u64 mr = __atomic_load_n(&t->mm->rss_pages, __ATOMIC_RELAXED);
+                if (mr > rss) rss = mr;
+            }
+            dst->rss_pages = rss;
+            dst->cpu_ticks = t->ticks;
+            usize i = 0;
+            while (i + 1 < sizeof(dst->name) && i < sizeof(t->name) && t->name[i]) {
+                dst->name[i] = t->name[i];
+                i++;
+            }
+            dst->name[i] = 0;
+            count++;
+        }
+    }
+    spin_unlock_irqrestore(&g_task_tree_lock, tf);
+    return count;
+}
+
 /* ---- Kernel threads (User-space threads) ---- */
 task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg, u64 tls_base) {
     task_t *parent = sched_current();

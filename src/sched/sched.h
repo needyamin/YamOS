@@ -277,6 +277,20 @@ void    sched_get_info(sched_info_t *out);
 void    sched_get_balance_stats(u64 *checks, u64 *migrations);
 usize   sched_format_procs(char *buf, usize cap);
 
+typedef struct {
+    u64  pid;
+    u64  ppid;
+    u32  uid;
+    u32  cpu;
+    i8   nice;
+    u8   state;      /* task_state_t */
+    u8   is_user;
+    char name[32];
+    u64  rss_pages;
+    u64  cpu_ticks;
+} sched_task_snapshot_t;
+u32     sched_snapshot_tasks(sched_task_snapshot_t *out, u32 max);
+
 /* ASM */
 void    context_switch(u64 *old_rsp, u64 new_rsp);
 
