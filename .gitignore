@@ -12,6 +12,7 @@ out/
 *.img
 *.map
 *.bin
+!fuzz/corpus/yamfs_blocks.bin
 *.asm.o
 *.lst
 *.d
