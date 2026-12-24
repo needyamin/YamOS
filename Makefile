@@ -301,6 +301,8 @@ $(SERVER_CERT):
 		-keyout $(SERVER_KEY) -out $@ 2>/dev/null
 	@echo "[CERT] $(notdir $@) + $(notdir $(SERVER_KEY))"
 
+$(SERVER_KEY): $(SERVER_CERT) ;
+
 $(TLS_CERT_EMBED_SRC): $(SERVER_CERT)
 	@mkdir -p $(dir $@)
 	xxd -i $< | sed 's/build_net_yamos_server_crt/yamos_cert_pem/g' > $@
@@ -331,6 +333,8 @@ $(ADMIN_CA_CERT):
 	@openssl x509 -req -in $(BUILD_DIR)/net/yamos-client.csr \
 		-CA $@ -CAkey $(ADMIN_CA_KEY) -CAcreateserial \
 		-out $(ADMIN_CLIENT_CERT) -days 3650 -sha256 2>/dev/null
+
+$(ADMIN_CA_KEY) $(ADMIN_CLIENT_CERT) $(ADMIN_CLIENT_KEY): $(ADMIN_CA_CERT) ;
 
 $(ADMIN_CA_EMBED_SRC): $(ADMIN_CA_CERT)
 	@mkdir -p $(dir $@)

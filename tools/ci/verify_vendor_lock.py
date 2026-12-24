@@ -28,7 +28,7 @@ DEFAULT_EXCLUDE_DIRS = [".git", "__pycache__", "build", "CMakeFiles", ".github"]
 DEFAULT_EXCLUDE_SUFFIXES = [
     ".o", ".a", ".so", ".d", ".pyc", ".pyo", ".gcda", ".gcno", ".obj", ".pdb", ".exe",
 ]
-DEFAULT_EXCLUDE_FILES = [".git"]
+DEFAULT_EXCLUDE_FILES = [".git", "limine", "seedfile"]
 
 
 def sha256_file(path: str) -> str:

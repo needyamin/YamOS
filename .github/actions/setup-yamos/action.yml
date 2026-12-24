@@ -97,7 +97,7 @@ runs:
           third_party/mbedtls
           third_party/fatfs
           third_party/sqlite3
-        key: yamos-vendors-v1-${{ hashFiles('vendor.lock.json') }}
+        key: yamos-vendors-v2-${{ hashFiles('vendor.lock.json', 'patches/mbedtls-3.6.2-yamos.patch') }}
 
     - name: Fetch & build pinned vendor dependencies (Limine, mbedTLS, FatFs, SQLite3)
       if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -116,6 +116,9 @@ runs:
         if [ ! -d third_party/mbedtls ]; then
           git clone --branch v3.6.2 --depth 1 --recurse-submodules \
             https://github.com/Mbed-TLS/mbedtls.git third_party/mbedtls
+        fi
+        if ! grep -qE '^#define[[:space:]]+MBEDTLS_PLATFORM_GMTIME_R_ALT' third_party/mbedtls/include/mbedtls/mbedtls_config.h; then
+          git -C third_party/mbedtls apply "$GITHUB_WORKSPACE/patches/mbedtls-3.6.2-yamos.patch"
         fi
         make PYTHON=python3 \
           CFLAGS='-O2 -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0' \

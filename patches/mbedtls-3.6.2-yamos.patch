@@ -1,0 +1,41 @@
+diff --git a/include/mbedtls/mbedtls_config.h b/include/mbedtls/mbedtls_config.h
+index bd3f71d..e3ec8cb 100644
+--- a/include/mbedtls/mbedtls_config.h
++++ b/include/mbedtls/mbedtls_config.h
+@@ -1183,7 +1183,8 @@
+  *
+  * Enable functions that use the filesystem.
+  */
+-#define MBEDTLS_FS_IO
++/* #define MBEDTLS_FS_IO -- disabled for YamKernel freestanding link */
++#undef MBEDTLS_FS_IO
+ 
+ /**
+  * \def MBEDTLS_NO_DEFAULT_ENTROPY_SOURCES
+@@ -3254,7 +3255,7 @@
+  *           either MBEDTLS_PSA_ITS_FILE_C or a native implementation of
+  *           the PSA ITS interface
+  */
+-#define MBEDTLS_PSA_CRYPTO_STORAGE_C
++/* #define MBEDTLS_PSA_CRYPTO_STORAGE_C -- disabled for YamKernel freestanding link */
+ 
+ /**
+  * \def MBEDTLS_PSA_ITS_FILE_C
+@@ -3266,7 +3267,7 @@
+  *
+  * Requires: MBEDTLS_FS_IO
+  */
+-#define MBEDTLS_PSA_ITS_FILE_C
++/* #define MBEDTLS_PSA_ITS_FILE_C -- disabled for YamKernel freestanding link */
+ 
+ /**
+  * \def MBEDTLS_RIPEMD160_C
+@@ -4243,3 +4244,8 @@
+ //#define MBEDTLS_X509_MAX_FILE_PATH_LEN     512 /**< Maximum length of a path/filename string in bytes including the null terminator character ('\0'). */
+ 
+ /** \} name SECTION: Module configuration options */
++
++/* ---- YamKernel freestanding-link overrides (see src/net/mbedtls_port.c) ---- */
++#define MBEDTLS_PLATFORM_GMTIME_R_ALT
++#define MBEDTLS_ENTROPY_HARDWARE_ALT
++#define MBEDTLS_NO_PLATFORM_ENTROPY

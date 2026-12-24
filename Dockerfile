@@ -33,6 +33,7 @@ COPY . .
 RUN make setup
 RUN git clone https://github.com/Mbed-TLS/mbedtls.git third_party/mbedtls \
         --branch v3.6.2 --depth 1 --recurse-submodules \
+    && git -C third_party/mbedtls apply /workspace/patches/mbedtls-3.6.2-yamos.patch \
     && make -C third_party/mbedtls/library -j"$(nproc)"
 
 CMD ["bash"]

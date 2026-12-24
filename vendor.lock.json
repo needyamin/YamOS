@@ -23,7 +23,9 @@
     ".exe"
   ],
   "exclude_files": [
-    ".git"
+    ".git",
+    "limine",
+    "seedfile"
   ],
   "vendors": [
     {
@@ -33,9 +35,9 @@
       "ref": "v3.6.2",
       "commit": "107ea89daaefb9867ea9121002fbbdf926780e98",
       "verify_git": true,
-      "tree_sha256": "c79ede7d7ba3c28443b7238617b985d5a5b59a4fa12fb310f78ad5baafa025c7",
-      "files": 1853,
-      "bytes": 44939068
+      "tree_sha256": "e3ea3369776028b1cc00478a17ca1b83e9532d9834f56f84c4e6e7b3f68f6931",
+      "files": 1852,
+      "bytes": 44939004
     },
     {
       "name": "sqlite3",
@@ -66,9 +68,9 @@
       "ref": "v8.7.0-binary",
       "commit": "aad3edd370955449717a334f0289dee10e2c5f01",
       "verify_git": true,
-      "tree_sha256": "94c2928390766362bc5f6decfc8a9d2445a2779579e8470d7c68926a1826fa48",
-      "files": 17,
-      "bytes": 4699925
+      "tree_sha256": "c26b76a3af9f94737c66cde385636bb5f0943ac879d09b461f73c507b2bc6c19",
+      "files": 16,
+      "bytes": 4600477
     }
   ]
 }
