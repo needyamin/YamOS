@@ -36,7 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION=$(grep -E '^#define[[:space:]]+YAMOS_VERSION' src/include/yamos_version.h | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION=$(grep -E '^#define[[:space:]]+YAMOS_VERSION[[:space:]]+"' src/include/yamos_version.h | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           if [ -z "$VERSION" ]; then
             echo "error: could not parse YAMOS_VERSION from src/include/yamos_version.h" >&2
             exit 1
