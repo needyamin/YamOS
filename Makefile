@@ -468,14 +468,18 @@ $(POSIX_CONF_ELF): $(CRT1_OBJ) src/os/apps/posix_conformance.c $(LIBYAMPLUG_SO) 
 	@echo "[POSIX] $@"
 
 # Phase 6: curated static Linux x86_64 ELF smoke fixtures (raw Linux syscall ABI)
-$(LINUX_SMOKE_ELF): src/os/fixtures/linux-smoke.elf
+LINUX_FIXTURE_CFLAGS := -std=c11 -ffreestanding -nostdlib -static -no-pie -fno-pie \
+                        -fno-stack-protector -mno-red-zone -mno-sse -fcf-protection=none \
+                        -O2 -Wl,-e,_start -Wl,--build-id=none -Wl,-z,max-page-size=0x1000
+
+$(LINUX_SMOKE_ELF): src/os/fixtures/linux_smoke.c
 	@mkdir -p $(dir $@)
-	cp $< $@
+	$(CC) $(LINUX_FIXTURE_CFLAGS) -o $@ $<
 	@echo "[FIX]  $@"
 
-$(LINUX_FS_ELF): src/os/fixtures/linux-fs.elf
+$(LINUX_FS_ELF): src/os/fixtures/linux_fs.c
 	@mkdir -p $(dir $@)
-	cp $< $@
+	$(CC) $(LINUX_FIXTURE_CFLAGS) -o $@ $<
 	@echo "[FIX]  $@"
 
 $(P1_SMP_TEST_ELF): src/os/apps/p1_smp_test.c src/os/apps/user.ld $(LIBC_OBJS)
