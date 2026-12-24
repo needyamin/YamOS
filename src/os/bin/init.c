@@ -376,9 +376,21 @@ int yam_service_stop(const char *name) {
     if (cpid) sched_kill_task(cpid);
     u64 id = g_service_task_id[idx];
     if (id) sched_kill_task(id);
+    g_services[idx].running = false;
+    g_service_child_pid[idx] = 0;
+    g_service_task_id[idx] = 0;
     klog_event("[ INFO ]", "service %s stopped", g_services[idx].name);
-    /* Kernel services are cooperative: the flag is cleared by the trampoline
-     * if the task actually exits, so `service status` never lies. */
+    /* Kernel services are cooperative: clear slot state immediately so
+     * status polls reflect the stop without stale running flags. */
+    return 0;
+}
+
+int yam_service_set_enabled(const char *name, bool enabled) {
+    int idx = yam_service_find(name);
+    if (idx < 0) return -1;
+    if (!yam_service_cfg_set(g_services[idx].name, enabled)) return -1;
+    g_service_enabled[idx] = enabled;
+    g_service_skipped[idx] = !enabled && !g_services[idx].running;
     return 0;
 }
 

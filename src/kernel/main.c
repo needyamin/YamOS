@@ -160,7 +160,7 @@ typedef struct {
     usize size;
 } boot_initrd_mod_t;
 
-#define MAX_EXTRA_BOOT_MODS 64
+#define MAX_EXTRA_BOOT_MODS 128
 boot_initrd_mod_t g_extra_boot_mods[MAX_EXTRA_BOOT_MODS];
 usize g_extra_boot_mod_count = 0;
 

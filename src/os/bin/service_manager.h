@@ -48,3 +48,4 @@ int  yam_service_shutdown_all(void);
 int  yam_service_start(const char *name);
 int  yam_service_stop(const char *name);
 int  yam_service_restart(const char *name);
+int  yam_service_set_enabled(const char *name, bool enabled);

@@ -730,6 +730,22 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
         }
     }
 
+    if (path == "/" && hdrs.has("accept") && string(hdrs["accept"]).contains("text/html")) || path == "/index.html" {
+        let sites_h = load_sites(string(st["sites_dir"]));
+        let doc_root_h = "/var/www/default";
+        if sites_h.has(host) && sites_h[host].has("doc_root") {
+            doc_root_h = string(sites_h[host]["doc_root"]);
+        }
+        let hpath = doc_root_h + "/index.html";
+        if not is_file(hpath) { hpath = "/var/www/default/index.html"; }
+        let hrd = read_file(hpath);
+        if hrd.is_ok() {
+            let hcontent = hrd.unwrap();
+            log_access_json(st, method, path, proto, 200, hcontent.len());
+            return map("status", 200, "ctype", "text/html; charset=utf-8", "body", hcontent, "sendfile_path", "");
+        }
+    }
+
     let sites = load_sites(string(st["sites_dir"]));
     let body_out = json_stringify(map(
         "service", "YamWeb",

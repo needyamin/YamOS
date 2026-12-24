@@ -47,6 +47,14 @@ extern void devfs_rng_get_stats(u64 *reseeds, u64 *virtio_b, u64 *rdrand_b,
 #define ADMIN_AUDIT_TAIL_MAX 16384
 #define ADMIN_EXEC_OUT_MAX   12288
 #define ADMIN_EXEC_PATH      "/tmp/.admin_exec.out"
+#define ADMIN_SQL_IN_PATH    "/tmp/.admin_sql.in"
+#define ADMIN_DB_OUT_PATH    "/tmp/.admin_db.out"
+#define ADMIN_YSBASE_CONF    "/etc/yamos/ysbase.conf"
+#define ADMIN_SITES_DIR      "/etc/yamos/sites"
+#define ADMIN_YAMWEB_RELOAD  "/etc/yamos/yamweb.reload"
+#define ADMIN_DB_OUT_MAX     51200
+#define ADMIN_SQL_IN_MAX     12000
+#define ADMIN_ENV_MAX        8192
 
 #define VFS_O_RDONLY 0u
 #define VFS_O_WRONLY 1u
@@ -86,6 +94,33 @@ static char g_json[ADMIN_JSON_CAP];
 static char g_fs_buf[ADMIN_FS_READ_MAX + 1];
 static char g_audit_buf[ADMIN_AUDIT_TAIL_MAX + 1];
 static char g_exec_buf[ADMIN_EXEC_OUT_MAX + 1];
+static char g_db_out[ADMIN_DB_OUT_MAX + 1];
+static char g_sql_in[ADMIN_SQL_IN_MAX + 1];
+static char g_env_buf[ADMIN_ENV_MAX + 1];
+static char g_toml_buf[2048];
+static char g_site_key[64];
+static char g_app_bins[16][128];
+static char g_ys_host[96];
+static char g_ys_user[48];
+static char g_ys_db[48];
+static char g_ys_port_str[16];
+static char g_lim_str[16];
+static char g_off_str[16];
+static char g_db_engine[24];
+static char g_db_file[224];
+static char g_db_table[80];
+static char g_site_host[96];
+static char g_site_app[160];
+static char g_site_up[96];
+static char g_site_drv[24];
+static char g_site_dsn[224];
+static char g_site_tls[16];
+static char g_site_waf[16];
+static char g_site_rl[24];
+static char g_site_doc[160];
+static char g_site_toml[160];
+static char g_site_env[192];
+static char g_site_sqlpath[224];
 static sched_task_snapshot_t g_tasks[128];
 static net_sock_info_t g_socks[64];
 static yam_yfw_rule_t g_yfw_rules[YFW_MAX_RULES];
@@ -233,29 +268,71 @@ static void skip_ws(const char **pp) {
     *pp = p;
 }
 
+static const char *json_skip_value(const char *p) {
+    skip_ws(&p);
+    if (!*p) return p;
+    if (*p == '"') {
+        p++;
+        while (*p && *p != '"') {
+            if (*p == '\\' && p[1]) p += 2;
+            else p++;
+        }
+        if (*p == '"') p++;
+        return p;
+    }
+    if (*p == '{' || *p == '[') {
+        int depth = 0;
+        bool in_str = false;
+        while (*p) {
+            char c = *p;
+            if (in_str) {
+                if (c == '\\' && p[1]) { p += 2; continue; }
+                if (c == '"') in_str = false;
+            } else {
+                if (c == '"') in_str = true;
+                else if (c == '{' || c == '[') depth++;
+                else if (c == '}' || c == ']') {
+                    depth--;
+                    if (depth == 0) { p++; break; }
+                }
+            }
+            p++;
+        }
+        return p;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+    return p;
+}
+
 static const char *json_find_key(const char *json, const char *key) {
     if (!json || !key) return NULL;
     usize klen = strlen(key);
     const char *p = json;
+    skip_ws(&p);
+    if (*p != '{') return NULL;
+    p++;
     while (*p) {
-        if (*p == '"') {
-            p++;
-            const char *start = p;
-            while (*p && *p != '"') {
-                if (*p == '\\' && p[1]) p += 2;
-                else p++;
-            }
-            usize len = (usize)(p - start);
-            if (*p == '"') p++;
-            skip_ws(&p);
-            if (len == klen && strncmp(start, key, klen) == 0 && *p == ':') {
-                p++;
-                skip_ws(&p);
-                return p;
-            }
-        } else {
-            p++;
+        skip_ws(&p);
+        if (*p == '}' || !*p) break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') break;
+        p++;
+        const char *start = p;
+        while (*p && *p != '"') {
+            if (*p == '\\' && p[1]) p += 2;
+            else p++;
         }
+        usize len = (usize)(p - start);
+        if (*p == '"') p++;
+        skip_ws(&p);
+        if (*p != ':') break;
+        p++;
+        skip_ws(&p);
+        if (len == klen && strncmp(start, key, klen) == 0) {
+            return p;
+        }
+        p = json_skip_value(p);
     }
     return NULL;
 }
@@ -1038,12 +1115,18 @@ static void handle_services_post(int fd, admin_session_t *sess, const httpd_req_
     } else if (strcmp(g_s2, "restart") == 0) {
         rc = yam_service_restart(g_s1);
     } else if (strcmp(g_s2, "enable") == 0) {
-        rc = yam_service_cfg_set(g_s1, true) ? 0 : -1;
+        rc = yam_service_set_enabled(g_s1, true);
     } else if (strcmp(g_s2, "disable") == 0) {
-        rc = yam_service_cfg_set(g_s1, false) ? 0 : -1;
+        rc = yam_service_set_enabled(g_s1, false);
     } else {
         reply_err(fd, "400 Bad Request", "unknown action");
         return;
+    }
+    if (rc == 0 && (strcmp(g_s2, "start") == 0 || strcmp(g_s2, "stop") == 0 || strcmp(g_s2, "restart") == 0)) {
+        for (int i = 0; i < 12; i++) {
+            net_poll();
+            task_sleep_ms(10);
+        }
     }
     ksnprintf(g_s3, sizeof(g_s3), "%s:%s rc=%d", g_s2, g_s1, rc);
     audit_log("ADMIN_SVC", 0, sess->uid, g_s3);
@@ -1321,17 +1404,31 @@ static void handle_firewall_post(int fd, admin_session_t *sess, const httpd_req_
         if (json_get_i64(req->body, "rate_pps", &v))    r.rate_pps = (u16)v;
         if (json_get_i64(req->body, "burst", &v))       r.burst = (u32)v;
         if (json_get_str(req->body, "src_ip", g_s2, sizeof(g_s2)) && g_s2[0]) {
-            (void)parse_ipv4_host(g_s2, &r.src_ip);
+            if (!parse_ipv4_host(g_s2, &r.src_ip)) {
+                reply_err(fd, "400 Bad Request", "invalid src_ip");
+                return;
+            }
         }
         if (json_get_str(req->body, "src_mask", g_s3, sizeof(g_s3)) && g_s3[0]) {
-            (void)parse_ipv4_host(g_s3, &r.src_mask);
+            if (!parse_ipv4_host(g_s3, &r.src_mask)) {
+                reply_err(fd, "400 Bad Request", "invalid src_mask");
+                return;
+            }
         }
         if (json_get_str(req->body, "dst_ip", g_s4, sizeof(g_s4)) && g_s4[0]) {
-            (void)parse_ipv4_host(g_s4, &r.dst_ip);
+            if (!parse_ipv4_host(g_s4, &r.dst_ip)) {
+                reply_err(fd, "400 Bad Request", "invalid dst_ip");
+                return;
+            }
         }
         if (json_get_str(req->body, "dst_mask", g_s5, sizeof(g_s5)) && g_s5[0]) {
-            (void)parse_ipv4_host(g_s5, &r.dst_mask);
+            if (!parse_ipv4_host(g_s5, &r.dst_mask)) {
+                reply_err(fd, "400 Bad Request", "invalid dst_mask");
+                return;
+            }
         }
+        if (r.src_ip != 0 && r.src_mask == 0) r.src_mask = 0xFFFFFFFFu;
+        if (r.dst_ip != 0 && r.dst_mask == 0) r.dst_mask = 0xFFFFFFFFu;
         int id = yamfilter_add_rule(&r);
         if (id < 0) {
             reply_err(fd, "400 Bad Request", "failed to add rule (table full?)");
@@ -1439,12 +1536,24 @@ static void handle_fs_read(int fd, const httpd_req_t *req) {
     sys_close(rfd);
     g_fs_buf[tot] = 0;
 
+    bool is_binary = false;
+    usize ctrl = 0;
+    for (usize i = 0; i < tot; i++) {
+        unsigned char c = (unsigned char)g_fs_buf[i];
+        if (c == 0) { is_binary = true; break; }
+        if (c < 0x20u && c != '\t' && c != '\r' && c != '\n') ctrl++;
+    }
+    if (!is_binary && tot > 0 && ctrl * 10 > tot) is_binary = true;
+
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
     jb_raw(&jb, "{\"path\":"); jb_esc(&jb, g_s1);
     jb_raw(&jb, ",\"size\":"); jb_u64(&jb, tot);
     jb_raw(&jb, ",\"truncated\":"); jb_bool(&jb, truncated);
-    jb_raw(&jb, ",\"content\":"); jb_esc_len(&jb, g_fs_buf, tot);
+    jb_raw(&jb, ",\"is_binary\":"); jb_bool(&jb, is_binary);
+    jb_raw(&jb, ",\"content\":");
+    if (is_binary) jb_raw(&jb, "\"\"");
+    else jb_esc_len(&jb, g_fs_buf, tot);
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
 }
@@ -1543,10 +1652,29 @@ static void handle_users_get(int fd) {
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
 }
 
+static bool username_valid(const char *u) {
+    if (!u || !u[0]) return false;
+    usize n = strlen(u);
+    if (n > 31) return false;
+    char c0 = u[0];
+    if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_')) return false;
+    for (usize i = 1; i < n; i++) {
+        char c = u[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 static void handle_users_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
     if (!json_get_str(req->body, "action", g_s1, sizeof(g_s1)) ||
         !json_get_str(req->body, "user", g_s2, sizeof(g_s2)) || !g_s2[0]) {
         reply_err(fd, "400 Bad Request", "action and user required");
+        return;
+    }
+    if (!username_valid(g_s2)) {
+        reply_err(fd, "400 Bad Request", "invalid username (use letters, digits, _, -, .)");
         return;
     }
     if (strcmp(g_s1, "create") == 0 || strcmp(g_s1, "passwd") == 0) {
@@ -1623,7 +1751,26 @@ static void handle_packages_post(int fd, admin_session_t *sess, const httpd_req_
     }
     int rc = -1;
     g_s3[0] = 0;
-    if (strcmp(g_s1, "remove") == 0) {
+    if (strcmp(g_s1, "install") == 0) {
+        if (!json_get_str(req->body, "name", g_s2, sizeof(g_s2)) || !g_s2[0]) {
+            reply_err(fd, "400 Bad Request", "package name required");
+            return;
+        }
+        ypkg_index_row_t row;
+        memset(&row, 0, sizeof(row));
+        rc = ypkg_index_lookup(g_s2, &row);
+        if (rc == 0) {
+            if (ypkg_split_https_url(row.manifest_url, g_s4, sizeof(g_s4), g_s5, sizeof(g_s5)) == 0) {
+                u32 lerr = 0;
+                rc = ypkg_install(g_s4, g_s5, NULL, row.install_path, &lerr, g_s3, sizeof(g_s3));
+            } else {
+                rc = -1;
+                strncpy(g_s3, "invalid manifest URL in index", sizeof(g_s3) - 1);
+            }
+        } else {
+            strncpy(g_s3, "package not found in index", sizeof(g_s3) - 1);
+        }
+    } else if (strcmp(g_s1, "remove") == 0) {
         if (!json_get_str(req->body, "name", g_s2, sizeof(g_s2)) || !g_s2[0]) {
             reply_err(fd, "400 Bad Request", "package name required");
             return;
@@ -1759,7 +1906,20 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
     bool timed_out = false;
     g_exec_buf[0] = 0;
 
-    if (strcmp(cmd, "ver") == 0) {
+    if (strcmp(cmd, "help") == 0) {
+        ksnprintf(g_exec_buf, sizeof(g_exec_buf),
+                  "Built-ins:\n"
+                  "  help              Show this help\n"
+                  "  ver | uname -a    OS version and kernel banner\n"
+                  "  uptime | hostname System uptime / hostname\n"
+                  "  whoami | mem      Current user / physical RAM\n"
+                  "  ps | services     Running tasks / manifest services\n"
+                  "  net | df          Network interface / block devices & mounts\n"
+                  "  ls [path]         List directory (default /)\n"
+                  "  cat <path>        Print text file (protected files blocked)\n"
+                  "  mounts            Show VFS mount table\n"
+                  "Or run any /bin/* binary (e.g. spid3r-hello, yaudit --verify, yamwebctl site list).\n");
+    } else if (strcmp(cmd, "ver") == 0) {
         ksnprintf(g_exec_buf, sizeof(g_exec_buf), "YamOS v%s (%s, %s)\n",
                   YAMOS_VERSION, YAMOS_ARCH, YAMOS_MODEL);
     } else if (strcmp(cmd, "uname") == 0 || strcmp(cmd, "uname -a") == 0) {
@@ -1794,6 +1954,101 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
                               g_mounts[i].fs_type, g_mounts[i].device);
             if (w <= 0) break;
             off += (usize)w;
+        }
+    } else if (strcmp(cmd, "ps") == 0) {
+        u32 n = sched_snapshot_tasks(g_tasks, 64);
+        usize off = 0;
+        int w = ksnprintf(g_exec_buf, sizeof(g_exec_buf), "%-5s %-5s %-10s %-5s %s\n",
+                          "PID", "PPID", "STATE", "CPU", "NAME");
+        if (w > 0) off += (usize)w;
+        for (u32 i = 0; i < n && off + 64 < sizeof(g_exec_buf); i++) {
+            w = ksnprintf(g_exec_buf + off, sizeof(g_exec_buf) - off,
+                          "%-5lu %-5lu %-10s %-5lu %s\n",
+                          (unsigned long)g_tasks[i].pid, (unsigned long)g_tasks[i].ppid,
+                          task_state_str(g_tasks[i].state), (unsigned long)g_tasks[i].cpu,
+                          g_tasks[i].name);
+            if (w <= 0) break;
+            off += (usize)w;
+        }
+    } else if (strcmp(cmd, "services") == 0) {
+        int cnt = yam_service_count();
+        usize off = 0;
+        for (int i = 0; i < cnt && off + 64 < sizeof(g_exec_buf); i++) {
+            yam_service_status_t st;
+            if (!yam_service_status(i, &st)) continue;
+            int w = ksnprintf(g_exec_buf + off, sizeof(g_exec_buf) - off,
+                              "%-14s %-12s en=%d pid=%lu\n",
+                              st.name, st.state, st.enabled ? 1 : 0, (unsigned long)st.pid);
+            if (w <= 0) break;
+            off += (usize)w;
+        }
+    } else if (strcmp(cmd, "net") == 0) {
+        int sc = net_tcp_snapshot(g_socks, 48);
+        sc += net_udp_snapshot(g_socks + sc, 64 - sc);
+        ksnprintf(g_exec_buf, sizeof(g_exec_buf),
+                  "iface=%s up=%s ip=%u.%u.%u.%u mask=%u.%u.%u.%u gw=%u.%u.%u.%u sockets=%d\n",
+                  g_net_iface.name ? g_net_iface.name : "none",
+                  g_net_iface.is_up ? "yes" : "no",
+                  (unsigned)((g_net_iface.ip_addr >> 24) & 0xFF), (unsigned)((g_net_iface.ip_addr >> 16) & 0xFF),
+                  (unsigned)((g_net_iface.ip_addr >> 8) & 0xFF),  (unsigned)(g_net_iface.ip_addr & 0xFF),
+                  (unsigned)((g_net_iface.netmask >> 24) & 0xFF), (unsigned)((g_net_iface.netmask >> 16) & 0xFF),
+                  (unsigned)((g_net_iface.netmask >> 8) & 0xFF),  (unsigned)(g_net_iface.netmask & 0xFF),
+                  (unsigned)((g_net_iface.gateway >> 24) & 0xFF), (unsigned)((g_net_iface.gateway >> 16) & 0xFF),
+                  (unsigned)((g_net_iface.gateway >> 8) & 0xFF),  (unsigned)(g_net_iface.gateway & 0xFF),
+                  sc);
+    } else if (strcmp(cmd, "df") == 0) {
+        u32 bc = block_device_count();
+        usize off = 0;
+        for (u32 i = 0; i < bc && off + 64 < sizeof(g_exec_buf); i++) {
+            block_device_t *d = block_device_at(i);
+            if (!d) continue;
+            u64 mb = (d->sector_count * (u64)d->sector_size) / (1024ULL * 1024ULL);
+            int w = ksnprintf(g_exec_buf + off, sizeof(g_exec_buf) - off,
+                              "blk %-10s %-8s %lu MiB\n", d->name, block_kind_str(d->kind), (unsigned long)mb);
+            if (w <= 0) break;
+            off += (usize)w;
+        }
+        int mc = vfs_mount_list(g_mounts, 24);
+        for (int i = 0; i < mc && off + 64 < sizeof(g_exec_buf); i++) {
+            int w = ksnprintf(g_exec_buf + off, sizeof(g_exec_buf) - off,
+                              "mnt %-14s %-8s %s\n", g_mounts[i].mount_point,
+                              g_mounts[i].fs_type, g_mounts[i].device);
+            if (w <= 0) break;
+            off += (usize)w;
+        }
+    } else if (strcmp(cmd, "ls") == 0 || strncmp(cmd, "ls ", 3) == 0) {
+        const char *dir = (strcmp(cmd, "ls") == 0) ? "/" : (cmd + 3);
+        while (*dir == ' ' || *dir == '\t') dir++;
+        if (!*dir) dir = "/";
+        if (!admin_path_safe(dir, false)) {
+            ksnprintf(g_exec_buf, sizeof(g_exec_buf), "ls: protected or invalid path: %s\n", dir);
+            exit_code = 1;
+        } else {
+            vfs_dirent_t de;
+            usize off = 0;
+            u32 cnt = 0;
+            for (u32 i = 0; i < 128 && off + 64 < sizeof(g_exec_buf); i++) {
+                if (sys_readdir(dir, i, &de) != 0) break;
+                int w = ksnprintf(g_exec_buf + off, sizeof(g_exec_buf) - off,
+                                  "%s %-24s %lu\n", de.is_dir ? "d" : "-", de.name, (unsigned long)de.size);
+                if (w <= 0) break;
+                off += (usize)w;
+                cnt++;
+            }
+            if (cnt == 0) ksnprintf(g_exec_buf, sizeof(g_exec_buf), "(empty or not a directory)\n");
+        }
+    } else if (strncmp(cmd, "cat ", 4) == 0) {
+        const char *fp = cmd + 4;
+        while (*fp == ' ' || *fp == '\t') fp++;
+        if (!admin_path_safe(fp, false)) {
+            ksnprintf(g_exec_buf, sizeof(g_exec_buf), "cat: protected or invalid path: %s\n", fp);
+            exit_code = 1;
+        } else {
+            usize n = read_small_file(fp, g_exec_buf, sizeof(g_exec_buf));
+            if (n == 0) {
+                ksnprintf(g_exec_buf, sizeof(g_exec_buf), "cat: cannot read or empty: %s\n", fp);
+                exit_code = 1;
+            }
         }
     } else {
         /* Tokenize argv[0..15] in-place into g_s2 */
@@ -1856,6 +2111,948 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
     jb_raw(&jb, ",\"output\":"); jb_esc(&jb, g_exec_buf);
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+/* ============================================================================
+ * YamDB Studio (SQLite 3 / PG16 / MySQL 8.4 / YSBASE) & Spid3rWeb Apps Manager
+ * ============================================================================ */
+
+static void ensure_dir_ok(const char *path) {
+    (void)sys_mkdir(path, 0755);
+}
+
+static bool write_whole_file(const char *path, const char *data, usize len) {
+    int wfd = sys_open(path, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC);
+    if (wfd < 0) return false;
+    usize off = 0;
+    while (off < len) {
+        isize n = sys_write(wfd, data + off, len - off);
+        if (n <= 0) {
+            sys_close(wfd);
+            return false;
+        }
+        off += (usize)n;
+    }
+    sys_close(wfd);
+    return true;
+}
+
+static i32 run_bin_capture(const char *prog, int argc, const char **argv,
+                           const char *out_path, char *out_buf, usize out_cap,
+                           u64 timeout_ms, bool *timed_out) {
+    if (timed_out) *timed_out = false;
+    if (out_cap > 0) out_buf[0] = 0;
+    (void)sys_unlink(out_path);
+    i64 pid = elf_spawn_resolved_capture(prog, argc, argv, out_path);
+    if (pid < 0) return -127;
+
+    i32 exit_code = 0;
+    i32 status = 0;
+    u64 deadline = pit_uptime_ms() + timeout_ms;
+    bool reaped = false;
+    while (pit_uptime_ms() < deadline) {
+        i64 wr = sched_waitpid(pid, &status, 1 /* WNOHANG */);
+        if (wr > 0) {
+            exit_code = (status >> 8) & 0xFF;
+            reaped = true;
+            break;
+        }
+        if (wr < 0) {
+            exit_code = -1;
+            reaped = true;
+            break;
+        }
+        net_poll();
+        task_sleep_ms(10);
+    }
+    if (!reaped) {
+        if (timed_out) *timed_out = true;
+        sched_kill_task((u64)pid);
+        (void)sched_waitpid(pid, &status, 0);
+        exit_code = 124;
+    }
+    (void)read_small_file(out_path, out_buf, out_cap);
+    (void)sys_unlink(out_path);
+    return exit_code;
+}
+
+static bool has_suffix_ci(const char *s, const char *suf) {
+    usize sl = strlen(s), xl = strlen(suf);
+    if (sl < xl) return false;
+    const char *p = s + sl - xl;
+    for (usize i = 0; i < xl; i++) {
+        if (admin_tolower(p[i]) != admin_tolower(suf[i])) return false;
+    }
+    return true;
+}
+
+static bool db_path_allowed(const char *p, bool for_write) {
+    if (!admin_path_safe(p, for_write)) return false;
+    bool pfx_ok = (strncmp(p, "/var/lib/sqlite/", 16) == 0) ||
+                  (strncmp(p, "/mnt/yamfs/", 11) == 0) ||
+                  (strncmp(p, "/var/www/", 9) == 0) ||
+                  (strncmp(p, "/tmp/", 5) == 0);
+    if (!pfx_ok) return false;
+    return has_suffix_ci(p, ".db") || has_suffix_ci(p, ".sqlite");
+}
+
+static bool sql_ident_valid(const char *s) {
+    if (!s || !s[0]) return false;
+    usize n = strlen(s);
+    if (n > 64) return false;
+    for (usize i = 0; i < n; i++) {
+        char c = s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  c == '_' || (i > 0 && c >= '0' && c <= '9');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool site_host_valid(const char *h) {
+    if (!h || !h[0]) return false;
+    usize n = strlen(h);
+    if (n > 90) return false;
+    if (h[0] == '.' || h[0] == '-' || h[n - 1] == '.' || h[n - 1] == '-') return false;
+    for (usize i = 0; i < n; i++) {
+        char c = h[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '-';
+        if (!ok) return false;
+        if (c == '.' && h[i + 1] == '.') return false;
+    }
+    return true;
+}
+
+static bool snap_name_valid(const char *s) {
+    if (!s || !s[0]) return false;
+    usize n = strlen(s);
+    if (n > 48) return false;
+    for (usize i = 0; i < n; i++) {
+        char c = s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool db_engine_valid(const char *e) {
+    return strcmp(e, "sqlite") == 0 || strcmp(e, "pg16") == 0 ||
+           strcmp(e, "mysql") == 0 || strcmp(e, "ysbase") == 0;
+}
+
+static bool toml_get_val(const char *toml, const char *key, char *out, usize cap) {
+    out[0] = 0;
+    usize klen = strlen(key);
+    const char *p = toml;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        const char *eol = p;
+        while (*eol && *eol != '\n' && *eol != '\r') eol++;
+        if (*p != '#' && *p != '[' && strncmp(p, key, klen) == 0) {
+            const char *q = p + klen;
+            while (q < eol && (*q == ' ' || *q == '\t')) q++;
+            if (q < eol && *q == '=') {
+                q++;
+                while (q < eol && (*q == ' ' || *q == '\t')) q++;
+                const char *end = eol;
+                while (end > q && (end[-1] == ' ' || end[-1] == '\t')) end--;
+                if (end - q >= 2 && *q == '"' && end[-1] == '"') {
+                    q++;
+                    end--;
+                }
+                usize n = (usize)(end - q);
+                if (n >= cap) n = cap - 1;
+                memcpy(out, q, n);
+                out[n] = 0;
+                return true;
+            }
+        }
+        p = eol;
+    }
+    return false;
+}
+
+static void ysbase_load_conf(char *host, usize hcap, u32 *port,
+                             char *user, usize ucap, char *db, usize dcap) {
+    strncpy(host, "127.0.0.1", hcap - 1); host[hcap - 1] = 0;
+    *port = 5433u;
+    strncpy(user, "ysbase", ucap - 1); user[ucap - 1] = 0;
+    strncpy(db, "ysbase", dcap - 1); db[dcap - 1] = 0;
+
+    if (read_small_file(ADMIN_YSBASE_CONF, g_toml_buf, sizeof(g_toml_buf)) == 0) return;
+    char tmp[96];
+    if (toml_get_val(g_toml_buf, "host", tmp, sizeof(tmp)) && site_host_valid(tmp)) {
+        strncpy(host, tmp, hcap - 1); host[hcap - 1] = 0;
+    }
+    if (toml_get_val(g_toml_buf, "port", tmp, sizeof(tmp)) && tmp[0]) {
+        u32 pv = 0;
+        bool ok = true;
+        for (const char *c = tmp; *c; c++) {
+            if (*c < '0' || *c > '9') { ok = false; break; }
+            pv = pv * 10u + (u32)(*c - '0');
+        }
+        if (ok && pv >= 1u && pv <= 65535u) *port = pv;
+    }
+    if (toml_get_val(g_toml_buf, "user", tmp, sizeof(tmp)) && sql_ident_valid(tmp)) {
+        strncpy(user, tmp, ucap - 1); user[ucap - 1] = 0;
+    }
+    if (toml_get_val(g_toml_buf, "database", tmp, sizeof(tmp)) && sql_ident_valid(tmp)) {
+        strncpy(db, tmp, dcap - 1); db[dcap - 1] = 0;
+    }
+}
+
+static void svc_status_json(jbuf_t *jb, const char *name) {
+    int idx = yam_service_find(name);
+    yam_service_status_t st;
+    memset(&st, 0, sizeof(st));
+    bool ok = (idx >= 0) && yam_service_status(idx, &st);
+    jb_raw(jb, "{\"name\":"); jb_esc(jb, name);
+    jb_raw(jb, ",\"exists\":"); jb_bool(jb, ok);
+    jb_raw(jb, ",\"running\":"); jb_bool(jb, ok && strcmp(st.state, "running") == 0);
+    jb_raw(jb, ",\"enabled\":"); jb_bool(jb, ok && st.enabled);
+    jb_raw(jb, ",\"state\":"); jb_esc(jb, ok ? st.state : "missing");
+    jb_ch(jb, '}');
+}
+
+static bool yamfs_is_mounted(void) {
+    int mc = vfs_mount_list(g_mounts, 24);
+    for (int i = 0; i < mc; i++) {
+        if (strcmp(g_mounts[i].mount_point, "/mnt/yamfs") == 0) return true;
+    }
+    return false;
+}
+
+static void write_reload_sentinel(void) {
+    ensure_dir_ok("/etc");
+    ensure_dir_ok("/etc/yamos");
+    char ts[32];
+    int n = ksnprintf(ts, sizeof(ts), "%lu\n", (unsigned long)(pit_uptime_ms() / 1000ULL));
+    if (n > 0) (void)write_whole_file(ADMIN_YAMWEB_RELOAD, ts, (usize)n);
+}
+
+static bool file_exists_readable(const char *path) {
+    int f = sys_open(path, VFS_O_RDONLY);
+    if (f < 0) return false;
+    sys_close(f);
+    return true;
+}
+
+static void handle_db_status(int fd) {
+    u32 yport = 5433u;
+    ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yport,
+                     g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+    ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yport);
+
+    const char *argv[14];
+    int argc = 0;
+    argv[argc++] = "yamdbctl";
+    argv[argc++] = "status";
+    argv[argc++] = "--ysbase-host"; argv[argc++] = g_ys_host;
+    argv[argc++] = "--ysbase-port"; argv[argc++] = g_ys_port_str;
+    argv[argc++] = "--ysbase-user"; argv[argc++] = g_ys_user;
+    argv[argc++] = "--ysbase-db";   argv[argc++] = g_ys_db;
+    int pg_idx = yam_service_find("pg16d");
+    yam_service_status_t pg_st;
+    memset(&pg_st, 0, sizeof(pg_st));
+    if (pg_idx < 0 || !yam_service_status(pg_idx, &pg_st) || strcmp(pg_st.state, "running") != 0) {
+        argv[argc++] = "--skip-pg16";
+    }
+    int my_idx = yam_service_find("mysqld");
+    yam_service_status_t my_st;
+    memset(&my_st, 0, sizeof(my_st));
+    if (my_idx < 0 || !yam_service_status(my_idx, &my_st) || strcmp(my_st.state, "running") != 0) {
+        argv[argc++] = "--skip-mysql";
+    }
+    argv[argc] = NULL;
+    bool to = false;
+    (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
+                          g_db_out, sizeof(g_db_out), 6000ULL, &to);
+    bool have_json = (g_db_out[0] == '{');
+
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"services\":{\"pg16d\":"); svc_status_json(&jb, "pg16d");
+    jb_raw(&jb, ",\"mysqld\":"); svc_status_json(&jb, "mysqld");
+    jb_raw(&jb, "},\"yamfs_mounted\":"); jb_bool(&jb, yamfs_is_mounted());
+    jb_raw(&jb, ",\"ysbase_profile\":{\"host\":"); jb_esc(&jb, g_ys_host);
+    jb_raw(&jb, ",\"port\":"); jb_u64(&jb, (u64)yport);
+    jb_raw(&jb, ",\"user\":"); jb_esc(&jb, g_ys_user);
+    jb_raw(&jb, ",\"database\":"); jb_esc(&jb, g_ys_db);
+    jb_raw(&jb, "},\"probe\":");
+    if (have_json) jb_raw(&jb, g_db_out);
+    else jb_raw(&jb, "{\"ok\":false,\"sqlite_ok\":false,\"sqlite_dbs\":[],\"pg16\":{\"up\":false,\"port\":5432,\"version\":\"\",\"shm\":\"\"},\"mysql\":{\"up\":false,\"port\":3306,\"version\":\"\",\"shm\":\"\"},\"ysbase\":{\"up\":false,\"version\":\"\"}}");
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_db_setup(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (!json_get_str(req->body, "action", g_s1, sizeof(g_s1))) {
+        reply_err(fd, "400 Bad Request", "action required");
+        return;
+    }
+
+    if (strcmp(g_s1, "engine_start") == 0 || strcmp(g_s1, "engine_stop") == 0 ||
+        strcmp(g_s1, "engine_enable") == 0 || strcmp(g_s1, "engine_disable") == 0) {
+        if (!json_get_str(req->body, "engine", g_s2, sizeof(g_s2))) {
+            reply_err(fd, "400 Bad Request", "engine required");
+            return;
+        }
+        if (strcmp(g_s2, "pg16d") != 0 && strcmp(g_s2, "mysqld") != 0) {
+            reply_err(fd, "400 Bad Request", "engine must be pg16d or mysqld");
+            return;
+        }
+        int rc = 0;
+        if (strcmp(g_s1, "engine_start") == 0) {
+            rc = yam_service_start(g_s2);
+            if (rc == -2) rc = 0;
+        } else if (strcmp(g_s1, "engine_stop") == 0) {
+            rc = yam_service_stop(g_s2);
+            if (rc == -3) rc = 0;
+        } else if (strcmp(g_s1, "engine_enable") == 0) {
+            rc = yam_service_set_enabled(g_s2, true);
+        } else {
+            rc = yam_service_set_enabled(g_s2, false);
+        }
+        if (rc != 0) {
+            reply_err(fd, "500 Internal Server Error", "service operation failed");
+            return;
+        }
+        audit_log("ADMIN_DB_SVC", 0, sess->uid, g_s2);
+        static const char ok[] = "{\"ok\":true}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+
+    if (strcmp(g_s1, "sqlite_create") == 0) {
+        if (!json_get_str(req->body, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
+            reply_err(fd, "400 Bad Request", "db path required");
+            return;
+        }
+        if (!db_path_allowed(g_db_file, true)) {
+            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
+            return;
+        }
+        ensure_dir_ok("/var");
+        ensure_dir_ok("/var/lib");
+        ensure_dir_ok("/var/lib/sqlite");
+        g_s3[0] = 0;
+        (void)json_get_str(req->body, "seed", g_s3, sizeof(g_s3));
+        const char *argv[10];
+        int argc = 0;
+        argv[argc++] = "yamdbctl";
+        argv[argc++] = "init";
+        argv[argc++] = "--engine";
+        argv[argc++] = "sqlite";
+        argv[argc++] = "--db";
+        argv[argc++] = g_db_file;
+        if (strcmp(g_s3, "spid3rweb") == 0) {
+            argv[argc++] = "--seed";
+            argv[argc++] = "spid3rweb";
+        }
+        argv[argc] = NULL;
+        bool to = false;
+        i32 ec = run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
+                                 g_db_out, sizeof(g_db_out), 5000ULL, &to);
+        audit_log("ADMIN_DB_INIT", 0, sess->uid, g_db_file);
+        if (g_db_out[0] == '{') {
+            httpd_reply_json(fd, ec == 0 ? "200 OK" : "500 Internal Server Error",
+                             "", g_db_out, strlen(g_db_out));
+        } else {
+            reply_err(fd, "500 Internal Server Error", "yamdbctl init failed");
+        }
+        return;
+    }
+
+    if (strcmp(g_s1, "ysbase_profile") == 0) {
+        if (!json_get_str(req->body, "host", g_ys_host, sizeof(g_ys_host)) ||
+            !site_host_valid(g_ys_host)) {
+            reply_err(fd, "400 Bad Request", "Valid host required");
+            return;
+        }
+        i64 port = 5433;
+        (void)json_get_i64(req->body, "port", &port);
+        if (port < 1 || port > 65535) {
+            reply_err(fd, "400 Bad Request", "port must be 1..65535");
+            return;
+        }
+        if (!json_get_str(req->body, "user", g_ys_user, sizeof(g_ys_user)) ||
+            !sql_ident_valid(g_ys_user)) {
+            strncpy(g_ys_user, "ysbase", sizeof(g_ys_user) - 1);
+        }
+        if (!json_get_str(req->body, "database", g_ys_db, sizeof(g_ys_db)) ||
+            !sql_ident_valid(g_ys_db)) {
+            strncpy(g_ys_db, "ysbase", sizeof(g_ys_db) - 1);
+        }
+        ensure_dir_ok("/etc");
+        ensure_dir_ok("/etc/yamos");
+        int n = ksnprintf(g_toml_buf, sizeof(g_toml_buf),
+                          "host = \"%s\"\nport = %ld\nuser = \"%s\"\ndatabase = \"%s\"\n",
+                          g_ys_host, (long)port, g_ys_user, g_ys_db);
+        if (n <= 0 || !write_whole_file(ADMIN_YSBASE_CONF, g_toml_buf, (usize)n)) {
+            reply_err(fd, "500 Internal Server Error", "Failed saving ysbase.conf");
+            return;
+        }
+        audit_log("ADMIN_DB_YSBASE", 0, sess->uid, g_ys_host);
+        static const char ok[] = "{\"ok\":true}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+
+    if (strcmp(g_s1, "snapshot") == 0 || strcmp(g_s1, "rollback") == 0) {
+        if (!yamfs_is_mounted()) {
+            reply_err(fd, "400 Bad Request", "/mnt/yamfs is not mounted");
+            return;
+        }
+        if (!json_get_str(req->body, "name", g_s2, sizeof(g_s2)) || !snap_name_valid(g_s2)) {
+            reply_err(fd, "400 Bad Request", "Invalid snapshot name");
+            return;
+        }
+        const char *argv[] = { "yamwebctl", "db", g_s1, g_s2, "/mnt/yamfs", NULL };
+        bool to = false;
+        i32 ec = run_bin_capture("yamwebctl", 5, argv, ADMIN_DB_OUT_PATH,
+                                 g_db_out, sizeof(g_db_out), 8000ULL, &to);
+        audit_log("ADMIN_DB_SNAP", 0, sess->uid, g_s2);
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":"); jb_bool(&jb, ec == 0 && !to);
+        jb_raw(&jb, ",\"output\":"); jb_esc(&jb, g_db_out);
+        jb_raw(&jb, "}\n");
+        httpd_reply_json(fd, ec == 0 ? "200 OK" : "500 Internal Server Error", "", jb.buf, jb.len);
+        return;
+    }
+
+    reply_err(fd, "400 Bad Request", "Unknown setup action");
+}
+
+static void handle_db_tables(int fd, const httpd_req_t *req) {
+    if (!query_get_param(req->query, "engine", g_db_engine, sizeof(g_db_engine))) {
+        strcpy(g_db_engine, "sqlite");
+    }
+    if (!db_engine_valid(g_db_engine)) {
+        reply_err(fd, "400 Bad Request", "Invalid engine");
+        return;
+    }
+    const char *argv[14];
+    int argc = 0;
+    argv[argc++] = "yamdbctl";
+    argv[argc++] = "tables";
+    argv[argc++] = "--engine";
+    argv[argc++] = g_db_engine;
+
+    if (strcmp(g_db_engine, "sqlite") == 0) {
+        if (!query_get_param(req->query, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
+            strcpy(g_db_file, "/var/lib/sqlite/yamos.db");
+        }
+        if (!db_path_allowed(g_db_file, false)) {
+            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
+            return;
+        }
+        argv[argc++] = "--db";
+        argv[argc++] = g_db_file;
+    } else if (strcmp(g_db_engine, "ysbase") == 0) {
+        u32 yp = 5433u;
+        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
+        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
+        argv[argc++] = "--database"; argv[argc++] = g_ys_db;
+    }
+    argv[argc] = NULL;
+
+    bool to = false;
+    (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
+                          g_db_out, sizeof(g_db_out), 6000ULL, &to);
+    if (g_db_out[0] == '{') {
+        httpd_reply_json(fd, "200 OK", "", g_db_out, strlen(g_db_out));
+    } else {
+        reply_err(fd, "500 Internal Server Error", "yamdbctl tables failed");
+    }
+}
+
+static void handle_db_browse(int fd, const httpd_req_t *req) {
+    if (!query_get_param(req->query, "engine", g_db_engine, sizeof(g_db_engine))) {
+        strcpy(g_db_engine, "sqlite");
+    }
+    if (!db_engine_valid(g_db_engine)) {
+        reply_err(fd, "400 Bad Request", "Invalid engine");
+        return;
+    }
+    if (!query_get_param(req->query, "table", g_db_table, sizeof(g_db_table)) ||
+        !sql_ident_valid(g_db_table)) {
+        reply_err(fd, "400 Bad Request", "Valid table name required");
+        return;
+    }
+    if (!query_get_param(req->query, "limit", g_lim_str, sizeof(g_lim_str))) strcpy(g_lim_str, "50");
+    if (!query_get_param(req->query, "offset", g_off_str, sizeof(g_off_str))) strcpy(g_off_str, "0");
+
+    const char *argv[20];
+    int argc = 0;
+    argv[argc++] = "yamdbctl";
+    argv[argc++] = "browse";
+    argv[argc++] = "--engine"; argv[argc++] = g_db_engine;
+    argv[argc++] = "--table";  argv[argc++] = g_db_table;
+    argv[argc++] = "--limit";  argv[argc++] = g_lim_str;
+    argv[argc++] = "--offset"; argv[argc++] = g_off_str;
+
+    if (strcmp(g_db_engine, "sqlite") == 0) {
+        if (!query_get_param(req->query, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
+            strcpy(g_db_file, "/var/lib/sqlite/yamos.db");
+        }
+        if (!db_path_allowed(g_db_file, false)) {
+            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
+            return;
+        }
+        argv[argc++] = "--db"; argv[argc++] = g_db_file;
+    } else if (strcmp(g_db_engine, "ysbase") == 0) {
+        u32 yp = 5433u;
+        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
+        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
+        argv[argc++] = "--database"; argv[argc++] = g_ys_db;
+    }
+    argv[argc] = NULL;
+
+    bool to = false;
+    (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
+                          g_db_out, sizeof(g_db_out), 6000ULL, &to);
+    if (g_db_out[0] == '{') {
+        httpd_reply_json(fd, "200 OK", "", g_db_out, strlen(g_db_out));
+    } else {
+        reply_err(fd, "500 Internal Server Error", "yamdbctl browse failed");
+    }
+}
+
+static void handle_db_query(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (!json_get_str(req->body, "engine", g_db_engine, sizeof(g_db_engine))) {
+        strcpy(g_db_engine, "sqlite");
+    }
+    if (!db_engine_valid(g_db_engine)) {
+        reply_err(fd, "400 Bad Request", "Invalid engine");
+        return;
+    }
+    if (!json_get_str(req->body, "sql", g_sql_in, sizeof(g_sql_in)) || !g_sql_in[0]) {
+        reply_err(fd, "400 Bad Request", "sql required");
+        return;
+    }
+    usize slen = strlen(g_sql_in);
+    if (slen > ADMIN_SQL_IN_MAX) {
+        reply_err(fd, "413 Payload Too Large", "SQL query too large");
+        return;
+    }
+
+    const char *argv[16];
+    int argc = 0;
+    argv[argc++] = "yamdbctl";
+    argv[argc++] = "query";
+    argv[argc++] = "--engine"; argv[argc++] = g_db_engine;
+    argv[argc++] = "--sql-file"; argv[argc++] = ADMIN_SQL_IN_PATH;
+
+    if (strcmp(g_db_engine, "sqlite") == 0) {
+        if (!json_get_str(req->body, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
+            strcpy(g_db_file, "/var/lib/sqlite/yamos.db");
+        }
+        if (!db_path_allowed(g_db_file, true)) {
+            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
+            return;
+        }
+        argv[argc++] = "--db"; argv[argc++] = g_db_file;
+    } else if (strcmp(g_db_engine, "ysbase") == 0) {
+        u32 yp = 5433u;
+        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
+        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
+        argv[argc++] = "--database"; argv[argc++] = g_ys_db;
+    }
+    argv[argc] = NULL;
+
+    if (!write_whole_file(ADMIN_SQL_IN_PATH, g_sql_in, slen)) {
+        reply_err(fd, "500 Internal Server Error", "Cannot stage SQL input");
+        return;
+    }
+    bool to = false;
+    (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
+                          g_db_out, sizeof(g_db_out), 6000ULL, &to);
+    (void)sys_unlink(ADMIN_SQL_IN_PATH);
+    audit_log("ADMIN_DB_QUERY", 0, sess->uid, g_db_engine);
+
+    if (g_db_out[0] == '{') {
+        httpd_reply_json(fd, "200 OK", "", g_db_out, strlen(g_db_out));
+    } else {
+        reply_err(fd, "500 Internal Server Error", to ? "Query timed out" : "yamdbctl query failed");
+    }
+}
+
+static void handle_apps_get(int fd) {
+    int nbins = 0;
+    strcpy(g_app_bins[nbins++], "/bin/yamweb-app");
+    vfs_dirent_t de;
+    for (u32 i = 0; i < 32 && nbins < 16; i++) {
+        if (sys_readdir("/opt/apps", i, &de) != 0) break;
+        if (de.is_dir || !has_suffix_ci(de.name, ".elf")) continue;
+        ksnprintf(g_app_bins[nbins++], sizeof(g_app_bins[0]), "/opt/apps/%s", de.name);
+    }
+
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"stack\":{\"yamweb\":"); svc_status_json(&jb, "yamweb");
+    jb_raw(&jb, ",\"yamweb_app\":"); svc_status_json(&jb, "yamweb-app");
+    jb_raw(&jb, ",\"pg16d\":"); svc_status_json(&jb, "pg16d");
+    jb_raw(&jb, ",\"mysqld\":"); svc_status_json(&jb, "mysqld");
+    jb_raw(&jb, "},\"binaries\":[");
+    for (int i = 0; i < nbins; i++) {
+        if (i > 0) jb_ch(&jb, ',');
+        jb_esc(&jb, g_app_bins[i]);
+    }
+    jb_raw(&jb, "],\"sites\":[");
+
+    int emitted = 0;
+    for (u32 i = 0; i < 64 && emitted < 32; i++) {
+        if (sys_readdir(ADMIN_SITES_DIR, i, &de) != 0) break;
+        if (de.is_dir || !has_suffix_ci(de.name, ".toml")) continue;
+        ksnprintf(g_site_toml, sizeof(g_site_toml), "%s/%s", ADMIN_SITES_DIR, de.name);
+        if (read_small_file(g_site_toml, g_toml_buf, sizeof(g_toml_buf)) == 0) continue;
+
+        toml_get_val(g_toml_buf, "host", g_site_host, sizeof(g_site_host));
+        toml_get_val(g_toml_buf, "app", g_site_app, sizeof(g_site_app));
+        toml_get_val(g_toml_buf, "doc_root", g_site_doc, sizeof(g_site_doc));
+        toml_get_val(g_toml_buf, "upstream", g_site_up, sizeof(g_site_up));
+        toml_get_val(g_toml_buf, "db_driver", g_site_drv, sizeof(g_site_drv));
+        toml_get_val(g_toml_buf, "db_dsn", g_site_dsn, sizeof(g_site_dsn));
+        toml_get_val(g_toml_buf, "tls", g_site_tls, sizeof(g_site_tls));
+        toml_get_val(g_toml_buf, "waf", g_site_waf, sizeof(g_site_waf));
+        toml_get_val(g_toml_buf, "rate_limit_rps", g_site_rl, sizeof(g_site_rl));
+
+        if (!g_site_host[0]) {
+            usize dl = strlen(de.name);
+            if (dl > 5) {
+                memcpy(g_site_host, de.name, dl - 5);
+                g_site_host[dl - 5] = 0;
+            }
+        }
+        if (!g_site_doc[0]) {
+            ksnprintf(g_site_doc, sizeof(g_site_doc), "/var/www/%s", g_site_host);
+        }
+        ksnprintf(g_site_env, sizeof(g_site_env), "%s/.env", g_site_doc);
+        bool has_env = file_exists_readable(g_site_env);
+        ksnprintf(g_site_env, sizeof(g_site_env), "%s/spider.toml", g_site_doc);
+        bool has_spider = file_exists_readable(g_site_env);
+
+        if (emitted > 0) jb_ch(&jb, ',');
+        jb_raw(&jb, "{\"host\":"); jb_esc(&jb, g_site_host);
+        jb_raw(&jb, ",\"toml\":"); jb_esc(&jb, g_site_toml);
+        jb_raw(&jb, ",\"app\":"); jb_esc(&jb, g_site_app);
+        jb_raw(&jb, ",\"doc_root\":"); jb_esc(&jb, g_site_doc);
+        jb_raw(&jb, ",\"upstream\":"); jb_esc(&jb, g_site_up);
+        jb_raw(&jb, ",\"db_driver\":"); jb_esc(&jb, g_site_drv[0] ? g_site_drv : "sqlite");
+        jb_raw(&jb, ",\"db_dsn\":"); jb_esc(&jb, g_site_dsn);
+        jb_raw(&jb, ",\"tls\":"); jb_esc(&jb, g_site_tls[0] ? g_site_tls : "local");
+        jb_raw(&jb, ",\"waf\":"); jb_esc(&jb, g_site_waf[0] ? g_site_waf : "on");
+        jb_raw(&jb, ",\"rate_limit_rps\":"); jb_esc(&jb, g_site_rl[0] ? g_site_rl : "1000");
+        jb_raw(&jb, ",\"has_env\":"); jb_bool(&jb, has_env);
+        jb_raw(&jb, ",\"has_spider_toml\":"); jb_bool(&jb, has_spider);
+        jb_ch(&jb, '}');
+        emitted++;
+    }
+    jb_raw(&jb, "]}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_apps_install(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (!json_get_str(req->body, "host", g_site_host, sizeof(g_site_host)) ||
+        !site_host_valid(g_site_host)) {
+        reply_err(fd, "400 Bad Request", "Valid hostname required");
+        return;
+    }
+    if (!json_get_str(req->body, "app", g_site_app, sizeof(g_site_app)) || !g_site_app[0]) {
+        strcpy(g_site_app, "/bin/yamweb-app");
+    }
+    if (!admin_path_safe(g_site_app, false)) {
+        reply_err(fd, "403 Forbidden", "Invalid app binary path");
+        return;
+    }
+    if (!json_get_str(req->body, "upstream", g_site_up, sizeof(g_site_up)) || !g_site_up[0]) {
+        strcpy(g_site_up, "127.0.0.1:9001");
+    }
+    if (!json_get_str(req->body, "db_driver", g_site_drv, sizeof(g_site_drv)) || !g_site_drv[0]) {
+        strcpy(g_site_drv, "sqlite");
+    }
+    if (!db_engine_valid(g_site_drv)) {
+        reply_err(fd, "400 Bad Request", "db_driver must be sqlite, pg16, mysql, or ysbase");
+        return;
+    }
+    if (!json_get_str(req->body, "tls", g_site_tls, sizeof(g_site_tls)) ||
+        (strcmp(g_site_tls, "local") != 0 && strcmp(g_site_tls, "acme") != 0)) {
+        strcpy(g_site_tls, "local");
+    }
+    if (!json_get_str(req->body, "waf", g_site_waf, sizeof(g_site_waf)) ||
+        (strcmp(g_site_waf, "on") != 0 && strcmp(g_site_waf, "off") != 0)) {
+        strcpy(g_site_waf, "on");
+    }
+    i64 rl = 1000;
+    (void)json_get_i64(req->body, "rate_limit_rps", &rl);
+    if (rl < 10) rl = 10;
+    if (rl > 100000) rl = 100000;
+    bool start_stack = false;
+    (void)json_get_bool(req->body, "start_stack", &start_stack);
+
+    ensure_dir_ok("/etc");
+    ensure_dir_ok("/etc/yamos");
+    ensure_dir_ok(ADMIN_SITES_DIR);
+    ensure_dir_ok("/etc/yamos/certs");
+    ensure_dir_ok("/var");
+    ensure_dir_ok("/var/www");
+    ensure_dir_ok("/var/lib");
+    ensure_dir_ok("/var/lib/sqlite");
+
+    ksnprintf(g_site_doc, sizeof(g_site_doc), "/var/www/%s", g_site_host);
+    ensure_dir_ok(g_site_doc);
+    ksnprintf(g_s2, sizeof(g_s2), "%s/storage", g_site_doc);
+    ensure_dir_ok(g_s2);
+    ksnprintf(g_s2, sizeof(g_s2), "%s/storage/database", g_site_doc);
+    ensure_dir_ok(g_s2);
+
+    u8 rnd[16];
+    devfs_rng_bytes(rnd, sizeof(rnd));
+    bytes_to_hex(rnd, sizeof(rnd), g_site_key);
+
+    g_site_sqlpath[0] = 0;
+    if (strcmp(g_site_drv, "sqlite") == 0) {
+        if (!json_get_str(req->body, "db_path", g_site_sqlpath, sizeof(g_site_sqlpath)) || !g_site_sqlpath[0]) {
+            ksnprintf(g_site_sqlpath, sizeof(g_site_sqlpath), "/var/lib/sqlite/%s.db", g_site_host);
+        }
+        if (!db_path_allowed(g_site_sqlpath, true)) {
+            reply_err(fd, "403 Forbidden", "Invalid SQLite db_path");
+            return;
+        }
+        ksnprintf(g_site_dsn, sizeof(g_site_dsn), "sqlite://%s", g_site_sqlpath);
+        const char *argv[] = { "yamdbctl", "init", "--engine", "sqlite", "--db", g_site_sqlpath, "--seed", "spid3rweb", NULL };
+        bool to = false;
+        (void)run_bin_capture("yamdbctl", 8, argv, ADMIN_DB_OUT_PATH,
+                              g_db_out, sizeof(g_db_out), 5000ULL, &to);
+        ksnprintf(g_env_buf, sizeof(g_env_buf),
+                  "APP_NAME=%s\nAPP_ENV=production\nAPP_KEY=%s\n"
+                  "SPID3R_DB_DRIVER=sqlite\nSPID3R_DB_PATH=%s\n"
+                  "SPID3R_SESSION_COOKIE=spid3r_session\nSPID3R_LOG_LEVEL=info\n",
+                  g_site_host, g_site_key, g_site_sqlpath);
+    } else if (strcmp(g_site_drv, "pg16") == 0) {
+        strcpy(g_site_dsn, "postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable");
+        ksnprintf(g_env_buf, sizeof(g_env_buf),
+                  "APP_NAME=%s\nAPP_ENV=production\nAPP_KEY=%s\n"
+                  "SPID3R_DB_DRIVER=postgres\nSPID3R_PG_HOST=127.0.0.1\nSPID3R_PG_PORT=5432\n"
+                  "SPID3R_PG_USER=postgres\nSPID3R_PG_DATABASE=yamos\n"
+                  "SPID3R_SESSION_COOKIE=spid3r_session\nSPID3R_LOG_LEVEL=info\n",
+                  g_site_host, g_site_key);
+    } else if (strcmp(g_site_drv, "ysbase") == 0) {
+        u32 yp = 5433u;
+        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+        ksnprintf(g_site_dsn, sizeof(g_site_dsn), "postgres://%s@%s:%u/%s?sslmode=disable",
+                  g_ys_user, g_ys_host, (unsigned)yp, g_ys_db);
+        ksnprintf(g_env_buf, sizeof(g_env_buf),
+                  "APP_NAME=%s\nAPP_ENV=production\nAPP_KEY=%s\n"
+                  "SPID3R_DB_DRIVER=postgres\nSPID3R_PG_HOST=%s\nSPID3R_PG_PORT=%u\n"
+                  "SPID3R_PG_USER=%s\nSPID3R_PG_DATABASE=%s\n"
+                  "SPID3R_SESSION_COOKIE=spid3r_session\nSPID3R_LOG_LEVEL=info\n",
+                  g_site_host, g_site_key, g_ys_host, (unsigned)yp, g_ys_user, g_ys_db);
+    } else {
+        strcpy(g_site_dsn, "mysql://root@127.0.0.1:3306/yamos?ssl=disable");
+        ksnprintf(g_env_buf, sizeof(g_env_buf),
+                  "APP_NAME=%s\nAPP_ENV=production\nAPP_KEY=%s\n"
+                  "SPID3R_DB_DRIVER=mysql\nSPID3R_MYSQL_HOST=127.0.0.1\nSPID3R_MYSQL_PORT=3306\n"
+                  "SPID3R_MYSQL_USER=root\nSPID3R_MYSQL_DATABASE=yamos\n"
+                  "SPID3R_SESSION_COOKIE=spid3r_session\nSPID3R_LOG_LEVEL=info\n",
+                  g_site_host, g_site_key);
+    }
+
+    ksnprintf(g_site_env, sizeof(g_site_env), "%s/.env", g_site_doc);
+    if (!write_whole_file(g_site_env, g_env_buf, strlen(g_env_buf))) {
+        reply_err(fd, "500 Internal Server Error", "Failed writing .env");
+        return;
+    }
+
+    int sl = ksnprintf(g_toml_buf, sizeof(g_toml_buf),
+                       "[package]\nname = \"%s\"\nversion = \"2.0.0\"\nentry = \"server.mt\"\n",
+                       g_site_host);
+    ksnprintf(g_s3, sizeof(g_s3), "%s/spider.toml", g_site_doc);
+    if (sl > 0) (void)write_whole_file(g_s3, g_toml_buf, (usize)sl);
+
+    int il = ksnprintf(g_toml_buf, sizeof(g_toml_buf),
+                       "<!doctype html><html><head><meta charset=\"utf-8\"><title>%s</title></head>"
+                       "<body style=\"font-family:system-ui;max-width:640px;margin:48px auto;padding:0 16px\">"
+                       "<h1>%s</h1><p>Hosted on YamOS with YamWeb + Spid3rWeb (%s).</p>"
+                       "<p><a href=\"/api/health\">/api/health</a> &middot; <a href=\"/api/tx\">/api/tx</a></p>"
+                       "</body></html>\n",
+                       g_site_host, g_site_host, g_site_drv);
+    ksnprintf(g_s3, sizeof(g_s3), "%s/index.html", g_site_doc);
+    if (il > 0) (void)write_whole_file(g_s3, g_toml_buf, (usize)il);
+    bool set_default = false;
+    (void)json_get_bool(req->body, "set_default", &set_default);
+    if (set_default && il > 0) {
+        ensure_dir_ok("/var/www/default");
+        (void)write_whole_file("/var/www/default/index.html", g_toml_buf, (usize)il);
+    }
+
+    ksnprintf(g_site_toml, sizeof(g_site_toml), "%s/%s.toml", ADMIN_SITES_DIR, g_site_host);
+    int tl = ksnprintf(g_toml_buf, sizeof(g_toml_buf),
+                       "[site]\n"
+                       "host = \"%s\"\n"
+                       "app = \"%s\"\n"
+                       "doc_root = \"%s\"\n"
+                       "upstream = \"%s\"\n"
+                       "db_driver = \"%s\"\n"
+                       "db_dsn = \"%s\"\n"
+                       "tls = \"%s\"\n"
+                       "waf = \"%s\"\n"
+                       "rate_limit_rps = %ld\n",
+                       g_site_host, g_site_app, g_site_doc, g_site_up,
+                       g_site_drv, g_site_dsn, g_site_tls, g_site_waf, (long)rl);
+    if (tl <= 0 || !write_whole_file(g_site_toml, g_toml_buf, (usize)tl)) {
+        reply_err(fd, "500 Internal Server Error", "Failed writing site manifest");
+        return;
+    }
+
+    write_reload_sentinel();
+
+    if (start_stack) {
+        if (strcmp(g_site_drv, "pg16") == 0) (void)yam_service_start("pg16d");
+        if (strcmp(g_site_drv, "mysql") == 0) (void)yam_service_start("mysqld");
+        (void)yam_service_start("yamweb-app");
+        (void)yam_service_start("yamweb");
+    }
+
+    audit_log("ADMIN_APP_INSTALL", 0, sess->uid, g_site_host);
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"host\":"); jb_esc(&jb, g_site_host);
+    jb_raw(&jb, ",\"toml\":"); jb_esc(&jb, g_site_toml);
+    jb_raw(&jb, ",\"doc_root\":"); jb_esc(&jb, g_site_doc);
+    jb_raw(&jb, ",\"env_path\":"); jb_esc(&jb, g_site_env);
+    jb_raw(&jb, ",\"db_driver\":"); jb_esc(&jb, g_site_drv);
+    jb_raw(&jb, ",\"db_dsn\":"); jb_esc(&jb, g_site_dsn);
+    jb_raw(&jb, ",\"db_path\":"); jb_esc(&jb, g_site_sqlpath);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_apps_env_get(int fd, const httpd_req_t *req) {
+    if (!query_get_param(req->query, "host", g_site_host, sizeof(g_site_host)) ||
+        !site_host_valid(g_site_host)) {
+        reply_err(fd, "400 Bad Request", "Valid host required");
+        return;
+    }
+    ksnprintf(g_site_env, sizeof(g_site_env), "/var/www/%s/.env", g_site_host);
+    if (!admin_path_safe(g_site_env, false)) {
+        reply_err(fd, "403 Forbidden", "Disallowed path");
+        return;
+    }
+    usize n = read_small_file(g_site_env, g_env_buf, sizeof(g_env_buf));
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"host\":"); jb_esc(&jb, g_site_host);
+    jb_raw(&jb, ",\"path\":"); jb_esc(&jb, g_site_env);
+    jb_raw(&jb, ",\"content\":"); jb_esc_len(&jb, g_env_buf, n);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_apps_env_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (!json_get_str(req->body, "host", g_site_host, sizeof(g_site_host)) ||
+        !site_host_valid(g_site_host)) {
+        reply_err(fd, "400 Bad Request", "Valid host required");
+        return;
+    }
+    if (!json_get_str(req->body, "content", g_env_buf, sizeof(g_env_buf))) {
+        g_env_buf[0] = 0;
+    }
+    ksnprintf(g_site_env, sizeof(g_site_env), "/var/www/%s/.env", g_site_host);
+    if (!admin_path_safe(g_site_env, true)) {
+        reply_err(fd, "403 Forbidden", "Disallowed path");
+        return;
+    }
+    usize len = strlen(g_env_buf);
+    if (!write_whole_file(g_site_env, g_env_buf, len)) {
+        reply_err(fd, "500 Internal Server Error", "Failed writing .env");
+        return;
+    }
+    audit_log("ADMIN_APP_ENV", 0, sess->uid, g_site_host);
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"bytes\":"); jb_u64(&jb, (u64)len);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_apps_action(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (!json_get_str(req->body, "action", g_s1, sizeof(g_s1))) {
+        reply_err(fd, "400 Bad Request", "action required");
+        return;
+    }
+    if (strcmp(g_s1, "reload") == 0) {
+        write_reload_sentinel();
+        audit_log("ADMIN_APP_RELOAD", 0, sess->uid, "yamweb");
+        static const char ok[] = "{\"ok\":true,\"message\":\"YamWeb reload queued\"}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+    if (strcmp(g_s1, "start_stack") == 0) {
+        (void)yam_service_start("yamweb-app");
+        (void)yam_service_start("yamweb");
+        for (int i = 0; i < 15; i++) { net_poll(); task_sleep_ms(10); }
+        audit_log("ADMIN_APP_STACK", 0, sess->uid, "start");
+        static const char ok[] = "{\"ok\":true,\"message\":\"YamWeb stack start requested\"}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+    if (strcmp(g_s1, "stop_stack") == 0) {
+        (void)yam_service_stop("yamweb");
+        (void)yam_service_stop("yamweb-app");
+        for (int i = 0; i < 12; i++) { net_poll(); task_sleep_ms(10); }
+        audit_log("ADMIN_APP_STACK", 0, sess->uid, "stop");
+        static const char ok[] = "{\"ok\":true,\"message\":\"YamWeb stack stopped\"}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+    if (strcmp(g_s1, "health") == 0) {
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"yamweb\":"); svc_status_json(&jb, "yamweb");
+        jb_raw(&jb, ",\"yamweb_app\":"); svc_status_json(&jb, "yamweb-app");
+        jb_raw(&jb, ",\"pg16d\":"); svc_status_json(&jb, "pg16d");
+        jb_raw(&jb, ",\"mysqld\":"); svc_status_json(&jb, "mysqld");
+        jb_raw(&jb, "}\n");
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
+    }
+    if (strcmp(g_s1, "delete") == 0) {
+        if (!json_get_str(req->body, "host", g_site_host, sizeof(g_site_host)) ||
+            !site_host_valid(g_site_host)) {
+            reply_err(fd, "400 Bad Request", "Valid host required");
+            return;
+        }
+        ksnprintf(g_site_toml, sizeof(g_site_toml), "%s/%s.toml", ADMIN_SITES_DIR, g_site_host);
+        if (!admin_path_safe(g_site_toml, true)) {
+            reply_err(fd, "403 Forbidden", "Disallowed path");
+            return;
+        }
+        (void)sys_unlink(g_site_toml);
+        write_reload_sentinel();
+        audit_log("ADMIN_APP_DEL", 0, sess->uid, g_site_host);
+        static const char ok[] = "{\"ok\":true}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+    reply_err(fd, "400 Bad Request", "Unknown apps action");
 }
 
 /* ---- Main router ---- */
@@ -1935,5 +3132,15 @@ void admin_api_handle(int fd, const httpd_req_t *req) {
     else if (strcmp(path, "/api/admin/logs") == 0 && is_post)    handle_logs_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/audit") == 0 && is_get)    handle_audit_get(fd);
     else if (strcmp(path, "/api/admin/exec") == 0 && is_post)    handle_exec_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/db/status") == 0 && is_get)  handle_db_status(fd);
+    else if (strcmp(path, "/api/admin/db/setup") == 0 && is_post)  handle_db_setup(fd, sess, req);
+    else if (strcmp(path, "/api/admin/db/tables") == 0 && is_get)  handle_db_tables(fd, req);
+    else if (strcmp(path, "/api/admin/db/browse") == 0 && is_get)  handle_db_browse(fd, req);
+    else if (strcmp(path, "/api/admin/db/query") == 0 && is_post)  handle_db_query(fd, sess, req);
+    else if (strcmp(path, "/api/admin/apps") == 0 && is_get)       handle_apps_get(fd);
+    else if (strcmp(path, "/api/admin/apps/install") == 0 && is_post) handle_apps_install(fd, sess, req);
+    else if (strcmp(path, "/api/admin/apps/env") == 0 && is_get)   handle_apps_env_get(fd, req);
+    else if (strcmp(path, "/api/admin/apps/env") == 0 && is_post)  handle_apps_env_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/apps/action") == 0 && is_post) handle_apps_action(fd, sess, req);
     else reply_err(fd, "404 Not Found", "Unknown admin endpoint");
 }

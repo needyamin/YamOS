@@ -306,18 +306,222 @@ def main():
                                {"action": "del", "id": rid}, cookie=cookie, csrf=csrf)
         check("firewall_roundtrip", st_a == 200 and found and st_dl == 200, f"id={rid} found={found}")
 
-        # Service restart (cron)
+        # Service restart (cron) + enable/disable live RAM state sync
         st_sv, _, sv_raw = http_req(http_port, "POST", "/api/admin/services",
                                     {"name": "cron", "action": "restart"}, cookie=cookie, csrf=csrf)
         check("service_restart_cron", st_sv == 200 and json.loads(sv_raw).get("ok") is True)
 
-        # Exec built-in + Ring-3 Spid3r binary
+        st_en1, _, _ = http_req(http_port, "POST", "/api/admin/services",
+                                {"name": "pg16d", "action": "enable"}, cookie=cookie, csrf=csrf)
+        _, _, sv_list1 = http_req(http_port, "GET", "/api/admin/services", cookie=cookie)
+        pg_en1 = next((s.get("enabled") for s in json.loads(sv_list1).get("services", []) if s.get("name") == "pg16d"), None)
+        st_en2, _, _ = http_req(http_port, "POST", "/api/admin/services",
+                                {"name": "pg16d", "action": "disable"}, cookie=cookie, csrf=csrf)
+        _, _, sv_list2 = http_req(http_port, "GET", "/api/admin/services", cookie=cookie)
+        pg_en2 = next((s.get("enabled") for s in json.loads(sv_list2).get("services", []) if s.get("name") == "pg16d"), None)
+        check("service_enable_disable_sync",
+              st_en1 == 200 and pg_en1 is True and st_en2 == 200 and pg_en2 is False,
+              f"en1={pg_en1} en2={pg_en2}")
+
+        # Firewall /32 host mask default & invalid IPv4 rejection
+        st_fm, _, fm_raw = http_req(http_port, "POST", "/api/admin/firewall",
+                                    {"action": "add", "rule_action": 1, "dir": 1, "proto": 6, "src_ip": "10.0.2.99"},
+                                    cookie=cookie, csrf=csrf)
+        fm_id = json.loads(fm_raw).get("id", 0) if st_fm == 200 else 0
+        _, _, fml_raw = http_req(http_port, "GET", "/api/admin/firewall", cookie=cookie)
+        fm_rule = next((r for r in json.loads(fml_raw).get("rules", []) if r.get("id") == fm_id), {})
+        if fm_id:
+            http_req(http_port, "POST", "/api/admin/firewall", {"action": "del", "id": fm_id}, cookie=cookie, csrf=csrf)
+        st_fbad, _, _ = http_req(http_port, "POST", "/api/admin/firewall",
+                                 {"action": "add", "rule_action": 1, "dir": 1, "proto": 6, "src_ip": "999.1.1.1"},
+                                 cookie=cookie, csrf=csrf)
+        check("firewall_host_mask_and_validation",
+              st_fm == 200 and fm_rule.get("src_mask") == "255.255.255.255" and st_fbad == 400,
+              f"mask={fm_rule.get('src_mask')} bad={st_fbad}")
+
+        # JSON parser safety with embedded key names inside string values
+        tricky = '{"path":"/etc/yamos/shadow","action":"delete"}\n'
+        st_tw, _, _ = http_req(http_port, "POST", "/api/admin/fs/write",
+                               {"content": tricky, "path": "/tmp/json_tricky.txt"},
+                               cookie=cookie, csrf=csrf)
+        st_tr, _, tr_raw = http_req(http_port, "GET", "/api/admin/fs/read?path=/tmp/json_tricky.txt", cookie=cookie)
+        http_req(http_port, "POST", "/api/admin/fs/delete", {"path": "/tmp/json_tricky.txt"}, cookie=cookie, csrf=csrf)
+        check("json_parser_embedded_keys",
+              st_tw == 200 and st_tr == 200 and json.loads(tr_raw).get("content") == tricky,
+              f"tw={st_tw} tr={st_tr}")
+
+        # Invalid username rejected with 400
+        st_ub, _, _ = http_req(http_port, "POST", "/api/admin/users",
+                               {"action": "create", "user": "bad:user", "password": "Password1!"},
+                               cookie=cookie, csrf=csrf)
+        check("users_invalid_name_400", st_ub == 400, f"status={st_ub}")
+
+        # Exec built-ins (new + existing) + Ring-3 Spid3r binary + protected cat
         st_e1, _, e1 = http_req(http_port, "POST", "/api/admin/exec", {"cmd": "ver"}, cookie=cookie, csrf=csrf)
         st_e2, _, e2 = http_req(http_port, "POST", "/api/admin/exec", {"cmd": "spid3r-hello"}, cookie=cookie, csrf=csrf)
         check("exec_builtin_and_elf",
               st_e1 == 200 and "1.0.0-LTS" in json.loads(e1).get("output", "") and
               st_e2 == 200 and "hello from spid3r on yamos" in json.loads(e2).get("output", ""),
               f"e1={st_e1} e2={st_e2}")
+
+        nb_ok = True
+        nb_fail = []
+        for bcmd, expect in (
+            ("help", "Built-ins:"),
+            ("ls /etc/yamos", "passwd"),
+            ("cat /etc/yamos/passwd", "root"),
+            ("ps", "PID"),
+            ("services", "httpd"),
+            ("net", "iface="),
+            ("df", "mnt "),
+        ):
+            bs, _, br = http_req(http_port, "POST", "/api/admin/exec", {"cmd": bcmd}, cookie=cookie, csrf=csrf)
+            out = json.loads(br).get("output", "") if bs == 200 else ""
+            if bs != 200 or expect not in out:
+                nb_ok = False
+                nb_fail.append(f"{bcmd}:{bs}")
+        cs_sh, _, cr_sh = http_req(http_port, "POST", "/api/admin/exec", {"cmd": "cat /etc/yamos/shadow"}, cookie=cookie, csrf=csrf)
+        if json.loads(cr_sh).get("exit_code", 0) == 0:
+            nb_ok = False
+            nb_fail.append("cat_shadow_allowed")
+        check("console_new_builtins", nb_ok, ",".join(nb_fail) or "7+shadow_blocked")
+
+        # Per-page SPA URL routing (reload-safe) + unknown /admin route -> 404
+        spa_ok = True
+        spa_detail = []
+        for sp in ("/admin/services", "/admin/apps", "/admin/databases", "/admin/storage?path=/etc"):
+            sp_st, sp_hdrs, sp_body = http_req(http_port, "GET", sp)
+            has_csp = any(k.lower() == "content-security-policy" for k in sp_hdrs.keys())
+            if not (sp_st == 200 and "YamOS Admin" in sp_body and has_csp):
+                spa_ok = False
+                spa_detail.append(f"{sp}:{sp_st}")
+        bad_st, _, _ = http_req(http_port, "GET", "/admin/nonexistent")
+        if bad_st != 404:
+            spa_ok = False
+            spa_detail.append(f"bad:{bad_st}")
+        check("spa_routes_reload", spa_ok, ",".join(spa_detail) or "4x200+404")
+
+        # YamDB Studio: SQLite CRUD + binary detection + fast db/status + security block
+        t_ds0 = time.perf_counter()
+        st_ds, _, ds_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
+        ds_ms = (time.perf_counter() - t_ds0) * 1000.0
+        ds_j = json.loads(ds_raw) if st_ds == 200 else {}
+        check("db_studio_status_speed", st_ds == 200 and ds_ms < 2000.0, f"{ds_ms:.0f}ms")
+        st_init, _, init_raw = http_req(http_port, "POST", "/api/admin/db/setup",
+                                        {"action": "sqlite_create", "db": "/var/lib/sqlite/probe.db", "seed": "spid3rweb"},
+                                        cookie=cookie, csrf=csrf)
+        st_bin, _, bin_raw = http_req(http_port, "GET", "/api/admin/fs/read?path=/var/lib/sqlite/probe.db", cookie=cookie)
+        check("binary_file_detection",
+              st_bin == 200 and json.loads(bin_raw).get("is_binary") is True,
+              f"status={st_bin}")
+        st_tb, _, tb_raw = http_req(http_port, "GET",
+                                    "/api/admin/db/tables?engine=sqlite&db=/var/lib/sqlite/probe.db",
+                                    cookie=cookie)
+        tb_names = [t.get("name") for t in json.loads(tb_raw).get("tables", [])] if st_tb == 200 else []
+        st_ins, _, ins_raw = http_req(http_port, "POST", "/api/admin/db/query",
+                                      {"engine": "sqlite", "db": "/var/lib/sqlite/probe.db",
+                                       "sql": "INSERT INTO tasks(title,done,priority) VALUES ('probe-task',0,2);"},
+                                      cookie=cookie, csrf=csrf)
+        st_br, _, br_raw = http_req(http_port, "GET",
+                                    "/api/admin/db/browse?engine=sqlite&db=/var/lib/sqlite/probe.db&table=tasks",
+                                    cookie=cookie)
+        st_sqblk, _, _ = http_req(http_port, "GET",
+                                  "/api/admin/db/tables?engine=sqlite&db=/etc/yamos/shadow",
+                                  cookie=cookie)
+        check("db_studio_sqlite_crud",
+              st_ds == 200 and ds_j.get("probe", {}).get("sqlite_ok") is True and
+              st_init == 200 and json.loads(init_raw).get("ok") is True and
+              all(x in tb_names for x in ("tasks", "users", "migrations")) and
+              st_ins == 200 and json.loads(ins_raw).get("changes") == 1 and
+              st_br == 200 and "probe-task" in br_raw and
+              st_sqblk == 403,
+              f"tables={tb_names} ins={st_ins} br={st_br} blk={st_sqblk}")
+
+        # YamDB Studio: YSBASE profile + live pg16d wire v3 query
+        st_yp, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
+                               {"action": "ysbase_profile", "host": "127.0.0.1", "port": 5432,
+                                "user": "postgres", "database": "yamos"},
+                               cookie=cookie, csrf=csrf)
+        st_ps, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
+                               {"action": "engine_start", "engine": "pg16d"},
+                               cookie=cookie, csrf=csrf)
+        pg_up = False
+        for _ in range(12):
+            time.sleep(0.5)
+            _, _, p_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
+            if json.loads(p_raw).get("probe", {}).get("pg16", {}).get("up"):
+                pg_up = True
+                break
+        st_pq, _, pq_raw = http_req(http_port, "POST", "/api/admin/db/query",
+                                    {"engine": "pg16", "sql": "SELECT version();"},
+                                    cookie=cookie, csrf=csrf)
+        st_yq, _, yq_raw = http_req(http_port, "POST", "/api/admin/db/query",
+                                    {"engine": "ysbase", "sql": "SELECT version();"},
+                                    cookie=cookie, csrf=csrf)
+        check("db_studio_pg16_and_ysbase",
+              st_yp == 200 and st_ps == 200 and pg_up and
+              st_pq == 200 and "PostgreSQL 16.4" in pq_raw and
+              st_yq == 200 and "PostgreSQL 16.4" in yq_raw,
+              f"yp={st_yp} ps={st_ps} pg_up={pg_up} pq={st_pq} yq={st_yq}")
+
+        # Stop pg16d (verify immediate running=false) -> start mysqld -> test SHOW TABLES + multi-stmt SQL
+        st_pst, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
+                                {"action": "engine_stop", "engine": "pg16d"},
+                                cookie=cookie, csrf=csrf)
+        _, _, sv_after_stop = http_req(http_port, "GET", "/api/admin/services", cookie=cookie)
+        pg_stopped_now = next((not s.get("running") for s in json.loads(sv_after_stop).get("services", []) if s.get("name") == "pg16d"), False)
+        st_ms, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
+                               {"action": "engine_start", "engine": "mysqld"},
+                               cookie=cookie, csrf=csrf)
+        my_up = False
+        for _ in range(12):
+            time.sleep(0.5)
+            _, _, m_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
+            if json.loads(m_raw).get("probe", {}).get("mysql", {}).get("up"):
+                my_up = True
+                break
+        st_mq1, _, mq1_raw = http_req(http_port, "POST", "/api/admin/db/query",
+                                      {"engine": "mysql", "sql": "CREATE TABLE mt_test(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT); INSERT INTO mt_test(v) VALUES ('mysql_ok'); SELECT v FROM mt_test;"},
+                                      cookie=cookie, csrf=csrf)
+        st_mq2, _, mq2_raw = http_req(http_port, "POST", "/api/admin/db/query",
+                                      {"engine": "mysql", "sql": "SHOW TABLES;"},
+                                      cookie=cookie, csrf=csrf)
+        check("db_studio_mysql_live",
+              st_pst == 200 and pg_stopped_now and st_ms == 200 and my_up and
+              st_mq1 == 200 and "mysql_ok" in mq1_raw and
+              st_mq2 == 200 and "mt_test" in mq2_raw,
+              f"pg_stop={pg_stopped_now} my_up={my_up} mq1={st_mq1} mq2={st_mq2}")
+
+        # Spid3rWeb Apps Manager: install -> list -> read/edit .env -> reload -> stop/start -> delete
+        st_ai, _, ai_raw = http_req(http_port, "POST", "/api/admin/apps/install",
+                                    {"host": "demo.spid3r.local", "db_driver": "sqlite",
+                                     "tls": "local", "waf": "on", "start_stack": False, "set_default": True},
+                                    cookie=cookie, csrf=csrf)
+        st_al, _, al_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
+        sites = json.loads(al_raw).get("sites", []) if st_al == 200 else []
+        demo_site = next((s for s in sites if s.get("host") == "demo.spid3r.local"), None)
+        st_eg, _, eg_raw = http_req(http_port, "GET", "/api/admin/apps/env?host=demo.spid3r.local", cookie=cookie)
+        env_txt = json.loads(eg_raw).get("content", "") if st_eg == 200 else ""
+        st_ep, _, _ = http_req(http_port, "POST", "/api/admin/apps/env",
+                               {"host": "demo.spid3r.local", "content": env_txt + "# probe-edited\n"},
+                               cookie=cookie, csrf=csrf)
+        st_eg2, _, eg2_raw = http_req(http_port, "GET", "/api/admin/apps/env?host=demo.spid3r.local", cookie=cookie)
+        st_rl, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
+                               {"action": "reload"}, cookie=cookie, csrf=csrf)
+        st_hl, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
+                               {"action": "health"}, cookie=cookie, csrf=csrf)
+        st_sp, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
+                               {"action": "stop_stack"}, cookie=cookie, csrf=csrf)
+        st_ad, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
+                               {"action": "delete", "host": "demo.spid3r.local"}, cookie=cookie, csrf=csrf)
+        st_al2, _, al2_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
+        still_there = any(s.get("host") == "demo.spid3r.local" for s in json.loads(al2_raw).get("sites", []))
+        check("spid3rweb_apps_crud",
+              st_ai == 200 and demo_site is not None and demo_site.get("has_env") and
+              demo_site.get("has_spider_toml") and "APP_KEY=" in env_txt and
+              st_ep == 200 and "# probe-edited" in json.loads(eg2_raw).get("content", "") and
+              st_rl == 200 and st_hl == 200 and st_sp == 200 and st_ad == 200 and not still_there,
+              f"ai={st_ai} found={demo_site is not None} ep={st_ep} rl={st_rl} hl={st_hl} sp={st_sp} ad={st_ad} gone={not still_there}")
 
         # Per-IP brute-force lockout (5 consecutive wrong passwords -> 6th returns 429)
         http_req(http_port, "POST", "/api/admin/logout", {}, cookie=cookie, csrf=csrf)

@@ -55,14 +55,14 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--bg);background-ima
 
 /* Controls */
 button,input,select,textarea{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:var(--rs);padding:8px 11px;transition:border-color .15s,background .15s,box-shadow .15s,transform .08s}
-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;font-weight:500;user-select:none}
-button:hover{background:var(--panel3);border-color:var(--border2)}
-button:active{transform:translateY(1px)}
-button.primary{background:linear-gradient(135deg,var(--accent),#f43f5e);border-color:var(--accent);color:#fff;font-weight:600;box-shadow:0 4px 14px rgba(225,29,72,.28)}
-button.primary:hover{filter:brightness(1.07)}
+button,a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;font-weight:500;user-select:none;text-decoration:none;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:var(--rs);padding:8px 11px;transition:border-color .15s,background .15s,box-shadow .15s,transform .08s}
+button:hover,a.btn:hover{background:var(--panel3);border-color:var(--border2)}
+button:active,a.btn:active{transform:translateY(1px)}
+button.primary,a.btn.primary{background:linear-gradient(135deg,var(--accent),#f43f5e);border-color:var(--accent);color:#fff;font-weight:600;box-shadow:0 4px 14px rgba(225,29,72,.28)}
+button.primary:hover,a.btn.primary:hover{filter:brightness(1.07)}
 button.danger{background:var(--err-soft);border-color:rgba(239,68,68,.42);color:var(--err)}
 button.danger:hover{background:rgba(239,68,68,.22)}
-button.sm{padding:5px 10px;font-size:12px;border-radius:7px}
+button.sm,a.btn.sm{padding:5px 10px;font-size:12px;border-radius:7px}
 button.icon-btn{padding:7px;border-radius:8px;width:34px;height:34px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 svg.ic{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
@@ -181,10 +181,30 @@ tr:last-child td{border-bottom:none}
 .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.62);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:110;padding:18px}
 .modal{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:22px;box-shadow:var(--shadow);animation:fadeUp .18s ease}
 
+/* Hosting & YamDB Studio */
+.g-engines{grid-template-columns:repeat(4,minmax(0,1fr))}
+.eng-card{border:1px solid var(--border);border-radius:var(--r);background:var(--panel);padding:13px 14px;display:flex;flex-direction:column;gap:8px;transition:border-color .15s,box-shadow .15s}
+.eng-card.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.eng-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.eng-name{font-weight:700;font-size:13.5px}
+.eng-meta{font-size:11.5px;color:var(--muted);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.db-studio{display:grid;grid-template-columns:260px minmax(0,1fr);gap:14px;align-items:start}
+.db-list{display:flex;flex-direction:column;gap:4px;max-height:320px;overflow:auto;margin-top:8px}
+.db-tbl{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;padding:7px 9px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--text);font-size:12.5px;font-family:var(--mono);cursor:pointer}
+.db-tbl:hover{background:var(--panel2);border-color:var(--border)}
+.db-tbl.active{background:var(--accent-soft);border-color:rgba(99,102,241,.4);color:var(--accent2);font-weight:600}
+.subtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;border-bottom:1px solid var(--border);padding-bottom:10px}
+.subtabs button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.chip{padding:3px 8px;font-size:11.5px;border-radius:999px;background:var(--panel2);border:1px solid var(--border);color:var(--muted);cursor:pointer;font-family:var(--mono)}
+.chip:hover{color:var(--text);border-color:var(--border2)}
+.code-box{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font:12px/1.5 var(--mono);overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0}
+
 /* Responsive Breakpoints */
 @media(max-width:1180px){
   .g-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}
   .g-charts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g-engines{grid-template-columns:repeat(2,minmax(0,1fr))}
   .g-split{grid-template-columns:1fr}
 }
 @media(max-width:1023px){
@@ -193,9 +213,10 @@ tr:last-child td{border-bottom:none}
   .side.open{transform:translateX(0)}
   .topbar{padding:0 14px}
   .content{padding:14px 14px 28px}
+  .db-studio{grid-template-columns:1fr}
 }
 @media(max-width:680px){
-  .g-kpi,.g-charts,.g2{grid-template-columns:1fr}
+  .g-kpi,.g-charts,.g2,.g-engines{grid-template-columns:1fr}
   .hide-sm{display:none!important}
   .topbar-r select{padding:5px 7px;font-size:12px}
   .svc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -259,6 +280,9 @@ tr:last-child td{border-bottom:none}
       <button data-tab="storage"><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>Storage &amp; Files</button>
       <button data-tab="users"><svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users</button>
       <button data-tab="packages"><svg class="ic" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>Packages</button>
+      <div class="nav-label">Hosting &amp; Data</div>
+      <button data-tab="apps"><svg class="ic" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 12l10 5 10-5"/><path d="M2 17l10 5 10-5"/></svg>Spid3rWeb Apps</button>
+      <button data-tab="databases"><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>YamDB Studio</button>
       <div class="nav-label">Security &amp; Ops</div>
       <button data-tab="logs"><svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>Logs &amp; Audit</button>
       <button data-tab="console"><svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Console</button>
@@ -297,6 +321,10 @@ tr:last-child td{border-bottom:none}
   <div class="modal">
     <h3 id="modalTitle" style="margin:0 0 8px;font-size:16px">Confirm</h3>
     <p id="modalBody" class="muted" style="margin:0 0 18px"></p>
+    <div id="modalInputWrap" class="field hidden">
+      <label id="modalInputLabel" for="modalInput"></label>
+      <input id="modalInput" autocomplete="off">
+    </div>
     <div class="row" style="justify-content:flex-end">
       <button id="modalCancel" type="button">Cancel</button>
       <button id="modalOk" class="danger" type="button">Confirm</button>
@@ -311,9 +339,67 @@ tr:last-child td{border-bottom:none}
 var MAX_PTS = 30;
 var S = {
   csrf:'', user:'', tab:'overview', renderedTab:'', timer:null,
-  fsPath:'/', termLog:'', logFilter:'', taskFilter:'',
-  hist:{ mem:[], sw:[], rx:[], tx:[], lastSw:null, lastRx:null, lastTx:null, lastTs:null }
+  inFlight:0, reqSeq:0,
+  fsPath:'/', edPath:'', edBody:'', edBinary:false,
+  termLog:'', termHist:[], termIdx:-1,
+  logFilter:'', logsData:null, auditData:null,
+  taskFilter:'', tasksData:null,
+  hist:{ mem:[], sw:[], rx:[], tx:[], lastSw:null, lastRx:null, lastTx:null, lastTs:null },
+  apps:{ envHost:'', envText:'' },
+  db:{ engine:'sqlite', db:'/var/lib/sqlite/yamos.db', table:'', sub:'browse', offset:0, limit:50,
+       status:null, tables:[], browse:null, sqlText:'SELECT 1 AS ok;', lastRes:null, showYsCfg:false }
 };
+var TAB_TO_SLUG = {
+  overview:'overview', services:'services', tasks:'processes', net:'network',
+  storage:'storage', apps:'apps', databases:'databases', users:'users',
+  packages:'packages', logs:'logs', console:'console'
+};
+var SLUG_TO_TAB = {
+  overview:'overview', services:'services', processes:'tasks', network:'net',
+  storage:'storage', apps:'apps', databases:'databases', users:'users',
+  packages:'packages', logs:'logs', console:'console'
+};
+function parseCurrentUrl(){
+  var p = (window.location.pathname||'').replace(/\/+$/,'');
+  var parts = p.split('/').filter(Boolean);
+  var slug = (parts[0]==='admin' && parts[1]) ? parts[1] : 'overview';
+  S.tab = SLUG_TO_TAB[slug] || 'overview';
+  var sp = new URLSearchParams(window.location.search||'');
+  if(S.tab==='storage'){
+    S.fsPath = sp.get('path') || '/';
+  } else if(S.tab==='databases'){
+    var e = sp.get('engine');
+    if(e==='sqlite'||e==='pg16'||e==='mysql'||e==='ysbase') S.db.engine = e;
+    if(sp.get('db')) S.db.db = sp.get('db');
+    S.db.table = sp.get('table') || '';
+    var sub = sp.get('sub');
+    if(sub==='browse'||sub==='structure'||sub==='sql'||sub==='snapshots') S.db.sub = sub;
+  }
+}
+function buildUrlForState(tab){
+  var slug = TAB_TO_SLUG[tab] || 'overview';
+  var base = '/admin/' + slug;
+  var sp = new URLSearchParams();
+  if(tab==='storage' && S.fsPath && S.fsPath!=='/'){
+    sp.set('path', S.fsPath);
+  } else if(tab==='databases'){
+    sp.set('engine', S.db.engine||'sqlite');
+    if(S.db.engine==='sqlite' && S.db.db) sp.set('db', S.db.db);
+    if(S.db.table) sp.set('table', S.db.table);
+    if(S.db.sub && S.db.sub!=='browse') sp.set('sub', S.db.sub);
+  }
+  var q = sp.toString();
+  return q ? (base + '?' + q) : base;
+}
+function syncUrl(tab, replace){
+  var target = buildUrlForState(tab);
+  var cur = window.location.pathname + window.location.search;
+  if(cur === target) return;
+  try{
+    if(replace) history.replaceState({tab:tab}, '', target);
+    else history.pushState({tab:tab}, '', target);
+  }catch(e){}
+}
 var $ = function(id){ return document.getElementById(id); };
 var esc = function(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); };
 
@@ -327,9 +413,35 @@ function toast(msg, err){
 function confirmBox(title, body, cb){
   $('modalTitle').textContent=title;
   $('modalBody').textContent=body;
+  $('modalBody').classList.remove('hidden');
+  $('modalInputWrap').classList.add('hidden');
+  $('modalOk').className='danger';
+  $('modalOk').textContent='Confirm';
   $('modalBg').classList.remove('hidden');
   $('modalCancel').onclick=function(){ $('modalBg').classList.add('hidden'); };
   $('modalOk').onclick=function(){ $('modalBg').classList.add('hidden'); cb(); };
+  $('modalOk').focus();
+}
+function promptBox(title, label, defaultVal, inputType, cb){
+  $('modalTitle').textContent=title;
+  $('modalBody').classList.add('hidden');
+  $('modalInputWrap').classList.remove('hidden');
+  $('modalInputLabel').textContent=label;
+  var inp=$('modalInput');
+  inp.type=inputType||'text';
+  inp.value=defaultVal==null?'':String(defaultVal);
+  $('modalOk').className='primary';
+  $('modalOk').textContent='Submit';
+  $('modalBg').classList.remove('hidden');
+  function close(){ $('modalBg').classList.add('hidden'); inp.onkeydown=null; }
+  function submit(){ var v=inp.value; close(); cb(v); }
+  $('modalCancel').onclick=close;
+  $('modalOk').onclick=submit;
+  inp.onkeydown=function(e){
+    if(e.key==='Enter'){ e.preventDefault(); submit(); }
+    else if(e.key==='Escape'){ e.preventDefault(); close(); }
+  };
+  setTimeout(function(){ inp.focus(); inp.select(); }, 20);
 }
 function hideSplash(){
   var sp=$('bootSplash');
@@ -375,6 +487,10 @@ function sparkPaths(arr, maxFixed){
     var y = (H - P) - norm * (H - P * 2);
     pts.push(x.toFixed(1)+','+y.toFixed(1));
   }
+  if(vals.length === 1){
+    var ny = ((H - P) - Math.max(0, Math.min(1, (vals[0] - minV) / span)) * (H - P * 2)).toFixed(1);
+    return { line:'M0,'+ny+' L'+W+','+ny, area:'M0,'+ny+' L'+W+','+ny+' L'+W+','+H+' L0,'+H+' Z', max:maxV, min:minV, last:vals[0] };
+  }
   var line = 'M'+pts.join(' L');
   var firstX = pts[0].split(',')[0];
   var lastX = pts[pts.length-1].split(',')[0];
@@ -395,7 +511,13 @@ async function api(path, opts){
     headers['Content-Type']='application/json';
     if(S.csrf) headers['X-Yam-CSRF']=S.csrf;
   }
-  var r=await fetch(path,{method:opts.method||'GET',headers:headers,body:opts.body?JSON.stringify(opts.body):undefined,credentials:'same-origin'});
+  S.inFlight++;
+  var r;
+  try{
+    r=await fetch(path,{method:opts.method||'GET',headers:headers,body:opts.body?JSON.stringify(opts.body):undefined,credentials:'same-origin'});
+  }finally{
+    S.inFlight=Math.max(0,S.inFlight-1);
+  }
   var data={};
   try{ data=await r.json(); }catch(e){}
   if(r.status===401 && path!=='/api/admin/login'){
@@ -422,16 +544,19 @@ function showApp(sess){
   $('sideUser').textContent=S.user;
   if(sess.version) $('sideVer').textContent=sess.version;
   if(sess.hostname) $('sideHost').textContent=sess.hostname;
+  parseCurrentUrl();
+  syncUrl(S.tab, true);
   $('authScreen').classList.add('hidden');
   $('appShell').classList.remove('hidden');
   hideSplash();
   resetTimer();
-  loadTab(S.tab);
+  loadTab(S.tab, false, true);
 }
 function resetTimer(){
   if(S.timer){ clearInterval(S.timer); S.timer=null; }
   var ms=Number($('refreshSel').value||0);
   if(ms>0) S.timer=setInterval(function(){
+    if(S.inFlight>0) return;
     if(S.tab==='overview'||S.tab==='services'||S.tab==='tasks'||S.tab==='net'||S.tab==='logs') loadTab(S.tab, true);
   }, ms);
 }
@@ -491,7 +616,7 @@ function mountOverviewSkeleton(){
         '</div></div>' +
 
       '<div class="card"><div class="card-h"><h3>System Controls</h3><span class="mono muted" style="font-size:12px" id="ovNetAddr">-</span></div>' +
-        '<div class="field"><label for="ovHost">Hostname</label><div class="row"><input id="ovHost" style="flex:1;min-width:140px"><button id="ovHostBtn" class="primary sm" type="button">Save Hostname</button></div></div>' +
+        '<form id="ovHostForm" class="field"><label for="ovHost">Hostname</label><div class="row"><input id="ovHost" style="flex:1;min-width:140px"><button id="ovHostBtn" class="primary sm" type="submit">Save Hostname</button></div></form>' +
         '<div class="row" style="margin-top:14px">' +
           '<button id="ovFlush" class="sm" type="button">Flush Logs</button>' +
           '<button id="ovOpenConsole" class="sm" type="button">Open Console</button>' +
@@ -504,8 +629,9 @@ function mountOverviewSkeleton(){
         '</div></div>' +
     '</div>';
 
-  $('ovHostBtn').onclick=async function(){
-    try{ await api('/api/admin/hostname',{method:'POST',body:{hostname:$('ovHost').value}}); toast('Hostname updated'); loadOverview(true); }catch(e){ toast(e.message,true); }
+  $('ovHostForm').onsubmit=async function(e){
+    e.preventDefault();
+    try{ await api('/api/admin/hostname',{method:'POST',body:{hostname:$('ovHost').value}}); toast('Hostname updated'); loadOverview(true); }catch(err){ toast(err.message,true); }
   };
   $('ovFlush').onclick=async function(){
     try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); }
@@ -627,43 +753,64 @@ async function loadServices(silent){
   $('viewRoot').querySelectorAll('[data-svc]').forEach(function(b){
     b.onclick=async function(){
       var n=b.dataset.svc, a=b.dataset.act;
-      try{ await api('/api/admin/services',{method:'POST',body:{name:n,action:a}}); toast(n+': '+a); loadServices(); }catch(e){ toast(e.message,true); }
+      b.disabled=true;
+      try{
+        await api('/api/admin/services',{method:'POST',body:{name:n,action:a}});
+        toast(n+': '+a);
+        if(a==='start'||a==='stop'||a==='restart') await new Promise(function(r){ setTimeout(r, 300); });
+        loadServices();
+      }catch(e){ toast(e.message,true); b.disabled=false; }
     };
   });
 }
 
-async function loadTasks(silent){
-  if(silent && document.activeElement===$('tFilter')) return;
-  var prev = $('viewRoot').querySelector('.table-wrap');
-  var sy = prev ? prev.scrollTop : 0;
-  var d = await api('/api/admin/tasks');
-  S.renderedTab='tasks';
-  var f = (S.taskFilter||'').toLowerCase();
-  var list = d.tasks.filter(function(t){ return !f || t.name.toLowerCase().indexOf(f)!==-1 || String(t.pid)===f; });
-  var rows = list.map(function(t){
+function renderTaskRows(){
+  var d=S.tasksData; if(!d) return;
+  var f=(S.taskFilter||'').toLowerCase();
+  var list=d.tasks.filter(function(t){ return !f || t.name.toLowerCase().indexOf(f)!==-1 || String(t.pid)===f; });
+  var tbody=$('tasksBody'); if(!tbody) return;
+  tbody.innerHTML=list.map(function(t){
     return '<tr><td class="mono">'+t.pid+'</td><td class="mono">'+t.ppid+'</td><td class="mono"><b>'+esc(t.name)+'</b></td>' +
       '<td><span class="badge '+(t.state==='running'?'b-ok':'b-info')+'">'+esc(t.state)+'</span></td>' +
       '<td class="mono">'+(t.is_user?'user':'kern')+'</td><td class="mono">'+t.uid+'</td><td class="mono">'+t.cpu+'</td>' +
       '<td class="mono">'+t.nice+'</td><td class="mono">'+t.rss_kb+' KiB</td><td class="mono">'+t.ticks+'</td>' +
-      '<td>'+(t.pid>2?'<div class="row"><button class="sm" type="button" data-nice="'+t.pid+'" data-cur="'+t.nice+'">Nice</button><button class="sm" type="button" data-sig="'+t.pid+'" data-s="15">TERM</button><button class="sm danger" type="button" data-sig="'+t.pid+'" data-s="9">KILL</button></div>':'<span class="dim">protected</span>')+'</td></tr>';
-  }).join('');
-  $('viewRoot').innerHTML = '<div class="card"><div class="card-h"><h3>Processes ('+d.summary.total+' total, '+d.summary.running+' running)</h3><input id="tFilter" placeholder="Filter name or PID..." value="'+esc(S.taskFilter)+'" style="width:220px;max-width:100%"></div>' +
-    '<div class="table-wrap"><table><thead><tr><th>PID</th><th>PPID</th><th>Name</th><th>State</th><th>Ring</th><th>UID</th><th>CPU</th><th>Nice</th><th>RSS</th><th>Ticks</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
-  var tw = $('viewRoot').querySelector('.table-wrap'); if(tw && silent) tw.scrollTop = sy;
-  $('tFilter').oninput=function(){ S.taskFilter=this.value; loadTasks(); };
-  $('viewRoot').querySelectorAll('[data-sig]').forEach(function(b){
+      '<td>'+(t.pid>2?'<div class="row"><button class="sm" type="button" data-nice="'+t.pid+'" data-cur="'+t.nice+'">Nice</button><button class="sm" type="button" data-sig="'+t.pid+'" data-s="15">TERM</button><button class="sm danger" type="button" data-kill="'+t.pid+'">KILL</button></div>':'<span class="dim">protected</span>')+'</td></tr>';
+  }).join('') || '<tr><td colspan="11" class="muted">No matching processes</td></tr>';
+  tbody.querySelectorAll('[data-sig]').forEach(function(b){
     b.onclick=async function(){
       var pid=Number(b.dataset.sig), sig=Number(b.dataset.s);
       try{ await api('/api/admin/tasks',{method:'POST',body:{pid:pid,action:'signal',sig:sig}}); toast('Signal '+sig+' -> PID '+pid); loadTasks(); }catch(e){ toast(e.message,true); }
     };
   });
-  $('viewRoot').querySelectorAll('[data-nice]').forEach(function(b){
+  tbody.querySelectorAll('[data-kill]').forEach(function(b){
     b.onclick=async function(){
-      var pid=Number(b.dataset.nice), v=prompt('New nice (-20..19):', b.dataset.cur);
-      if(v===null) return;
-      try{ await api('/api/admin/tasks',{method:'POST',body:{pid:pid,action:'nice',nice:Number(v)}}); toast('Nice updated'); loadTasks(); }catch(e){ toast(e.message,true); }
+      var pid=Number(b.dataset.kill);
+      try{ await api('/api/admin/tasks',{method:'POST',body:{pid:pid,action:'kill'}}); toast('Killed PID '+pid); loadTasks(); }catch(e){ toast(e.message,true); }
     };
   });
+  tbody.querySelectorAll('[data-nice]').forEach(function(b){
+    b.onclick=function(){
+      var pid=Number(b.dataset.nice);
+      promptBox('Set Priority (Nice)','New nice (-20..19) for PID '+pid, b.dataset.cur, 'number', async function(v){
+        if(v==='') return;
+        try{ await api('/api/admin/tasks',{method:'POST',body:{pid:pid,action:'nice',nice:Number(v)}}); toast('Nice updated'); loadTasks(); }catch(e){ toast(e.message,true); }
+      });
+    };
+  });
+}
+
+async function loadTasks(silent){
+  var d = await api('/api/admin/tasks');
+  if(S.tab!=='tasks') return;
+  S.tasksData = d;
+  if(S.renderedTab!=='tasks' || !$('tasksBody')){
+    S.renderedTab='tasks';
+    $('viewRoot').innerHTML = '<div class="card"><div class="card-h"><h3 id="tasksTitle"></h3><input id="tFilter" placeholder="Filter name or PID..." value="'+esc(S.taskFilter)+'" style="width:220px;max-width:100%"></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>PID</th><th>PPID</th><th>Name</th><th>State</th><th>Ring</th><th>UID</th><th>CPU</th><th>Nice</th><th>RSS</th><th>Ticks</th><th>Actions</th></tr></thead><tbody id="tasksBody"></tbody></table></div></div>';
+    $('tFilter').oninput=function(){ S.taskFilter=this.value; renderTaskRows(); };
+  }
+  $('tasksTitle').textContent='Processes ('+d.summary.total+' total, '+d.summary.running+' running)';
+  renderTaskRows();
 }
 
 async function loadNet(silent){
@@ -676,7 +823,8 @@ async function loadNet(silent){
     return '<tr><td class="mono">'+esc(s.proto)+'</td><td class="mono">'+esc(s.local_ip)+':'+s.local_port+'</td><td class="mono">'+esc(s.remote_ip)+':'+s.remote_port+'</td><td><span class="badge '+(s.state==='LISTEN'||s.state==='ESTABLISHED'?'b-ok':'b-info')+'">'+esc(s.state)+'</span></td><td class="mono">'+s.rx_queued+'</td></tr>';
   }).join('') || '<tr><td colspan="5" class="muted">No active sockets</td></tr>';
   var ruleRows = fr.rules.map(function(r){
-    return '<tr><td class="mono">'+r.id+'</td><td><span class="badge '+(r.action===1?'b-err':'b-ok')+'">'+(actNames[r.action]||r.action)+'</span></td><td class="mono">'+(dirNames[r.dir]||r.dir)+'</td><td class="mono">'+(prNames[r.proto]||r.proto)+'</td><td class="mono">'+esc(r.src_ip)+'</td><td class="mono">'+esc(r.dst_ip)+':'+r.dst_port+'</td><td class="mono">'+r.hits+' / '+r.drops+'</td><td><button class="sm danger" type="button" data-yfwdel="'+r.id+'">Del</button></td></tr>';
+    var srcLbl = r.src_ip==='0.0.0.0'?'any':(r.src_ip+(r.src_mask==='255.255.255.255'?'/32':(' ('+r.src_mask+')')));
+    return '<tr><td class="mono">'+r.id+'</td><td><span class="badge '+(r.action===1?'b-err':'b-ok')+'">'+(actNames[r.action]||r.action)+'</span></td><td class="mono">'+(dirNames[r.dir]||r.dir)+'</td><td class="mono">'+(prNames[r.proto]||r.proto)+'</td><td class="mono">'+esc(srcLbl)+'</td><td class="mono">'+esc(r.dst_ip)+':'+r.dst_port+'</td><td class="mono">'+r.hits+' / '+r.drops+'</td><td><button class="sm danger" type="button" data-yfwdel="'+r.id+'">Del</button></td></tr>';
   }).join('') || '<tr><td colspan="8" class="muted">No rules</td></tr>';
   $('viewRoot').innerHTML =
     '<div class="grid g2">' +
@@ -703,7 +851,15 @@ async function loadNet(silent){
     '<div class="card"><div class="card-h"><h3>Active Sockets ('+nr.sockets.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>Proto</th><th>Local</th><th>Remote</th><th>State</th><th>RX Q</th></tr></thead><tbody>'+sockRows+'</tbody></table></div></div>';
   $('netForm').onsubmit=async function(e){
     e.preventDefault();
-    try{ await api('/api/admin/net/config',{method:'POST',body:{mode:$('nMode').value,ip:$('nIp').value,prefix:Number($('nPfx').value),gateway:$('nGw').value,dns:$('nDns').value}}); toast('Network config saved'); loadNet(); }catch(err){ toast(err.message,true); }
+    var mode=$('nMode').value, ip=$('nIp').value.trim(), pfx=Number($('nPfx').value), gw=$('nGw').value.trim(), dns=$('nDns').value.trim();
+    async function saveNet(){
+      try{ await api('/api/admin/net/config',{method:'POST',body:{mode:mode,ip:ip,prefix:pfx,gateway:gw,dns:dns}}); toast('Network config saved'); loadNet(); }catch(err){ toast(err.message,true); }
+    }
+    if(mode==='static' && ip!==nr.iface.ip){
+      confirmBox('Change Static IP','Changing IP from '+nr.iface.ip+' to '+ip+' may disconnect this admin session. Continue?', saveNet);
+    } else {
+      saveNet();
+    }
   };
   $('yfwForm').onsubmit=async function(e){
     e.preventDefault();
@@ -731,40 +887,54 @@ async function loadStorage(){
   }).join('');
   var dirRows = fs.entries.map(function(e){
     var full = (S.fsPath==='/'?'':S.fsPath)+'/'+e.name;
-    return '<tr><td class="mono">'+(e.is_dir?'[D] ':'[F] ')+'<a href="#" data-open="'+esc(full)+'" data-dir="'+(e.is_dir?1:0)+'" style="color:var(--text);text-decoration:none">'+esc(e.name)+'</a></td><td class="mono">'+(e.is_dir?'-':fmtBytes(e.size))+'</td><td>'+(e.is_dir?'':'<button class="sm danger" type="button" data-del="'+esc(full)+'">Del</button>')+'</td></tr>';
+    var active = (!e.is_dir && full===S.edPath) ? ' style="background:var(--accent-soft)"' : '';
+    return '<tr'+active+'><td class="mono">'+(e.is_dir?'[D] ':'[F] ')+'<a href="#" data-open="'+esc(full)+'" data-dir="'+(e.is_dir?1:0)+'" style="color:var(--text);text-decoration:none">'+esc(e.name)+'</a></td><td class="mono">'+(e.is_dir?'-':fmtBytes(e.size))+'</td><td>'+(e.is_dir?'':'<button class="sm danger" type="button" data-del="'+esc(full)+'">Del</button>')+'</td></tr>';
   }).join('') || '<tr><td colspan="3" class="muted">(empty directory)</td></tr>';
   $('viewRoot').innerHTML =
     '<div class="grid g2">' +
       '<div class="card"><div class="card-h"><h3>Block Devices</h3></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Kind</th><th>Size</th><th>Geometry</th><th>Crypto</th></tr></thead><tbody>'+blkRows+'</tbody></table></div></div>' +
       '<div class="card"><div class="card-h"><h3>Mounts</h3></div><div class="table-wrap"><table><thead><tr><th>Mount</th><th>FS</th><th>Device</th><th>Durability</th></tr></thead><tbody>'+mntRows+'</tbody></table></div></div>' +
     '</div>' +
-    '<div class="card"><div class="card-h"><h3>File Explorer</h3><div class="row"><input id="fsPathIn" class="mono" value="'+esc(S.fsPath)+'" style="width:240px;max-width:100%"><button id="fsGo" class="sm" type="button">Go</button><button id="fsUp" class="sm" type="button">Up</button><button id="fsMkdir" class="sm" type="button">New Dir</button><button id="fsNew" class="sm primary" type="button">New File</button></div></div>' +
+    '<div class="card"><div class="card-h"><h3>File Explorer</h3><div class="row"><input id="fsPathIn" class="mono" value="'+esc(S.fsPath)+'" style="width:240px;max-width:100%"><button id="fsGo" class="sm" type="button">Go</button><button id="fsUp" class="sm" type="button">Up</button><button id="fsRef" class="sm" type="button">Refresh</button><button id="fsMkdir" class="sm" type="button">New Dir</button><button id="fsNew" class="sm primary" type="button">New File</button></div></div>' +
       '<div class="grid g2" style="margin-bottom:0">' +
         '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th></th></tr></thead><tbody>'+dirRows+'</tbody></table></div>' +
-        '<div><div class="row" style="margin-bottom:8px"><input id="edPath" class="mono" placeholder="/tmp/file.txt" style="flex:1;min-width:120px"><button id="edSave" class="primary sm" type="button">Save</button></div><textarea id="edBody" class="mono" rows="14" style="width:100%" placeholder="Select a file to inspect or edit..."></textarea></div>' +
+        '<div>'+(S.edBinary?'<div class="alert">Binary file detected — editing disabled to prevent corruption.</div>':'')+'<div class="row" style="margin-bottom:8px"><input id="edPath" class="mono" placeholder="/tmp/file.txt" value="'+esc(S.edPath)+'" style="flex:1;min-width:120px"><button id="edSave" class="primary sm" type="button"'+(S.edBinary?' disabled':'')+'>Save</button></div><textarea id="edBody" class="mono" rows="14" style="width:100%" placeholder="Select a file to inspect or edit..."'+(S.edBinary?' disabled':'')+'>'+esc(S.edBody)+'</textarea></div>' +
       '</div></div>';
-  $('fsGo').onclick=function(){ S.fsPath=$('fsPathIn').value.trim()||'/'; loadStorage(); };
-  $('fsUp').onclick=function(){ var p=S.fsPath.replace(/\/+$/,''); var i=p.lastIndexOf('/'); S.fsPath=i>0?p.slice(0,i):'/'; loadStorage(); };
-  $('fsMkdir').onclick=async function(){
-    var n=prompt('New folder name:'); if(!n) return;
-    var p=(S.fsPath==='/'?'':S.fsPath)+'/'+n;
-    try{ await api('/api/admin/fs/mkdir',{method:'POST',body:{path:p}}); toast('Created '+p); loadStorage(); }catch(e){ toast(e.message,true); }
+  $('fsGo').onclick=function(){ S.fsPath=$('fsPathIn').value.trim()||'/'; syncUrl('storage',false); loadStorage(); };
+  $('fsPathIn').onkeydown=function(e){ if(e.key==='Enter'){ e.preventDefault(); $('fsGo').click(); } };
+  $('fsRef').onclick=function(){ loadStorage(); };
+  $('fsUp').onclick=function(){ var p=S.fsPath.replace(/\/+$/,''); var i=p.lastIndexOf('/'); S.fsPath=i>0?p.slice(0,i):'/'; syncUrl('storage',false); loadStorage(); };
+  $('fsMkdir').onclick=function(){
+    promptBox('Create Directory','New folder name inside '+S.fsPath, '', 'text', async function(n){
+      n=(n||'').trim(); if(!n) return;
+      var p=(S.fsPath==='/'?'':S.fsPath)+'/'+n;
+      try{ await api('/api/admin/fs/mkdir',{method:'POST',body:{path:p}}); toast('Created '+p); loadStorage(); }catch(e){ toast(e.message,true); }
+    });
   };
-  $('fsNew').onclick=function(){ $('edPath').value=(S.fsPath==='/'?'':S.fsPath)+'/newfile.txt'; $('edBody').value=''; $('edPath').focus(); };
+  $('fsNew').onclick=function(){ S.edBinary=false; S.edPath=(S.fsPath==='/'?'':S.fsPath)+'/newfile.txt'; S.edBody=''; loadStorage(); };
+  $('edPath').oninput=function(){ S.edPath=this.value; };
+  $('edBody').oninput=function(){ S.edBody=this.value; };
   $('edSave').onclick=async function(){
-    try{ var r=await api('/api/admin/fs/write',{method:'POST',body:{path:$('edPath').value,content:$('edBody').value}}); toast('Saved '+r.bytes+' bytes'); loadStorage(); }catch(e){ toast(e.message,true); }
+    S.edPath=$('edPath').value; S.edBody=$('edBody').value;
+    try{ var r=await api('/api/admin/fs/write',{method:'POST',body:{path:S.edPath,content:S.edBody}}); toast('Saved '+r.bytes+' bytes'); loadStorage(); }catch(e){ toast(e.message,true); }
   };
   $('viewRoot').querySelectorAll('[data-open]').forEach(function(a){
     a.onclick=async function(e){
       e.preventDefault();
       var p=a.dataset.open;
-      if(a.dataset.dir==='1'){ S.fsPath=p; loadStorage(); return; }
-      try{ var r=await api('/api/admin/fs/read?path='+encodeURIComponent(p)); $('edPath').value=r.path; $('edBody').value=r.content; if(r.truncated) toast('File truncated at 32 KiB'); }catch(err){ toast(err.message,true); }
+      if(a.dataset.dir==='1'){ S.fsPath=p; syncUrl('storage',false); loadStorage(); return; }
+      try{
+        var r=await api('/api/admin/fs/read?path='+encodeURIComponent(p));
+        S.edPath=r.path; S.edBody=r.content||''; S.edBinary=!!r.is_binary;
+        if(r.is_binary) toast('Binary file (edit disabled)');
+        else if(r.truncated) toast('File truncated at 32 KiB');
+        loadStorage();
+      }catch(err){ toast(err.message,true); }
     };
   });
   $('viewRoot').querySelectorAll('[data-del]').forEach(function(b){
     b.onclick=function(){ var p=b.dataset.del; confirmBox('Delete File','Delete '+p+'?',async function(){
-      try{ await api('/api/admin/fs/delete',{method:'POST',body:{path:p}}); toast('Deleted '+p); loadStorage(); }catch(e){ toast(e.message,true); }
+      try{ await api('/api/admin/fs/delete',{method:'POST',body:{path:p}}); if(S.edPath===p){ S.edPath=''; S.edBody=''; S.edBinary=false; } toast('Deleted '+p); loadStorage(); }catch(e){ toast(e.message,true); }
     }); };
   });
 }
@@ -789,15 +959,21 @@ async function loadUsers(){
     try{ await api('/api/admin/users',{method:'POST',body:{action:'create',user:$('uName').value,password:$('uPass').value,admin:$('uAdmin').checked}}); toast('User created'); loadUsers(); }catch(err){ toast(err.message,true); }
   };
   $('viewRoot').querySelectorAll('[data-pw]').forEach(function(b){
-    b.onclick=async function(){
-      var pw=prompt('New password for '+b.dataset.pw+':'); if(!pw) return;
-      try{ await api('/api/admin/users',{method:'POST',body:{action:'passwd',user:b.dataset.pw,password:pw}}); toast('Password updated'); }catch(e){ toast(e.message,true); }
+    b.onclick=function(){
+      var u=b.dataset.pw;
+      promptBox('Change Password','New password for '+u+' (min 4 chars):', '', 'password', async function(pw){
+        if(!pw) return;
+        try{ await api('/api/admin/users',{method:'POST',body:{action:'passwd',user:u,password:pw}}); toast('Password updated'); }catch(e){ toast(e.message,true); }
+      });
     };
   });
   $('viewRoot').querySelectorAll('[data-key]').forEach(function(b){
-    b.onclick=async function(){
-      var k=prompt('Ed25519 pubkey hex (64 chars) for '+b.dataset.key+':'); if(!k) return;
-      try{ await api('/api/admin/users',{method:'POST',body:{action:'sshkey',user:b.dataset.key,pubkey_hex:k.trim()}}); toast('SSH key saved'); }catch(e){ toast(e.message,true); }
+    b.onclick=function(){
+      var u=b.dataset.key;
+      promptBox('Set SSH Key','Ed25519 pubkey hex (64 chars) for '+u+':', '', 'text', async function(k){
+        k=(k||'').trim(); if(!k) return;
+        try{ await api('/api/admin/users',{method:'POST',body:{action:'sshkey',user:u,pubkey_hex:k}}); toast('SSH key saved'); }catch(e){ toast(e.message,true); }
+      });
     };
   });
   $('viewRoot').querySelectorAll('[data-udel]').forEach(function(b){
@@ -811,15 +987,21 @@ async function loadPackages(){
   var d = await api('/api/admin/packages');
   S.renderedTab='packages';
   var rows = d.packages.map(function(p){
-    return '<tr><td class="mono"><b>'+esc(p.name)+'</b></td><td class="mono">'+esc(p.version)+'</td><td class="mono">'+esc(p.install_path)+'</td><td><button class="sm danger" type="button" data-prm="'+esc(p.name)+'">Remove</button></td></tr>';
+    return '<tr><td class="mono"><b>'+esc(p.name)+'</b></td><td class="mono">'+esc(p.version)+'</td><td class="mono">'+esc(p.install_path)+'</td><td><div class="row"><button class="sm primary" type="button" data-pins="'+esc(p.name)+'">Install</button><button class="sm danger" type="button" data-prm="'+esc(p.name)+'">Remove</button></div></td></tr>';
   }).join('') || '<tr><td colspan="4" class="muted">No cached packages yet</td></tr>';
   $('viewRoot').innerHTML = '<div class="card"><div class="card-h"><h3>ypkg Packages</h3><span class="badge '+(d.index_ready?'b-ok':'b-warn')+'">'+(d.index_ready?'INDEX READY':'NO INDEX')+'</span></div>' +
     '<form id="pkgRef" class="row" style="margin-bottom:14px"><input id="pkgUrl" placeholder="https://example.com/yamos/index.txt" style="flex:1;min-width:180px"><button class="primary sm" type="submit">Refresh Index</button></form>' +
-    '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Version</th><th>Install Path</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Version</th><th>Install Path</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
   $('pkgRef').onsubmit=async function(e){
     e.preventDefault();
     try{ var r=await api('/api/admin/packages',{method:'POST',body:{action:'refresh',url:$('pkgUrl').value}}); toast(r.message||'Index refreshed'); loadPackages(); }catch(err){ toast(err.message,true); }
   };
+  $('viewRoot').querySelectorAll('[data-pins]').forEach(function(b){
+    b.onclick=async function(){
+      b.disabled=true;
+      try{ var r=await api('/api/admin/packages',{method:'POST',body:{action:'install',name:b.dataset.pins}}); toast(r.message||('Installed '+b.dataset.pins)); loadPackages(); }catch(e){ toast(e.message,true); b.disabled=false; }
+    };
+  });
   $('viewRoot').querySelectorAll('[data-prm]').forEach(function(b){
     b.onclick=async function(){
       try{ await api('/api/admin/packages',{method:'POST',body:{action:'remove',name:b.dataset.prm}}); toast('Removed '+b.dataset.prm); loadPackages(); }catch(e){ toast(e.message,true); }
@@ -827,43 +1009,71 @@ async function loadPackages(){
   });
 }
 
-async function loadLogs(silent){
-  if(silent && document.activeElement===$('lFilt')) return;
-  var terms = $('viewRoot').querySelectorAll('.term');
-  var s0 = terms[0] ? terms[0].scrollTop : null;
-  var s1 = terms[1] ? terms[1].scrollTop : null;
-  var res = await Promise.all([api('/api/admin/logs'), api('/api/admin/audit')]);
-  var l=res[0], a=res[1];
-  S.renderedTab='logs';
-  var f = (S.logFilter||'').toLowerCase();
-  var lines = l.lines.filter(function(x){ return !f || x.text.toLowerCase().indexOf(f)!==-1; })
+function renderKlogText(){
+  var l=S.logsData; if(!l) return;
+  var pre=$('klogPre'); if(!pre) return;
+  var f=(S.logFilter||'').toLowerCase();
+  pre.textContent=l.lines.filter(function(x){ return !f || x.text.toLowerCase().indexOf(f)!==-1; })
     .map(function(x){ return '['+(x.ms/1000).toFixed(3).padStart(9,' ')+'] '+x.text; }).join('\n');
-  var aud = a.lines.slice(-100).join('\n') || '(no audit entries)';
-  $('viewRoot').innerHTML =
-    '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>Kernel Log Ring ('+l.total+' lines)</h3><div class="row"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear</button></div></div><pre class="term">'+esc(lines)+'</pre></div>' +
-    '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+')</h3></div><pre class="term" style="height:240px">'+esc(aud)+'</pre></div>';
-  var nterms = $('viewRoot').querySelectorAll('.term');
-  if(nterms[0]) nterms[0].scrollTop = (silent && s0!=null) ? s0 : nterms[0].scrollHeight;
-  if(nterms[1]) nterms[1].scrollTop = (silent && s1!=null) ? s1 : nterms[1].scrollHeight;
-  $('lFilt').oninput=function(){ S.logFilter=this.value; loadLogs(); };
-  $('lFlush').onclick=async function(){ try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); } };
-  $('lClr').onclick=async function(){ try{ await api('/api/admin/logs',{method:'POST',body:{action:'clear'}}); toast('Log ring cleared'); loadLogs(); }catch(e){ toast(e.message,true); } };
+}
+
+async function loadLogs(silent){
+  var res = await Promise.all([api('/api/admin/logs'), api('/api/admin/audit')]);
+  if(S.tab!=='logs') return;
+  var l=res[0], a=res[1];
+  S.logsData=l; S.auditData=a;
+  var s0 = $('klogPre') ? $('klogPre').scrollTop : null;
+  var s1 = $('audPre') ? $('audPre').scrollTop : null;
+  if(S.renderedTab!=='logs' || !$('klogPre')){
+    S.renderedTab='logs';
+    $('viewRoot').innerHTML =
+      '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 id="klogTitle"></h3><div class="row"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear</button></div></div><pre id="klogPre" class="term"></pre></div>' +
+      '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+')</h3></div><pre id="audPre" class="term" style="height:240px"></pre></div>';
+    $('lFilt').oninput=function(){ S.logFilter=this.value; renderKlogText(); };
+    $('lFlush').onclick=async function(){ try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); } };
+    $('lClr').onclick=async function(){ try{ await api('/api/admin/logs',{method:'POST',body:{action:'clear'}}); toast('Log ring cleared'); loadLogs(); }catch(e){ toast(e.message,true); } };
+  }
+  $('klogTitle').textContent='Kernel Log Ring ('+l.total+' lines)';
+  renderKlogText();
+  $('audPre').textContent=a.lines.slice(-100).join('\n') || '(no audit entries)';
+  $('klogPre').scrollTop = (silent && s0!=null) ? s0 : $('klogPre').scrollHeight;
+  $('audPre').scrollTop = (silent && s1!=null) ? s1 : $('audPre').scrollHeight;
 }
 
 function loadConsole(){
   S.renderedTab='console';
   $('viewRoot').innerHTML =
     '<div class="card"><div class="card-h"><h3>YamOS Command Console</h3></div>' +
-      '<div class="muted" style="font-size:12.5px;margin-bottom:10px">Built-ins: <span class="mono">ver</span>, <span class="mono">uname -a</span>, <span class="mono">uptime</span>, <span class="mono">hostname</span>, <span class="mono">whoami</span>, <span class="mono">mem</span>, <span class="mono">mounts</span> &middot; Or run <span class="mono">/bin/*</span> (e.g. <span class="mono">spid3r-hello</span>, <span class="mono">yaudit --verify</span>).</div>' +
-      '<pre id="termOut" class="term">'+esc(S.termLog||'YamOS Admin Console ready.\n')+'</pre>' +
-      '<form id="termForm" class="row" style="margin-top:10px"><input id="termIn" class="mono" placeholder="Enter command..." style="flex:1;min-width:160px"><button class="primary sm" type="submit">Run</button><button id="termClr" class="sm" type="button">Clear</button></form>' +
+      '<div class="chips">' +
+        ['help','ls /','ps','services','net','df','mem','mounts','spid3r-hello'].map(function(c){
+          return '<button type="button" class="chip" data-cmd="'+esc(c)+'">'+esc(c)+'</button>';
+        }).join('') +
+      '</div>' +
+      '<pre id="termOut" class="term">'+esc(S.termLog||'YamOS Admin Console ready. Type "help" for built-ins.\n')+'</pre>' +
+      '<form id="termForm" class="row" style="margin-top:10px"><input id="termIn" class="mono" placeholder="Enter command (Up/Down for history)..." style="flex:1;min-width:160px"><button class="primary sm" type="submit">Run</button><button id="termClr" class="sm" type="button">Clear</button></form>' +
     '</div>';
   $('termOut').scrollTop = $('termOut').scrollHeight;
   $('termClr').onclick=function(){ S.termLog=''; $('termOut').textContent=''; };
+  $('viewRoot').querySelectorAll('[data-cmd]').forEach(function(b){
+    b.onclick=function(){ $('termIn').value=b.dataset.cmd; $('termForm').dispatchEvent(new Event('submit')); };
+  });
+  $('termIn').onkeydown=function(e){
+    if(e.key==='ArrowUp' && S.termHist.length){
+      e.preventDefault();
+      if(S.termIdx<S.termHist.length-1) S.termIdx++;
+      $('termIn').value=S.termHist[S.termHist.length-1-S.termIdx];
+    } else if(e.key==='ArrowDown'){
+      e.preventDefault();
+      if(S.termIdx>0){ S.termIdx--; $('termIn').value=S.termHist[S.termHist.length-1-S.termIdx]; }
+      else { S.termIdx=-1; $('termIn').value=''; }
+    }
+  };
   $('termForm').onsubmit=async function(e){
     e.preventDefault();
     var cmd=$('termIn').value.trim(); if(!cmd) return;
     $('termIn').value='';
+    S.termHist.push(cmd); S.termIdx=-1;
+    if(cmd==='clear'){ S.termLog=''; $('termOut').textContent=''; return; }
     S.termLog += '$ '+cmd+'\n';
     $('termOut').textContent=S.termLog;
     try{
@@ -875,12 +1085,513 @@ function loadConsole(){
   };
 }
 
-var loaders = { overview:loadOverview, services:loadServices, tasks:loadTasks, net:loadNet, storage:loadStorage, users:loadUsers, packages:loadPackages, logs:loadLogs, console:loadConsole };
-var titles  = { overview:'Overview', services:'Services', tasks:'Processes', net:'Network & Firewall', storage:'Storage & Files', users:'Users', packages:'Packages', logs:'Logs & Audit', console:'Console' };
+/* ---- Spid3rWeb & YamWeb Apps Manager (/admin/apps) ---- */
+async function loadApps(silent){
+  if(silent) return;
+  var d = await api('/api/admin/apps');
+  S.renderedTab='apps';
+  var st = d.stack || {};
+  function sbadge(x){ return '<span class="badge '+(x&&x.running?'b-ok':'b-warn')+'">'+(x&&x.running?'RUNNING':esc((x&&x.state)||'stopped'))+'</span>'; }
+  var binOpts = (d.binaries||['/bin/yamweb-app']).map(function(b){ return '<option value="'+esc(b)+'">'+esc(b)+'</option>'; }).join('');
+  var siteRows = (d.sites||[]).map(function(s){
+    var dbBtn = '<button class="sm" type="button" data-opendb="'+esc(s.db_driver)+'" data-dsn="'+esc(s.db_dsn)+'">Open in Studio</button>';
+    var vhostUrl = 'http://'+encodeURIComponent(s.host)+':8080/';
+    return '<tr>' +
+      '<td class="mono"><a href="'+esc(vhostUrl)+'" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);font-weight:700;text-decoration:none">'+esc(s.host)+'</a><div class="dim" style="font-size:11px">'+esc(s.doc_root)+'</div></td>' +
+      '<td class="mono">'+esc(s.app)+'</td>' +
+      '<td class="mono">'+esc(s.upstream)+'</td>' +
+      '<td><span class="badge b-info">'+esc(s.db_driver)+'</span> '+dbBtn+'</td>' +
+      '<td><span class="badge '+(s.tls==='acme'?'b-ok':'b-info')+'">'+esc(s.tls)+'</span> <span class="badge '+(s.waf==='on'?'b-ok':'b-warn')+'">WAF '+esc(s.waf)+'</span></td>' +
+      '<td>'+(s.has_env?'<span class="badge b-ok">.env</span>':'<span class="badge b-warn">no .env</span>')+' '+(s.has_spider_toml?'<span class="badge b-ok">toml</span>':'')+'</td>' +
+      '<td><div class="row"><a class="btn sm primary" href="http://127.0.0.1:8080/" target="_blank" rel="noopener noreferrer">Preview</a><button class="sm" type="button" data-editenv="'+esc(s.host)+'">.env</button><button class="sm danger" type="button" data-delapp="'+esc(s.host)+'">Delete</button></div></td>' +
+    '</tr>';
+  }).join('') || '<tr><td colspan="7" class="muted">No sites configured yet. Use the installer below to create a Spid3rWeb workspace.</td></tr>';
 
-async function loadTab(tab, silent){
+  var envCard = '';
+  if(S.apps.envHost){
+    envCard = '<div id="envCard" class="card" style="margin-top:14px"><div class="card-h"><h3>.env Editor &mdash; <span class="mono">'+esc(S.apps.envHost)+'</span></h3><div class="row"><button id="envClose" class="sm" type="button">Close</button><button id="envSave" class="primary sm" type="button">Save .env</button></div></div>' +
+      '<textarea id="envBody" class="mono" rows="10" style="width:100%">'+esc(S.apps.envText)+'</textarea></div>';
+  }
+
+  $('viewRoot').innerHTML =
+    '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>Web Hosting Stack</h3><div class="row">' +
+      '<button id="appStartStack" class="primary sm" type="button">Start Web Stack</button>' +
+      '<button id="appStopStack" class="sm danger" type="button">Stop Stack</button>' +
+      '<button id="appReload" class="sm" type="button">Reload Proxy</button>' +
+    '</div></div>' +
+    '<div class="row" style="gap:14px">' +
+      '<div><span class="dim">YamWeb Proxy:</span> '+sbadge(st.yamweb)+'</div>' +
+      '<div><span class="dim">Spid3r Worker:</span> '+sbadge(st.yamweb_app)+'</div>' +
+      '<div><span class="dim">PG16:</span> '+sbadge(st.pg16d)+'</div>' +
+      '<div><span class="dim">MySQL 8.4:</span> '+sbadge(st.mysqld)+'</div>' +
+    '</div>' +
+    '<div class="muted mono" style="font-size:11.5px;margin-top:10px">Live endpoints: <a href="http://127.0.0.1:8080/" target="_blank" rel="noopener noreferrer" style="color:var(--accent2)">http://127.0.0.1:8080/</a> &middot; <a href="http://127.0.0.1:8080/api/health" target="_blank" rel="noopener noreferrer" style="color:var(--accent2)">http://127.0.0.1:8080/api/health</a> &middot; Test vhost: curl -H "Host: &lt;host&gt;" http://127.0.0.1:8080/</div></div>' +
+    '<div class="grid g2">' +
+      '<div class="card"><div class="card-h"><h3>Install Spid3rWeb Site</h3></div>' +
+        '<form id="appInstallForm">' +
+          '<div class="row">' +
+            '<div class="field" style="flex:2;min-width:150px"><label>Hostname</label><input id="apHost" required placeholder="app.localhost"><div class="dim" style="font-size:11px;margin-top:4px">Use <span class="mono">*.localhost</span> (e.g. <span class="mono">mysite.localhost</span>) to open directly on <span class="mono">:8080</span> without editing <span class="mono">hosts</span>.</div></div>' +
+            '<div class="field" style="flex:1;min-width:130px"><label>Database</label><select id="apDb">' +
+              '<option value="sqlite">SQLite 3 (Recommended)</option>' +
+              '<option value="pg16">PostgreSQL 16 (pg16d)</option>' +
+              '<option value="mysql">MySQL 8.4 (mysqld)</option>' +
+              '<option value="ysbase">YSBASE (pgwire v3)</option>' +
+            '</select></div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="field" style="flex:1;min-width:140px"><label>App Binary</label><select id="apBin">'+binOpts+'</select></div>' +
+            '<div class="field" style="flex:1;min-width:130px"><label>Upstream</label><input id="apUp" value="127.0.0.1:9001"></div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="field" style="flex:1;min-width:100px"><label>TLS</label><select id="apTls"><option value="local">local</option><option value="acme">acme (Let\'s Encrypt)</option></select></div>' +
+            '<div class="field" style="flex:1;min-width:100px"><label>WAF</label><select id="apWaf"><option value="on">on</option><option value="off">off</option></select></div>' +
+            '<div class="field" style="flex:1;min-width:100px"><label>Rate Limit RPS</label><input id="apRl" type="number" min="10" max="100000" value="1000"></div>' +
+          '</div>' +
+          '<div class="row" style="gap:16px">' +
+            '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="apStart" type="checkbox" style="width:auto">Auto-start YamWeb &amp; DB</label></div>' +
+            '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="apDef" type="checkbox" checked style="width:auto">Set as default landing page</label></div>' +
+          '</div>' +
+          '<button class="primary sm" type="submit">Install Site &amp; Seed DB</button>' +
+        '</form></div>' +
+      '<div class="card"><div class="card-h"><h3>Deploy Custom spid3r_web AOT App</h3></div>' +
+        '<p class="muted" style="margin:0 0 10px;font-size:12.5px">Cross-compile any <span class="mono">needyamin/spid3r_web</span> project on your host to a native YamOS ELF binary, copy it to <span class="mono">/opt/apps/</span>, and select it in the installer.</p>' +
+        '<pre class="code-box">spid3r build server.mt \\\n  --target x86_64-unknown-yamos \\\n  --sysroot build/sysroot --release \\\n  -o /opt/apps/my-site.elf</pre>' +
+        '<p class="dim" style="margin:10px 0 0;font-size:12px">Installing a site generates a CSPRNG <span class="mono">APP_KEY</span>, standard <span class="mono">.env</span>, <span class="mono">spider.toml</span>, <span class="mono">/etc/yamos/sites/&lt;host&gt;.toml</span>, and seeds starter ORM tables (<span class="mono">migrations</span>, <span class="mono">users</span>, <span class="mono">tasks</span>) when using SQLite. Selecting <b>YSBASE</b> wires <span class="mono">SPID3R_PG_*</span> to your YSBASE profile.</p>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-h"><h3>Installed Sites ('+(d.sites||[]).length+')</h3></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>Host</th><th>App</th><th>Upstream</th><th>Database</th><th>Security</th><th>Config</th><th>Actions</th></tr></thead><tbody>'+siteRows+'</tbody></table></div></div>' +
+    envCard;
+
+  $('appStartStack').onclick=async function(){
+    $('appStartStack').disabled=true;
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'Stack started'); await new Promise(function(res){ setTimeout(res, 1200); }); loadApps(); }catch(e){ toast(e.message,true); $('appStartStack').disabled=false; }
+  };
+  $('appStopStack').onclick=async function(){
+    $('appStopStack').disabled=true;
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'stop_stack'}}); toast(r.message||'Stack stopped'); await new Promise(function(res){ setTimeout(res, 400); }); loadApps(); }catch(e){ toast(e.message,true); $('appStopStack').disabled=false; }
+  };
+  $('appReload').onclick=async function(){
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'reload'}}); toast(r.message||'Reload queued'); }catch(e){ toast(e.message,true); }
+  };
+  $('appInstallForm').onsubmit=async function(e){
+    e.preventDefault();
+    try{
+      var r=await api('/api/admin/apps/install',{method:'POST',body:{
+        host:$('apHost').value.trim(), db_driver:$('apDb').value, app:$('apBin').value,
+        upstream:$('apUp').value.trim(), tls:$('apTls').value, waf:$('apWaf').value,
+        rate_limit_rps:Number($('apRl').value||1000), start_stack:$('apStart').checked,
+        set_default:$('apDef').checked
+      }});
+      toast('Installed '+r.host+' ('+r.db_driver+')');
+      loadApps();
+    }catch(err){ toast(err.message,true); }
+  };
+  $('viewRoot').querySelectorAll('[data-opendb]').forEach(function(b){
+    b.onclick=function(){
+      var drv=b.dataset.opendb, dsn=b.dataset.dsn||'';
+      S.db.engine = (drv==='pg16'||drv==='mysql'||drv==='ysbase') ? drv : 'sqlite';
+      if(S.db.engine==='sqlite' && dsn.indexOf('sqlite://')===0) S.db.db = dsn.slice(9);
+      S.db.table=''; S.db.sub='browse';
+      loadTab('databases');
+    };
+  });
+  $('viewRoot').querySelectorAll('[data-editenv]').forEach(function(b){
+    b.onclick=async function(){
+      try{
+        var r=await api('/api/admin/apps/env?host='+encodeURIComponent(b.dataset.editenv));
+        S.apps.envHost=r.host; S.apps.envText=r.content||''; loadApps();
+      }catch(e){ toast(e.message,true); }
+    };
+  });
+  $('viewRoot').querySelectorAll('[data-delapp]').forEach(function(b){
+    b.onclick=function(){
+      var h=b.dataset.delapp;
+      confirmBox('Delete Site','Remove site config for '+h+'?',async function(){
+        try{ await api('/api/admin/apps/action',{method:'POST',body:{action:'delete',host:h}}); if(S.apps.envHost===h) S.apps.envHost=''; toast('Deleted '+h); loadApps(); }catch(e){ toast(e.message,true); }
+      });
+    };
+  });
+  if($('envClose')) $('envClose').onclick=function(){ S.apps.envHost=''; loadApps(); };
+  if($('envSave')) $('envSave').onclick=async function(){
+    try{ var r=await api('/api/admin/apps/env',{method:'POST',body:{host:S.apps.envHost,content:$('envBody').value}}); toast('Saved .env ('+r.bytes+' bytes)'); }catch(e){ toast(e.message,true); }
+  };
+  if($('envCard')) $('envCard').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+
+/* ---- Built-in YamDB Studio (/admin/databases) ---- */
+function csvEscape(v){
+  var s = v==null ? '' : String(v);
+  if(/[",\n\r]/.test(s)) return '"'+s.replace(/"/g,'""')+'"';
+  return s;
+}
+function triggerDownload(name, text, mime){
+  var blob = new Blob([text], {type:mime});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+}
+function renderResultTable(cols, rows){
+  if(!cols || !cols.length) return '<div class="muted" style="font-size:12.5px">No result rows returned.</div>';
+  var thead = cols.map(function(c){ return '<th>'+esc(typeof c==='string'?c:c.name)+'</th>'; }).join('');
+  var tbody = (rows||[]).map(function(r){
+    return '<tr>'+r.map(function(v){ return '<td class="mono">'+(v==null?'<span class="dim">NULL</span>':esc(v))+'</td>'; }).join('')+'</tr>';
+  }).join('') || '<tr><td colspan="'+cols.length+'" class="muted">(0 rows)</td></tr>';
+  return '<div class="table-wrap" style="max-height:380px"><table><thead><tr>'+thead+'</tr></thead><tbody>'+tbody+'</tbody></table></div>';
+}
+
+async function loadDatabases(silent, forceStatus){
+  if(silent) return;
+  if(!S.db.status || forceStatus){
+    S.db.status = await api('/api/admin/db/status');
+  }
+  var st = S.db.status;
+  var probe = st.probe || {};
+  var sqDbs = probe.sqlite_dbs || [];
+  var pg = probe.pg16||{}, my = probe.mysql||{}, ys = probe.ysbase||{};
+  var yp = st.ysbase_profile||{host:'127.0.0.1',port:5433,user:'ysbase',database:'ysbase'};
+  var pgSvc = (st.services&&st.services.pg16d)||{};
+  var mySvc = (st.services&&st.services.mysqld)||{};
+
+  var engDown = (S.db.engine==='pg16' && !pg.up) || (S.db.engine==='mysql' && !my.up) || (S.db.engine==='ysbase' && !ys.up);
+  var sqEmpty = (S.db.engine==='sqlite' && sqDbs.length===0 && !S.db.dbPicked);
+
+  if(S.db.engine==='sqlite' && sqDbs.length>0 && !sqDbs.some(function(x){ return x.path===S.db.db; })){
+    S.db.db = sqDbs[0].path;
+  }
+
+  var tRes = { ok:false, tables:[], error:'' };
+  if(!engDown && !sqEmpty){
+    var tUrl = '/api/admin/db/tables?engine='+encodeURIComponent(S.db.engine);
+    if(S.db.engine==='sqlite' && S.db.db) tUrl += '&db='+encodeURIComponent(S.db.db);
+    try{ tRes = await api(tUrl); }catch(e){ tRes = { ok:false, tables:[], error:e.message }; }
+  }
+  S.db.tables = tRes.tables || [];
+  if(S.db.table && !S.db.tables.some(function(t){ return t.name===S.db.table; })){
+    S.db.table = '';
+  }
+  if(!S.db.table && S.db.tables.length>0 && (S.db.sub==='browse'||S.db.sub==='structure')){
+    S.db.table = S.db.tables[0].name;
+    syncUrl('databases', true);
+  }
+
+  var bRes = null;
+  if(!engDown && !sqEmpty && S.db.table && (S.db.sub==='browse'||S.db.sub==='structure')){
+    var bUrl = '/api/admin/db/browse?engine='+encodeURIComponent(S.db.engine)+'&table='+encodeURIComponent(S.db.table)+'&limit='+S.db.limit+'&offset='+S.db.offset;
+    if(S.db.engine==='sqlite' && S.db.db) bUrl += '&db='+encodeURIComponent(S.db.db);
+    try{ bRes = await api(bUrl); }catch(e){ bRes = { ok:false, error:e.message }; }
+  }
+  S.db.browse = bRes;
+  S.renderedTab='databases';
+
+  var engCards =
+    '<div class="grid g-engines" style="margin-bottom:14px">' +
+      '<div class="eng-card'+(S.db.engine==='sqlite'?' active':'')+'">' +
+        '<div class="eng-top"><span class="eng-name">SQLite 3</span><span class="badge '+(probe.sqlite_ok!==false?'b-ok':'b-warn')+'">READY</span></div>' +
+        '<div class="eng-meta">'+sqDbs.length+' database file(s) &middot; WAL</div>' +
+        '<div class="row"><button class="sm'+(S.db.engine==='sqlite'?' primary':'')+'" type="button" data-eng="sqlite">Open</button><button id="newSqBtn" class="sm" type="button">+ New DB</button></div>' +
+      '</div>' +
+      '<div class="eng-card'+(S.db.engine==='pg16'?' active':'')+'">' +
+        '<div class="eng-top"><span class="eng-name">PostgreSQL 16</span><span class="badge '+(pg.up?'b-ok':'b-warn')+'">'+(pg.up?'UP :5432':'STOPPED')+'</span></div>' +
+        '<div class="eng-meta">'+esc(pg.version||'pg16d wire v3')+'</div>' +
+        '<div class="row"><button class="sm'+(S.db.engine==='pg16'?' primary':'')+'" type="button" data-eng="pg16">Open</button><button class="sm" type="button" data-dbsvc="pg16d" data-dbact="'+(pgSvc.running?'engine_stop':'engine_start')+'">'+(pgSvc.running?'Stop':'Start')+'</button></div>' +
+      '</div>' +
+      '<div class="eng-card'+(S.db.engine==='mysql'?' active':'')+'">' +
+        '<div class="eng-top"><span class="eng-name">MySQL 8.4</span><span class="badge '+(my.up?'b-ok':'b-warn')+'">'+(my.up?'UP :3306':'STOPPED')+'</span></div>' +
+        '<div class="eng-meta">'+esc(my.version||'mysqld v41')+'</div>' +
+        '<div class="row"><button class="sm'+(S.db.engine==='mysql'?' primary':'')+'" type="button" data-eng="mysql">Open</button><button class="sm" type="button" data-dbsvc="mysqld" data-dbact="'+(mySvc.running?'engine_stop':'engine_start')+'">'+(mySvc.running?'Stop':'Start')+'</button></div>' +
+      '</div>' +
+      '<div class="eng-card'+(S.db.engine==='ysbase'?' active':'')+'">' +
+        '<div class="eng-top"><span class="eng-name">YSBASE</span><span class="badge '+(ys.up?'b-ok':'b-info')+'">'+(ys.up?'UP':'STANDBY')+'</span></div>' +
+        '<div class="eng-meta">'+esc(yp.host)+':'+yp.port+' &middot; pgwire v3</div>' +
+        '<div class="row"><button class="sm'+(S.db.engine==='ysbase'?' primary':'')+'" type="button" data-eng="ysbase">Open</button><button id="ysCfgBtn" class="sm" type="button">Configure</button></div>' +
+      '</div>' +
+    '</div>';
+
+  var ysCfgBox = '';
+  if(S.db.showYsCfg){
+    ysCfgBox = '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>YSBASE Connection Profile (<span class="mono">/etc/yamos/ysbase.conf</span>)</h3><button id="ysCfgClose" class="sm" type="button">Close</button></div>' +
+      '<form id="ysCfgForm" class="row">' +
+        '<input id="ysHost" placeholder="127.0.0.1" value="'+esc(yp.host)+'" style="width:160px">' +
+        '<input id="ysPort" type="number" min="1" max="65535" value="'+yp.port+'" style="width:96px">' +
+        '<input id="ysUser" placeholder="ysbase" value="'+esc(yp.user)+'" style="width:130px">' +
+        '<input id="ysDb" placeholder="ysbase" value="'+esc(yp.database)+'" style="width:130px">' +
+        '<button class="primary sm" type="submit">Save Profile</button>' +
+      '</form></div>';
+  }
+
+  var dbPicker = '';
+  if(S.db.engine==='sqlite'){
+    var opts = sqDbs.map(function(x){ return '<option value="'+esc(x.path)+'"'+(x.path===S.db.db?' selected':'')+'>'+esc(x.path)+' ('+fmtBytes(x.size)+')</option>'; }).join('');
+    if(!sqDbs.some(function(x){ return x.path===S.db.db; })){
+      opts = '<option value="'+esc(S.db.db)+'" selected>'+esc(S.db.db)+' (new)</option>' + opts;
+    }
+    dbPicker = '<div class="field" style="margin-bottom:8px"><label>SQLite File</label><select id="sqPick">'+opts+'</select></div>';
+  }
+
+  var tblList = S.db.tables.map(function(t){
+    return '<button type="button" class="db-tbl'+(t.name===S.db.table?' active':'')+'" data-tbl="'+esc(t.name)+'"><span>'+esc(t.name)+'</span><span class="badge b-info">'+t.rows+'</span></button>';
+  }).join('') || '<div class="muted" style="font-size:12px;padding:6px">'+(tRes.error?esc(tRes.error):'No tables yet.')+'</div>';
+
+  var workHtml = '';
+  if(engDown){
+    var engLabel = S.db.engine==='pg16'?'PostgreSQL 16 (pg16d)':(S.db.engine==='mysql'?'MySQL 8.4 (mysqld)':'YSBASE ('+yp.host+':'+yp.port+')');
+    var svcBtn = S.db.engine==='ysbase'
+      ? '<button class="primary sm" type="button" id="ysQuickCfg">Configure YSBASE Profile</button>'
+      : '<button class="primary sm" type="button" data-dbsvc="'+(S.db.engine==='pg16'?'pg16d':'mysqld')+'" data-dbact="engine_start">Start '+esc(engLabel)+'</button>';
+    workHtml = '<div style="padding:18px 8px;text-align:center"><h3 style="margin:0 0 6px">'+esc(engLabel)+' is not running</h3><p class="muted" style="margin:0 0 14px;font-size:13px">Start the database daemon or configure the endpoint to browse tables and run SQL.</p>'+svcBtn+'</div>';
+  } else if(sqEmpty){
+    workHtml = '<div style="padding:18px 8px;text-align:center"><h3 style="margin:0 0 6px">No SQLite database yet</h3><p class="muted" style="margin:0 0 14px;font-size:13px">Create a starter WAL-mode SQLite database with Spid3rWeb ORM tables (<span class="mono">migrations</span>, <span class="mono">users</span>, <span class="mono">tasks</span>).</p><button class="primary sm" type="button" id="createStarterSq">+ Create /var/lib/sqlite/yamos.db</button></div>';
+  } else if(S.db.sub==='browse'){
+    if(!S.db.table){
+      workHtml = '<div class="muted">Select or create a table from the explorer on the left.</div>';
+    } else if(!bRes || !bRes.ok){
+      workHtml = '<div class="alert">'+esc((bRes&&bRes.error)||'Failed to browse table')+'</div>';
+    } else {
+      var cols = (bRes.columns && bRes.columns.length) ? bRes.columns : (bRes.fallback_columns||[]).map(function(n){ return {name:n,type:'',pk:false,notnull:false}; });
+      var pkCol = cols.find(function(c){ return c.pk; });
+      var pkIdx = pkCol ? cols.indexOf(pkCol) : -1;
+      var thead = cols.map(function(c){ return '<th>'+esc(c.name)+(c.pk?' <span class="badge b-warn">PK</span>':'')+'</th>'; }).join('') + (pkIdx>=0?'<th></th>':'');
+      var tbody = (bRes.rows||[]).map(function(r){
+        var delBtn = (pkIdx>=0 && r[pkIdx]!=null) ? '<td><button class="sm danger" type="button" data-delpk="'+esc(r[pkIdx])+'" data-pkcol="'+esc(pkCol.name)+'">Del</button></td>' : '';
+        return '<tr>'+r.map(function(v){ return '<td class="mono">'+(v==null?'<span class="dim">NULL</span>':esc(v))+'</td>'; }).join('')+delBtn+'</tr>';
+      }).join('') || '<tr><td colspan="'+(cols.length+(pkIdx>=0?1:0))+'" class="muted">(0 rows)</td></tr>';
+      var insFields = cols.filter(function(c){ return c.name!=='_rowid_'; }).map(function(c){
+        return '<div class="field" style="flex:1;min-width:120px;margin-bottom:6px"><label>'+esc(c.name)+(c.pk?' (auto)':'')+'</label><input data-ins="'+esc(c.name)+'" placeholder="'+esc(c.type||'text')+'"></div>';
+      }).join('');
+      workHtml =
+        '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+          '<div class="muted mono" style="font-size:12px">Table <b>'+esc(S.db.table)+'</b> &middot; '+bRes.total+' row(s) &middot; offset '+bRes.offset+'</div>' +
+          '<div class="row"><button id="pgPrev" class="sm" type="button"'+(S.db.offset<=0?' disabled':'')+'>Prev</button><button id="pgNext" class="sm" type="button"'+(S.db.offset+S.db.limit>=bRes.total?' disabled':'')+'>Next</button></div>' +
+        '</div>' +
+        '<div class="table-wrap" style="max-height:360px"><table><thead><tr>'+thead+'</tr></thead><tbody>'+tbody+'</tbody></table></div>' +
+        '<details style="margin-top:12px"><summary style="cursor:pointer;font-size:12.5px;color:var(--accent2);font-weight:600">+ Insert Row</summary>' +
+        '<form id="insRowForm" class="row" style="margin-top:8px;align-items:flex-end">'+insFields+'<button class="primary sm" type="submit" style="margin-bottom:6px">Insert</button></form></details>';
+    }
+  } else if(S.db.sub==='structure'){
+    if(!S.db.table){
+      workHtml = '<div class="muted">Select a table to inspect its schema.</div>';
+    } else {
+      var tObj = S.db.tables.find(function(t){ return t.name===S.db.table; }) || {};
+      var scols = (bRes && bRes.columns) || [];
+      var srows = scols.map(function(c){
+        return '<tr><td class="mono"><b>'+esc(c.name)+'</b></td><td class="mono">'+esc(c.type||'TEXT')+'</td><td>'+(c.notnull?'YES':'NO')+'</td><td>'+(c.pk?'<span class="badge b-warn">PK</span>':'')+'</td></tr>';
+      }).join('') || '<tr><td colspan="4" class="muted">Schema info unavailable for this engine</td></tr>';
+      workHtml =
+        '<div class="row" style="justify-content:space-between;margin-bottom:10px"><h3 style="margin:0;font-size:14px">Structure: <span class="mono">'+esc(S.db.table)+'</span></h3><button id="dropTblBtn" class="sm danger" type="button">Drop Table</button></div>' +
+        '<div class="table-wrap" style="margin-bottom:12px"><table><thead><tr><th>Column</th><th>Type</th><th>Not Null</th><th>Key</th></tr></thead><tbody>'+srows+'</tbody></table></div>' +
+        (tObj.sql?'<pre class="code-box">'+esc(tObj.sql)+'</pre>':'');
+    }
+  } else if(S.db.sub==='sql'){
+    var lr = S.db.lastRes;
+    var resHtml = '';
+    if(lr){
+      if(!lr.ok){
+        resHtml = '<div class="alert">'+esc(lr.error||'Query error')+'</div>';
+      } else {
+        resHtml = '<div class="row" style="justify-content:space-between;margin:10px 0 8px">' +
+          '<div class="muted mono" style="font-size:12px">rows='+(lr.row_count||0)+(lr.truncated?' (truncated)':'')+' &middot; changes='+(lr.changes||0)+' &middot; last_id='+(lr.last_insert_id||0)+'</div>' +
+          ((lr.columns&&lr.columns.length)?'<div class="row"><button id="expJson" class="sm" type="button">Export JSON</button><button id="expCsv" class="sm" type="button">Export CSV</button></div>':'') +
+        '</div>' + renderResultTable(lr.columns, lr.rows);
+      }
+    }
+    workHtml =
+      '<textarea id="sqlEditor" class="mono" rows="7" style="width:100%" placeholder="Write SQL query (Ctrl+Enter to execute)...">'+esc(S.db.sqlText)+'</textarea>' +
+      '<div class="chips">' +
+        '<button type="button" class="chip" data-sql="SELECT * FROM '+(S.db.table||'tasks')+' LIMIT 50;">SELECT *</button>' +
+        (S.db.engine==='mysql'?'<button type="button" class="chip" data-sql="SHOW TABLES;">SHOW TABLES</button><button type="button" class="chip" data-sql="SHOW DATABASES;">SHOW DATABASES</button><button type="button" class="chip" data-sql="SELECT VERSION();">VERSION()</button>':'') +
+        (S.db.engine==='pg16'||S.db.engine==='ysbase'?'<button type="button" class="chip" data-sql="SELECT version();">version()</button>':'') +
+        (S.db.engine==='pg16'||S.db.engine==='mysql'?'<button type="button" class="chip" data-sql="SELECT yam_shm_stats();">SHM Stats</button>':'') +
+        (S.db.engine==='sqlite'?'<button type="button" class="chip" data-sql="SELECT name, type FROM sqlite_master WHERE type=\'table\';">List Tables</button>':'') +
+        '<button type="button" class="chip" data-sql="SELECT COUNT(*) AS total FROM '+(S.db.table||'tasks')+';">COUNT(*)</button>' +
+        '<button type="button" class="chip" data-sql="CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);">CREATE TABLE</button>' +
+      '</div>' +
+      '<div class="row" style="margin-bottom:10px"><button id="runSqlBtn" class="primary sm" type="button">Run SQL (Ctrl+Enter)</button><button id="clrSqlBtn" class="sm" type="button">Clear</button></div>' +
+      resHtml;
+  } else if(S.db.sub==='snapshots'){
+    workHtml =
+      '<div class="muted" style="font-size:12.5px;margin-bottom:12px">YamFS O(1) point-in-time snapshots for database volumes. Status: <span class="badge '+(st.yamfs_mounted?'b-ok':'b-warn')+'">'+(st.yamfs_mounted?'/mnt/yamfs MOUNTED':'/mnt/yamfs NOT MOUNTED')+'</span></div>' +
+      '<form id="snapForm" class="row">' +
+        '<input id="snapName" placeholder="snap-name (e.g. pre-migrate)" style="width:240px">' +
+        '<button class="primary sm" type="submit" data-sa="snapshot"'+(st.yamfs_mounted?'':' disabled')+'>Create Snapshot</button>' +
+        '<button class="sm danger" type="button" id="rbBtn"'+(st.yamfs_mounted?'':' disabled')+'>Rollback</button>' +
+      '</form>' +
+      '<p class="dim" style="font-size:12px;margin-top:10px">Tip: SQLite databases are also directly backed up/restored via the File Explorer or <span class="mono">yamfsctl</span>.</p>';
+  }
+
+  $('viewRoot').innerHTML = engCards + ysCfgBox +
+    '<div class="db-studio">' +
+      '<div class="card"><div class="card-h"><h3>'+esc(S.db.engine.toUpperCase())+'</h3><button id="dbRefBtn" class="sm" type="button">Refresh</button></div>' +
+        dbPicker +
+        '<div class="db-list">'+tblList+'</div>' +
+        '<details style="margin-top:12px"><summary style="cursor:pointer;font-size:12px;color:var(--accent2);font-weight:600">+ New Table</summary>' +
+          '<form id="newTblForm" style="margin-top:8px">' +
+            '<div class="field"><label>Table Name</label><input id="ntName" placeholder="items" required></div>' +
+            '<div class="field"><label>Columns DDL</label><input id="ntCols" value="id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL" required></div>' +
+            '<button class="primary sm" type="submit">Create</button>' +
+          '</form></details>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="subtabs">' +
+          '<button class="sm'+(S.db.sub==='browse'?' active':'')+'" type="button" data-sub="browse">Browse</button>' +
+          '<button class="sm'+(S.db.sub==='structure'?' active':'')+'" type="button" data-sub="structure">Structure</button>' +
+          '<button class="sm'+(S.db.sub==='sql'?' active':'')+'" type="button" data-sub="sql">SQL Query</button>' +
+          '<button class="sm'+(S.db.sub==='snapshots'?' active':'')+'" type="button" data-sub="snapshots">Snapshots</button>' +
+        '</div>' + workHtml +
+      '</div>' +
+    '</div>';
+
+  $('dbRefBtn').onclick=function(){ loadDatabases(false, true); };
+  $('viewRoot').querySelectorAll('[data-eng]').forEach(function(b){
+    b.onclick=function(){ S.db.engine=b.dataset.eng; S.db.table=''; S.db.offset=0; S.db.lastRes=null; syncUrl('databases',false); loadDatabases(false, false); };
+  });
+  $('viewRoot').querySelectorAll('[data-dbsvc]').forEach(function(b){
+    b.onclick=async function(){
+      var svc=b.dataset.dbsvc, act=b.dataset.dbact;
+      b.disabled=true;
+      try{
+        await api('/api/admin/db/setup',{method:'POST',body:{action:act,engine:svc}});
+        toast(svc+(act==='engine_start'?' starting...':' stopped'));
+        if(act==='engine_start'){
+          for(var k=0;k<8;k++){
+            await new Promise(function(r){ setTimeout(r, 500); });
+            var ns = await api('/api/admin/db/status');
+            S.db.status = ns;
+            var up = (svc==='pg16d' && ns.probe && ns.probe.pg16 && ns.probe.pg16.up) || (svc==='mysqld' && ns.probe && ns.probe.mysql && ns.probe.mysql.up);
+            if(up) break;
+          }
+          loadDatabases(false, false);
+        } else {
+          await new Promise(function(r){ setTimeout(r, 300); });
+          loadDatabases(false, true);
+        }
+      }catch(e){ toast(e.message,true); b.disabled=false; }
+    };
+  });
+  if($('ysQuickCfg')) $('ysQuickCfg').onclick=function(){ S.db.showYsCfg=true; loadDatabases(false, false); };
+  if($('createStarterSq')) $('createStarterSq').onclick=async function(){
+    try{ await api('/api/admin/db/setup',{method:'POST',body:{action:'sqlite_create',db:'/var/lib/sqlite/yamos.db',seed:'spid3rweb'}}); S.db.db='/var/lib/sqlite/yamos.db'; S.db.dbPicked=true; S.db.table=''; toast('Created /var/lib/sqlite/yamos.db'); loadDatabases(false, true); }catch(e){ toast(e.message,true); }
+  };
+  if($('newSqBtn')) $('newSqBtn').onclick=function(){
+    promptBox('New SQLite Database','Path (must end with .db or .sqlite):','/var/lib/sqlite/app.db','text', async function(p){
+      p=(p||'').trim(); if(!p) return;
+      try{ await api('/api/admin/db/setup',{method:'POST',body:{action:'sqlite_create',db:p,seed:'spid3rweb'}}); S.db.engine='sqlite'; S.db.db=p; S.db.dbPicked=true; S.db.table=''; syncUrl('databases',false); toast('Created '+p); loadDatabases(false, true); }catch(e){ toast(e.message,true); }
+    });
+  };
+  if($('ysCfgBtn')) $('ysCfgBtn').onclick=function(){ S.db.showYsCfg=!S.db.showYsCfg; loadDatabases(false, false); };
+  if($('ysCfgClose')) $('ysCfgClose').onclick=function(){ S.db.showYsCfg=false; loadDatabases(false, false); };
+  if($('ysCfgForm')) $('ysCfgForm').onsubmit=async function(e){
+    e.preventDefault();
+    try{ await api('/api/admin/db/setup',{method:'POST',body:{action:'ysbase_profile',host:$('ysHost').value.trim(),port:Number($('ysPort').value),user:$('ysUser').value.trim(),database:$('ysDb').value.trim()}}); S.db.showYsCfg=false; toast('YSBASE profile saved'); loadDatabases(false, true); }catch(err){ toast(err.message,true); }
+  };
+  if($('sqPick')) $('sqPick').onchange=function(){ S.db.db=this.value; S.db.dbPicked=true; S.db.table=''; S.db.offset=0; syncUrl('databases',false); loadDatabases(false, false); };
+  $('viewRoot').querySelectorAll('[data-tbl]').forEach(function(b){
+    b.onclick=function(){ S.db.table=b.dataset.tbl; S.db.offset=0; if(S.db.sub==='snapshots') S.db.sub='browse'; syncUrl('databases',false); loadDatabases(false, false); };
+  });
+  $('viewRoot').querySelectorAll('[data-sub]').forEach(function(b){
+    b.onclick=function(){ S.db.sub=b.dataset.sub; syncUrl('databases',false); loadDatabases(false, false); };
+  });
+  if($('newTblForm')) $('newTblForm').onsubmit=async function(e){
+    e.preventDefault();
+    var tn=$('ntName').value.trim(), cols=$('ntCols').value.trim();
+    var sql='CREATE TABLE '+tn+' ('+cols+');';
+    try{
+      var r=await api('/api/admin/db/query',{method:'POST',body:{engine:S.db.engine,db:S.db.db,sql:sql}});
+      if(!r.ok) throw new Error(r.error||'Create failed');
+      S.db.table=tn; S.db.sub='browse'; syncUrl('databases',false); toast('Table '+tn+' created'); loadDatabases();
+    }catch(err){ toast(err.message,true); }
+  };
+  if($('pgPrev')) $('pgPrev').onclick=function(){ S.db.offset=Math.max(0,S.db.offset-S.db.limit); loadDatabases(); };
+  if($('pgNext')) $('pgNext').onclick=function(){ S.db.offset+=S.db.limit; loadDatabases(); };
+  if($('insRowForm')) $('insRowForm').onsubmit=async function(e){
+    e.preventDefault();
+    var cols=[], vals=[];
+    $('insRowForm').querySelectorAll('[data-ins]').forEach(function(inp){
+      var v=inp.value;
+      if(v!==''){ cols.push('"'+inp.dataset.ins+'"'); vals.push("'"+v.replace(/'/g,"''")+"'"); }
+    });
+    if(!cols.length){ toast('Enter at least one value',true); return; }
+    var sql='INSERT INTO "'+S.db.table+'" ('+cols.join(',')+') VALUES ('+vals.join(',')+');';
+    try{
+      var r=await api('/api/admin/db/query',{method:'POST',body:{engine:S.db.engine,db:S.db.db,sql:sql}});
+      if(!r.ok) throw new Error(r.error||'Insert failed');
+      toast('Row inserted'); loadDatabases();
+    }catch(err){ toast(err.message,true); }
+  };
+  $('viewRoot').querySelectorAll('[data-delpk]').forEach(function(b){
+    b.onclick=function(){
+      var pk=b.dataset.delpk, col=b.dataset.pkcol;
+      var whereCol = col==='_rowid_' ? 'rowid' : ('"'+col+'"');
+      confirmBox('Delete Row','Delete row where '+col+'='+pk+'?',async function(){
+        var sql='DELETE FROM "'+S.db.table+'" WHERE '+whereCol+' = \''+String(pk).replace(/'/g,"''")+'\';';
+        try{
+          var r=await api('/api/admin/db/query',{method:'POST',body:{engine:S.db.engine,db:S.db.db,sql:sql}});
+          if(!r.ok) throw new Error(r.error||'Delete failed');
+          toast('Row deleted'); loadDatabases(false, false);
+        }catch(err){ toast(err.message,true); }
+      });
+    };
+  });
+  if($('dropTblBtn')) $('dropTblBtn').onclick=function(){
+    confirmBox('Drop Table','Permanently drop table '+S.db.table+'?',async function(){
+      try{
+        var r=await api('/api/admin/db/query',{method:'POST',body:{engine:S.db.engine,db:S.db.db,sql:'DROP TABLE "'+S.db.table+'";'}});
+        if(!r.ok) throw new Error(r.error||'Drop failed');
+        toast('Dropped '+S.db.table); S.db.table=''; S.db.sub='browse'; syncUrl('databases',false); loadDatabases();
+      }catch(err){ toast(err.message,true); }
+    });
+  };
+  if($('sqlEditor')){
+    async function execSql(){
+      S.db.sqlText=$('sqlEditor').value;
+      try{
+        S.db.lastRes=await api('/api/admin/db/query',{method:'POST',body:{engine:S.db.engine,db:S.db.db,sql:S.db.sqlText}});
+        if(!S.db.lastRes.ok) toast(S.db.lastRes.error||'SQL error',true);
+        else toast('Query executed');
+        loadDatabases();
+      }catch(err){ toast(err.message,true); }
+    }
+    $('runSqlBtn').onclick=execSql;
+    $('clrSqlBtn').onclick=function(){ S.db.sqlText=''; S.db.lastRes=null; loadDatabases(false, false); };
+    $('sqlEditor').oninput=function(){ S.db.sqlText=this.value; };
+    $('sqlEditor').onkeydown=function(e){ if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){ e.preventDefault(); execSql(); } };
+    $('viewRoot').querySelectorAll('[data-sql]').forEach(function(c){
+      c.onclick=function(){ $('sqlEditor').value=c.dataset.sql; S.db.sqlText=c.dataset.sql; $('sqlEditor').focus(); };
+    });
+  }
+  if($('expJson')) $('expJson').onclick=function(){
+    var lr=S.db.lastRes;
+    var objs=(lr.rows||[]).map(function(r){ var o={}; (lr.columns||[]).forEach(function(c,i){ o[c]=r[i]; }); return o; });
+    triggerDownload('yamdb-result.json', JSON.stringify(objs,null,2), 'application/json');
+  };
+  if($('expCsv')) $('expCsv').onclick=function(){
+    var lr=S.db.lastRes;
+    var lines=[(lr.columns||[]).map(csvEscape).join(',')];
+    (lr.rows||[]).forEach(function(r){ lines.push(r.map(csvEscape).join(',')); });
+    triggerDownload('yamdb-result.csv', lines.join('\n'), 'text/csv');
+  };
+  if($('snapForm')) $('snapForm').onsubmit=async function(e){
+    e.preventDefault();
+    var nm=$('snapName').value.trim(); if(!nm) return;
+    try{ await api('/api/admin/db/setup',{method:'POST',body:{action:'snapshot',name:nm}}); toast('Snapshot '+nm+' created'); }catch(err){ toast(err.message,true); }
+  };
+  if($('rbBtn')) $('rbBtn').onclick=function(){
+    var nm=$('snapName').value.trim(); if(!nm) return;
+    confirmBox('Rollback Volume','Rollback /mnt/yamfs to snapshot '+nm+'?',async function(){
+      try{ await api('/api/admin/db/setup',{method:'POST',body:{action:'rollback',name:nm}}); toast('Rolled back to '+nm); loadDatabases(); }catch(err){ toast(err.message,true); }
+    });
+  };
+}
+
+var loaders = { overview:loadOverview, services:loadServices, tasks:loadTasks, net:loadNet, storage:loadStorage, apps:loadApps, databases:loadDatabases, users:loadUsers, packages:loadPackages, logs:loadLogs, console:loadConsole };
+var titles  = { overview:'Overview', services:'Services', tasks:'Processes', net:'Network & Firewall', storage:'Storage & Files', apps:'Spid3rWeb Apps', databases:'YamDB Studio', users:'Users', packages:'Packages', logs:'Logs & Audit', console:'Console' };
+
+async function loadTab(tab, silent, skipPush){
   var changing = (S.tab !== tab || S.renderedTab !== tab);
+  var mySeq = ++S.reqSeq;
   S.tab = tab;
+  if(!silent && !skipPush) syncUrl(tab, false);
   setDrawer(false);
   $('pageTitle').textContent = titles[tab]||tab;
   $('nav').querySelectorAll('button').forEach(function(b){ b.classList.toggle('active', b.dataset.tab===tab); });
@@ -894,15 +1605,22 @@ async function loadTab(tab, silent){
     vr.classList.add('swap');
   }
   try{
-    await loaders[tab](silent);
+    await loaders[tab](silent, (tab==='databases' && !silent && changing));
+    if(mySeq !== S.reqSeq || S.tab !== tab) return;
     $('connBadge').className='badge b-ok';
     $('connBadge').innerHTML='<span class="live-dot pulse"></span>LIVE';
   }catch(e){
+    if(mySeq !== S.reqSeq || S.tab !== tab) return;
     $('connBadge').className='badge b-err';
     $('connBadge').innerHTML='<span class="live-dot"></span>ERR';
     if(!silent) toast(e.message, true);
   }
 }
+
+window.addEventListener('popstate', function(){
+  parseCurrentUrl();
+  if(S.csrf) loadTab(S.tab, false, true);
+});
 
 /* ---- Events ---- */
 $('menuBtn').onclick=function(){ setDrawer(!$('sidebar').classList.contains('open')); };

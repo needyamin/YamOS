@@ -345,6 +345,29 @@ static int read_and_parse_request(int fd, char *buf, usize cap, httpd_req_t *out
     return 1;
 }
 
+static bool is_admin_spa_route(const char *path) {
+    if (!path) return false;
+    if (strcmp(path, "/admin") == 0 || strcmp(path, "/admin/") == 0) return true;
+    static const char *const k_routes[] = {
+        "/admin/overview",
+        "/admin/services",
+        "/admin/processes",
+        "/admin/network",
+        "/admin/storage",
+        "/admin/apps",
+        "/admin/databases",
+        "/admin/users",
+        "/admin/packages",
+        "/admin/logs",
+        "/admin/console",
+        NULL
+    };
+    for (int i = 0; k_routes[i]; i++) {
+        if (strcmp(path, k_routes[i]) == 0) return true;
+    }
+    return false;
+}
+
 void httpd_run(void *arg) {
     (void)arg;
 
@@ -390,7 +413,7 @@ void httpd_run(void *arg) {
         } else if (strcmp(req.path, "/favicon.ico") == 0) {
             httpd_reply_raw(client, "204 No Content", "image/x-icon",
                             "Cache-Control: public, max-age=86400\r\n", NULL, 0);
-        } else if (strcmp(req.path, "/admin") == 0 || strcmp(req.path, "/admin/") == 0) {
+        } else if (is_admin_spa_route(req.path)) {
             const char *deny_reason = NULL;
             if (!admin_access_allowed(&req, &deny_reason)) {
                 static const char denied[] = "403 Forbidden: admin access restricted\n";

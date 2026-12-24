@@ -405,10 +405,18 @@ static void my_handle_query(my_client_t *c, const char *raw) {
         my_send_single_col_str(c, "yam_shm_stats()", buf);
         return;
     }
+    if (ci_starts(s, "SHOW DATABASES")) {
+        my_send_single_col_str(c, "Database", "yamos");
+        return;
+    }
     if (ci_starts(s, "SET ")) { my_send_ok(c, 0, 0); return; }
 
     char sql[4096];
-    translate_my_sql(s, sql, sizeof(sql));
+    if (ci_starts(s, "SHOW TABLES")) {
+        strcpy(sql, "SELECT name AS Tables_in_yamos FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+    } else {
+        translate_my_sql(s, sql, sizeof(sql));
+    }
     int is_beg = ci_starts(sql, "BEGIN") || ci_starts(sql, "START TRANSACTION");
     int is_com = ci_starts(sql, "COMMIT");
     int is_rb  = ci_starts(sql, "ROLLBACK");

@@ -175,6 +175,7 @@ YAMWEBCTL_ELF       := $(BUILD_DIR)/yamwebctl.elf
 YAMWEB_APP_ELF      := $(BUILD_DIR)/yamweb-app.elf
 SPID3R_P9_ELF       := $(BUILD_DIR)/spid3r-p9-test.elf
 YAMFSCTL_ELF        := $(BUILD_DIR)/yamfsctl.elf
+YAMDBCTL_ELF        := $(BUILD_DIR)/yamdbctl.elf
 DB_POSIX_TEST_ELF   := $(BUILD_DIR)/db-posix-test.elf
 YAMD_ELF            := $(BUILD_DIR)/yamd.elf
 YPKG3_ELF           := $(BUILD_DIR)/ypkg3.elf
@@ -699,6 +700,11 @@ $(YAMFSCTL_ELF): src/os/apps/yamfsctl.c src/os/apps/user.ld $(LIBC_OBJS)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamfsctl.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
+$(YAMDBCTL_ELF): src/os/apps/yamdbctl.c src/os/apps/user.ld $(LIBC_OBJS) $(SQLITE_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/sqlite3 -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamdbctl.c $(LIBC_OBJS) $(SQLITE_LIB) $(LIBGCC)
+	@echo "[DB]   $@"
+
 $(DB_POSIX_TEST_ELF): ports/db_posix_test.c $(LIBC_SO) $(CRT1_OBJ) $(SQLITE_LIB)
 	@mkdir -p $(dir $@) $(BUILD_DIR)/ports
 	$(CC) $(USER_PIE_CFLAGS) -Ithird_party/sqlite3 -c ports/db_posix_test.c -o $(BUILD_DIR)/ports/db_posix_test.o
@@ -868,7 +874,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P4_FB_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(P8_HW_TEST_ELF) $(P9_GATE_TEST_ELF) $(SPID3R_P8_ELF) $(PG16D_ELF) $(MYSQLD_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P4_FB_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(P8_HW_TEST_ELF) $(P9_GATE_TEST_ELF) $(SPID3R_P8_ELF) $(PG16D_ELF) $(MYSQLD_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -926,6 +932,7 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN
 	cp $(YAMWEB_APP_ELF) $(ISO_DIR)/boot/yamweb-app.elf
 	cp $(SPID3R_P9_ELF) $(ISO_DIR)/boot/spid3r-p9-test.elf
 	cp $(YAMFSCTL_ELF) $(ISO_DIR)/boot/yamfsctl.elf
+	cp $(YAMDBCTL_ELF) $(ISO_DIR)/boot/yamdbctl.elf
 	cp $(DB_POSIX_TEST_ELF) $(ISO_DIR)/boot/db-posix-test.elf
 	cp $(YAMD_ELF) $(ISO_DIR)/boot/yamd.elf
 	cp $(YPKG3_ELF) $(ISO_DIR)/boot/ypkg3.elf
