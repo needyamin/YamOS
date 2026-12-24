@@ -19,6 +19,7 @@ account exist on a scratch copy of the disk, and verifies:
  13. Zero PANIC, EXCEPTION, or [LOCKDEP] diagnostics in serial output
 """
 import argparse
+import gzip
 import json
 import os
 import shutil
@@ -94,6 +95,23 @@ def http_req(port, method, path, body=None, cookie=None, csrf=None, extra_header
         return e.code, dict(e.headers.items()), raw.decode("utf-8", "replace")
 
 
+def http_raw(port, method, path, body=None, extra_headers=None, timeout=15.0):
+    url = f"http://127.0.0.1:{port}{path}"
+    headers = {}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+
+
 def pick_free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -122,6 +140,9 @@ def main():
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     ser_sock = os.path.join(tmp_dir, "ser.sock")
     http_port = pick_free_port()
+    web_port = pick_free_port()
+    while web_port == http_port:
+        web_port = pick_free_port()
 
     qemu_cmd = [
         "qemu-system-x86_64",
@@ -132,7 +153,7 @@ def main():
         "-cdrom", args.iso,
         "-drive", f"file={scratch_disk},format=raw,if=none,id=vd0",
         "-device", "virtio-blk-pci,drive=vd0",
-        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{http_port}-:80",
+        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{http_port}-:80,hostfwd=tcp:127.0.0.1:{web_port}-:8080",
         "-device", "virtio-net-pci,netdev=net0",
         "-display", "none",
         "-serial", f"unix:{ser_sock},server=on,wait=off",
@@ -189,6 +210,18 @@ def main():
         check("get_admin_spa",
               st == 200 and "YamOS Admin" in admin_html and "</html>" in admin_html and len(admin_html.encode("utf-8")) == cl,
               f"status={st} bytes={len(admin_html.encode('utf-8'))} cl={cl}")
+
+        st_ico, h_ico, b_ico = http_raw(http_port, "GET", "/favicon.ico")
+        st_lg, h_lg, b_lg = http_raw(http_port, "GET", "/assets/yamos-logo.png")
+        st_ai, h_ai, b_ai = http_raw(http_port, "GET", "/assets/yamos-app-icon.png")
+        brand_ok = (
+            st_ico == 200 and "image/x-icon" in h_ico.get("content-type", "") and len(b_ico) > 100 and
+            st_lg == 200 and "image/png" in h_lg.get("content-type", "") and b_lg.startswith(b"\x89PNG") and
+            st_ai == 200 and "image/png" in h_ai.get("content-type", "") and b_ai.startswith(b"\x89PNG") and
+            "/assets/yamos-logo.png" in admin_html and "/assets/yamos-app-icon.png" in admin_html
+        )
+        check("brand_assets_served", brand_ok,
+              f"ico={st_ico}/{len(b_ico)}B logo={st_lg}/{len(b_lg)}B icon={st_ai}/{len(b_ai)}B")
 
         # CSP & browser hardening headers
         hdrs_l = {k.lower(): v for k, v in hdrs.items()}
@@ -522,6 +555,60 @@ def main():
               st_ep == 200 and "# probe-edited" in json.loads(eg2_raw).get("content", "") and
               st_rl == 200 and st_hl == 200 and st_sp == 200 and st_ad == 200 and not still_there,
               f"ai={st_ai} found={demo_site is not None} ep={st_ep} rl={st_rl} hl={st_hl} sp={st_sp} ad={st_ad} gone={not still_there}")
+
+        # Live Chrome-header Spid3rWeb browsing + Task API CRUD via YamWeb :8080
+        st_li, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
+                               {"host": "mysite.local", "db_driver": "sqlite",
+                                "tls": "local", "waf": "on", "start_stack": True, "set_default": True},
+                               cookie=cookie, csrf=csrf)
+        web_ready = False
+        chrome_hdrs = {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Connection": "keep-alive",
+        }
+        st_root, h_root, b_root = 0, {}, b""
+        for _ in range(30):
+            time.sleep(0.5)
+            try:
+                st_h, _, b_h = http_raw(web_port, "GET", "/api/health", timeout=2.0)
+                if st_h == 200 and b"sqlite3" in b_h:
+                    web_ready = True
+                    break
+            except Exception:
+                continue
+        if web_ready:
+            st_root, h_root, b_root = http_raw(web_port, "GET", "/", extra_headers=chrome_hdrs)
+            html_root = gzip.decompress(b_root).decode("utf-8", "replace") if h_root.get("content-encoding") == "gzip" else b_root.decode("utf-8", "replace")
+            st_site, h_site, b_site = http_raw(web_port, "GET", "/site/mysite.local/", extra_headers=chrome_hdrs)
+            html_site = gzip.decompress(b_site).decode("utf-8", "replace") if h_site.get("content-encoding") == "gzip" else b_site.decode("utf-8", "replace")
+            st_fav, _, _ = http_raw(web_port, "GET", "/favicon.ico", extra_headers=chrome_hdrs)
+            st_wh, _, b_wh = http_raw(web_port, "GET", "/api/health")
+            wh_j = json.loads(b_wh.decode("utf-8", "replace")) if st_wh == 200 else {}
+            st_tc, _, _ = http_raw(web_port, "POST", "/api/tasks", {"title": "Admin Probe Task", "priority": 2})
+            st_tl, _, b_tl = http_raw(web_port, "GET", "/api/tasks")
+            tl_j = json.loads(b_tl.decode("utf-8", "replace")) if st_tl == 200 else {}
+            tid = next((int(t.get("id", 0)) for t in tl_j.get("tasks", []) if t.get("title") == "Admin Probe Task"), 0)
+            st_tg, _, _ = http_raw(web_port, "POST", "/api/tasks/toggle", {"id": tid}) if tid > 0 else (0, {}, b"")
+            st_td, _, _ = http_raw(web_port, "POST", "/api/tasks/delete", {"id": tid}) if tid > 0 else (0, {}, b"")
+            st_tx, _, b_tx = http_raw(web_port, "GET", "/api/tx")
+            tx_j = json.loads(b_tx.decode("utf-8", "replace")) if st_tx == 200 else {}
+            live_ok = (
+                st_li == 200 and st_root == 200 and h_root.get("content-encoding") == "gzip" and
+                "mysite.local" in html_root and "Spid3rWeb" in html_root and
+                st_site == 200 and "mysite.local" in html_site and
+                st_fav == 204 and st_wh == 200 and wh_j.get("sqlite3") is True and
+                st_tc == 201 and st_tl == 200 and tid > 0 and
+                st_tg == 200 and st_td == 200 and
+                st_tx == 200 and int(tx_j.get("sqlite_rows", 0)) >= 1
+            )
+            live_det = f"root={st_root}/gz={h_root.get('content-encoding')} site={st_site} fav={st_fav} tc={st_tc} tid={tid} tg={st_tg} td={st_td} tx={st_tx}"
+        else:
+            live_ok = False
+            live_det = f"li={st_li} web_ready=False"
+        http_req(http_port, "POST", "/api/admin/apps/action", {"action": "stop_stack"}, cookie=cookie, csrf=csrf)
+        http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "mysite.local"}, cookie=cookie, csrf=csrf)
+        check("spid3rweb_live_browser", live_ok, live_det)
 
         # Per-IP brute-force lockout (5 consecutive wrong passwords -> 6th returns 429)
         http_req(http_port, "POST", "/api/admin/logout", {}, cookie=cookie, csrf=csrf)

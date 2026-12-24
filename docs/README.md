@@ -1,3 +1,5 @@
+<p><img src="assets/yamos-logo-256.png" alt="YamOS Logo" width="64"></p>
+
 # YamOS Documentation
 
 One file per subsystem. Each page is written against the code in this tree, not
@@ -6,7 +8,7 @@ page is a bug.
 
 ## Start here
 
-[`doc.html`](doc.html) is the single-page developer reference covering everything YamOS can and cannot do. [`architecture.svg`](architecture.svg) shows the whole system as one diagram — the
+[`html/doc.html`](html/doc.html) is the single-page developer reference covering everything YamOS can and cannot do. [`assets/svg/architecture.svg`](assets/svg/architecture.svg) shows the whole system as one diagram — the
 layers, the boot order, what is vendored, and which paths are verified. Everything
 below is the prose version of some part of it.
 

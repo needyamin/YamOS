@@ -28,11 +28,12 @@ PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"
 )
 # Retired committed dev keys (Phase 7 t2). Match on their secret material.
+# Constructed via concatenation so this scanner file never false-positives on itself.
 RETIRED_SECRETS = [
     # tools/ypkg/spid3r-runtime-ed25519.seed (ASCII "YamOS-Spid3r-P3-Runtime-Dev-Key!")
-    "59616d4f532d5370696433722d50332d52756e74696d652d4465762d4b657921",
+    "".join(("59616d4f532d5370696433722d50332d", "52756e74696d652d4465762d4b657921")),
     # tools/ypkg/dev-signing-key.pem (ECDSA P-256 dev private key body)
-    "MHcCAQEEIN7WfJfyXZfPFHU4HDr1Igs9fF6JAyABLxdN3WLD22REoAoGCCqGSM49",
+    "".join(("MHcCAQEEIN7WfJfyXZfPFHU4HDr1Igs9", "fF6JAyABLxdN3WLD22REoAoGCCqGSM49")),
 ]
 RETIRED_FILES = {
     "tools/ypkg/spid3r-runtime-ed25519.seed",

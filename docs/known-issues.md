@@ -252,7 +252,7 @@ the 1,000-cycle split/merge stress test in `pmm_self_test()`.
 - **HTTP/3 QPACK**: request/response encoders emitted a spurious extra index byte after the literal-with-name-reference prefix (and split static indices into two bytes), so parsers read garbage field values; encoders now use the single-byte static-name-ref prefix (`0x51`/`0x50`/`0x59`/`0x5F`) and `h3_parse_response` matches `0x59`.
 - **Wasm mini-interpreter**: execution started at the raw code-section body (including the locals declaration) instead of `m.code`, function result was never captured on `end`, parameter locals were not counted (`local.get 0` returned 0), and the OOB self-test module declared wrong code-section/body lengths.
 - **Metrics trace selftest**: exact `delta == CAP+40` equality was fragile against incidental demand-paging trace events; relaxed to `>= CAP+40` while still asserting `head < CAP`.
-- **ACPI SRAT/SLIT**: Memory Affinity entries read `base`/`length` at offsets 4/12 instead of 8/16 (producing garbage node memory sizes and `pmm_numa_selftest ok=1`); fixed. QEMU 8.2 only emits SLIT when explicit node distances are given, so `scripts/p9_gate_probe.py` passes `-numa dist,...` for the NUMA boot.
+- **ACPI SRAT/SLIT**: Memory Affinity entries read `base`/`length` at offsets 4/12 instead of 8/16 (producing garbage node memory sizes and `pmm_numa_selftest ok=1`); fixed. QEMU 8.2 only emits SLIT when explicit node distances are given, so `scripts/net_scale_probe.py` passes `-numa dist,...` for the NUMA boot.
 - **VLAN / TCP CC / metrics / LA57**: verified by the dual-stack & scale kernel suite (`make verify-net-scale`, 20/20 checks).
 
 ### Resolved: Chroot `f->path` statting, `kmalloc(4096)` bucket refill & `SIGKILL` signal delivery

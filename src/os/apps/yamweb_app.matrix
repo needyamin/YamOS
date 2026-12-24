@@ -30,12 +30,50 @@ fn flag_val(argv: list, name: string, dflt: string) -> string {
     return dflt;
 }
 
-fn ensure_schemas(pg_pool, my_pool, sq_h: int) {
-    let _p1 = pg_pool.exec("CREATE TABLE IF NOT EXISTS yamweb_orders (id SERIAL PRIMARY KEY, item TEXT, amount INTEGER)");
-    let _m1 = my_pool.exec("CREATE TABLE IF NOT EXISTS yamweb_orders (id INTEGER PRIMARY KEY AUTO_INCREMENT, item VARCHAR(128), amount INTEGER)");
+fn sql_escape(s: string) -> string {
+    let out = "";
+    let i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        let c = ord(ch);
+        if ch == "'" {
+            out = out + "''";
+        } elif c >= 32 && c != 127 {
+            out = out + ch;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ensure_schemas(have_pg: bool, pg_pool, have_my: bool, my_pool, sq_h: int) {
+    if have_pg {
+        let _p1 = pg_pool.exec("CREATE TABLE IF NOT EXISTS yamweb_orders (id SERIAL PRIMARY KEY, item TEXT, amount INTEGER)");
+    }
+    if have_my {
+        let _m1 = my_pool.exec("CREATE TABLE IF NOT EXISTS yamweb_orders (id INTEGER PRIMARY KEY AUTO_INCREMENT, item VARCHAR(128), amount INTEGER)");
+    }
     if sq_h > 0 {
         let _s1 = yamos_sqlite_exec(sq_h, "CREATE TABLE IF NOT EXISTS yamweb_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT, amount INTEGER);");
+        let _s2 = yamos_sqlite_exec(sq_h, "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);");
+        let qj = yamos_sqlite_query_json(sq_h, "SELECT COUNT(*) AS cnt FROM tasks;");
+        if not qj.starts_with("ERR:") {
+            let arr = json_parse(qj);
+            if arr.len() > 0 && int(arr[0]["cnt"]) == 0 {
+                let _i1 = yamos_sqlite_exec(sq_h, "INSERT INTO tasks(title, done, priority) VALUES ('Welcome to Spid3rWeb on YamOS', 0, 2);");
+                let _i2 = yamos_sqlite_exec(sq_h, "INSERT INTO tasks(title, done, priority) VALUES ('Explore YamDB Studio in /admin/databases', 0, 1);");
+            }
+        }
     }
+}
+
+fn port_open(port: int) -> bool {
+    let pfd = yamos_tcp_connect("127.0.0.1", port);
+    if pfd >= 0 {
+        let _c = yamos_fd_close(pfd);
+        return true;
+    }
+    return false;
 }
 
 fn main() -> int {
@@ -45,28 +83,22 @@ fn main() -> int {
     let _m0b = dir_create("/var/lib");
     let _m1 = dir_create("/var/lib/sqlite");
 
-    let pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable",
-                            map("min_size", 1, "max_size", 4));
-    let my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable",
-                            map("min_size", 1, "max_size", 4));
+    let have_pg = false;
+    let have_my = false;
+    let pg_pool = null;
+    let my_pool = null;
+    if port_open(5432) {
+        let pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable",
+                                map("min_size", 1, "max_size", 4));
+        if pg_pool_r.is_ok() { have_pg = true; pg_pool = pg_pool_r.unwrap(); }
+    }
+    if port_open(3306) {
+        let my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable",
+                                map("min_size", 1, "max_size", 4));
+        if my_pool_r.is_ok() { have_my = true; my_pool = my_pool_r.unwrap(); }
+    }
     let sq_h = yamos_sqlite_open("/var/lib/sqlite/app.db");
-
-    if pg_pool_r.is_err() || my_pool_r.is_err() || sq_h <= 0 {
-        println("YAMWEB_APP DB connect wait/retry pg=" + string(pg_pool_r.is_ok()) +
-                " my=" + string(my_pool_r.is_ok()) + " sq=" + string(sq_h));
-        yamos_sleep_ms(500);
-        if pg_pool_r.is_err() { pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable", map("min_size", 1, "max_size", 4)); }
-        if my_pool_r.is_err() { my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable", map("min_size", 1, "max_size", 4)); }
-        if sq_h <= 0 { sq_h = yamos_sqlite_open("/var/lib/sqlite/app.db"); }
-    }
-
-    let have_pg = pg_pool_r.is_ok();
-    let have_my = my_pool_r.is_ok();
-    let pg_pool = if have_pg { pg_pool_r.unwrap() } else { null };
-    let my_pool = if have_my { my_pool_r.unwrap() } else { null };
-    if have_pg && have_my {
-        ensure_schemas(pg_pool, my_pool, sq_h);
-    }
+    ensure_schemas(have_pg, pg_pool, have_my, my_pool, sq_h);
 
     let lfd = yamos_tcp_listen("127.0.0.1", port, 1);
     let fcgi_port = parse_uint(flag_val(argv, "--fcgi-port", "9000"), 9000);
@@ -140,10 +172,78 @@ fn main() -> int {
         ));
     });
 
+    app.get("/api/tasks", fn(_req) {
+        if sq_h <= 0 {
+            return json_response(500, map("ok", false, "error", "sqlite unavailable"));
+        }
+        let qj = yamos_sqlite_query_json(sq_h, "SELECT id, title, done, priority FROM tasks ORDER BY id DESC LIMIT 50;");
+        if qj.starts_with("ERR:") {
+            return json_response(500, map("ok", false, "error", qj));
+        }
+        let tasks_arr = json_parse(qj);
+        return json_response(200, map("ok", true, "engine", "sqlite3", "tasks", tasks_arr));
+    });
+
+    app.post("/api/tasks", fn(req) {
+        if sq_h <= 0 {
+            return json_response(500, map("ok", false, "error", "sqlite unavailable"));
+        }
+        let raw_body = if req.has("body") { string(req["body"]) } else { "" };
+        if raw_body.trim() == "" {
+            return json_response(400, map("ok", false, "error", "JSON body required"));
+        }
+        let parsed = json_parse(raw_body);
+        let title = "";
+        let prio = 1;
+        if parsed.has("title") { title = string(parsed["title"]).trim(); }
+        if parsed.has("priority") { prio = parse_uint(string(parsed["priority"]), 1); }
+        if title == "" {
+            return json_response(400, map("ok", false, "error", "title is required"));
+        }
+        if title.len() > 160 { title = title.slice(0, 160); }
+        if prio < 1 { prio = 1; }
+        if prio > 3 { prio = 3; }
+        let esc_t = sql_escape(title);
+        let r = yamos_sqlite_exec(sq_h, "INSERT INTO tasks(title, done, priority) VALUES ('" + esc_t + "', 0, " + string(prio) + ");");
+        if string(r).starts_with("ERR:") {
+            return json_response(500, map("ok", false, "error", string(r)));
+        }
+        return json_response(201, map("ok", true, "title", title, "priority", prio));
+    });
+
+    app.post("/api/tasks/toggle", fn(req) {
+        if sq_h <= 0 {
+            return json_response(500, map("ok", false, "error", "sqlite unavailable"));
+        }
+        let raw_body = if req.has("body") { string(req["body"]) } else { "" };
+        let parsed = json_parse(raw_body);
+        let id = if parsed.has("id") { parse_uint(string(parsed["id"]), 0) } else { 0 };
+        if id <= 0 {
+            return json_response(400, map("ok", false, "error", "valid id required"));
+        }
+        let _r = yamos_sqlite_exec(sq_h, "UPDATE tasks SET done = CASE WHEN done = 0 THEN 1 ELSE 0 END WHERE id = " + string(id) + ";");
+        return json_response(200, map("ok", true, "id", id));
+    });
+
+    app.post("/api/tasks/delete", fn(req) {
+        if sq_h <= 0 {
+            return json_response(500, map("ok", false, "error", "sqlite unavailable"));
+        }
+        let raw_body = if req.has("body") { string(req["body"]) } else { "" };
+        let parsed = json_parse(raw_body);
+        let id = if parsed.has("id") { parse_uint(string(parsed["id"]), 0) } else { 0 };
+        if id <= 0 {
+            return json_response(400, map("ok", false, "error", "valid id required"));
+        }
+        let _r = yamos_sqlite_exec(sq_h, "DELETE FROM tasks WHERE id = " + string(id) + ";");
+        return json_response(200, map("ok", true, "id", id));
+    });
+
     println("YAMWEB_APP listening http=127.0.0.1:" + string(port) + " fcgi=127.0.0.1:" + string(fcgi_port) +
             " pg16=" + string(have_pg) + " mysql84=" + string(have_my));
 
     let fcgi_conns = map();
+    let http_bufs = map();
     while true {
         let csv = yamos_epoll_wait_csv(epfd, 25);
         if csv == "" { continue; }
@@ -202,33 +302,65 @@ fn main() -> int {
                     let _wf = yamos_fd_write_hex(fd, hdr + phex + end_rec);
                 }
             } elif fd >= 0 {
+                let fk = string(fd);
                 let rr = yamos_fd_read_str(fd, 8192);
                 if rr == "EOF" {
                     let _dc = yamos_epoll_ctl(epfd, 2, fd, 0);
                     let _cl = yamos_fd_close(fd);
+                    if http_bufs.has(fk) { http_bufs.remove(fk); }
                 } elif rr.starts_with("OK:") {
-                    let raw = rr.slice(3, rr.len());
-                    let first_nl = raw.index_of("\r\n");
-                    let req_line = if first_nl > 0 { raw.slice(0, first_nl) } else { raw };
-                    let parts = req_line.split(" ");
-                    let method = if parts.len() >= 1 { parts[0] } else { "GET" };
-                    let path = if parts.len() >= 2 { parts[1] } else { "/" };
-                    let qidx = path.index_of("?");
-                    let clean_path = if qidx >= 0 { path.slice(0, qidx) } else { path };
+                    let prev = if http_bufs.has(fk) { string(http_bufs[fk]) } else { "" };
+                    let buf = prev + rr.slice(3, rr.len());
+                    let close_conn = false;
+                    while true {
+                        let sep = buf.index_of("\r\n\r\n");
+                        if sep < 0 { break; }
+                        let head = buf.slice(0, sep);
+                        let hlines = head.split("\r\n");
+                        let req_line = if hlines.len() >= 1 { hlines[0] } else { "" };
+                        let clen = 0;
+                        let hi = 1;
+                        while hi < hlines.len() {
+                            let col = hlines[hi].index_of(":");
+                            if col > 0 {
+                                let hk = hlines[hi].slice(0, col).trim().lower();
+                                let hv = hlines[hi].slice(col + 1, hlines[hi].len()).trim();
+                                if hk == "content-length" { clen = parse_uint(hv, 0); }
+                            }
+                            hi = hi + 1;
+                        }
+                        if buf.len() < sep + 4 + clen { break; }
+                        let req_body = buf.slice(sep + 4, sep + 4 + clen);
+                        buf = buf.slice(sep + 4 + clen, buf.len());
 
-                    let res = app.dispatch(map("method", method, "path", clean_path, "headers", map(), "body", ""));
-                    let st = res["status"];
-                    let body = string(res["body"]);
-                    let want_close = raw.lower().contains("connection: close");
-                    let hdr = "HTTP/1.1 " + string(st) + " OK\r\n" +
-                              "Content-Type: application/json\r\n" +
-                              "Content-Length: " + string(body.len()) + "\r\n" +
-                              "Connection: " + (if want_close { "close" } else { "keep-alive" }) + "\r\n" +
-                              "X-YamWeb-Worker: spid3r-web-app\r\n\r\n";
-                    let _w = yamos_fd_write_str(fd, hdr + body);
-                    if want_close {
+                        let parts = req_line.split(" ");
+                        let method = if parts.len() >= 1 { parts[0] } else { "GET" };
+                        let path = if parts.len() >= 2 { parts[1] } else { "/" };
+                        let qidx = path.index_of("?");
+                        let clean_path = if qidx >= 0 { path.slice(0, qidx) } else { path };
+
+                        let res = app.dispatch(map("method", method, "path", clean_path, "headers", map(), "body", req_body));
+                        let st = int(res["status"]);
+                        let reason = if st == 200 { "OK" } elif st == 201 { "Created" } elif st == 400 { "Bad Request" } elif st == 404 { "Not Found" } else { "Error" };
+                        let body = string(res["body"]);
+                        let want_close = head.lower().contains("connection: close");
+                        let hdr = "HTTP/1.1 " + string(st) + " " + reason + "\r\n" +
+                                  "Content-Type: application/json\r\n" +
+                                  "Content-Length: " + string(body.len()) + "\r\n" +
+                                  "Connection: " + (if want_close { "close" } else { "keep-alive" }) + "\r\n" +
+                                  "X-YamWeb-Worker: spid3r-web-app\r\n\r\n";
+                        let _w = yamos_fd_write_str(fd, hdr + body);
+                        if want_close {
+                            close_conn = true;
+                            break;
+                        }
+                    }
+                    if close_conn {
                         let _dc = yamos_epoll_ctl(epfd, 2, fd, 0);
                         let _cl = yamos_fd_close(fd);
+                        if http_bufs.has(fk) { http_bufs.remove(fk); }
+                    } else {
+                        http_bufs[fk] = buf;
                     }
                 }
             }

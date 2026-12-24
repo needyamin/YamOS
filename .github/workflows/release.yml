@@ -1,0 +1,161 @@
+name: Release ISO
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave empty to use v<YAMOS_VERSION> from src/include/yamos_version.h)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Resolve Version & Check Existing Release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - name: Checkout YamOS
+        uses: actions/checkout@v4
+
+      - name: Determine release tag & check if already published
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -E '^#define[[:space:]]+YAMOS_VERSION' src/include/yamos_version.h | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION" ]; then
+            echo "error: could not parse YAMOS_VERSION from src/include/yamos_version.h" >&2
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists."
+            if [[ "${{ github.ref }}" == refs/tags/* ]] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Release ${TAG} already exists; refusing to overwrite published release."
+              exit 1
+            fi
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release ${TAG} does not exist yet — will build, verify, and publish."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    name: Build, Verify & Publish ${{ needs.check.outputs.tag }} ISO
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout YamOS
+        uses: actions/checkout@v4
+
+      - name: Setup YamOS toolchain & pinned vendors
+        uses: ./.github/actions/setup-yamos
+
+      - name: Run pre-build static & supply-chain gates
+        run: |
+          make check-contracts
+          make check-secrets
+          make check-vendor-lock
+          make analyze
+
+      - name: Build YamOS PAL sysroot & bootable ISO
+        run: |
+          make sysroot-pal
+          make iso
+
+      - name: Run QEMU verification gates
+        run: |
+          make verify-log
+          make verify-admin
+          make verify-arch
+
+      - name: Generate Ed25519-signed SBOMs
+        run: make sbom
+
+      - name: Stage release artifacts & SHA256SUMS
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.check.outputs.version }}"
+          ISO_NAME="YamOS-${VERSION}-x86_64.iso"
+          mkdir -p dist
+          cp -f build/yamkernel.iso "dist/${ISO_NAME}"
+          cp -f build/sbom/* dist/
+          (
+            cd dist
+            sha256sum "${ISO_NAME}" *.json *.sig
+          ) > dist/SHA256SUMS.txt
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.check.outputs.version }}"
+          TAG="${{ needs.check.outputs.tag }}"
+          ISO_NAME="YamOS-${VERSION}-x86_64.iso"
+          ISO_SHA=$(awk -v f="$ISO_NAME" '$2==f {print $1}' dist/SHA256SUMS.txt)
+          ISO_SIZE=$(du -h "dist/${ISO_NAME}" | awk '{print $1}')
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## YamOS ${TAG} (Bootable x86_64 ISO)
+
+          Clean-slate \`x86_64\` cloud-server operating system written in pure-integer C11, Assembly, and Spid3r — built and verified end-to-end in GitHub Actions.
+
+          ### Release Artifact
+          - **ISO:** \`${ISO_NAME}\` (${ISO_SIZE}, hybrid BIOS + UEFI Limine)
+          - **SHA-256:** \`${ISO_SHA}\`
+          - **Supply Chain:** Ed25519-signed SPDX 2.3 & CycloneDX 1.5 SBOMs + \`SHA256SUMS.txt\`
+
+          ### Verified Gates Passed Before Release
+          - \`make check-contracts\` (version truth, syscall ABI 0..168, service manifest, stub contract, docs parity)
+          - \`make check-secrets\` & \`make check-vendor-lock\` (pinned Limine, mbedTLS 3.6.2, FatFs R0.16, SQLite 3.46.1)
+          - \`make analyze\` (GCC \`-fanalyzer\` + inline-asm audit, zero warnings under \`-Wall -Wextra -Werror -DYAM_LOCKDEP\`)
+          - \`make verify-log\` (boot & service manifest verification in QEMU)
+          - \`make verify-admin\` (Web Admin Dashboard \`/admin\`, brand assets, YamDB Studio, Spid3rWeb Apps live browser & security checks)
+          - \`make verify-arch\` (AArch64 & RISC-V 64 HAL bootstrap kernels)
+
+          ### Quick Boot in QEMU
+          \`\`\`bash
+          qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 1024M \\
+            -cdrom ${ISO_NAME} \\
+            -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:8080,hostfwd=tcp::8081-:80 \\
+            -device virtio-net-pci,netdev=net0 \\
+            -serial mon:stdio
+          \`\`\`
+          Then open the Web Admin Dashboard at \`http://127.0.0.1:8081/admin\`.
+          EOF
+
+          gh release create "$TAG" dist/* \
+            --target "${GITHUB_SHA}" \
+            --title "YamOS ${TAG}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

@@ -1,8 +1,14 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/YamOS-1.0.0--LTS-D92D20?style=for-the-badge&amp;labelColor=18181B" alt="YamOS 1.0.0-LTS">
+  <a href="docs/assets/YamOS.png">
+    <img src="docs/assets/yamos-logo-256.png" alt="YamOS Logo" width="128">
+  </a>
 </p>
 
 <h1 align="center">YamOS</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/YamOS-1.0.0--LTS-D92D20?style=for-the-badge&amp;labelColor=18181B" alt="YamOS 1.0.0-LTS">
+</p>
 
 <p align="center">
   <strong>A clean-slate <code>x86_64</code> cloud-server operating system written in pure-integer C11, Assembly, and Spid3r.</strong>
@@ -16,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/doc.html">Developer Guide (<code>doc.html</code>)</a> &middot;
+  <a href="docs/html/doc.html">Developer Guide (<code>doc.html</code>)</a> &middot;
   <a href="docs/architecture.md">Architecture</a> &middot;
   <a href="docs/build.md">Build &amp; Gates</a> &middot;
   <a href="docs/hcl.md">Hardware Compatibility</a> &middot;
@@ -24,7 +30,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/architecture.svg" alt="YamOS Architecture Overview" width="100%">
+  <img src="docs/assets/svg/arch.svg" alt="YamOS Architecture Overview" width="100%">
 </p>
 
 ## Overview
@@ -50,8 +56,8 @@ YamOS is an original, headless server operating system built from scratch around
 
 YamOS separates verified runtime behavior from unfinished or intentionally excluded features. No test failure is masked in CI, and unsupported syscalls return explicit `-ENOSYS` (or `-ENODEV` on headless devices).
 
-- [**Interactive Developer Reference (`docs/doc.html`)**](docs/doc.html) — Full breakdown of capabilities, non-goals, build setup, `/proc` endpoints, and the `0–168` syscall map.
-- [**System Architecture (`docs/architecture.md`)**](docs/architecture.md) — Kernel layers, boot sequence, and HAL design (paired with [`docs/architecture.svg`](docs/architecture.svg)).
+- [**Interactive Developer Reference (`docs/html/doc.html`)**](docs/html/doc.html) — Full breakdown of capabilities, non-goals, build setup, `/proc` endpoints, and the `0–168` syscall map.
+- [**System Architecture (`docs/architecture.md`)**](docs/architecture.md) — Kernel layers, boot sequence, and HAL design (paired with [`docs/assets/svg/arch.svg`](docs/assets/svg/arch.svg)).
 - [**Hardware Compatibility List (`docs/hcl.md`)**](docs/hcl.md) — Versioned PCI driver catalog and hardware certification scope.
 - [**Known Issues (`docs/known-issues.md`)**](docs/known-issues.md) &amp; [**Stub Contract (`docs/stub-contract.md`)**](docs/stub-contract.md) — Explicit CI limits, architectural caveats, and `-ENOSYS` ledger.
 - [**Subsystem Index (`docs/README.md`)**](docs/README.md) — Deep dives into memory management, YamFS, networking, Zero-Trust security, YamWeb, Cloud Ops, and Spid3r integration.

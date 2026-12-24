@@ -1,0 +1,263 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="100%" height="100%" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.9" fill="#E4E4E7" />
+    </pattern>
+    <linearGradient id="topBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="50%" stop-color="#E11D48" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+    <linearGradient id="gateGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#111827" />
+      <stop offset="50%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <filter id="sh" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.06" />
+    </filter>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1,1 L9,5 L1,9 z" fill="#E11D48" />
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1,1 L9,5 L1,9 z" fill="#64748B" />
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="720" rx="18" fill="#FAFAFC" stroke="#E2E8F0" stroke-width="1.5" />
+  <rect width="1200" height="720" rx="18" fill="url(#dots)" />
+  <rect x="36" y="18" width="1128" height="4" rx="2" fill="url(#topBar)" />
+
+  <!-- Header -->
+  <g transform="translate(40, 34)">
+    <image href="data:image/png;base64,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" x="0" y="0" width="54" height="54" preserveAspectRatio="xMidYMid meet" filter="url(#sh)" />
+    <text x="68" y="25" font-size="24" font-weight="800" fill="#0F172A" letter-spacing="-0.5">YamOS Architecture</text>
+    <text x="68" y="46" font-size="13.5" font-weight="500" fill="#64748B">Hardware &#8594; Kernel &#8594; Security Gate &#8594; Apps &amp; Web Stack</text>
+
+    <!-- 3 Simple Badges -->
+    <g transform="translate(766, 10)">
+      <rect x="0" y="0" width="106" height="32" rx="16" fill="#FFFFFF" stroke="#E2E8F0" filter="url(#sh)" />
+      <circle cx="16" cy="16" r="4" fill="#E11D48" />
+      <text x="60" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">C11 + ASM</text>
+
+      <rect x="118" y="0" width="112" height="32" rx="16" fill="#FFFFFF" stroke="#E2E8F0" filter="url(#sh)" />
+      <circle cx="134" cy="16" r="4" fill="#0F766E" />
+      <text x="180" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">Spid3r AOT</text>
+
+      <rect x="242" y="0" width="112" height="32" rx="16" fill="#0F172A" filter="url(#sh)" />
+      <text x="298" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">169 Syscalls</text>
+    </g>
+  </g>
+
+  <!-- LAYER 1: APPS & CLOUD SERVICES (RING 3) -->
+  <g transform="translate(40, 104)">
+    <text x="0" y="14" font-size="11" font-weight="800" fill="#64748B" letter-spacing="1.4">USER SPACE  &#183;  APPS, WEB &amp; DATABASES</text>
+
+    <!-- Card 1: Web & Admin -->
+    <g transform="translate(0, 24)">
+      <rect width="265" height="106" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="16" y="18" width="44" height="44" rx="11" fill="#EFF6FF" />
+      <circle cx="38" cy="40" r="12" fill="none" stroke="#2563EB" stroke-width="2.2" />
+      <ellipse cx="38" cy="40" rx="5.5" ry="12" fill="none" stroke="#2563EB" stroke-width="1.8" />
+      <line x1="26" y1="40" x2="50" y2="40" stroke="#2563EB" stroke-width="1.8" />
+      <text x="74" y="36" font-size="15" font-weight="750" fill="#0F172A">Web &amp; Admin</text>
+      <text x="74" y="54" font-size="12" fill="#64748B">HTTP/2 &#183; TLS 1.3 &#183; UI</text>
+      <rect x="16" y="74" width="233" height="20" rx="6" fill="#F1F5F9" />
+      <text x="132.5" y="88" text-anchor="middle" font-size="11" font-weight="700" fill="#2563EB">YamWeb  &#183;  Admin Dashboard</text>
+    </g>
+
+    <!-- Card 2: Databases -->
+    <g transform="translate(285, 24)">
+      <rect width="265" height="106" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="16" y="18" width="44" height="44" rx="11" fill="#ECFEFF" />
+      <ellipse cx="38" cy="31" rx="11" ry="4" fill="none" stroke="#0891B2" stroke-width="2.2" />
+      <path d="M27,31 v18 c0,2.2 4.9,4 11,4 s11,-1.8 11,-4 v-18" fill="none" stroke="#0891B2" stroke-width="2.2" />
+      <path d="M27,40 c0,2.2 4.9,4 11,4 s11,-1.8 11,-4" fill="none" stroke="#0891B2" stroke-width="1.8" />
+      <text x="74" y="36" font-size="15" font-weight="750" fill="#0F172A">SQL Databases</text>
+      <text x="74" y="54" font-size="12" fill="#64748B">ACID &#183; Studio &#183; WAL</text>
+      <rect x="16" y="74" width="233" height="20" rx="6" fill="#F1F5F9" />
+      <text x="132.5" y="88" text-anchor="middle" font-size="11" font-weight="700" fill="#0891B2">PG16  &#183;  MySQL 8.4  &#183;  SQLite 3</text>
+    </g>
+
+    <!-- Card 3: Spid3rWeb & Pods -->
+    <g transform="translate(570, 24)">
+      <rect width="265" height="106" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="16" y="18" width="44" height="44" rx="11" fill="#F0FDF4" />
+      <polygon points="38,27 50,33.5 50,46.5 38,53 26,46.5 26,33.5" fill="none" stroke="#16A34A" stroke-width="2.2" stroke-linejoin="round" />
+      <polyline points="26,33.5 38,40 50,33.5" fill="none" stroke="#16A34A" stroke-width="2" />
+      <line x1="38" y1="40" x2="38" y2="53" stroke="#16A34A" stroke-width="2" />
+      <text x="74" y="36" font-size="15" font-weight="750" fill="#0F172A">Apps &amp; Pods</text>
+      <text x="74" y="54" font-size="12" fill="#64748B">AOT ELF &#183; JIT &#183; Isolated</text>
+      <rect x="16" y="74" width="233" height="20" rx="6" fill="#F1F5F9" />
+      <text x="132.5" y="88" text-anchor="middle" font-size="11" font-weight="700" fill="#15803D">Spid3rWeb  &#183;  YamPods  &#183;  ypkg3</text>
+    </g>
+
+    <!-- Card 4: Access & Ops -->
+    <g transform="translate(855, 24)">
+      <rect width="265" height="106" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="16" y="18" width="44" height="44" rx="11" fill="#FFF1F2" />
+      <rect x="25" y="29" width="26" height="22" rx="4" fill="none" stroke="#E11D48" stroke-width="2.2" />
+      <polyline points="30,37 35,41 30,45" fill="none" stroke="#E11D48" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      <line x1="38" y1="45" x2="45" y2="45" stroke="#E11D48" stroke-width="2.2" stroke-linecap="round" />
+      <text x="74" y="36" font-size="15" font-weight="750" fill="#0F172A">Remote &amp; Ops</text>
+      <text x="74" y="54" font-size="12" fill="#64748B">SSHv2 &#183; mTLS &#183; Shell</text>
+      <rect x="16" y="74" width="233" height="20" rx="6" fill="#F1F5F9" />
+      <text x="132.5" y="88" text-anchor="middle" font-size="11" font-weight="700" fill="#BE123C">YamSSH  &#183;  Auth  &#183;  yamd Init</text>
+    </g>
+  </g>
+
+  <!-- Vertical Bidirectional Connectors: User <-> Gate <-> Kernel -->
+  <g stroke="#E11D48" stroke-width="2" fill="none">
+    <line x1="172" y1="234" x2="172" y2="253" marker-end="url(#arrRed)" />
+    <line x1="457" y1="255" x2="457" y2="236" marker-end="url(#arrRed)" />
+    <line x1="742" y1="234" x2="742" y2="253" marker-end="url(#arrRed)" />
+    <line x1="1027" y1="255" x2="1027" y2="236" marker-end="url(#arrRed)" />
+
+    <line x1="172" y1="305" x2="172" y2="326" marker-end="url(#arrRed)" />
+    <line x1="457" y1="328" x2="457" y2="307" marker-end="url(#arrRed)" />
+    <line x1="742" y1="305" x2="742" y2="326" marker-end="url(#arrRed)" />
+    <line x1="1027" y1="328" x2="1027" y2="307" marker-end="url(#arrRed)" />
+  </g>
+
+  <!-- LAYER 2: SECURITY & SYSCALL GATE -->
+  <g transform="translate(40, 256)">
+    <rect width="1120" height="48" rx="12" fill="url(#gateGrad)" stroke="#E11D48" stroke-width="1.6" filter="url(#sh)" />
+    <!-- Shield icon -->
+    <path d="M36,12 L48,17 V25 C48,31.5 42.5,35.5 36,37 C29.5,35.5 24,31.5 24,25 V17 Z" fill="none" stroke="#F43F5E" stroke-width="2" stroke-linejoin="round" />
+    <polyline points="31.5,24.5 34.8,27.8 41,21.5" fill="none" stroke="#34D399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="64" y="29" font-size="14" font-weight="800" fill="#FFFFFF" letter-spacing="0.4">SECURITY &amp; SYSCALL GATE</text>
+
+    <!-- 3 Visual Pills Inside Gate -->
+    <rect x="350" y="10" width="210" height="28" rx="7" fill="#1E293B" stroke="#334155" />
+    <text x="455" y="28" text-anchor="middle" font-size="12" font-weight="700" fill="#E2E8F0">YamGraph Permissions</text>
+
+    <rect x="578" y="10" width="190" height="28" rx="7" fill="#1E293B" stroke="#334155" />
+    <text x="673" y="28" text-anchor="middle" font-size="12" font-weight="700" fill="#FDA4AF">SMAP &#183; Seccomp &#183; PIE</text>
+
+    <rect x="786" y="10" width="314" height="28" rx="7" fill="#E11D48" />
+    <text x="943" y="28" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">Fast Syscall ABI (0&#8211;168) + ld-yamos.so</text>
+  </g>
+
+  <!-- LAYER 3: RING-0 KERNEL CORE -->
+  <g transform="translate(40, 330)">
+    <rect width="1120" height="222" rx="16" fill="#FFFFFF" stroke="#E11D48" stroke-width="1.8" filter="url(#sh)" />
+
+    <!-- Top Strip -->
+    <rect x="16" y="14" width="1088" height="30" rx="8" fill="#FFF1F2" />
+    <text x="30" y="34" font-size="12.5" font-weight="800" fill="#9F1239" letter-spacing="0.6">KERNEL CORE (RING 0)  &#183;  PURE-INTEGER C11 + ASSEMBLY</text>
+    <rect x="920" y="18" width="174" height="22" rx="6" fill="#E11D48" />
+    <text x="1007" y="33" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">LOCKDEP &#183; W^X &#183; Zero-Warn</text>
+
+    <!-- 4 Kernel Subsystems -->
+    <!-- Pillar 1: CPU & Scheduler -->
+    <g transform="translate(16, 56)">
+      <rect width="258" height="94" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2" />
+      <rect x="14" y="16" width="38" height="38" rx="9" fill="#FFF1F2" />
+      <rect x="24" y="26" width="18" height="18" rx="3" fill="none" stroke="#E11D48" stroke-width="2" />
+      <path d="M29,22 v4 M37,22 v4 M29,44 v4 M37,44 v4 M20,31 h4 M20,39 h4 M42,31 h4 M42,39 h4" stroke="#E11D48" stroke-width="1.8" stroke-linecap="round" />
+      <text x="64" y="32" font-size="14" font-weight="750" fill="#0F172A">CPU &amp; Scheduler</text>
+      <text x="64" y="49" font-size="11.5" fill="#64748B">Multi-Core Task Engine</text>
+      <text x="14" y="77" font-size="11.5" font-weight="600" fill="#475569">SMP &#183; EEVDF &#183; NO_HZ &#183; Cgroups</text>
+    </g>
+
+    <!-- Pillar 2: Memory Manager -->
+    <g transform="translate(292, 56)">
+      <rect width="258" height="94" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2" />
+      <rect x="14" y="16" width="38" height="38" rx="9" fill="#EEF2FF" />
+      <rect x="21" y="27" width="24" height="14" rx="2.5" fill="none" stroke="#4F46E5" stroke-width="2" />
+      <line x1="27" y1="27" x2="27" y2="41" stroke="#4F46E5" stroke-width="1.6" />
+      <line x1="33" y1="27" x2="33" y2="41" stroke="#4F46E5" stroke-width="1.6" />
+      <line x1="39" y1="27" x2="39" y2="41" stroke="#4F46E5" stroke-width="1.6" />
+      <text x="64" y="32" font-size="14" font-weight="750" fill="#0F172A">Memory &amp; Paging</text>
+      <text x="64" y="49" font-size="11.5" fill="#64748B">64 TiB Sparse VMM</text>
+      <text x="14" y="77" font-size="11.5" font-weight="600" fill="#475569">Buddy &#183; CoW &#183; LA57 &#183; zram</text>
+    </g>
+
+    <!-- Pillar 3: Storage & YamFS -->
+    <g transform="translate(568, 56)">
+      <rect width="258" height="94" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2" />
+      <rect x="14" y="16" width="38" height="38" rx="9" fill="#ECFDF5" />
+      <rect x="22" y="25" width="22" height="20" rx="4" fill="none" stroke="#059669" stroke-width="2" />
+      <circle cx="38" cy="39" r="2" fill="#059669" />
+      <line x1="26" y1="31" x2="40" y2="31" stroke="#059669" stroke-width="1.8" stroke-linecap="round" />
+      <text x="64" y="32" font-size="14" font-weight="750" fill="#0F172A">Storage &amp; YamFS</text>
+      <text x="64" y="49" font-size="11.5" fill="#64748B">Crash-Safe Filesystems</text>
+      <text x="14" y="77" font-size="11.5" font-weight="600" fill="#475569">CoW B+tree &#183; Snapshots &#183; ext4</text>
+    </g>
+
+    <!-- Pillar 4: Networking -->
+    <g transform="translate(844, 56)">
+      <rect width="260" height="94" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2" />
+      <rect x="14" y="16" width="38" height="38" rx="9" fill="#EFF6FF" />
+      <circle cx="33" cy="35" r="3.5" fill="#2563EB" />
+      <path d="M25,41 a10,10 0 0 1 16,0 M21,36 a15,15 0 0 1 24,0" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" />
+      <text x="64" y="32" font-size="14" font-weight="750" fill="#0F172A">Network Stack</text>
+      <text x="64" y="49" font-size="11.5" fill="#64748B">Dual-Stack IPv4 / IPv6</text>
+      <text x="14" y="77" font-size="11.5" font-weight="600" fill="#475569">TCP BBRv2 &#183; WireGuard &#183; epoll</text>
+    </g>
+
+    <!-- Bottom Kernel Foundation Strip -->
+    <g transform="translate(16, 162)">
+      <rect width="534" height="44" rx="9" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.3" />
+      <circle cx="24" cy="22" r="5.5" fill="#0F766E" />
+      <text x="38" y="26" font-size="12.5" font-weight="800" fill="#065F46">Spid3r Zero-GC Ring-0 Engines:</text>
+      <text x="272" y="26" font-size="12" font-weight="600" fill="#047857">YamFS  &#183;  YamFilter  &#183;  Helpers</text>
+
+      <rect x="554" y="0" width="534" height="44" rx="9" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.3" />
+      <circle cx="578" cy="22" r="5.5" fill="#2563EB" />
+      <text x="592" y="26" font-size="12.5" font-weight="800" fill="#1E40AF">Architecture HAL:</text>
+      <text x="720" y="26" font-size="12" font-weight="600" fill="#1D4ED8">x86_64 (Full OS)  &#183;  AArch64 &amp; RISC-V 64</text>
+    </g>
+  </g>
+
+  <!-- Vertical Connectors: Hardware -> Kernel -->
+  <g stroke="#64748B" stroke-width="2" fill="none" marker-end="url(#arrSlate)">
+    <line x1="172" y1="582" x2="172" y2="557" />
+    <line x1="457" y1="582" x2="457" y2="557" />
+    <line x1="742" y1="582" x2="742" y2="557" />
+    <line x1="1027" y1="582" x2="1027" y2="557" />
+  </g>
+
+  <!-- LAYER 4: BOOT, HARDWARE & CLOUD PLATFORMS -->
+  <g transform="translate(40, 584)">
+    <text x="0" y="14" font-size="11" font-weight="800" fill="#64748B" letter-spacing="1.4">HARDWARE  &#183;  FIRMWARE  &#183;  CLOUD HYPERVISORS</text>
+
+    <g transform="translate(0, 24)">
+      <rect width="265" height="76" rx="11" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="0" y="0" width="5" height="76" rx="2.5" fill="#7C3AED" />
+      <circle cx="34" cy="38" r="14" fill="#F5F3FF" />
+      <rect x="28" y="37" width="12" height="9" rx="2" fill="none" stroke="#7C3AED" stroke-width="1.8" />
+      <path d="M31,37 v-3 a3,3 0 0 1 6,0 v3" fill="none" stroke="#7C3AED" stroke-width="1.8" />
+      <text x="58" y="34" font-size="13.5" font-weight="750" fill="#0F172A">Boot &amp; TPM 2.0</text>
+      <text x="58" y="53" font-size="11.5" fill="#64748B">Limine UEFI  &#183;  Secure Boot</text>
+    </g>
+
+    <g transform="translate(285, 24)">
+      <rect width="265" height="76" rx="11" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="0" y="0" width="5" height="76" rx="2.5" fill="#E11D48" />
+      <circle cx="34" cy="38" r="13" fill="#FFF1F2" />
+      <rect x="27" y="31" width="14" height="14" rx="2" fill="none" stroke="#E11D48" stroke-width="1.8" />
+      <text x="58" y="34" font-size="13.5" font-weight="750" fill="#0F172A">CPUs &amp; IOMMU</text>
+      <text x="58" y="53" font-size="11.5" fill="#64748B">x2APIC  &#183;  VT-d  &#183;  NUMA</text>
+    </g>
+
+    <g transform="translate(570, 24)">
+      <rect width="265" height="76" rx="11" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="0" y="0" width="5" height="76" rx="2.5" fill="#059669" />
+      <circle cx="34" cy="38" r="13" fill="#ECFDF5" />
+      <rect x="26" y="32" width="16" height="12" rx="2" fill="none" stroke="#059669" stroke-width="1.8" />
+      <text x="58" y="34" font-size="13.5" font-weight="750" fill="#0F172A">Storage &amp; Buses</text>
+      <text x="58" y="53" font-size="11.5" fill="#64748B">NVMe  &#183;  AHCI  &#183;  xHCI USB</text>
+    </g>
+
+    <g transform="translate(855, 24)">
+      <rect width="265" height="76" rx="11" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#sh)" />
+      <rect x="0" y="0" width="5" height="76" rx="2.5" fill="#2563EB" />
+      <circle cx="34" cy="38" r="13" fill="#EFF6FF" />
+      <path d="M26,42 a4.5,4.5 0 0 1 2,-8.5 a5.5,5.5 0 0 1 10.5,-1 a4,4 0 0 1 1.5,9.5 z" fill="none" stroke="#2563EB" stroke-width="1.8" stroke-linejoin="round" />
+      <text x="58" y="34" font-size="13.5" font-weight="750" fill="#0F172A">Cloud &amp; NICs</text>
+      <text x="58" y="53" font-size="11.5" fill="#64748B">EC2  &#183;  GCE  &#183;  Proxmox  &#183;  KVM</text>
+    </g>
+  </g>
+</svg>

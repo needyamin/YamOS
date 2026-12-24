@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <title>YamOS Admin</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e11d48'/%3E%3Cpath d='M9 9l7 8.5L23 9M16 17.5V24' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="/assets/yamos-app-icon.png">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/assets/yamos-app-icon.png">
 <script>(function(){try{var t=localStorage.getItem('yam_admin_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 <style>
 :root{
@@ -44,7 +46,8 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--bg);background-ima
 /* Boot Splash (frame 0 zero-FOUC) */
 #bootSplash{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:var(--bg);background-image:var(--glow);transition:opacity .25s ease,visibility .25s ease}
 #bootSplash.fade{opacity:0;visibility:hidden;pointer-events:none}
-.splash-logo{width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,var(--accent),#f97316);display:flex;align-items:center;justify-content:center;box-shadow:0 12px 30px rgba(225,29,72,.36);animation:pulseMark 1.5s ease-in-out infinite}
+.splash-logo{width:62px;height:62px;display:flex;align-items:center;justify-content:center;animation:pulseMark 1.5s ease-in-out infinite}
+.splash-logo img{width:58px;height:58px;display:block;object-fit:contain;filter:drop-shadow(0 10px 24px rgba(0,0,0,.38))}
 .splash-bar{width:140px;height:3px;border-radius:99px;background:var(--panel3);overflow:hidden}
 .splash-bar>i{display:block;height:100%;width:45%;border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--sky));animation:slideBar 1s ease-in-out infinite}
 @keyframes pulseMark{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
@@ -63,6 +66,7 @@ button.primary:hover,a.btn.primary:hover{filter:brightness(1.07)}
 button.danger{background:var(--err-soft);border-color:rgba(239,68,68,.42);color:var(--err)}
 button.danger:hover{background:rgba(239,68,68,.22)}
 button.sm,a.btn.sm{padding:5px 10px;font-size:12px;border-radius:7px}
+button.xs{padding:3px 8px;font-size:11px;border-radius:6px;line-height:1.35}
 button.icon-btn{padding:7px;border-radius:8px;width:34px;height:34px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 svg.ic{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
@@ -80,8 +84,8 @@ svg.ic{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke
 .auth-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;animation:fadeUp .28s ease}
 .auth-card{width:100%;max-width:410px;background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:30px;box-shadow:var(--shadow)}
 .auth-brand{display:flex;align-items:center;gap:12px;margin-bottom:22px}
-.logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#f97316);color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 6px 18px rgba(225,29,72,.3)}
-.logo svg{width:20px;height:20px}
+.logo{width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.logo img{width:44px;height:44px;display:block;object-fit:contain;filter:drop-shadow(0 6px 14px rgba(0,0,0,.28))}
 .field{margin-bottom:13px}
 .field label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin-bottom:5px}
 .field input,.field select,.field textarea{width:100%}
@@ -93,7 +97,8 @@ svg.ic{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke
 .drawer-backdrop.open{display:block;opacity:1}
 .side{width:248px;flex-shrink:0;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;z-index:50;transition:transform .24s cubic-bezier(.4,0,.2,1)}
 .side-head{height:64px;padding:0 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:11px}
-.side-head .logo{width:32px;height:32px;border-radius:9px}
+.side-head .logo{width:34px;height:34px;border-radius:8px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,.28)}
+.side-head .logo img{width:34px;height:34px;filter:none;border-radius:8px}
 .side-head b{font-size:15px;letter-spacing:-.01em;display:block}
 .nav{padding:12px 10px;flex:1;overflow-y:auto}
 .nav-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);padding:10px 12px 6px}
@@ -118,6 +123,7 @@ html[data-theme="light"] .topbar{background:rgba(255,255,255,.88)}
 .g-kpi{grid-template-columns:repeat(4,minmax(0,1fr))}
 .g-charts{grid-template-columns:repeat(3,minmax(0,1fr))}
 .g-split{grid-template-columns:1.15fr 1fr}
+.g-ov-mid{grid-template-columns:1.2fr 1fr;align-items:stretch}
 .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);padding:16px 18px;box-shadow:0 2px 10px rgba(0,0,0,.08);min-width:0}
 .card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
@@ -130,30 +136,69 @@ html[data-theme="light"] .topbar{background:rgba(255,255,255,.88)}
 .kpi-v{font-size:24px;font-weight:750;letter-spacing:-.02em;line-height:1.15}
 .kpi-s{font-size:12px;color:var(--muted);margin-top:4px}
 
-/* Donut Gauge & Sparklines */
-.donut-wrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
-.donut-svg{width:138px;height:138px;flex-shrink:0}
-.donut-track{fill:none;stroke:var(--panel3);stroke-width:12}
-.donut-fill{fill:none;stroke:var(--accent);stroke-width:12;stroke-linecap:round;transform:rotate(-90deg);transform-origin:50% 50%;transition:stroke-dashoffset .45s cubic-bezier(.4,0,.2,1),stroke .3s}
-.donut-pct{font-size:26px;font-weight:800;fill:var(--text);font-family:var(--mono)}
-.donut-sub{font-size:10px;fill:var(--muted);text-transform:uppercase;letter-spacing:.08em}
-.stat-list{flex:1;min-width:140px;display:flex;flex-direction:column;gap:8px}
-.stat-row{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;padding:6px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:8px}
+/* Donut Gauge, Memory Allocation & Sparklines */
+.mem-hero{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.donut-svg{width:148px;height:148px;flex-shrink:0}
+.donut-track{fill:none;stroke:var(--panel3);stroke-width:11}
+.donut-ticks{fill:none;stroke:var(--border2);stroke-width:1.4;stroke-dasharray:2,5.5}
+.donut-fill{fill:none;stroke:var(--accent);stroke-width:11;stroke-linecap:round;transform:rotate(-90deg);transform-origin:50% 50%;transition:stroke-dashoffset .45s cubic-bezier(.4,0,.2,1),stroke .3s}
+.donut-pct{font-size:24px;font-weight:800;fill:var(--text);font-family:var(--mono)}
+.donut-sub{font-size:9px;font-weight:700;fill:var(--muted);text-transform:uppercase;letter-spacing:.1em}
+.donut-val{font-size:9.5px;fill:var(--dim);font-family:var(--mono)}
+.mem-tiles{flex:1;min-width:210px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.mem-tile{background:var(--panel2);border:1px solid var(--border);border-radius:9px;padding:10px 12px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.mem-tile-k{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.mem-tile-k i{display:inline-block;width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.mem-tile-v{font-size:15.5px;font-weight:750;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mem-tile-s{font-size:11px;color:var(--dim);font-family:var(--mono)}
+.mem-seg{height:8px;border-radius:99px;background:var(--panel3);overflow:hidden;display:flex;margin:14px 0 6px}
+.mem-seg>i{display:block;height:100%;transition:width .4s ease,background .3s}
+.mem-seg-legend{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.psi-box{margin-top:14px;padding:12px;border-radius:10px;background:var(--panel2);border:1px solid var(--border)}
+.psi-box-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.psi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.psi-card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
 .spark-svg{width:100%;height:96px;display:block;overflow:visible}
 .spark-foot{display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:6px;font-family:var(--mono)}
 .legend{display:inline-flex;align-items:center;gap:10px;font-size:11px;color:var(--muted)}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
 
-/* Service Matrix */
-.svc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px}
-.svc-tile{display:flex;flex-direction:column;gap:4px;padding:9px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:9px;cursor:pointer;text-align:left;transition:border-color .15s,background .15s,transform .1s}
-.svc-tile:hover{border-color:var(--border2);background:var(--panel3);transform:translateY(-1px)}
-.svc-tile-top{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%}
+/* System Controls */
+.ov-ctrl-card{display:flex;flex-direction:column}
+.sys-id-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.sys-id-item{background:var(--panel2);border:1px solid var(--border);border-radius:9px;padding:9px 11px;min-width:0}
+.sys-id-k{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin-bottom:3px}
+.sys-id-v{font-size:12.5px;font-weight:650;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ctrl-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+.ctrl-btn{display:flex;align-items:center;justify-content:flex-start;gap:10px;text-align:left;padding:10px 12px;background:var(--panel2);border:1px solid var(--border);border-radius:9px;width:100%}
+.ctrl-btn:hover{background:var(--panel3);border-color:var(--border2)}
+.ctrl-ic{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--c-soft,var(--accent-soft));color:var(--c-fg,var(--accent2))}
+.ctrl-txt{display:flex;flex-direction:column;min-width:0;gap:1px}
+.ctrl-txt b{font-size:12.5px;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctrl-txt span{font-size:11px;color:var(--muted);font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.power-bar{margin-top:auto;padding-top:14px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+
+/* Full-Width Service Health Matrix */
+.seg-ctrl{display:inline-flex;padding:2px;background:var(--panel2);border:1px solid var(--border);border-radius:8px;gap:2px}
+.seg-ctrl button{padding:4px 10px;font-size:11.5px;font-weight:600;border-radius:6px;background:transparent;border:1px solid transparent;color:var(--muted)}
+.seg-ctrl button:hover{color:var(--text);background:var(--panel3)}
+.seg-ctrl button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.svc-matrix{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px}
+.svc-card{position:relative;display:flex;flex-direction:column;gap:8px;padding:11px 12px 10px 14px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;overflow:hidden;transition:border-color .15s,background .15s}
+.svc-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--dim)}
+.svc-card.st-on::before{background:var(--ok)}
+.svc-card.st-bad::before{background:var(--err)}
+.svc-card.st-off::before{background:var(--warn)}
+.svc-card:hover{border-color:var(--border2);background:var(--panel3)}
+.svc-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;background:transparent;border:none;padding:0;width:100%;text-align:left}
+.svc-card-head:hover{background:transparent;border:none}
+.svc-card-meta{font-size:11px;color:var(--muted);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svc-card-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid var(--border)}
 .svc-dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex-shrink:0}
 .svc-dot.on{background:var(--ok);box-shadow:0 0 8px rgba(16,185,129,.55)}
 .svc-dot.bad{background:var(--err);box-shadow:0 0 8px rgba(239,68,68,.55)}
-.svc-name{font-size:12px;font-weight:600;color:var(--text);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.svc-meta{font-size:10.5px;color:var(--muted);font-family:var(--mono)}
+.svc-name{font-size:12.5px;font-weight:700;color:var(--text);font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.svc-empty{grid-column:1/-1;text-align:center;padding:22px;color:var(--muted);font-size:13px;background:var(--panel2);border:1px dashed var(--border);border-radius:10px}
 
 /* Bars & Tables */
 .bar{height:7px;background:var(--panel3);border-radius:99px;overflow:hidden;margin-top:6px}
@@ -205,7 +250,7 @@ tr:last-child td{border-bottom:none}
   .g-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}
   .g-charts{grid-template-columns:repeat(2,minmax(0,1fr))}
   .g-engines{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .g-split{grid-template-columns:1fr}
+  .g-split,.g-ov-mid{grid-template-columns:1fr}
 }
 @media(max-width:1023px){
   #menuBtn{display:inline-flex}
@@ -216,10 +261,9 @@ tr:last-child td{border-bottom:none}
   .db-studio{grid-template-columns:1fr}
 }
 @media(max-width:680px){
-  .g-kpi,.g-charts,.g2,.g-engines{grid-template-columns:1fr}
+  .g-kpi,.g-charts,.g2,.g-engines,.mem-tiles,.psi-grid,.sys-id-grid,.ctrl-grid,.svc-matrix{grid-template-columns:1fr}
   .hide-sm{display:none!important}
   .topbar-r select{padding:5px 7px;font-size:12px}
-  .svc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 </style>
 </head>
@@ -227,7 +271,7 @@ tr:last-child td{border-bottom:none}
 
 <div id="bootSplash" aria-live="polite">
   <div class="splash-logo">
-    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 8.5L19 5M12 13.5V19"/></svg>
+    <img src="/assets/yamos-logo.png" width="58" height="58" alt="YamOS">
   </div>
   <div style="font-weight:700;font-size:15px;letter-spacing:-.01em">YamOS Admin</div>
   <div class="splash-bar"><i></i></div>
@@ -237,7 +281,7 @@ tr:last-child td{border-bottom:none}
   <div class="auth-card">
     <div class="auth-brand">
       <div class="logo">
-        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 8.5L19 5M12 13.5V19"/></svg>
+        <img src="/assets/yamos-logo.png" width="44" height="44" alt="YamOS">
       </div>
       <div>
         <div style="font-size:19px;font-weight:800;letter-spacing:-.02em">YamOS Admin</div>
@@ -266,7 +310,7 @@ tr:last-child td{border-bottom:none}
   <aside class="side" id="sidebar">
     <div class="side-head">
       <div class="logo">
-        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l7 8.5L19 5M12 13.5V19"/></svg>
+        <img src="/assets/yamos-app-icon.png" width="34" height="34" alt="YamOS">
       </div>
       <div><b>YamOS Admin</b><span id="sideVer" class="muted mono" style="font-size:11px">1.0.0-LTS</span></div>
     </div>
@@ -344,6 +388,7 @@ var S = {
   termLog:'', termHist:[], termIdx:-1,
   logFilter:'', logsData:null, auditData:null,
   taskFilter:'', tasksData:null,
+  ovSvcFilter:'all', ovServices:[],
   hist:{ mem:[], sw:[], rx:[], tx:[], lastSw:null, lastRx:null, lastTx:null, lastTs:null },
   apps:{ envHost:'', envText:'' },
   db:{ engine:'sqlite', db:'/var/lib/sqlite/yamos.db', table:'', sub:'browse', offset:0, limit:50,
@@ -593,41 +638,73 @@ function mountOverviewSkeleton(){
         '<div class="spark-foot"><span id="chRxNow">RX 0/s</span><span id="chTxNow">TX 0/s</span></div></div>' +
     '</div>' +
 
-    '<div class="grid g-split">' +
+    '<div class="grid g-ov-mid">' +
       '<div class="card"><div class="card-h"><h3>Memory Allocation</h3><span class="badge b-ok" id="ovRng">CSPRNG OK</span></div>' +
-        '<div class="donut-wrap">' +
+        '<div class="mem-hero">' +
           '<svg class="donut-svg" viewBox="0 0 120 120">' +
+            '<circle class="donut-ticks" cx="60" cy="60" r="55"/>' +
             '<circle class="donut-track" cx="60" cy="60" r="46"/>' +
             '<circle class="donut-fill" id="memDonut" cx="60" cy="60" r="46" stroke-dasharray="289.03" stroke-dashoffset="289.03"/>' +
-            '<text class="donut-pct" x="60" y="58" text-anchor="middle" dominant-baseline="central" id="memDonutPct">0%</text>' +
-            '<text class="donut-sub" x="60" y="76" text-anchor="middle">USED</text>' +
+            '<text class="donut-pct" x="60" y="54" text-anchor="middle" dominant-baseline="central" id="memDonutPct">0%</text>' +
+            '<text class="donut-sub" x="60" y="71" text-anchor="middle">USED</text>' +
+            '<text class="donut-val" x="60" y="83" text-anchor="middle" id="memDonutSub">-</text>' +
           '</svg>' +
-          '<div class="stat-list">' +
-            '<div class="stat-row"><span class="muted">Used</span><span class="mono" id="mUsed">-</span></div>' +
-            '<div class="stat-row"><span class="muted">Free</span><span class="mono" id="mFree">-</span></div>' +
-            '<div class="stat-row"><span class="muted">Total</span><span class="mono" id="mTotal">-</span></div>' +
-            '<div class="stat-row"><span class="muted">NIC</span><span class="mono" id="mNic">-</span></div>' +
+          '<div class="mem-tiles">' +
+            '<div class="mem-tile"><span class="mem-tile-k"><i style="background:var(--accent)"></i>Used</span><span class="mem-tile-v mono" id="mUsed">-</span><span class="mem-tile-s" id="mUsedPct">0% of RAM</span></div>' +
+            '<div class="mem-tile"><span class="mem-tile-k"><i style="background:var(--ok)"></i>Free</span><span class="mem-tile-v mono" id="mFree">-</span><span class="mem-tile-s" id="mFreePct">0% available</span></div>' +
+            '<div class="mem-tile"><span class="mem-tile-k"><i style="background:var(--sky)"></i>Total</span><span class="mem-tile-v mono" id="mTotal">-</span><span class="mem-tile-s">physical PMM</span></div>' +
+            '<div class="mem-tile"><span class="mem-tile-k"><i style="background:var(--warn)"></i>Entropy</span><span class="mem-tile-v mono" id="mRngStat">-</span><span class="mem-tile-s" id="mRngSub">CSPRNG pool</span></div>' +
           '</div>' +
         '</div>' +
-        '<div style="margin-top:16px">' +
-          '<div class="psi-row"><div class="psi-head"><span>CPU Pressure (avg10)</span><span class="mono" id="psiCpuLbl">0%</span></div><div class="bar"><span id="psiCpuBar" style="width:0%;background:var(--ok)"></span></div></div>' +
-          '<div class="psi-row"><div class="psi-head"><span>Memory Pressure (avg10)</span><span class="mono" id="psiMemLbl">0%</span></div><div class="bar"><span id="psiMemBar" style="width:0%;background:var(--sky)"></span></div></div>' +
-          '<div class="psi-row"><div class="psi-head"><span>I/O Pressure (avg10)</span><span class="mono" id="psiIoLbl">0%</span></div><div class="bar"><span id="psiIoBar" style="width:0%;background:var(--warn)"></span></div></div>' +
+        '<div class="mem-seg"><i id="memSegUsed" style="width:0%;background:var(--accent)"></i><i id="memSegFree" style="width:100%;background:rgba(16,185,129,.35)"></i></div>' +
+        '<div class="mem-seg-legend mono"><span id="mSegUsedLbl">Used: -</span><span id="mSegFreeLbl">Free: -</span></div>' +
+        '<div class="psi-box">' +
+          '<div class="psi-box-h"><span>Kernel Pressure (PSI avg10)</span><span class="mono" style="font-weight:500">live stall %</span></div>' +
+          '<div class="psi-grid">' +
+            '<div class="psi-card"><div class="psi-head"><span>CPU</span><span class="mono" id="psiCpuLbl">0.0%</span></div><div class="bar"><span id="psiCpuBar" style="width:0%;background:var(--ok)"></span></div></div>' +
+            '<div class="psi-card"><div class="psi-head"><span>Memory</span><span class="mono" id="psiMemLbl">0.0%</span></div><div class="bar"><span id="psiMemBar" style="width:0%;background:var(--sky)"></span></div></div>' +
+            '<div class="psi-card"><div class="psi-head"><span>I/O</span><span class="mono" id="psiIoLbl">0.0%</span></div><div class="bar"><span id="psiIoBar" style="width:0%;background:var(--warn)"></span></div></div>' +
+          '</div>' +
         '</div></div>' +
 
-      '<div class="card"><div class="card-h"><h3>System Controls</h3><span class="mono muted" style="font-size:12px" id="ovNetAddr">-</span></div>' +
-        '<form id="ovHostForm" class="field"><label for="ovHost">Hostname</label><div class="row"><input id="ovHost" style="flex:1;min-width:140px"><button id="ovHostBtn" class="primary sm" type="submit">Save Hostname</button></div></form>' +
-        '<div class="row" style="margin-top:14px">' +
-          '<button id="ovFlush" class="sm" type="button">Flush Logs</button>' +
-          '<button id="ovOpenConsole" class="sm" type="button">Open Console</button>' +
-          '<button id="ovReboot" class="danger sm" type="button">Reboot</button>' +
-          '<button id="ovShut" class="danger sm" type="button">Shutdown</button>' +
+      '<div class="card ov-ctrl-card"><div class="card-h"><h3>System Controls</h3><span class="badge b-ok" id="ovNetBadge">LINK UP</span></div>' +
+        '<div class="sys-id-grid">' +
+          '<div class="sys-id-item"><div class="sys-id-k">IPv4 Address</div><div class="sys-id-v mono" id="ovIpVal">-</div></div>' +
+          '<div class="sys-id-item"><div class="sys-id-k">MAC Address</div><div class="sys-id-v mono" id="ovMacVal">-</div></div>' +
+          '<div class="sys-id-item"><div class="sys-id-k">NIC Driver</div><div class="sys-id-v mono" id="mNic">-</div></div>' +
         '</div>' +
-        '<div style="margin-top:18px;border-top:1px solid var(--border);padding-top:14px">' +
-          '<div class="card-h" style="margin-bottom:10px"><h3>Service Health Matrix</h3><span class="muted mono" style="font-size:11px">click tile to manage</span></div>' +
-          '<div class="svc-grid" id="ovSvcGrid"></div>' +
+        '<form id="ovHostForm" class="field" style="margin-bottom:0"><label for="ovHost">System Hostname</label><div class="row"><input id="ovHost" class="mono" style="flex:1;min-width:140px"><button id="ovHostBtn" class="primary sm" type="submit">Save</button></div></form>' +
+        '<div class="ctrl-grid">' +
+          '<button id="ovFlush" class="ctrl-btn" type="button" style="--c-soft:var(--sky-soft);--c-fg:var(--sky)"><span class="ctrl-ic"><svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span class="ctrl-txt"><b>Flush Logs</b><span>Sync klog ring</span></span></button>' +
+          '<button id="ovOpenConsole" class="ctrl-btn" type="button" style="--c-soft:var(--ok-soft);--c-fg:var(--ok)"><span class="ctrl-ic"><svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span><span class="ctrl-txt"><b>Open Console</b><span>Interactive shell</span></span></button>' +
+          '<button id="ovOpenApps" class="ctrl-btn" type="button" style="--c-soft:var(--accent-soft);--c-fg:var(--accent2)"><span class="ctrl-ic"><svg class="ic" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 12l10 5 10-5"/><path d="M2 17l10 5 10-5"/></svg></span><span class="ctrl-txt"><b>Spid3rWeb Apps</b><span>Sites &amp; proxy</span></span></button>' +
+          '<button id="ovOpenDb" class="ctrl-btn" type="button" style="--c-soft:var(--warn-soft);--c-fg:var(--warn)"><span class="ctrl-ic"><svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg></span><span class="ctrl-txt"><b>YamDB Studio</b><span>SQLite, PG &amp; MySQL</span></span></button>' +
+        '</div>' +
+        '<div class="power-bar">' +
+          '<span class="dim" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em">Power Actions</span>' +
+          '<div class="row">' +
+            '<button id="ovReboot" class="danger sm" type="button">Reboot</button>' +
+            '<button id="ovShut" class="danger sm" type="button">Shutdown</button>' +
+          '</div>' +
         '</div></div>' +
-    '</div>';
+    '</div>' +
+
+    '<div class="card"><div class="card-h">' +
+      '<h3>Service Health Matrix ' +
+        '<span class="badge b-ok mono" id="ovSvcRunBdg">0 running</span>' +
+        '<span class="badge b-warn mono" id="ovSvcStopBdg">0 stopped</span>' +
+        '<span class="badge b-err mono hidden" id="ovSvcFailBdg">0 failed</span>' +
+      '</h3>' +
+      '<div class="row">' +
+        '<div class="seg-ctrl" id="ovSvcFilters">' +
+          '<button type="button" data-svcf="all" class="'+(S.ovSvcFilter==='all'?'active':'')+'">All</button>' +
+          '<button type="button" data-svcf="running" class="'+(S.ovSvcFilter==='running'?'active':'')+'">Running</button>' +
+          '<button type="button" data-svcf="stopped" class="'+(S.ovSvcFilter==='stopped'?'active':'')+'">Stopped</button>' +
+        '</div>' +
+        '<button id="ovManageSvc" class="sm" type="button">Manage All</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="svc-matrix" id="ovSvcGrid"></div></div>';
 
   $('ovHostForm').onsubmit=async function(e){
     e.preventDefault();
@@ -637,12 +714,76 @@ function mountOverviewSkeleton(){
     try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); }
   };
   $('ovOpenConsole').onclick=function(){ loadTab('console'); };
+  $('ovOpenApps').onclick=function(){ loadTab('apps'); };
+  $('ovOpenDb').onclick=function(){ loadTab('databases'); };
+  $('ovManageSvc').onclick=function(){ loadTab('services'); };
+  $('ovSvcFilters').querySelectorAll('[data-svcf]').forEach(function(b){
+    b.onclick=function(){
+      S.ovSvcFilter=b.dataset.svcf;
+      $('ovSvcFilters').querySelectorAll('[data-svcf]').forEach(function(x){ x.classList.toggle('active', x===b); });
+      renderOverviewServices();
+    };
+  });
   $('ovReboot').onclick=function(){ confirmBox('Reboot YamOS','Flush filesystems and reboot the OS now?',async function(){
     try{ await api('/api/admin/power',{method:'POST',body:{action:'reboot'}}); toast('Rebooting...'); }catch(e){ toast(e.message,true); }
   }); };
   $('ovShut').onclick=function(){ confirmBox('Shutdown YamOS','Stop all services and power off via ACPI S5?',async function(){
     try{ await api('/api/admin/power',{method:'POST',body:{action:'shutdown'}}); toast('Shutting down...'); }catch(e){ toast(e.message,true); }
   }); };
+}
+
+function renderOverviewServices(){
+  var grid=$('ovSvcGrid');
+  if(!grid) return;
+  var all=S.ovServices||[];
+  var f=S.ovSvcFilter||'all';
+  var list=all.filter(function(s){
+    if(f==='running') return s.state==='running';
+    if(f==='stopped') return s.state!=='running';
+    return true;
+  });
+  if(!list.length){
+    grid.innerHTML='<div class="svc-empty">No services match this filter.</div>';
+    return;
+  }
+  grid.innerHTML=list.map(function(s){
+    var isRun = s.state==='running';
+    var isBad = s.state==='failed'||s.state==='quarantined';
+    var stCls = isRun?'st-on':(isBad?'st-bad':'st-off');
+    var dotCls = isRun?'on':(isBad?'bad':'');
+    var bdgCls = isRun?'b-ok':(isBad?'b-err':'b-warn');
+    var meta = (s.pid?('PID #'+s.pid):'no pid') + ' \u00b7 ' + (s.enabled?'auto':'manual') + (s.restarts?(' \u00b7 '+s.restarts+'r'):'');
+    var acts = isRun
+      ? '<button class="xs" type="button" data-ovsvc="'+esc(s.name)+'" data-ovact="restart">Restart</button><button class="xs danger" type="button" data-ovsvc="'+esc(s.name)+'" data-ovact="stop">Stop</button>'
+      : '<button class="xs primary" type="button" data-ovsvc="'+esc(s.name)+'" data-ovact="start">Start</button>';
+    return '<div class="svc-card '+stCls+'">' +
+      '<button type="button" class="svc-card-head" data-goto="services" title="Open Services page">' +
+        '<span class="svc-name">'+esc(s.name)+'</span>' +
+        '<span class="svc-dot '+dotCls+'"></span>' +
+      '</button>' +
+      '<div class="svc-card-meta">'+esc(meta)+'</div>' +
+      '<div class="svc-card-foot">' +
+        '<span class="badge '+bdgCls+'">'+esc(s.state)+'</span>' +
+        '<div class="row" style="gap:4px">'+acts+'</div>' +
+      '</div></div>';
+  }).join('');
+  grid.querySelectorAll('[data-goto]').forEach(function(el){
+    el.onclick=function(){ loadTab(el.dataset.goto); };
+  });
+  grid.querySelectorAll('[data-ovsvc]').forEach(function(b){
+    b.onclick=async function(){
+      var n=b.dataset.ovsvc, a=b.dataset.ovact;
+      b.disabled=true;
+      try{
+        await api('/api/admin/services',{method:'POST',body:{service:n,action:a}});
+        toast(n+': '+a+' requested');
+        setTimeout(function(){ loadOverview(true); }, 350);
+      }catch(e){
+        toast(e.message,true);
+        b.disabled=false;
+      }
+    };
+  });
 }
 
 async function loadOverview(silent){
@@ -679,16 +820,31 @@ async function loadOverview(silent){
   $('kSvc').textContent=d.services_running+' / '+d.services_total;
   $('kGraph').textContent='YamGraph '+d.yamgraph_nodes+'N / '+d.yamgraph_edges+'E';
 
+  var freePct = Math.max(0, 100 - memPct);
+  var memClr = memPct>85?'var(--err)':(memPct>65?'var(--warn)':'var(--accent)');
   var circ = 289.03;
   var off = circ * (1 - Math.max(0, Math.min(100, memPct))/100);
   $('memDonut').style.strokeDashoffset = off.toFixed(2);
-  $('memDonut').style.stroke = memPct>85?'var(--err)':(memPct>65?'var(--warn)':'var(--accent)');
+  $('memDonut').style.stroke = memClr;
   $('memDonutPct').textContent = memPct+'%';
+  $('memDonutSub').textContent = fmtBytes(d.mem_used_bytes);
   $('mUsed').textContent = fmtBytes(d.mem_used_bytes);
+  $('mUsedPct').textContent = memPct+'% of RAM';
   $('mFree').textContent = fmtBytes(d.mem_free_bytes);
+  $('mFreePct').textContent = freePct+'% available';
   $('mTotal').textContent = fmtBytes(d.mem_total_bytes);
-  $('mNic').textContent = d.net.driver+' ('+(d.net.up?'up':'down')+')';
-  $('ovNetAddr').textContent = d.net.ip+' \u00b7 '+d.net.mac;
+  $('mRngStat').textContent = d.csprng_reseeds+' reseeds';
+  $('mRngSub').textContent = d.csprng_health?'healthy pool':'initializing';
+  $('memSegUsed').style.width = memPct+'%';
+  $('memSegUsed').style.background = memClr;
+  $('memSegFree').style.width = freePct+'%';
+  $('mSegUsedLbl').textContent = 'Used: '+fmtBytes(d.mem_used_bytes)+' ('+memPct+'%)';
+  $('mSegFreeLbl').textContent = 'Free: '+fmtBytes(d.mem_free_bytes)+' ('+freePct+'%)';
+  $('mNic').textContent = d.net.driver;
+  $('ovIpVal').textContent = d.net.ip;
+  $('ovMacVal').textContent = d.net.mac;
+  $('ovNetBadge').className = 'badge '+(d.net.up?'b-ok':'b-err');
+  $('ovNetBadge').textContent = d.net.up?'LINK UP':'LINK DOWN';
   $('ovRng').className = 'badge '+(d.csprng_health?'b-ok':'b-warn');
   $('ovRng').textContent = 'CSPRNG '+(d.csprng_health?'OK':'INIT')+' \u00b7 '+d.csprng_reseeds;
   if(!silent || document.activeElement !== $('ovHost')) $('ovHost').value = d.hostname;
@@ -719,15 +875,19 @@ async function loadOverview(silent){
   $('psiMemLbl').textContent = pm.toFixed(1)+'%'; $('psiMemBar').style.width = Math.min(100,pm)+'%';
   $('psiIoLbl').textContent  = pi.toFixed(1)+'%'; $('psiIoBar').style.width  = Math.min(100,pi)+'%';
 
-  $('ovSvcGrid').innerHTML = sr.services.map(function(s){
-    var dc = s.state==='running'?'on':(s.state==='failed'||s.state==='quarantined'?'bad':'');
-    return '<button type="button" class="svc-tile" data-goto="services">' +
-      '<div class="svc-tile-top"><span class="svc-name">'+esc(s.name)+'</span><span class="svc-dot '+dc+'"></span></div>' +
-      '<div class="svc-meta">'+esc(s.state)+(s.pid?' \u00b7 #'+s.pid:'')+'</div></button>';
-  }).join('');
-  $('ovSvcGrid').querySelectorAll('[data-goto]').forEach(function(el){
-    el.onclick=function(){ loadTab(el.dataset.goto); };
-  });
+  S.ovServices = sr.services || [];
+  var nRun=0, nFail=0, nStop=0;
+  for(var si=0;si<S.ovServices.length;si++){
+    var st=S.ovServices[si].state;
+    if(st==='running') nRun++;
+    else if(st==='failed'||st==='quarantined') nFail++;
+    else nStop++;
+  }
+  $('ovSvcRunBdg').textContent = nRun+' running';
+  $('ovSvcStopBdg').textContent = nStop+' stopped';
+  $('ovSvcFailBdg').textContent = nFail+' failed';
+  $('ovSvcFailBdg').classList.toggle('hidden', nFail===0);
+  renderOverviewServices();
 }
 
 async function loadServices(silent){
@@ -1086,26 +1246,41 @@ function loadConsole(){
 }
 
 /* ---- Spid3rWeb & YamWeb Apps Manager (/admin/apps) ---- */
+async function waitForWebStack(){
+  for(var i=0;i<10;i++){
+    await new Promise(function(res){ setTimeout(res, 500); });
+    try{
+      var st = await api('/api/admin/apps');
+      if(st && st.stack && st.stack.yamweb && st.stack.yamweb.running && st.stack.yamweb_app && st.stack.yamweb_app.running){
+        return;
+      }
+    }catch(e){}
+  }
+}
+
 async function loadApps(silent){
   if(silent) return;
   var d = await api('/api/admin/apps');
   S.renderedTab='apps';
   var st = d.stack || {};
+  var proxyUp = !!(st.yamweb && st.yamweb.running);
   function sbadge(x){ return '<span class="badge '+(x&&x.running?'b-ok':'b-warn')+'">'+(x&&x.running?'RUNNING':esc((x&&x.state)||'stopped'))+'</span>'; }
   var binOpts = (d.binaries||['/bin/yamweb-app']).map(function(b){ return '<option value="'+esc(b)+'">'+esc(b)+'</option>'; }).join('');
   var siteRows = (d.sites||[]).map(function(s){
     var dbBtn = '<button class="sm" type="button" data-opendb="'+esc(s.db_driver)+'" data-dsn="'+esc(s.db_dsn)+'">Open in Studio</button>';
-    var vhostUrl = 'http://'+encodeURIComponent(s.host)+':8080/';
+    var siteUrl = 'http://127.0.0.1:8080/site/'+encodeURIComponent(s.host)+'/';
+    var hostHref = /\.localhost$/i.test(s.host) ? ('http://'+encodeURIComponent(s.host)+':8080/') : siteUrl;
     return '<tr>' +
-      '<td class="mono"><a href="'+esc(vhostUrl)+'" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);font-weight:700;text-decoration:none">'+esc(s.host)+'</a><div class="dim" style="font-size:11px">'+esc(s.doc_root)+'</div></td>' +
+      '<td class="mono"><a href="'+esc(hostHref)+'" target="_blank" rel="noopener noreferrer" style="color:var(--accent2);font-weight:700;text-decoration:none">'+esc(s.host)+'</a><div class="dim" style="font-size:11px">'+esc(s.doc_root)+'</div></td>' +
       '<td class="mono">'+esc(s.app)+'</td>' +
       '<td class="mono">'+esc(s.upstream)+'</td>' +
       '<td><span class="badge b-info">'+esc(s.db_driver)+'</span> '+dbBtn+'</td>' +
       '<td><span class="badge '+(s.tls==='acme'?'b-ok':'b-info')+'">'+esc(s.tls)+'</span> <span class="badge '+(s.waf==='on'?'b-ok':'b-warn')+'">WAF '+esc(s.waf)+'</span></td>' +
       '<td>'+(s.has_env?'<span class="badge b-ok">.env</span>':'<span class="badge b-warn">no .env</span>')+' '+(s.has_spider_toml?'<span class="badge b-ok">toml</span>':'')+'</td>' +
-      '<td><div class="row"><a class="btn sm primary" href="http://127.0.0.1:8080/" target="_blank" rel="noopener noreferrer">Preview</a><button class="sm" type="button" data-editenv="'+esc(s.host)+'">.env</button><button class="sm danger" type="button" data-delapp="'+esc(s.host)+'">Delete</button></div></td>' +
+      '<td><div class="row"><a class="btn sm primary" href="'+esc(siteUrl)+'" target="_blank" rel="noopener noreferrer">Open Site</a><button class="sm" type="button" data-editenv="'+esc(s.host)+'">.env</button><button class="sm danger" type="button" data-delapp="'+esc(s.host)+'">Delete</button></div></td>' +
     '</tr>';
   }).join('') || '<tr><td colspan="7" class="muted">No sites configured yet. Use the installer below to create a Spid3rWeb workspace.</td></tr>';
+  var stoppedBanner = proxyUp ? '' : '<div class="alert" style="margin-bottom:12px">YamWeb proxy (:8080) is stopped &mdash; click <b>Start Web Stack</b> above before opening site links.</div>';
 
   var envCard = '';
   if(S.apps.envHost){
@@ -1148,7 +1323,7 @@ async function loadApps(silent){
             '<div class="field" style="flex:1;min-width:100px"><label>Rate Limit RPS</label><input id="apRl" type="number" min="10" max="100000" value="1000"></div>' +
           '</div>' +
           '<div class="row" style="gap:16px">' +
-            '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="apStart" type="checkbox" style="width:auto">Auto-start YamWeb &amp; DB</label></div>' +
+            '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="apStart" type="checkbox" checked style="width:auto">Auto-start YamWeb &amp; DB</label></div>' +
             '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="apDef" type="checkbox" checked style="width:auto">Set as default landing page</label></div>' +
           '</div>' +
           '<button class="primary sm" type="submit">Install Site &amp; Seed DB</button>' +
@@ -1160,12 +1335,13 @@ async function loadApps(silent){
       '</div>' +
     '</div>' +
     '<div class="card"><div class="card-h"><h3>Installed Sites ('+(d.sites||[]).length+')</h3></div>' +
+      stoppedBanner +
       '<div class="table-wrap"><table><thead><tr><th>Host</th><th>App</th><th>Upstream</th><th>Database</th><th>Security</th><th>Config</th><th>Actions</th></tr></thead><tbody>'+siteRows+'</tbody></table></div></div>' +
     envCard;
 
   $('appStartStack').onclick=async function(){
     $('appStartStack').disabled=true;
-    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'Stack started'); await new Promise(function(res){ setTimeout(res, 1200); }); loadApps(); }catch(e){ toast(e.message,true); $('appStartStack').disabled=false; }
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'Stack started'); await waitForWebStack(); loadApps(); }catch(e){ toast(e.message,true); $('appStartStack').disabled=false; }
   };
   $('appStopStack').onclick=async function(){
     $('appStopStack').disabled=true;
@@ -1176,14 +1352,16 @@ async function loadApps(silent){
   };
   $('appInstallForm').onsubmit=async function(e){
     e.preventDefault();
+    var wantStart = $('apStart').checked;
     try{
       var r=await api('/api/admin/apps/install',{method:'POST',body:{
         host:$('apHost').value.trim(), db_driver:$('apDb').value, app:$('apBin').value,
         upstream:$('apUp').value.trim(), tls:$('apTls').value, waf:$('apWaf').value,
-        rate_limit_rps:Number($('apRl').value||1000), start_stack:$('apStart').checked,
+        rate_limit_rps:Number($('apRl').value||1000), start_stack:wantStart,
         set_default:$('apDef').checked
       }});
-      toast('Installed '+r.host+' ('+r.db_driver+')');
+      toast('Installed '+r.host+' ('+r.db_driver+')'+(wantStart?' — starting web stack...':''));
+      if(wantStart) await waitForWebStack();
       loadApps();
     }catch(err){ toast(err.message,true); }
   };

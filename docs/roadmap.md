@@ -22,7 +22,7 @@ Stage A and B landed in commit `9401cba`:
 
 - `httpd` serving `GET /status` on port 80 from live kernel state.
 - `telnetd` bridging port 2323 to the console session.
-- `scripts/remote_probe.py` covering both.
+- `scripts/admin_probe.py` covering HTTP `/`, `/status`, and the Web Admin Dashboard.
 
 **Stage C — TLS on the 2323 listener — landed last.** It needed two things, and
 neither turned out to need lwIP:

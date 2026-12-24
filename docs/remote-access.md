@@ -115,10 +115,11 @@ fail on purpose — the listener wants a handshake.
 
 `scripts/tls_probe.sh` (via `make verify-tls`) automates exactly this and asserts
 the negotiated protocol, the verified subject, a console reply, and that a
-plaintext client is refused. `scripts/remote_probe.py` covers the HTTP side and
-the guest's reported uptime against wall clock. See [probes.md](probes.md).
+plaintext client is refused. `scripts/admin_probe.py` (via `make verify-admin`)
+covers the HTTP `/`, `/status`, `/admin`, and `/api/admin/*` surface. See
+[probes.md](probes.md).
 
-**`remote_probe.py` must drain the serial port continuously.** Only one CPU is
+**Serial probes must drain the serial port continuously.** Only one CPU is
 scheduled at a time, so a guest blocked writing to an unread COM1 stalls
 `httpd`/`telnetd` — which looks exactly like a network bug and is not one.
 

@@ -15,7 +15,7 @@ Verifies the Phase 4 exit criteria that need their own QEMU lifecycle:
      PANIC, LOCKDEP, exception) and `/bin/p4-fb-test` reports
      `P4_FB ENODEV headless-ok`.
 
-usage: p4_gate_probe.py [ISO] [DISK]
+usage: fb_shutdown_probe.py [ISO] [DISK]
 exit: 0 = all checks passed
 """
 import codecs

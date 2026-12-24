@@ -1,10 +1,9 @@
 /* ============================================================================
  * YamOS — httpd: status server + embedded Web Admin Dashboard router (TCP :80)
  *
- * GET / and GET /status remain byte-for-byte compatible with remote_probe.py
+ * GET / and GET /status remain byte-for-byte compatible with admin_probe.py
  * and make verify-log. GET /admin serves the self-contained admin SPA, and
- * GET /admin serves the self-contained admin SPA, and /api/admin/... dispatches
- * to admin_api_handle().
+ * /api/admin/... dispatches to admin_api_handle().
  * ============================================================================ */
 #include "httpd.h"
 #include "admin_api.h"
@@ -27,6 +26,12 @@
 
 extern const unsigned char admin_ui_html[];
 extern const unsigned int  admin_ui_html_len;
+extern const unsigned char yamos_favicon_ico[];
+extern const unsigned int  yamos_favicon_ico_len;
+extern const unsigned char yamos_logo_png[];
+extern const unsigned int  yamos_logo_png_len;
+extern const unsigned char yamos_app_icon_png[];
+extern const unsigned int  yamos_app_icon_png_len;
 
 static void ip_str(u32 ip, char *out, usize cap) {
     ksnprintf(out, cap, "%u.%u.%u.%u",
@@ -411,8 +416,20 @@ void httpd_run(void *arg) {
             httpd_reply_raw(client, "405 Method Not Allowed", "text/plain", "",
                             msg, sizeof(msg) - 1);
         } else if (strcmp(req.path, "/favicon.ico") == 0) {
-            httpd_reply_raw(client, "204 No Content", "image/x-icon",
-                            "Cache-Control: public, max-age=86400\r\n", NULL, 0);
+            httpd_reply_raw(client, "200 OK", "image/x-icon",
+                            "Cache-Control: public, max-age=86400\r\nX-Content-Type-Options: nosniff\r\n",
+                            strcmp(req.method, "HEAD") == 0 ? NULL : yamos_favicon_ico,
+                            (usize)yamos_favicon_ico_len);
+        } else if (strcmp(req.path, "/assets/yamos-logo.png") == 0) {
+            httpd_reply_raw(client, "200 OK", "image/png",
+                            "Cache-Control: public, max-age=86400\r\nX-Content-Type-Options: nosniff\r\n",
+                            strcmp(req.method, "HEAD") == 0 ? NULL : yamos_logo_png,
+                            (usize)yamos_logo_png_len);
+        } else if (strcmp(req.path, "/assets/yamos-app-icon.png") == 0) {
+            httpd_reply_raw(client, "200 OK", "image/png",
+                            "Cache-Control: public, max-age=86400\r\nX-Content-Type-Options: nosniff\r\n",
+                            strcmp(req.method, "HEAD") == 0 ? NULL : yamos_app_icon_png,
+                            (usize)yamos_app_icon_png_len);
         } else if (is_admin_spa_route(req.path)) {
             const char *deny_reason = NULL;
             if (!admin_access_allowed(&req, &deny_reason)) {

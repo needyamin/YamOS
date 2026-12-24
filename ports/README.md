@@ -1,3 +1,5 @@
+<p><img src="../docs/assets/yamos-logo-256.png" alt="YamOS Logo" width="52"></p>
+
 # YamOS Focused musl-Grade POSIX DB Porting Layer (`ports/`)
 
 This directory documents and tests the focused musl-grade POSIX C/C++ runtime

@@ -1,0 +1,135 @@
+name: Setup YamOS Build & Spid3r Toolchain
+description: Install OS build dependencies, pinned vendor trees, LLVM 23, Rust 1.99.1, and build the Spid3r x86_64-unknown-yamos compiler and runtime staticlib.
+
+runs:
+  using: composite
+  steps:
+    - name: Install system build, QEMU, and cross-arch packages
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -o Acquire::Retries=3
+        sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+          build-essential gcc make binutils nasm \
+          xorriso mtools dosfstools e2fsprogs unzip \
+          qemu-system-x86 qemu-utils \
+          qemu-system-arm qemu-system-misc \
+          gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu \
+          ovmf swtpm tpm2-tools \
+          openssl python3 python3-cryptography python3-yaml \
+          git curl wget xxd ca-certificates lsb-release software-properties-common gnupg
+
+    - name: Install LLVM 23 & lld-23 for Spid3r AOT backend
+      shell: bash
+      run: |
+        set -euo pipefail
+        wget -q -O "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+        chmod +x "$RUNNER_TEMP/llvm.sh"
+        sudo "$RUNNER_TEMP/llvm.sh" 23
+        sudo apt-get install -y --no-install-recommends llvm-23-dev libllvm23 lld-23
+        echo "LLVM_SYS_231_PREFIX=/usr/lib/llvm-23" >> "$GITHUB_ENV"
+        echo "SPID3R_LLVM_LIB_DIR=/usr/lib/llvm-23/lib" >> "$GITHUB_ENV"
+        echo "SPID3R_YAM_LINKER=/usr/lib/llvm-23/bin/ld.lld" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=/usr/lib/llvm-23/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+        echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
+
+    - name: Install Rust toolchain (pinned)
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: "1.99.1"
+
+    - name: Clone Spid3r toolchain outside workspace
+      id: spid3r-clone
+      shell: bash
+      run: |
+        set -euo pipefail
+        SPID3R_DIR="${{ runner.temp }}/spid3r"
+        rm -rf "$SPID3R_DIR"
+        git clone --depth 1 --branch main https://github.com/needyamin/spid3r.git "$SPID3R_DIR"
+        LOCK_HASH="$(sha256sum "$SPID3R_DIR/Cargo.lock" "$SPID3R_DIR/Cargo.toml" | sha256sum | awk '{print $1}')"
+        echo "dir=${SPID3R_DIR}" >> "$GITHUB_OUTPUT"
+        echo "lock_hash=${LOCK_HASH}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Spid3r Cargo build artifacts
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ runner.temp }}/spid3r/target/
+        key: spid3r-linux-llvm23-${{ steps.spid3r-clone.outputs.lock_hash }}
+        restore-keys: |
+          spid3r-linux-llvm23-
+
+    - name: Build Spid3r AOT compiler & YamOS runtime staticlib
+      shell: bash
+      run: |
+        set -euo pipefail
+        SPID3R_DIR="${{ steps.spid3r-clone.outputs.dir }}"
+        mkdir -p build/sysroot/lib
+        (
+          cd "$SPID3R_DIR"
+          # 1. Host AOT compiler binary (LLVM 23 native backend)
+          cargo build --release --locked --bin spid3r --no-default-features --features native
+          # 2. YamOS Ring-3 runtime staticlib (zero LLVM/GUI/TLS host deps, includes jit-x86)
+          cargo build --release --locked --lib --no-default-features --features jit-x86
+        )
+        cp -f "$SPID3R_DIR/target/release/libspid3r_lang.a" build/sysroot/lib/libspid3r_lang.a
+        cp -f "$(gcc -print-libgcc-file-name)" build/sysroot/lib/libgcc.a
+        echo "${SPID3R_DIR}/target/release" >> "$GITHUB_PATH"
+
+        # Generate signing keys & sign YamOS SEC-B runtime manifest
+        python3 scripts/ensure_signing_keys.py --ensure-ed25519 --ensure-ecdsa --quiet
+        python3 scripts/sign_runtime_manifest.py \
+          --seed-file build/keys/spid3r-runtime-ed25519.seed \
+          --staticlib build/sysroot/lib/libspid3r_lang.a \
+          --manifest-out build/sysroot/lib/runtime-manifest.json \
+          --pub-out build/keys/spid3r-runtime-ed25519.pub
+        echo "SPID3R_RUNTIME_TRUST_PK=$(cat build/keys/spid3r-runtime-ed25519.pub)" >> "$GITHUB_ENV"
+
+    - name: Cache pinned vendor trees
+      id: vendor-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          limine-git
+          third_party/mbedtls
+          third_party/fatfs
+          third_party/sqlite3
+        key: yamos-vendors-v1-${{ hashFiles('vendor.lock.json') }}
+
+    - name: Fetch & build pinned vendor dependencies (Limine, mbedTLS, FatFs, SQLite3)
+      if: steps.vendor-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # 1. Limine v8.7.0-binary (exact commit pinned in vendor.lock.json)
+        if [ ! -d limine-git ]; then
+          git clone --branch v8.7.0-binary --depth 1 \
+            https://github.com/limine-bootloader/limine.git limine-git
+        fi
+        make -C limine-git
+
+        # 2. mbedTLS v3.6.2 (freestanding static libs)
+        if [ ! -d third_party/mbedtls ]; then
+          git clone --branch v3.6.2 --depth 1 --recurse-submodules \
+            https://github.com/Mbed-TLS/mbedtls.git third_party/mbedtls
+        fi
+        make PYTHON=python3 \
+          CFLAGS='-O2 -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0' \
+          -C third_party/mbedtls/library -j"$(nproc)"
+
+        # 3. FatFs R0.16-patch2 (exact 6 files pinned in Makefile & vendor.lock.json)
+        mkdir -p third_party/fatfs/source
+        FATFS_BASE="https://raw.githubusercontent.com/abbrev/fatfs/ab992fcf2926b8a1ee3f0a8f9cefb6584174100d/source"
+        for f in ff.c ff.h ffunicode.c diskio.h 00readme.txt 00history.txt; do
+          curl -fsSL "$FATFS_BASE/$f" -o "third_party/fatfs/source/$f"
+        done
+
+        # 4. SQLite 3.46.1 amalgamation (sqlite3.c + sqlite3.h)
+        mkdir -p third_party/sqlite3
+        curl -fsSL https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip -o "$RUNNER_TEMP/sqlite3.zip"
+        unzip -oq -j "$RUNNER_TEMP/sqlite3.zip" '*/sqlite3.c' '*/sqlite3.h' -d third_party/sqlite3
+        rm -f "$RUNNER_TEMP/sqlite3.zip"

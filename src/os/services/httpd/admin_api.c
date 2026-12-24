@@ -97,7 +97,7 @@ static char g_exec_buf[ADMIN_EXEC_OUT_MAX + 1];
 static char g_db_out[ADMIN_DB_OUT_MAX + 1];
 static char g_sql_in[ADMIN_SQL_IN_MAX + 1];
 static char g_env_buf[ADMIN_ENV_MAX + 1];
-static char g_toml_buf[2048];
+static char g_toml_buf[8192];
 static char g_site_key[64];
 static char g_app_bins[16][128];
 static char g_ys_host[96];
@@ -2803,7 +2803,7 @@ static void handle_apps_install(int fd, admin_session_t *sess, const httpd_req_t
     (void)json_get_i64(req->body, "rate_limit_rps", &rl);
     if (rl < 10) rl = 10;
     if (rl > 100000) rl = 100000;
-    bool start_stack = false;
+    bool start_stack = true;
     (void)json_get_bool(req->body, "start_stack", &start_stack);
 
     ensure_dir_ok("/etc");
@@ -2888,15 +2888,76 @@ static void handle_apps_install(int fd, admin_session_t *sess, const httpd_req_t
     if (sl > 0) (void)write_whole_file(g_s3, g_toml_buf, (usize)sl);
 
     int il = ksnprintf(g_toml_buf, sizeof(g_toml_buf),
-                       "<!doctype html><html><head><meta charset=\"utf-8\"><title>%s</title></head>"
-                       "<body style=\"font-family:system-ui;max-width:640px;margin:48px auto;padding:0 16px\">"
-                       "<h1>%s</h1><p>Hosted on YamOS with YamWeb + Spid3rWeb (%s).</p>"
-                       "<p><a href=\"/api/health\">/api/health</a> &middot; <a href=\"/api/tx\">/api/tx</a></p>"
-                       "</body></html>\n",
+                       "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                       "<title>%s — Spid3rWeb on YamOS</title>"
+                       "<link rel=\"icon\" type=\"image/png\" href=\"http://127.0.0.1:8081/assets/yamos-app-icon.png\">"
+                       "<style>"
+                       "*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;line-height:1.5}"
+                       ".wrap{max-width:760px;margin:36px auto;padding:0 16px}"
+                       ".card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:20px;margin-bottom:16px}"
+                       "h1{margin:0 0 6px;font-size:24px;color:#f8fafc}h2{margin:0 0 12px;font-size:16px;color:#f8fafc}"
+                       ".sub{margin:0;color:#94a3b8;font-size:14px}"
+                       ".row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}"
+                       ".bdg{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;background:#334155;color:#cbd5e1}"
+                       ".ok{background:#065f46;color:#d1fae5}.off{background:#7c2d12;color:#ffedd5}"
+                       "input,select,button{font:inherit;font-size:14px;padding:8px 11px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc}"
+                       "button{cursor:pointer;background:#2563eb;border-color:#2563eb;font-weight:600}"
+                       "button.alt{background:#334155;border-color:#475569}button.del{background:#991b1b;border-color:#991b1b;padding:4px 9px;font-size:12px}"
+                       ".task{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #334155}"
+                       ".task:last-child{border-bottom:none}.done{text-decoration:line-through;color:#64748b}"
+                       "a{color:#60a5fa;text-decoration:none}a:hover{text-decoration:underline}"
+                       "pre{background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;font-size:12px;overflow:auto;margin:10px 0 0}"
+                       "</style></head><body><div class=\"wrap\">"
+                       "<div class=\"card\"><div class=\"row\" style=\"justify-content:space-between\">"
+                       "<div class=\"row\" style=\"gap:12px\"><img src=\"http://127.0.0.1:8081/assets/yamos-logo.png\" width=\"38\" height=\"38\" alt=\"YamOS\" style=\"display:block;flex-shrink:0\"><div><h1>%s</h1><p class=\"sub\">Spid3rWeb App hosted on YamOS &middot; YamWeb (:8080) &middot; Driver: <b>%s</b></p></div></div>"
+                       "<a href=\"http://127.0.0.1:8081/admin/apps\">&larr; Admin Dashboard</a></div>"
+                       "<div id=\"badges\" class=\"row\" style=\"margin-top:12px\"><span class=\"bdg\">Checking /api/health...</span></div></div>"
+                       "<div class=\"card\"><h2>Spid3rWeb Task Manager</h2>"
+                       "<form id=\"tf\" class=\"row\" style=\"margin-bottom:12px\">"
+                       "<input id=\"ti\" placeholder=\"Add a new task...\" required maxlength=\"160\" style=\"flex:1;min-width:180px\">"
+                       "<select id=\"tp\"><option value=\"1\">Normal</option><option value=\"2\">High</option><option value=\"3\">Urgent</option></select>"
+                       "<button type=\"submit\">Add Task</button></form>"
+                       "<div id=\"tl\"><p class=\"sub\">Loading tasks...</p></div></div>"
+                       "<div class=\"card\"><h2>Database Transaction Probe</h2>"
+                       "<div class=\"row\"><button id=\"txb\" type=\"button\" class=\"alt\">Test ACID Transaction (/api/tx)</button>"
+                       "<a href=\"/api/health\" target=\"_blank\" rel=\"noopener\">/api/health</a> &middot; "
+                       "<a href=\"/api/tasks\" target=\"_blank\" rel=\"noopener\">/api/tasks</a> &middot; "
+                       "<a href=\"/api/tx\" target=\"_blank\" rel=\"noopener\">/api/tx</a></div>"
+                       "<pre id=\"txo\" style=\"display:none\"></pre></div>"
+                       "</div><script>"
+                       "function el(id){return document.getElementById(id)}"
+                       "function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;')}"
+                       "async function loadHealth(){"
+                       "try{var r=await fetch('/api/health');var d=await r.json();"
+                       "el('badges').innerHTML='<span class=\"bdg '+(d.sqlite3?'ok':'off')+'\">SQLite 3: '+(d.sqlite3?'ON':'OFF')+'</span>'"
+                       "+'<span class=\"bdg '+(d.pg16?'ok':'off')+'\">PG16: '+(d.pg16?'ON':'OFF')+'</span>'"
+                       "+'<span class=\"bdg '+(d.mysql84?'ok':'off')+'\">MySQL 8.4: '+(d.mysql84?'ON':'OFF')+'</span>';"
+                       "}catch(e){el('badges').innerHTML='<span class=\"bdg off\">Worker unreachable</span>'}}"
+                       "async function loadTasks(){"
+                       "try{var r=await fetch('/api/tasks');var d=await r.json();var arr=d.tasks||[];"
+                       "if(!arr.length){el('tl').innerHTML='<p class=\"sub\">No tasks yet. Add one above!</p>';return}"
+                       "el('tl').innerHTML=arr.map(function(t){var ck=t.done?'checked':'';var dc=t.done?'done':'';"
+                       "var pl=['','Normal','High','Urgent'][t.priority]||'Normal';"
+                       "return '<div class=\"task\"><input type=\"checkbox\" '+ck+' onchange=\"tog('+t.id+')\">'"
+                       "+'<span class=\"'+dc+'\" style=\"flex:1\">'+esc(t.title)+'</span>'"
+                       "+'<span class=\"bdg\">'+pl+'</span>'"
+                       "+'<button type=\"button\" class=\"del\" onclick=\"del('+t.id+')\">Delete</button></div>';}).join('');"
+                       "}catch(e){el('tl').innerHTML='<p class=\"sub\">Failed loading /api/tasks</p>'}}"
+                       "async function tog(id){await fetch('/api/tasks/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadTasks()}"
+                       "async function del(id){await fetch('/api/tasks/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadTasks()}"
+                       "el('tf').onsubmit=async function(e){e.preventDefault();var t=el('ti').value.trim();if(!t)return;"
+                       "var r=await fetch('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:t,priority:Number(el('tp').value)})});"
+                       "if(r.ok){el('ti').value='';loadTasks()}};"
+                       "el('txb').onclick=async function(){var o=el('txo');o.style.display='block';o.textContent='Running /api/tx...';"
+                       "try{var r=await fetch('/api/tx');o.textContent=JSON.stringify(await r.json(),null,2)}catch(e){o.textContent='Error: '+e.message}};"
+                       "loadHealth();loadTasks();"
+                       "</script></body></html>\n",
                        g_site_host, g_site_host, g_site_drv);
+    if (il >= (int)sizeof(g_toml_buf)) il = (int)sizeof(g_toml_buf) - 1;
     ksnprintf(g_s3, sizeof(g_s3), "%s/index.html", g_site_doc);
     if (il > 0) (void)write_whole_file(g_s3, g_toml_buf, (usize)il);
-    bool set_default = false;
+    bool set_default = true;
     (void)json_get_bool(req->body, "set_default", &set_default);
     if (set_default && il > 0) {
         ensure_dir_ok("/var/www/default");
@@ -2925,8 +2986,16 @@ static void handle_apps_install(int fd, admin_session_t *sess, const httpd_req_t
     write_reload_sentinel();
 
     if (start_stack) {
-        if (strcmp(g_site_drv, "pg16") == 0) (void)yam_service_start("pg16d");
-        if (strcmp(g_site_drv, "mysql") == 0) (void)yam_service_start("mysqld");
+        if (strcmp(g_site_drv, "pg16") == 0) {
+            (void)yam_service_set_enabled("pg16d", true);
+            (void)yam_service_start("pg16d");
+        }
+        if (strcmp(g_site_drv, "mysql") == 0) {
+            (void)yam_service_set_enabled("mysqld", true);
+            (void)yam_service_start("mysqld");
+        }
+        (void)yam_service_set_enabled("yamweb-app", true);
+        (void)yam_service_set_enabled("yamweb", true);
         (void)yam_service_start("yamweb-app");
         (void)yam_service_start("yamweb");
     }
@@ -3006,6 +3075,8 @@ static void handle_apps_action(int fd, admin_session_t *sess, const httpd_req_t 
         return;
     }
     if (strcmp(g_s1, "start_stack") == 0) {
+        (void)yam_service_set_enabled("yamweb-app", true);
+        (void)yam_service_set_enabled("yamweb", true);
         (void)yam_service_start("yamweb-app");
         (void)yam_service_start("yamweb");
         for (int i = 0; i < 15; i++) { net_poll(); task_sleep_ms(10); }

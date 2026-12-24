@@ -591,20 +591,52 @@ int64_t yam_pal_tcp_accept_fd(int64_t listen_fd) {
     return (int64_t)cfd;
 }
 
+int64_t yam_pal_fd_set_nonblock(int64_t fd, int64_t nb);
+
+typedef struct __attribute__((packed)) {
+    int fd;
+    short events;
+    short revents;
+} p9_pollfd_t;
+
 int64_t yam_pal_tcp_connect_fd(const char *ip_str, int64_t port) {
-    int fd = socket(2, 1, 6);
+    uint32_t ip_ho = p9_parse_ipv4(ip_str);
+    int loopback = ((ip_ho >> 24) == 127u);
+    int fd = socket(2, 1 | 0x800 /* SOCK_NONBLOCK */, 6);
     if (fd < 0) return -1;
+    int one = 1;
+    setsockopt(fd, 6, 1, &one, sizeof(one));
     p9_sockaddr_in_t sa;
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = 2;
     sa.sin_port = p9_htons((uint16_t)port);
-    sa.sin_addr = p9_htonl(p9_parse_ipv4(ip_str));
-    if (connect(fd, &sa, sizeof(sa)) < 0) {
-        close(fd);
-        return -1;
+    sa.sin_addr = p9_htonl(ip_ho);
+    int rc = connect(fd, &sa, sizeof(sa));
+    if (rc < 0) {
+        int err = *__errno_location();
+        if (err != 115 /* EINPROGRESS */ && err != 11 /* EAGAIN */ && rc != -115 && rc != -11) {
+            close(fd);
+            return -1;
+        }
+        int connected = 0;
+        int max_iters = loopback ? 25 : 80;
+        for (int i = 0; i < max_iters; i++) {
+            p9_pollfd_t pfd;
+            pfd.fd = fd;
+            pfd.events = 0x004 /* POLLOUT */;
+            pfd.revents = 0;
+            int64_t pr = (int64_t)syscall3(SYS_POLL, (uint64_t)(uintptr_t)&pfd, 1, 10);
+            if (pr > 0) {
+                if (pfd.revents & (0x008 | 0x010 /* POLLERR | POLLHUP */)) break;
+                if (pfd.revents & 0x004 /* POLLOUT */) { connected = 1; break; }
+            }
+        }
+        if (!connected) {
+            close(fd);
+            return -1;
+        }
     }
-    int one = 1;
-    setsockopt(fd, 6, 1, &one, sizeof(one));
+    yam_pal_fd_set_nonblock((int64_t)fd, 0);
     return (int64_t)fd;
 }
 
@@ -642,11 +674,34 @@ const char *yam_pal_fd_read_hex(int64_t fd, int64_t max_bytes) {
     return out;
 }
 
+extern int64_t yam_pal_sleep_ms(int64_t ms);
+
+static int64_t p9_write_all(int64_t fd, const uint8_t *buf, size_t len) {
+    if (!buf || len == 0) return 0;
+    size_t sent = 0;
+    int retries = 0;
+    while (sent < len) {
+        int64_t w = (int64_t)syscall3(SYS_WRITE_FD, (uint64_t)fd,
+                                      (uint64_t)(uintptr_t)(buf + sent),
+                                      (uint64_t)(len - sent));
+        if (w > 0) {
+            sent += (size_t)w;
+            retries = 0;
+            continue;
+        }
+        if ((w == -11 || w == -115) && retries < 400) {
+            retries++;
+            (void)yam_pal_sleep_ms(1);
+            continue;
+        }
+        return sent > 0 ? (int64_t)sent : w;
+    }
+    return (int64_t)sent;
+}
+
 int64_t yam_pal_fd_write_str(int64_t fd, const char *s) {
     if (!s) return 0;
-    size_t len = strlen(s);
-    int64_t w = (int64_t)syscall3(SYS_WRITE_FD, (uint64_t)fd, (uint64_t)(uintptr_t)s, (uint64_t)len);
-    return w;
+    return p9_write_all(fd, (const uint8_t *)s, strlen(s));
 }
 
 int64_t yam_pal_fd_write_hex(int64_t fd, const char *hex) {
@@ -654,7 +709,7 @@ int64_t yam_pal_fd_write_hex(int64_t fd, const char *hex) {
     uint8_t tmp[32768];
     size_t n = p9_hex_decode(hex, tmp, sizeof(tmp));
     if (n == 0) return 0;
-    return (int64_t)syscall3(SYS_WRITE_FD, (uint64_t)fd, (uint64_t)(uintptr_t)tmp, (uint64_t)n);
+    return p9_write_all(fd, tmp, n);
 }
 
 int64_t yam_pal_fd_close(int64_t fd) {

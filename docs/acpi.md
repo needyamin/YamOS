@@ -61,15 +61,8 @@ QEMU is `PM1a_CNT_BLK = 0x604`, `len = 2`.
 
 `shutdown` under `qemu -no-shutdown` cannot be distinguished from a hang: the
 guest stops executing either way and QEMU keeps running. So
-`scripts/shutdown_probe.py` boots **without** `-no-shutdown` and asserts that
-QEMU's *process* exits:
-
-```
-[shutdown_probe] ACPI lines seen:
-   [ACPI] FADT PM1a_CNT=0x604 PM1b_CNT=0x0 len=2 (S5 via PM1 control)
-   [ACPI] S5 via PM1a_CNT_BLK=0x604 (len=2)
-[shutdown_probe] PASS: QEMU exited (rc=0) after S5
-```
+`scripts/fb_shutdown_probe.py` (`make verify-fb`) boots **without**
+`-no-shutdown` and asserts that QEMU's *process* exits after S5 poweroff.
 
 That is the only honest test of a poweroff.
 

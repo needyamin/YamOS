@@ -15,7 +15,7 @@ void _start(int argc, char **argv, char **envp) {
 /* Executes every *.elf binary inside /disk/p2/ in a child process via
  * fork() + dup2() + execve(), captures its stdout/stderr to files and
  * emits machine-parseable hex-encoded frames over serial stdout so
- * scripts/p2_probe.py can compare every case byte-for-byte against
+ * scripts/spid3r_pal_probe.py can compare every case byte-for-byte against
  * `spid3r run --engine tree`. */
 
 static void print_hex(const unsigned char *buf, usize len) {

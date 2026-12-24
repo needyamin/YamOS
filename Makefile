@@ -81,6 +81,12 @@ ADMIN_CA_EMBED_SRC := $(BUILD_DIR)/net/yamos_admin_ca_pem.c
 ADMIN_CA_EMBED_OBJ := $(BUILD_DIR)/net/yamos_admin_ca_pem.o
 ADMIN_UI_EMBED_SRC := $(BUILD_DIR)/os/services/httpd/admin_ui_html.c
 ADMIN_UI_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/admin_ui_html.o
+YAMOS_FAVICON_EMBED_SRC := $(BUILD_DIR)/os/services/httpd/yamos_favicon_ico.c
+YAMOS_FAVICON_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/yamos_favicon_ico.o
+YAMOS_LOGO_EMBED_SRC := $(BUILD_DIR)/os/services/httpd/yamos_logo_png.c
+YAMOS_LOGO_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/yamos_logo_png.o
+YAMOS_APPICON_EMBED_SRC := $(BUILD_DIR)/os/services/httpd/yamos_app_icon_png.c
+YAMOS_APPICON_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/yamos_app_icon_png.o
 
 # Source files (Exclude OS-level apps, drivers, and userspace libs from kernel build; services are kept)
 # Multi-arch ports (src/arch/aarch64, src/arch/riscv64) are built by their own targets.
@@ -270,7 +276,7 @@ all: $(KERNEL_ELF)
 iso: $(KERNEL_ISO)
 
 # Link kernel
-$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ) $(ADMIN_CA_EMBED_OBJ) $(ADMIN_UI_EMBED_OBJ)
+$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ) $(ADMIN_CA_EMBED_OBJ) $(ADMIN_UI_EMBED_OBJ) $(YAMOS_FAVICON_EMBED_OBJ) $(YAMOS_LOGO_EMBED_OBJ) $(YAMOS_APPICON_EMBED_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $^ -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[LINK] $@"
@@ -340,6 +346,33 @@ $(ADMIN_UI_EMBED_SRC): src/os/services/httpd/admin_ui.html
 	xxd -i $< | sed 's/src_os_services_httpd_admin_ui_html/admin_ui_html/g' > $@
 
 $(ADMIN_UI_EMBED_OBJ): $(ADMIN_UI_EMBED_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+$(YAMOS_FAVICON_EMBED_SRC): docs/assets/favicon.ico
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/docs_assets_favicon_ico/yamos_favicon_ico/g' > $@
+
+$(YAMOS_FAVICON_EMBED_OBJ): $(YAMOS_FAVICON_EMBED_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+$(YAMOS_LOGO_EMBED_SRC): docs/assets/yamos-logo-96.png
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/docs_assets_yamos_logo_96_png/yamos_logo_png/g' > $@
+
+$(YAMOS_LOGO_EMBED_OBJ): $(YAMOS_LOGO_EMBED_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+$(YAMOS_APPICON_EMBED_SRC): docs/assets/yamos-app-icon-64.png
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/docs_assets_yamos_app_icon_64_png/yamos_app_icon_png/g' > $@
+
+$(YAMOS_APPICON_EMBED_OBJ): $(YAMOS_APPICON_EMBED_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 	@echo "[EMBED] $<"
@@ -584,7 +617,7 @@ $(BUILD_DIR)/kernel/%.o: $(SRC_DIR)/kernel/%.matrix
 	elif [ -f "$@" ]; then \
 		echo "[SPID3R-R0] using host-built $@"; \
 	else \
-		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build_spid3r_p2.ps1 on host)" >&2; exit 1; \
+		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build_spid3r_host.ps1 on host)" >&2; exit 1; \
 	fi
 
 $(BUILD_DIR)/kernel/%.o: $(SRC_DIR)/kernel/%.mt
@@ -594,7 +627,7 @@ $(BUILD_DIR)/kernel/%.o: $(SRC_DIR)/kernel/%.mt
 	elif [ -f "$@" ]; then \
 		echo "[SPID3R-R0] using host-built $@"; \
 	else \
-		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build_spid3r_p2.ps1 on host)" >&2; exit 1; \
+		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build_spid3r_host.ps1 on host)" >&2; exit 1; \
 	fi
 
 $(BUILD_DIR)/%.elf: $(SRC_DIR)/os/apps/%.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
@@ -604,7 +637,7 @@ $(BUILD_DIR)/%.elf: $(SRC_DIR)/os/apps/%.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL
 	elif [ -f "$@" ]; then \
 		echo "[SPID3R-R3] using host-built $@"; \
 	else \
-		echo "error: $@ missing and '$(SPID3R)'/sysroot not ready (run scripts/build_spid3r_p2.ps1 on host)" >&2; exit 1; \
+		echo "error: $@ missing and '$(SPID3R)'/sysroot not ready (run scripts/build_spid3r_host.ps1 on host)" >&2; exit 1; \
 	fi
 
 $(SPID3R_HELLO_ELF): $(SRC_DIR)/os/apps/spid3r_hello.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
@@ -623,6 +656,11 @@ $(SPID3R_IPC_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_ipc_test.matrix $(PAL_CRT0_OBJ
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
 
 $(SPID3R_SIMD_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_simd_test.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(SPID3R_P5_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_p5_test.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
@@ -1109,49 +1147,49 @@ verify-lts: verify-p11
 
 verify-p0: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running runtime ABI, VFS, PMM & clock probes (drift=$(DRIFT_SECS)s)"
-	@python3 scripts/p0_probe.py --drift-seconds $(DRIFT_SECS)
+	@python3 scripts/runtime_probe.py --drift-seconds $(DRIFT_SECS)
 
 verify-p0-drift: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running 60s wall-clock drift probe"
-	@python3 scripts/p0_probe.py --only drift --drift-seconds 60
+	@python3 scripts/runtime_probe.py --only drift --drift-seconds 60
 
 verify-p1: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running SMP/FD/TLB/Proc/Dyn/Gate probes"
-	@python3 scripts/p1_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/smp_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p2: $(KERNEL_ISO) $(DISK_IMG) $(P2_CONF_DISK)
 	@echo "[VERIFY] Running Spid3r PAL/Kernel/XSAVE/Conformance probes"
-	@python3 scripts/p2_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --conf-disk $(P2_CONF_DISK)
+	@python3 scripts/spid3r_pal_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --conf-disk $(P2_CONF_DISK)
 
 verify-p3: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
 	@echo "[VERIFY] Running Self-Hosted Spid3r / Tier-1 JIT / binfmt / CLI probes"
-	@python3 scripts/p3_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
+	@python3 scripts/selfhost_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 verify-p4: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Huge-RAM (64G + 4T vmemmap), PCP, Demand Paging & Page Cache probes"
-	@python3 scripts/p4_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/mm_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p5: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
 	@echo "[VERIFY] Running Memory Reclamation, YamGC 3.0, Off-Heap Buffers, Pressure Signaling & Cgroup/PSI probes"
-	@python3 scripts/p5_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
+	@python3 scripts/reclaim_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 verify-p6: $(KERNEL_ISO)
 	@echo "[VERIFY] Running Cloud Storage (ECAM/MSI-X, VirtIO 1.2 + SCSI, NVMe + GPT, POSIX VFS + FatFs /boot/efi, YamFS CoW + SIGKILL Crash Gate)"
-	@python3 scripts/p6_probe.py --iso $(KERNEL_ISO)
+	@python3 scripts/storage_probe.py --iso $(KERNEL_ISO)
 
 verify-p7: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Cloud Networking (MQ VirtIO-net/ENA/gVNIC, NetNS/Bridge/Veth, 100k epoll/YamRing, SYN cookies, YamFilter & Ring-3 TLS)"
-	@python3 scripts/p7_probe.py $(KERNEL_ISO) $(DISK_IMG) $(SERVER_CERT)
+	@python3 scripts/net_probe.py $(KERNEL_ISO) $(DISK_IMG) $(SERVER_CERT)
 
 verify-p8: check-secrets $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Zero-Trust & Production Security Gate (VT-d IOMMU, SMEP/SMAP/UMIP/KASLR/PIE/W^X, Spid3r Authd/YamSSH/SFTP, mTLS, Audit, OVMF Secure Boot, Seccomp, Volume Crypto, TPM2)"
-	@python3 scripts/p8_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/security_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 # Storage/resilience hardware gate (q35 AHCI + xHCI USB MSC/HID + YamFS pools +
 # ext4 host e2fsck + swap/zram/MGLRU + I2C/SPI/GPIO/ACPI).
 verify-p8-hw: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Hardware & Storage Gate (zram/swap/MGLRU, YamFS mirror+RAID-Z pools, ext4 + e2fsck, AHCI SATA, xHCI USB MSC/HID hotplug, I2C/SPI/GPIO/ACPI)"
-	@python3 scripts/p8_hw_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/hw_storage_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # NIC Hardware Compatibility List probe (QEMU igb + e1000 regression)
 verify-hcl: $(KERNEL_ISO) $(DISK_IMG)
@@ -1165,17 +1203,17 @@ verify-installer: $(KERNEL_ISO)
 
 verify-p9-gate: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Dual-Stack Networking & Scale Gate: IPv6/VLAN/WireGuard/BBRv2/QUIC+H3/Wasm/metrics+LA57+NUMA"
-	@python3 scripts/p9_gate_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/net_scale_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p9: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & Database Stack (SQLite3+PG16+MySQL8.4+DbPool+2M SHM+YamFS PIT)"
-	@python3 scripts/p9_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/web_db_probe.py $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Framebuffer (/dev/fb0 graphical/headless) & graceful shutdown persistence gate"
-	@python3 scripts/p4_gate_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/fb_shutdown_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 verify-p10: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Cloud Ops (/sbin/yamd DAG, /bin/ypkg3 + Atomic A/B Rollback, /bin/yamctl YamPods, Musl DB POSIX, /bin/cloud-init, /bin/ysh, /bin/yamlog)"
-	@python3 scripts/p10_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/cloud_ops_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 cloud-images: $(KERNEL_ISO)
 	@echo "[CLOUD] Generating reproducible AWS EC2, GCE, Proxmox VE, and KVM VPS images..."
@@ -1214,7 +1252,7 @@ verify-p10-gate: verify-installer verify-cloud-publish verify-soak verify-hcl ve
 
 verify-p11: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running LTS Cloud Certification, Cloud Images, NO_HZ/kvm-clock/virtio-rng, Chaos/Fuzz/Soak, Reproducibility & SBOM Gate"
-	@python3 scripts/p11_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/lts_cert_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 verify-posix: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running POSIX & Linux Compatibility Conformance (PTY/job-control, inotify+epoll, pidfd+posix_spawn, dlopen, system/popen, Linux ABI smoke)"

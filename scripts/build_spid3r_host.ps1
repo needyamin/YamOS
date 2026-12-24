@@ -53,7 +53,7 @@ try {
 
     if (-not $SkipConformance) {
         Write-Host "[P2-CONF] Generating all AOT conformance ELFs + tree reference from engine_matrix.rs..."
-        $genScript = Join-Path $PSScriptRoot "extract_p2_conformance.py"
+        $genScript = Join-Path $PSScriptRoot "extract_spid3r_conformance.py"
         python $genScript --spid3r-bin $Spid3rBin --engine-matrix (Join-Path $Spid3rRepo "tests\engines\engine_matrix.rs") --sysroot $Sysroot --out-dir (Join-Path $RepoRoot "build\p2_conformance")
         if ($LASTEXITCODE -ne 0) { throw "Conformance extraction/compilation failed ($LASTEXITCODE)" }
     }

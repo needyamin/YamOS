@@ -1,3 +1,5 @@
+<p><img src="../../docs/assets/yamos-logo-256.png" alt="YamOS Logo" width="52"></p>
+
 # YamOS OS Layer
 
 `src/os` is the application-facing personality layer above YamKernel. Keep this

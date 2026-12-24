@@ -40,52 +40,17 @@ python3 scripts/console_probe.py build/probe.log \
 `--cmd`. `setup <host> <user> <pw>` and `useradd <name> <pw>` take their
 arguments inline and **can** be driven.
 
-## `remote_probe.py`
+## `admin_probe.py`
 
-Boots with host forwards, then drives HTTP and the remote console.
+Boots the ISO with host forwards to `:80` and `:8080`, then verifies `/`,
+`/status`, the `/admin` dashboard, brand assets, YamDB Studio, Spid3rWeb Apps
+(`yamweb` + `yamweb-app`), CSRF/auth hardening, and rate limiting via
+`make verify-admin`.
 
-```bash
-python3 scripts/remote_probe.py build/remote.log
-```
+## `fb_shutdown_probe.py`
 
-| Option | Default |
-| --- | --- |
-| `--http-port` | 8080 |
-| `--telnet-port` | 2323 |
-| `--boot-timeout` | 90 s |
-| `--cmd` | Commands for the telnet session |
-| `--pre` | Commands run on the serial console first |
-
-It checks `/status` (200), `/` (200) and an unknown path (404), opens a telnet
-session on 2323, and cross-checks the guest's reported uptime against wall clock
-(`ratio ≈ 1.0` is the pass condition).
-
-**It must drain the serial port continuously** (it uses a reader thread). Only
-one CPU is scheduled at a time, so a guest blocked writing to an unread COM1
-stalls `httpd`/`telnetd` — which presents as a network bug and is not one.
-
-## `shutdown_probe.py`
-
-Boots **without** `-no-shutdown` and asserts QEMU's process exits after
-`shutdown`.
-
-```bash
-python3 scripts/shutdown_probe.py --log build/shutdown.log
-```
-
-| Option | Default |
-| --- | --- |
-| `--iso` | `build/yamkernel.iso` |
-| `--disk` | `build/yamos-fat32.disk` |
-| `--boot-timeout` | 90 s |
-| `--timeout` | 45 s to wait for exit after the command |
-| `--log` | `build/shutdown.log` |
-
-It also prints the ACPI lines it saw, so a failure tells you whether the FADT was
-parsed at all. See [acpi.md](acpi.md).
-
-With `-no-shutdown`, a successful poweroff and a hang are indistinguishable —
-which is exactly why this probe does not use that flag.
+Verifies `/dev/fb0` graphical/headless behavior and graceful ACPI S5 poweroff
+persistence (via `make verify-fb`).
 
 ## `verify_fat32.py`
 
@@ -175,7 +140,7 @@ Two details that matter:
 
 ## Adding a probe
 
-Follow the shape of `shutdown_probe.py`:
+Follow the shape of `admin_probe.py` or `fb_shutdown_probe.py`:
 
 1. Boot QEMU with a serial socket or `-serial file:`, never an interactive
    terminal.
@@ -191,9 +156,9 @@ Follow the shape of `shutdown_probe.py`:
 | Script | Checks |
 | --- | --- |
 | `console_probe.py` | Boot + arbitrary console commands |
-| `remote_probe.py` | HTTP endpoints, telnet console, uptime sanity |
+| `admin_probe.py` | HTTP `/`, `/status`, Web Admin Dashboard, brand assets, YamDB Studio & Spid3rWeb Apps |
 | `tls_probe.sh` | Port 2323 completes a verified TLS handshake and refuses plaintext |
 | `irq_probe.py` | PS/2 keyboard delivers IRQ1 — types `ver` via `sendkey` |
-| `shutdown_probe.py` | ACPI S5 actually powers off |
+| `fb_shutdown_probe.py` | `/dev/fb0` and ACPI S5 shutdown persistence |
 | `verify_fat32.py` | Disk image is a real FAT32 |
-| `test.sh`, `test.ps1` | Assorted local helpers |
+| `runtime_probe.py` .. `lts_cert_probe.py` | Full subsystem QEMU verification gates wired in `Makefile` |

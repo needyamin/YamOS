@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build ISO & Verify Gates (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout YamOS
+        uses: actions/checkout@v4
+
+      - name: Setup YamOS toolchain & pinned vendors
+        uses: ./.github/actions/setup-yamos
+
+      - name: Contract parity gate (version, syscall ABI, manifest, stubs, docs)
+        run: make check-contracts
+
+      - name: Repository secret scan gate
+        run: make check-secrets
+
+      - name: Third-party vendor lockfile gate
+        run: make check-vendor-lock
+
+      - name: GCC -fanalyzer & inline-asm audit
+        run: make analyze
+
+      - name: Build YamOS PAL sysroot & bootable ISO
+        run: |
+          make sysroot-pal
+          make iso
+
+      - name: Verify boot log & service manifest (QEMU)
+        run: make verify-log
+
+      - name: Verify Web Admin Dashboard, YamDB Studio & Spid3rWeb Apps (QEMU)
+        run: make verify-admin
+
+      - name: Verify Multi-Arch HAL bootstrap kernels (AArch64 & RISC-V 64)
+        run: make verify-arch
+
+      - name: Generate Ed25519-signed SPDX 2.3 & CycloneDX 1.5 SBOMs
+        run: make sbom
+
+      - name: Compute checksums
+        run: |
+          sha256sum build/yamkernel.iso build/sbom/* > build/SHA256SUMS.txt
+          cat build/SHA256SUMS.txt
+
+      - name: Upload ISO & SBOM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yamos-iso-artifacts
+          path: |
+            build/yamkernel.iso
+            build/SHA256SUMS.txt
+            build/sbom/*
+          retention-days: 14

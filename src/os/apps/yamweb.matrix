@@ -246,10 +246,12 @@ fn proxy_http_upstream(upstream: string, method: string, path: string, body: str
     if fd < 0 {
         return map("status", 502, "ctype", "application/json", "body", "{\"error\":\"bad_gateway\",\"upstream\":\"" + upstream + "\"}");
     }
+    let ct_hdr = if body.len() > 0 { "Content-Type: application/json\r\n" } else { "" };
     let req = method + " " + path + " HTTP/1.1\r\n" +
               "Host: " + upstream + "\r\n" +
               "X-Forwarded-Proto: " + proto + "\r\n" +
               "X-Forwarded-For: 127.0.0.1\r\n" +
+              ct_hdr +
               "Content-Length: " + string(body.len()) + "\r\n" +
               "Connection: close\r\n\r\n" + body;
     let _w = yamos_fd_write_str(fd, req);
@@ -614,7 +616,7 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
                    is_tls: bool, proto: string, raw_fd: int) -> map {
     let qidx = raw_path.index_of("?");
     let path = if qidx >= 0 { raw_path.slice(0, qidx) } else { raw_path };
-    let host = if hdrs.has("host") { string(hdrs["host"]).split(":")[0] } else { "default" };
+    let host = if hdrs.has("host") { string(hdrs["host"]).split(":")[0].trim().lower() } else { "default" };
     st["reqs"] = int(st["reqs"]) + 1;
 
     if waf_is_blocked(raw_path, body) {
@@ -730,6 +732,34 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
         }
     }
 
+    if path == "/favicon.ico" {
+        return map("status", 204, "ctype", "text/plain", "body", "", "sendfile_path", "");
+    }
+
+    if path.starts_with("/site/") {
+        let shost = path.slice(6, path.len());
+        if shost.ends_with("/index.html") { shost = shost.slice(0, shost.len() - 11); }
+        if shost.ends_with("/") { shost = shost.slice(0, shost.len() - 1); }
+        shost = shost.trim().lower();
+        if shost != "" && not shost.contains("..") && not shost.contains("/") {
+            let sites_s = load_sites(string(st["sites_dir"]));
+            let doc_root_s = "/var/www/" + shost;
+            if sites_s.has(shost) && sites_s[shost].has("doc_root") {
+                doc_root_s = string(sites_s[shost]["doc_root"]);
+            }
+            let spath = doc_root_s + "/index.html";
+            if is_file(spath) {
+                let srd = read_file(spath);
+                if srd.is_ok() {
+                    return map("status", 200, "ctype", "text/html; charset=utf-8", "body", srd.unwrap(), "sendfile_path", "");
+                }
+            }
+        }
+        return map("status", 404, "ctype", "text/html; charset=utf-8",
+                   "body", "<html><body><h1>404 Site Not Found</h1><p>Site not installed in YamWeb.</p></body></html>\n",
+                   "sendfile_path", "");
+    }
+
     if (path == "/" && hdrs.has("accept") && string(hdrs["accept"]).contains("text/html")) || path == "/index.html" {
         let sites_h = load_sites(string(st["sites_dir"]));
         let doc_root_h = "/var/www/default";
@@ -741,7 +771,6 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
         let hrd = read_file(hpath);
         if hrd.is_ok() {
             let hcontent = hrd.unwrap();
-            log_access_json(st, method, path, proto, 200, hcontent.len());
             return map("status", 200, "ctype", "text/html; charset=utf-8", "body", hcontent, "sendfile_path", "");
         }
     }
@@ -884,20 +913,21 @@ fn process_h2_buffer(st: map, conn: map) -> string {
 // ---- HTTP/1.1 Keep-Alive + WebSocket + Static Sendfile ----
 fn send_http1_response(st: map, ssl_id: int, fd: int, res: map, req_hdrs: map) {
     let status = int(res["status"]);
-    let reason = if status == 200 { "OK" } elif status == 304 { "Not Modified" } elif status == 403 { "Forbidden" } elif status == 404 { "Not Found" } else { "Error" };
+    let reason = if status == 200 { "OK" } elif status == 201 { "Created" } elif status == 204 { "No Content" } elif status == 304 { "Not Modified" } elif status == 400 { "Bad Request" } elif status == 403 { "Forbidden" } elif status == 404 { "Not Found" } elif status == 502 { "Bad Gateway" } else { "Error" };
     let body = string(res["body"]);
     let ctype = string(res["ctype"]);
     let sf_path = if res.has("sendfile_path") { string(res["sendfile_path"]) } else { "" };
 
+    let no_body = (status == 204 || status == 304);
     let use_gzip = false;
     let gz_hex = "";
-    if body.len() > 0 && status == 200 && sf_path == "" && req_hdrs.has("accept-encoding") && string(req_hdrs["accept-encoding"]).contains("gzip") {
+    if not no_body && body.len() > 0 && (status == 200 || status == 201) && sf_path == "" && req_hdrs.has("accept-encoding") && string(req_hdrs["accept-encoding"]).contains("gzip") {
         gz_hex = yamos_gzip_hex(body);
         if gz_hex.starts_with("1f8b") { use_gzip = true; }
     }
 
     let want_close = req_hdrs.has("connection") && string(req_hdrs["connection"]).lower() == "close";
-    let clen = if status == 304 { 0 } elif use_gzip { gz_hex.len() / 2 } else { body.len() };
+    let clen = if no_body { 0 } elif use_gzip { gz_hex.len() / 2 } else { body.len() };
     let hdr = "HTTP/1.1 " + string(status) + " " + reason + "\r\n" +
               "Server: YamWeb/1.0\r\n" +
               "Content-Type: " + ctype + "\r\n" +
@@ -911,11 +941,11 @@ fn send_http1_response(st: map, ssl_id: int, fd: int, res: map, req_hdrs: map) {
     if ssl_id > 0 {
         let _w = yamos_tls_write_str(ssl_id, hdr);
         if use_gzip { let _wb = yamos_tls_write_hex(ssl_id, gz_hex); }
-        elif status != 304 && body.len() > 0 { let _wb = yamos_tls_write_str(ssl_id, body); }
+        elif not no_body && body.len() > 0 { let _wb = yamos_tls_write_str(ssl_id, body); }
     } else {
         let _w = yamos_fd_write_str(fd, hdr);
         if use_gzip { let _wb = yamos_fd_write_hex(fd, gz_hex); }
-        elif status != 304 && sf_path != "" {
+        elif not no_body && sf_path != "" {
             let infd = open_fd_ro_via_sendfile_check(sf_path);
             if infd >= 0 {
                 let _sf = yamos_sendfile(fd, infd, clen);
@@ -923,7 +953,7 @@ fn send_http1_response(st: map, ssl_id: int, fd: int, res: map, req_hdrs: map) {
             } else {
                 let _wb = yamos_fd_write_str(fd, body);
             }
-        } elif status != 304 && body.len() > 0 {
+        } elif not no_body && body.len() > 0 {
             let _wb = yamos_fd_write_str(fd, body);
         }
     }

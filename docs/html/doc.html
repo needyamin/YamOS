@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>YamOS v1.0.0-LTS — Developer Guide, Capabilities &amp; Boundaries</title>
+<link rel="icon" type="image/png" href="../assets/yamos-app-icon-64.png">
+<link rel="icon" href="../assets/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="../assets/yamos-app-icon-256.png">
 <style>
   :root {
     --bg: #ffffff;
@@ -112,6 +115,9 @@
     font-weight: 700;
     font-size: 16px;
     letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .brand-ver {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -373,7 +379,7 @@
 <div class="layout">
   <aside class="sidebar">
     <div class="brand">
-      <span class="brand-title">YamOS Docs</span>
+      <span class="brand-title"><img src="../assets/yamos-app-icon-64.png" alt="YamOS" width="26" height="26" style="border-radius:6px;display:block;flex-shrink:0">YamOS Docs</span>
       <span class="brand-ver">1.0.0-LTS</span>
     </div>
     <button class="theme-btn" id="themeBtn" type="button">Toggle Light / Dark Theme</button>
@@ -399,8 +405,13 @@
 
   <main class="content">
     <header class="hero">
-      <div class="eyebrow">YamOS v1.0.0-LTS &middot; x86_64 Cloud Server OS &middot; AArch64 / RISC-V 64 Bootstrap Ports &middot; Developer Reference</div>
-      <h1>YamOS Capabilities, Architecture &amp; Explicit Boundaries</h1>
+      <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:10px">
+        <img src="../assets/yamos-logo-256.png" alt="YamOS Logo" width="76" height="76" style="display:block;flex-shrink:0;filter:drop-shadow(0 8px 18px rgba(15,23,42,.18))">
+        <div style="min-width:220px;flex:1">
+          <div class="eyebrow">YamOS v1.0.0-LTS &middot; x86_64 Cloud Server OS &middot; AArch64 / RISC-V 64 Bootstrap Ports &middot; Developer Reference</div>
+          <h1 style="margin-bottom:0">YamOS Capabilities, Architecture &amp; Explicit Boundaries</h1>
+        </div>
+      </div>
       <p class="lead">
         A developer-focused guide grounded in the live source tree and verification gates: what <strong>YamOS</strong> implements and proves today, what runtime contracts it exposes to C/C++ and <strong>Spid3r</strong> userland programs, and what is intentionally absent, stub-free, or deferred beyond <code>1.0.0-LTS</code>.
       </p>
@@ -453,9 +464,9 @@
 
       <div id="sec-diagram" style="margin-top:26px">
         <h3>System Architecture Diagram</h3>
-        <p>The end-to-end hardware, Ring-0 HAL/kernel, <code>SYS_MAX=169</code> capability boundary, and Ring-3 Spid3r/service stack in <a href="architecture.svg" style="color:inherit"><code>docs/architecture.svg</code></a>:</p>
+        <p>The end-to-end hardware, Ring-0 HAL/kernel, <code>SYS_MAX=169</code> capability boundary, and Ring-3 Spid3r/service stack in <a href="../assets/svg/architecture.svg" style="color:inherit"><code>docs/assets/svg/architecture.svg</code></a>:</p>
         <figure style="margin:14px 0 4px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface);overflow-x:auto">
-          <img src="architecture.svg" alt="YamOS 1.0.0-LTS System Architecture Diagram" style="display:block;width:100%;max-width:1120px;height:auto;margin:0 auto;border-radius:8px">
+          <img src="../assets/svg/architecture.svg" alt="YamOS 1.0.0-LTS System Architecture Diagram" style="display:block;width:100%;max-width:1120px;height:auto;margin:0 auto;border-radius:8px">
         </figure>
       </div>
     </section>
@@ -602,7 +613,7 @@
             <li><strong>HAL boundary:</strong> <code>arch_hal_t</code> vtable in <code>src/arch/arch.h</code> (MMU/IRQ/timer/IRQ-mask/halt/poweroff/reboot/serial/cpu id/count) selected via <code>arch_hal()</code>; x86_64 backend in <code>src/arch/x86_64/</code> (former <code>src/cpu/*</code> headers are forwarding shims). Boot log prints <code>[ARCH] HAL active: x86_64 ...</code>.</li>
             <li><strong>AArch64 (QEMU <code>virt</code>):</strong> arm64 Image-header boot at EL1 with device tree in <code>x0</code>, 4-level 4 KiB MMU, GICv3 + ICC system registers, ARM generic timer PPI 30 at 100 Hz, PL011 console, PSCI <code>SYSTEM_OFF</code>, serial shell.</li>
             <li><strong>RISC-V 64 (QEMU <code>virt</code>):</strong> OpenSBI S-mode payload at <code>0x80200000</code>, Sv39 gigapage paging, SBI TIME timer at 100 Hz with an S-mode trap handler, SBI console and SRST shutdown, serial shell.</li>
-            <li><code>make verify-arch</code> (<code>scripts/arch_smoke.py</code>) compiles both kernels, boots them, drives <code>arch</code>/<code>mem</code>/<code>uname</code>/<code>echo</code>/<code>ticks</code>/<code>halt</code> and checks timer interrupts advance (27 checks). Scope limits: <a href="known-issues.md"><code>known-issues.md</code></a>.</li>
+            <li><code>make verify-arch</code> (<code>scripts/arch_smoke.py</code>) compiles both kernels, boots them, drives <code>arch</code>/<code>mem</code>/<code>uname</code>/<code>echo</code>/<code>ticks</code>/<code>halt</code> and checks timer interrupts advance (27 checks). Scope limits: <a href="../known-issues.md"><code>known-issues.md</code></a>.</li>
           </ul>
         </div>
       </div>
@@ -632,7 +643,7 @@
             <tr class="filterable" data-tags="nic baremetal rack igb 10gbe 25gbe 100gbe">
               <td><strong>Bare-Metal 10/25/100GbE NICs (beyond <code>igb</code>)</strong></td>
               <td><span class="tag tag-warn">BASELINE ONLY</span></td>
-              <td>Intel <code>igb</code> (82576) is the implemented server-NIC baseline with a live HCL probe and versioned <a href="hcl.md"><code>docs/hcl.md</code></a> (<code>make verify-hcl</code>). Higher-tier parts &mdash; <code>igc</code>, <code>ixgbe</code>, <code>i40e</code>, <code>ice</code>, Realtek <code>r8169</code> &mdash; remain deferred (v1.2+); cloud/hypervisor NICs (VirtIO-net, ENA, gVNIC, e1000) are supported.</td>
+              <td>Intel <code>igb</code> (82576) is the implemented server-NIC baseline with a live HCL probe and versioned <a href="../hcl.md"><code>docs/hcl.md</code></a> (<code>make verify-hcl</code>). Higher-tier parts &mdash; <code>igc</code>, <code>ixgbe</code>, <code>i40e</code>, <code>ice</code>, Realtek <code>r8169</code> &mdash; remain deferred (v1.2+); cloud/hypervisor NICs (VirtIO-net, ENA, gVNIC, e1000) are supported.</td>
             </tr>
             <tr class="filterable" data-tags="arch arm64 riscv wasm">
               <td><strong>ARM64 / RISC-V 64 Ports &amp; Wasm Edge Workers</strong></td>
@@ -651,7 +662,7 @@
 
     <section id="sec-caveats">
       <h2>5. Honest CI, Hardware &amp; Production Caveats</h2>
-      <p>Developers evaluating test reports and security posture should keep these verified constraints in mind (see <a href="known-issues.md"><code>known-issues.md</code></a> for full details):</p>
+      <p>Developers evaluating test reports and security posture should keep these verified constraints in mind (see <a href="../known-issues.md"><code>known-issues.md</code></a> for full details):</p>
       <div class="grid-2">
         <div class="card filterable" data-tags="tcg kvm clock timer">
           <div class="card-head"><span class="card-title">QEMU TCG vs. KVM / Bare Metal</span><span class="tag tag-warn">ENV SCOPE</span></div>
@@ -685,7 +696,7 @@
 
     <section id="sec-build">
       <h2>6. Developer Quick Start: Build, Run &amp; Verify</h2>
-      <p>The build expects a Linux / Docker / WSL2 environment with <code>gcc</code>, <code>nasm</code>, <code>make</code>, <code>xorriso</code>, <code>mtools</code>, <code>dosfstools</code>, <code>qemu-system-x86</code>, <code>ovmf</code>, <code>swtpm</code>, <code>tpm2-tools</code>, <code>xxd</code>, <code>curl</code>, <code>openssl</code>, and <code>python3</code> (<code>cryptography</code>). The multi-arch gate also needs <code>gcc-aarch64-linux-gnu</code>, <code>gcc-riscv64-linux-gnu</code>, <code>qemu-system-arm</code> and <code>qemu-system-misc</code> (all included in the <code>Dockerfile</code>; see <a href="build.md"><code>docs/build.md</code></a>).</p>
+      <p>The build expects a Linux / Docker / WSL2 environment with <code>gcc</code>, <code>nasm</code>, <code>make</code>, <code>xorriso</code>, <code>mtools</code>, <code>dosfstools</code>, <code>qemu-system-x86</code>, <code>ovmf</code>, <code>swtpm</code>, <code>tpm2-tools</code>, <code>xxd</code>, <code>curl</code>, <code>openssl</code>, and <code>python3</code> (<code>cryptography</code>). The multi-arch gate also needs <code>gcc-aarch64-linux-gnu</code>, <code>gcc-riscv64-linux-gnu</code>, <code>qemu-system-arm</code> and <code>qemu-system-misc</code> (all included in the <code>Dockerfile</code>; see <a href="../build.md"><code>docs/build.md</code></a>).</p>
       <pre><code># 1. Fetch Limine + pinned FatFs R0.16 (patch 2) and install host deps
 make setup
 
@@ -771,24 +782,24 @@ make verify-cloud-gate   # installer + cloud publication + soak + NIC HCL + AArc
         <div class="card">
           <div class="card-head"><span class="card-title">Core OS &amp; Architecture</span></div>
           <ul class="clean">
-            <li><a href="README.md"><code>README.md</code></a> &mdash; documentation map &amp; honesty conventions</li>
-            <li><a href="architecture.md"><code>architecture.md</code></a> &amp; <a href="architecture.svg"><code>architecture.svg</code></a> &mdash; layers &amp; boot sequence</li>
-            <li><a href="boot-and-cpu.md"><code>boot-and-cpu.md</code></a>, <a href="acpi.md"><code>acpi.md</code></a>, <a href="memory.md"><code>memory.md</code></a>, <a href="scheduler.md"><code>scheduler.md</code></a></li>
-            <li><a href="filesystem.md"><code>filesystem.md</code></a>, <a href="networking.md"><code>networking.md</code></a>, <a href="tls.md"><code>tls.md</code></a>, <a href="drivers.md"><code>drivers.md</code></a></li>
-            <li><a href="yamgraph.md"><code>yamgraph.md</code></a>, <a href="shell.md"><code>shell.md</code></a>, <a href="services.md"><code>services.md</code></a>, <a href="ypkg.md"><code>ypkg.md</code></a></li>
+            <li><a href="../README.md"><code>README.md</code></a> &mdash; documentation map &amp; honesty conventions</li>
+            <li><a href="../architecture.md"><code>architecture.md</code></a> &amp; <a href="../assets/svg/architecture.svg"><code>assets/svg/architecture.svg</code></a> &mdash; layers &amp; boot sequence</li>
+            <li><a href="../boot-and-cpu.md"><code>boot-and-cpu.md</code></a>, <a href="../acpi.md"><code>acpi.md</code></a>, <a href="../memory.md"><code>memory.md</code></a>, <a href="../scheduler.md"><code>scheduler.md</code></a></li>
+            <li><a href="../filesystem.md"><code>filesystem.md</code></a>, <a href="../networking.md"><code>networking.md</code></a>, <a href="../tls.md"><code>tls.md</code></a>, <a href="../drivers.md"><code>drivers.md</code></a></li>
+            <li><a href="../yamgraph.md"><code>yamgraph.md</code></a>, <a href="../shell.md"><code>shell.md</code></a>, <a href="../services.md"><code>services.md</code></a>, <a href="../ypkg.md"><code>ypkg.md</code></a></li>
           </ul>
         </div>
         <div class="card">
           <div class="card-head"><span class="card-title">Subsystem Architecture &amp; Verification Notes</span></div>
           <ul class="clean">
-            <li><a href="known-issues.md"><code>known-issues.md</code></a> &amp; <a href="roadmap.md"><code>roadmap.md</code></a></li>
-            <li><a href="build.md"><code>build.md</code></a> &amp; <a href="probes.md"><code>probes.md</code></a></li>
-            <li><a href="spid3r-pal.md"><code>spid3r-pal.md</code></a> &middot; <a href="selfhost-jit.md"><code>selfhost-jit.md</code></a></li>
-            <li><a href="cloud-ram.md"><code>cloud-ram.md</code></a> &middot; <a href="yamgc-overload.md"><code>yamgc-overload.md</code></a></li>
-            <li><a href="cloud-storage-yamfs.md"><code>cloud-storage-yamfs.md</code></a> &middot; <a href="cloud-networking.md"><code>cloud-networking.md</code></a></li>
-            <li><a href="zero-trust.md"><code>zero-trust.md</code></a> &middot; <a href="yamweb-databases.md"><code>yamweb-databases.md</code></a></li>
-            <li><a href="cloud-ops-yampods.md"><code>cloud-ops-yampods.md</code></a> &middot; <a href="cloud-certification-lts.md"><code>cloud-certification-lts.md</code></a></li>
-            <li><a href="hcl.md"><code>hcl.md</code></a> &middot; <a href="stub-contract.md"><code>stub-contract.md</code></a></li>
+            <li><a href="../known-issues.md"><code>known-issues.md</code></a> &amp; <a href="../roadmap.md"><code>roadmap.md</code></a></li>
+            <li><a href="../build.md"><code>build.md</code></a> &amp; <a href="../probes.md"><code>probes.md</code></a></li>
+            <li><a href="../spid3r-pal.md"><code>spid3r-pal.md</code></a> &middot; <a href="../selfhost-jit.md"><code>selfhost-jit.md</code></a></li>
+            <li><a href="../cloud-ram.md"><code>cloud-ram.md</code></a> &middot; <a href="../yamgc-overload.md"><code>yamgc-overload.md</code></a></li>
+            <li><a href="../cloud-storage-yamfs.md"><code>cloud-storage-yamfs.md</code></a> &middot; <a href="../cloud-networking.md"><code>cloud-networking.md</code></a></li>
+            <li><a href="../zero-trust.md"><code>zero-trust.md</code></a> &middot; <a href="../yamweb-databases.md"><code>yamweb-databases.md</code></a></li>
+            <li><a href="../cloud-ops-yampods.md"><code>cloud-ops-yampods.md</code></a> &middot; <a href="../cloud-certification-lts.md"><code>cloud-certification-lts.md</code></a></li>
+            <li><a href="../hcl.md"><code>hcl.md</code></a> &middot; <a href="../stub-contract.md"><code>stub-contract.md</code></a></li>
           </ul>
         </div>
       </div>
