@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YamOS v1.1 — Forensic Audit, Proxmox Removal, Docker Fix &amp; Release Plan</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface: #f8f9fa;
+    --border: #d1d5db;
+    --border-subtle: #e5e7eb;
+    --text: #111827;
+    --muted: #4b5563;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111827;
+      --surface: #1f2937;
+      --border: #374151;
+      --border-subtle: #374151;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+    }
+  }
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    padding: 2rem 1.25rem 4rem;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  main {
+    max-width: 980px;
+    margin: 0 auto;
+  }
+  h1 {
+    margin: 0 0 0.35rem;
+    font-size: 1.45rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  h2 {
+    margin: 2rem 0 0.75rem;
+    font-size: 1.05rem;
+    font-weight: 600;
+    padding-bottom: 0.35rem;
+    border-bottom: 1px solid var(--border);
+  }
+  p {
+    margin: 0 0 0.75rem;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 13px;
+    margin-bottom: 1.25rem;
+  }
+  .status-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.9rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    margin-bottom: 1.5rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+  }
+  button#reset-btn {
+    appearance: none;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 0.25rem 0.65rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  button#reset-btn:hover {
+    background: var(--surface);
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.2px;
+    background: var(--surface);
+    border: 1px solid var(--border-subtle);
+    padding: 0.05rem 0.28rem;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.5rem 0 1.25rem;
+    font-size: 12.8px;
+  }
+  th, td {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.55rem 0.65rem;
+    border: 1px solid var(--border);
+  }
+  th {
+    background: var(--surface);
+    font-weight: 600;
+  }
+  ul.notes {
+    margin: 0.5rem 0 1.25rem;
+    padding-left: 1.25rem;
+  }
+  ul.notes li {
+    margin-bottom: 0.45rem;
+  }
+  .phase {
+    border: 1px solid var(--border);
+    margin-bottom: 1rem;
+    background: var(--bg);
+  }
+  .phase-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.65rem 0.85rem;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-subtle);
+    font-weight: 600;
+  }
+  .phase-header label {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    cursor: pointer;
+    flex: 1;
+  }
+  .phase-body {
+    padding: 0.35rem 0.85rem 0.65rem;
+  }
+  .task {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .task:last-child {
+    border-bottom: none;
+  }
+  .task label {
+    cursor: pointer;
+    flex: 1;
+  }
+  input[type="checkbox"] {
+    margin-top: 0.22rem;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    accent-color: #111827;
+    cursor: pointer;
+  }
+  @media (prefers-color-scheme: dark) {
+    input[type="checkbox"] {
+      accent-color: #f3f4f6;
+    }
+  }
+  .tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.2px;
+    font-weight: 500;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 0 0.3rem;
+    margin-right: 0.2rem;
+    white-space: nowrap;
+  }
+  .checked-text {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+  .meta {
+    margin-top: 2rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border-subtle);
+    color: var(--muted);
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>YamOS <code>v1.1.0</code> — Forensic Audit, Proxmox Removal, Docker Fix &amp; Release Plan</h1>
+  <p class="subtitle">
+    Consolidated remediation plan based on forensic audit of uncommitted local-AI changes against
+    <code>implementation_plan.html</code> (Phases 0–7), <code>note.html</code> (post-Spid3r <code>v1.7.5</code>),
+    complete Proxmox/PVE removal, and making Docker Containers &amp; Local YamPods genuinely useful.
+  </p>
+
+  <div class="status-bar">
+    <span id="completion-counter">Completed: 0 / 0 tasks (0 / 0 phases)</span>
+    <button type="button" id="reset-btn">Reset checkboxes</button>
+  </div>
+
+  <h2>1. Forensic Audit Summary</h2>
+
+  <p><strong>Baseline checks that passed on the current working tree:</strong></p>
+  <ul class="notes">
+    <li><code>check-contracts</code>: <code>5/5</code> suites pass (<code>version_truth</code>, <code>syscall_abi</code>, <code>service_manifest</code>, <code>stub_contract</code>, <code>docs_consistency</code>).</li>
+    <li><code>check-secrets</code>: <code>532/532</code> files clean.</li>
+    <li><code>check-vendor-lock</code>: <code>5/5</code> vendor trees match lockfile (including <code>update_trust:spid3r_web</code>).</li>
+    <li><code>check-inline-asm</code>: <code>74/74</code> files clean (<code>322</code> inline asm statements).</li>
+    <li>GCC <code>-fanalyzer</code>: <code>132/132</code> Ring-0 C files clean (<code>0</code> warnings, <code>0</code> errors).</li>
+    <li><code>spid3r check</code>: <code>35/35</code> Ring-3 and stdlib <code>.matrix</code> modules pass.</li>
+    <li>PAL export parity: <code>155/155</code> <code>yam_pal_*</code> declarations in <code>stdlib/yamos.matrix</code> exist in <code>build/sysroot/lib/libyam_pal.a</code> (the remaining 1 <code>extern fn</code> is <code>spid3r_on_memory_pressure</code> from <code>libspid3r_lang.a</code>).</li>
+  </ul>
+
+  <p><strong>12 concrete defects and local-AI mistakes identified:</strong></p>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 7%;">Sev</th>
+        <th style="width: 24%;">Component / Location</th>
+        <th>Root Cause &amp; Real-World Impact</th>
+        <th style="width: 10%;">Fix Phase</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Docker transport<br><code>docker_policy.c:218</code><br><code>yamtunnel.matrix:752</code></td>
+        <td><code>yamtunnel</code> only speaks <code>AF_UNIX</code> to in-guest paths (<code>/var/run/*.sock</code>, <code>/run/*.sock</code>, <code>/tmp/*.sock</code>) via kernel <code>unixp</code> sockets (<code>src/cpu/syscall.c:989</code>). Linux <code>dockerd</code> cannot run inside YamOS, so it only ever talked to the test dummy <code>docker_mockd.c</code>. Real Docker hosts require TCP HTTP (<code>:2375</code>) and HTTPS TLS 1.3 / mTLS / cert-pinned (<code>:2376</code>).</td>
+        <td>Phase 4</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Docker protocol bugs<br><code>admin_api.c:7932,7956</code><br><code>yamtunnel.matrix:752</code></td>
+        <td><code>GET /containers/&lt;cid&gt;/stats</code> omits <code>?stream=false</code>, causing real Docker Engine to stream indefinitely until the 30s timeout (masked by <code>docker_mockd.c</code>). Non-TTY <code>/logs</code> returns 8-byte <code>raw-stream</code> multiplex headers and <code>Transfer-Encoding: chunked</code>, neither of which is decoded.</td>
+        <td>Phase 4</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P1]</span></td>
+        <td>Docker &amp; YamPods UX<br><code>admin_ui.html:4849</code><br><code>docker_policy.c:122</code><br><code>admin_api.c:7701,8272</code></td>
+        <td>Missing <code>GET /info</code>, <code>GET /images/json</code>, <code>POST /containers/&lt;id&gt;/restart</code>, policy-checked container create/pull/remove, host remove/edit route in <code>admin_api.c</code> (even though <code>yamtunnel</code> implements <code>host_remove</code>), inline host onboarding on <code>/admin/docker</code>, and 1-click YamWeb linking. Local YamPods lacks UI for create/run, stop, or restart.</td>
+        <td>Phase 4</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Unwanted Proxmox/PVE<br><code>admin_ui.html</code> (120 hits)<br><code>admin_api.c</code> (28 hits)<br><code>pveproxy/</code>, <code>yamtunnel.matrix</code></td>
+        <td>Proxmox VE UI tab (<code>/admin/proxmox</code>), onboarding step, Remote Access form (<code>#ytPveForm</code>), API routes (<code>/api/admin/connectors/pve/*</code>), <code>pve_policy.{c,h}</code>, <code>yam_pal_pve_*</code>, <code>yamstackd.matrix</code> VMID links, probes, and docs remain across 20+ files. Owner requested full removal.</td>
+        <td>Phase 3</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Seccomp mismatch<br><code>src/security/seccomp.c:62</code><br><code>yamtunnel.matrix:475,627</code></td>
+        <td><code>YAM_SECCOMP_PROFILE_TUNNEL</code> (<code>g_tunnel_extra</code>) only grants <code>SYS_SHM_CTL</code>, <code>SYS_YAMRING_*</code>, and <code>SYS_SETUID</code> — omitting <code>SYS_NET_CTL</code> (WireGuard) and <code>SYS_YFW_CTL</code> (kill-switch/SSRF). Masked because <code>tunnel_probe.py</code> ran <code>/bin/yamtunnel</code> unconfined; under confinement, kill-switch, peers, and revoke fail with <code>-EPERM</code>.</td>
+        <td>Phase 2</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Failing Phase 0 gate<br><code>phase0_security_probe.py:96</code></td>
+        <td><code>seccomp_bounds_check</code> greps <code>"profile_id &gt; YAM_SECCOMP_PROFILE_TUNNEL"</code>, while <code>src/security/seccomp.c:196</code> uses <code>YAM_SECCOMP_PROFILE_ORCHESTRATOR</code>. Currently fails <code>28/29</code> in <code>make verify-phase0</code> and blocks <code>make verify-security</code>.</td>
+        <td>Phase 2</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Updater HTTP/archive bugs<br><code>spid3rwebd.matrix:44,339,446</code></td>
+        <td><code>http_fetch()</code> ignores HTTP status codes (404/500 treated as OK), does not follow <code>301/302/307/308</code> redirects (required by GitHub Releases), and does not decode chunked encoding. <code>ustar_extract()</code> only reads uncompressed <code>.tar</code> (not <code>.tar.gz</code>) via <code>O(N^2)</code> hex string concat. Upstream <code>needyamin/spid3r_web</code> has no published <code>spid3rweb-manifest.json</code> release yet.</td>
+        <td>Phase 5</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P0]</span></td>
+        <td>Untracked PAL &amp; stale script<br><code>stdlib/yamos.matrix</code><br><code>build_spid3r_host.ps1</code></td>
+        <td><code>stdlib/yamos.matrix</code> is untracked in git (clean CI checkouts will fail every <code>.matrix</code> build). <code>scripts/build_spid3r_host.ps1</code> lacks a fail-fast check for it and only builds 7 legacy apps, omitting 15+ Ring-3 <code>.matrix</code> services/CLIs.</td>
+        <td>Phase 1</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P1]</span></td>
+        <td>Version drift<br><code>yamos_version.h:14</code><br><code>yaminstall.c:39</code><br><code>spid3rwebd.matrix:46</code></td>
+        <td><code>yamos_version.h</code> and <code>yaminstall.c</code> still say <code>"1.0.0-LTS"</code>, while <code>spid3rwebd.matrix</code> hardcodes <code>const YAMOS_VERSION = "1.1.0"</code>. Contract checker does not scan <code>.matrix</code> files or <code>src/os/apps/*.c</code>.</td>
+        <td>Phase 6</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P1]</span></td>
+        <td>Dead first-boot QR URL<br><code>src/os/bin/init.c:1224</code></td>
+        <td>First-boot console banner and QR code encode <code>https://&lt;ip&gt;/admin</code>, but kernel <code>httpd</code> serves <code>/admin</code> on HTTP port <code>80</code> (port <code>443</code> is <code>yamweb</code> apps without an <code>/admin</code> proxy). Scanning the QR code fails on a fresh VMware install.</td>
+        <td>Phase 2</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P1]</span></td>
+        <td>Production ISO/mock hygiene<br><code>backdoor.c:35</code>, <code>syscall.c:5214</code><br><code>limine.conf</code>, <code>Makefile</code></td>
+        <td><code>docker_mockd.elf</code> ships as a production Limine boot module in <code>limine.conf</code> and <code>modules.manifest</code>. In-kernel <code>YAM_GUEST_OP_MOCK</code> has no explicit test-mode boot gate or one-way disable lock.</td>
+        <td>Phase 2 / 4</td>
+      </tr>
+      <tr>
+        <td><span class="tag">[P1]</span></td>
+        <td><code>vmxnet3</code> driver defects<br><code>vmxnet3.c:263,316-437</code></td>
+        <td><code>vmx3_map_bar()</code> maps a hardcoded <code>4096</code> bytes instead of <code>bar.size</code> (bounded up to 16 KiB), initializes ranked spinlocks after issuing device commands, and leaks up to 135 PMM pages if <code>ACTIVATE_DEV</code> fails.</td>
+        <td>Phase 2</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>2. Phased Remediation &amp; Release Checklist</h2>
+
+  <!-- PHASE 1 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-1" data-phase="1">
+      <label for="phase-1">
+        <span class="tag">[P0]</span>
+        <span>Phase 1 — Spid3r v1.7.5 Cutover Hygiene &amp; Contract Guards (from <code>note.html</code>)</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p1-t1" data-parent="phase-1" checked>
+        <label for="p1-t1">
+          Track <code>stdlib/yamos.matrix</code> in git (<code>git add stdlib/yamos.matrix</code>) and verify clean-checkout module resolution across all <code>.matrix</code> targets.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p1-t2" data-parent="phase-1" checked>
+        <label for="p1-t2">
+          Update <code>scripts/build_spid3r_host.ps1</code> with a fail-fast existence check for <code>stdlib\yamos.matrix</code> and add all missing Ring-3 <code>.matrix</code> binaries (<code>spid3rwebd</code>, <code>yamtunnel</code>, <code>yamstackd</code>, <code>yamguestd</code>, <code>vmware-probe</code>, <code>yamweb</code>, <code>yamwebctl</code>, <code>yamweb-app</code>, <code>yamd</code>, <code>ypkg3</code>, <code>yamctl</code>, <code>authd</code>, <code>yamssh</code>, <code>yaudit</code>, <code>cloud-init</code>, <code>ysh</code>, <code>yamlog</code>, <code>spid3r-p8/p9/p10-test</code>).
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p1-t3" data-parent="phase-1" checked>
+        <label for="p1-t3">
+          Add a <code>stdlib/yamos.matrix</code> existence and <code>extern fn yam_pal_*</code> vs <code>build/sysroot/lib/libyam_pal.a</code> symbol-export parity check to <code>tools/ci/check_kernel_contracts.py</code> (<code>make check-contracts</code>).
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p1-t4" data-parent="phase-1" checked>
+        <label for="p1-t4">
+          Add in-guest tests in <code>src/os/apps/spid3r_p8_test.matrix</code> and <code>src/os/apps/spid3r_p9_test.matrix</code> covering new Spid3r <code>v1.7.5</code> / Phase 5 PAL binary APIs: <code>yam_pal_aes256_gcm_{seal,open}_bin</code>, <code>yam_pal_{pread,pwrite}_bin</code>, <code>yam_pal_tls_{read,write}_bin</code>, <code>yam_pal_tls_srv_init_mtls</code>, <code>yam_pal_yamring_submit_{pread,pwrite,fsync}</code>, and <code>yam_pal_tpm_{seal,unseal}</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p1-t5" data-parent="phase-1" checked>
+        <label for="p1-t5">
+          Verify <code>.github/actions/setup-yamos/action.yml</code> builds cleanly against Spid3r <code>v1.7.5</code> (with decoupled <code>YamOS/stdlib/yamos.matrix</code>); rebuild and re-sign <code>build/sysroot/lib/libspid3r_lang.a</code> + <code>runtime-manifest.json</code> (<code>SEC-B</code> Ed25519) only if any Ring-3 app calls new Rust runtime natives.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p1-g1" data-parent="phase-1" checked>
+        <label for="p1-g1">
+          <span class="tag">[GATE]</span>
+          <code>make check-contracts</code>, <code>scripts/build_spid3r_host.ps1 -SkipConformance</code>, and in-guest <code>spid3r_p8/p9_test</code> pass 100% in QEMU.
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHASE 2 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-2" data-phase="2" checked>
+      <label for="phase-2">
+        <span class="tag">[P0]</span>
+        <span>Phase 2 — Security Confinement, Seccomp Bounds &amp; Kernel/VMware Driver Fixes</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p2-t1" data-parent="phase-2" checked>
+        <label for="p2-t1">
+          Fix <code>scripts/phase0_security_probe.py:96</code> (<code>seccomp_bounds_check</code>) to match <code>YAM_SECCOMP_PROFILE_ORCHESTRATOR</code> in <code>src/security/seccomp.c:196</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p2-t2" data-parent="phase-2" checked>
+        <label for="p2-t2">
+          Fix <code>YAM_SECCOMP_PROFILE_TUNNEL</code> confinement mismatch in <code>src/security/seccomp.c:62</code> and <code>src/cpu/syscall.c</code>: allow narrow WireGuard-only <code>SYS_NET_CTL</code> sub-ops and tunnel-scoped <code>SYS_YFW_CTL</code> sub-ops (denying interface/route takeover), and run <code>yamtunnel</code> under <code>YAM_SECCOMP_PROFILE_TUNNEL</code> in probes.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p2-t3" data-parent="phase-2" checked>
+        <label for="p2-t3">
+          Harden <code>src/drivers/net/vmxnet3.c</code>: map full <code>bar.size</code> (bounded up to 16 KiB) in <code>vmx3_map_bar()</code>, initialize ranked spinlocks (<code>vmx3_tx</code>, <code>vmx3_rx</code>, <code>vmx3_cmd</code>) before issuing device commands, and free allocated PMM pages on <code>vmxnet3_init()</code> failure paths.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p2-t4" data-parent="phase-2" checked>
+        <label for="p2-t4">
+          Harden <code>src/drivers/vmware/backdoor.c</code> and <code>SYS_GUEST_CTL</code> (<code>src/cpu/syscall.c:5214</code>): guard <code>YAM_GUEST_OP_MOCK</code> behind an explicit boot/kernel test-mode gate so normal boots cannot spoof host clock or guestinfo, and verify safe no-op behavior on QEMU <code>-machine q35,vmport=off</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p2-t5" data-parent="phase-2" checked>
+        <label for="p2-t5">
+          Fix first-boot banner &amp; QR code URL in <code>src/os/bin/init.c:1224</code>: either reverse-proxy <code>https://&lt;ip&gt;/admin</code> through <code>yamweb</code> <code>:443</code> to loopback <code>127.0.0.1:80</code>, or print/encode the live reachable <code>http://&lt;ip&gt;/admin</code> URL, and sync <code>EXPECTED_QR</code> in <code>scripts/vmware_probe.py</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p2-g1" data-parent="phase-2" checked>
+        <label for="p2-g1">
+          <span class="tag">[GATE]</span>
+          <code>make verify-phase0</code>, <code>make verify-security</code> (in <code>yamos-ci:xarch</code>), and <code>make verify-vmware</code> pass 100% with zero PMM leaks or lockdep warnings.
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHASE 3 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-3" data-phase="3" checked>
+      <label for="phase-3">
+        <span class="tag">[P0]</span>
+        <span>Phase 3 — Complete Proxmox / PVE Removal Across UI, API, Daemons &amp; Docs</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p3-t1" data-parent="phase-3" checked>
+        <label for="p3-t1">
+          Remove Proxmox from <code>src/os/services/httpd/admin_ui.html</code>: delete <code>/admin/proxmox</code> sidebar nav item (<code>data-tab="proxmox"</code>), <code>loadProxmox()</code> view, Remote Access <code>#ytPveForm</code> and PVE badges, command-palette/deep-link routes, and the onboarding wizard/checklist Proxmox step (15 clean nav tabs total).
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p3-t2" data-parent="phase-3" checked>
+        <label for="p3-t2">
+          Remove Proxmox from Ring-0 Admin API &amp; Onboarding (<code>src/os/services/httpd/admin_api.c</code>, <code>src/os/services/config/onboarding.c</code>, <code>onboarding.h</code>): delete <code>/api/admin/connectors/pve/{nodes,resources,vm}</code> routes, <code>handle_connector_pve_*</code>, <code>proxmox_done</code>, and <code>proxmox_endpoint</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p3-t3" data-parent="phase-3" checked>
+        <label for="p3-t3">
+          Remove Proxmox from <code>yamtunnel</code>, PAL, and lifecycle orchestrator: delete <code>src/os/services/pveproxy/pve_policy.{c,h}</code>, drop <code>pve_policy.o</code> from <code>Makefile</code>, remove <code>yam_pal_pve_*</code> from <code>src/os/lib/pal/yam_pal_p11.c</code> and <code>stdlib/yamos.matrix</code>, remove <code>kind == "pve"</code> / <code>pve_proxy</code> / <code>pve_tls_request</code> from <code>src/os/apps/yamtunnel.matrix</code>, and remove <code>urn:yamos:pve:*</code> / VMID dependency linking from <code>src/os/apps/yamstackd.matrix</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p3-t4" data-parent="phase-3" checked>
+        <label for="p3-t4">
+          Update tests, probes, and docs for zero-Proxmox architecture: <code>scripts/host/tunnel_policy_unit.c</code>, <code>scripts/tunnel_probe.py</code>, <code>scripts/admin_probe.py</code>, <code>scripts/n4_probe.py</code> (expect 15 nav tabs), <code>scripts/n6_probe.py</code>, <code>docs/yamtunnel.md</code>, <code>docs/first-run.md</code>, <code>docs/linked-lifecycle.md</code>, <code>docs/probes.md</code>, <code>docs/services.md</code>, and <code>docs/security/*</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p3-g1" data-parent="phase-3" checked>
+        <label for="p3-g1">
+          <span class="tag">[GATE]</span>
+          Repository scan confirms zero remaining <code>pveproxy</code>, <code>/admin/proxmox</code>, or <code>/api/admin/connectors/pve</code> references; <code>make check-contracts</code> and <code>make iso</code> pass cleanly.
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHASE 4 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-4" data-phase="4" checked>
+      <label for="phase-4">
+        <span class="tag">[P0]</span>
+        <span>Phase 4 — Docker Containers &amp; Local YamPods Overhaul (Real Engine + Full UI)</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p4-t1" data-parent="phase-4" checked>
+        <label for="p4-t1">
+          Add real TCP + TLS 1.3 / cert-pinned / mTLS Docker Engine transport in <code>src/os/lib/pal/yam_pal_p11.c</code> and <code>src/os/apps/yamtunnel.matrix</code>: support <code>https://&lt;host&gt;:2376</code> (SHA-256 cert pin or CA/mTLS), WireGuard-peer <code>http://10.99.100.x:2375</code>, and explicit opt-in host-gateway HTTP (<code>10.0.2.2:2375</code> / VMware host-only gateway for Docker Desktop/Engine) alongside <code>unix:///...</code> for local tests — keeping SSRF blocks on <code>169.254.0.0/16</code> and local YamOS admin ports.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p4-t2" data-parent="phase-4" checked>
+        <label for="p4-t2">
+          Fix real Docker Engine HTTP/stream handling: decode <code>Transfer-Encoding: chunked</code>, demultiplex 8-byte <code>application/vnd.docker.raw-stream</code> <code>[stream_type,0,0,0,len_be32]</code> frames on <code>/logs</code>, always pass <code>?stream=false</code> on <code>/stats</code> (eliminating the 30s hang), and compute CPU %, memory usage/limit %, network I/O, and port mappings.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p4-t3" data-parent="phase-4" checked>
+        <label for="p4-t3">
+          Expand <code>src/os/services/dockerproxy/docker_policy.c</code> and <code>admin_api.c</code> safely: read-only (<code>GET /_ping</code>, <code>/version</code>, <code>/info</code>, <code>/images/json</code>, <code>/containers/json?all=1</code>, <code>/json</code>, <code>/logs</code>, <code>/stats?stream=false</code>); lifecycle control with <code>allow_control</code> opt-in + re-auth (<code>POST start/stop/restart/pause/unpause</code>); deploy/remove with <code>allow_deploy</code> opt-in + Impact Modal/re-auth (<code>POST /containers/create</code>, <code>POST /images/create?fromImage=...</code>, <code>DELETE /containers/&lt;id&gt;?force=0</code>) with a hard C JSON scanner rejecting <code>Privileged: true</code>, host <code>Binds</code>, <code>NetworkMode/PidMode/IpcMode: "host"</code>, <code>CapAdd</code>, and <code>Devices</code>. Add missing <code>POST /api/admin/tunnel/hosts/remove</code> and <code>/update</code> routes in <code>admin_api.c</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p4-t4" data-parent="phase-4" checked>
+        <label for="p4-t4">
+          Redesign <code>/admin/docker</code> in <code>src/os/services/httpd/admin_ui.html</code>: inline Add/Edit/Test/Remove Docker Host drawer (presets for Host Gateway <code>10.0.2.2:2375</code>, TLS <code>:2376</code> pinned, and WireGuard peer); engine health summary bar; containers table (state, image, published ports, live CPU/RAM, linked YamWeb sites, Logs, Stats, masked Inspect, Start/Stop/Restart/Remove, Deploy Container modal, 1-Click Expose via YamWeb); and upgraded Local YamPods card (Create &amp; Run modal with cgroup limits &amp; YamFS snapshot, Start/Stop/Remove, Logs, Exec).
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p4-t5" data-parent="phase-4" checked>
+        <label for="p4-t5">
+          Remove <code>docker_mockd.elf</code> from default boot modules in <code>limine.conf</code> / production manifest (keep it strictly for negative red-team socket policy tests). Add <code>scripts/docker_probe.py</code> (<code>make verify-docker</code>) with a real host-side HTTP+TLS Docker Engine mock verifying chunked responses, 8-byte log demux, <code>stream=false</code> stats, blocked <code>Privileged</code>/<code>Binds</code> creates, lifecycle actions, and Local YamPods CRUD.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p4-g1" data-parent="phase-4" checked>
+        <label for="p4-g1">
+          <span class="tag">[GATE]</span>
+          <code>make verify-docker</code> and <code>make verify-tunnel</code> pass 100% end-to-end (real TCP/TLS transport, log demux, security-filter rejections, YamPods CRUD).
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHASE 5 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-5" data-phase="5" checked>
+      <label for="phase-5">
+        <span class="tag">[P0]</span>
+        <span>Phase 5 — Spid3rWeb Always-Current Pipeline Fixes (<code>spid3rwebd</code> &amp; Update Center)</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p5-t1" data-parent="phase-5" checked>
+        <label for="p5-t1">
+          Replace fragile text/hex <code>http_fetch()</code> in <code>src/os/apps/spid3rwebd.matrix</code> (and PAL helper in <code>yam_pal_p10.c</code>) with a proper HTTP/1.1 client that checks status codes (<code>200 OK</code> required), follows up to 4 HTTPS <code>301/302/307/308</code> redirects with SSRF validation on every hop, decodes <code>Transfer-Encoding: chunked</code>, and streams binary downloads directly to disk without <code>O(N^2)</code> hex concatenation.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p5-t2" data-parent="phase-5" checked>
+        <label for="p5-t2">
+          Add <code>.tar.gz</code> (gzip decompression + <code>ustar</code> extraction in C PAL) alongside <code>.tar</code> support so standard GitHub release tarballs verify SHA-256, decompress, and stage cleanly with path-traversal, symlink, and size guards.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p5-t3" data-parent="phase-5" checked>
+        <label for="p5-t3">
+          Handle missing upstream <code>needyamin/spid3r_web</code> release manifests cleanly: return structured <code>upstream_no_release_published</code> diagnostic in <code>spid3rwebd</code> and <code>/admin/updates</code>, allow custom signed mirror URL configuration, and add Offline Signed Bundle Upload (<code>manifest.json</code> + <code>.tar.gz</code> verified by the same pinned Ed25519 trust store in <code>update_verify.c</code>).
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p5-g1" data-parent="phase-5" checked>
+        <label for="p5-g1">
+          <span class="tag">[GATE]</span>
+          <code>make verify-spid3rweb</code> passes 100% including 302-redirected <code>.tar.gz</code> download, chunked transfer, Ed25519 + SHA-256 tamper refusal, failed-health automatic YamFS + per-DB rollback, and zero-downtime <code>SCM_RIGHTS</code> switch.
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHASE 6 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-6" data-phase="6" checked>
+      <label for="phase-6">
+        <span class="tag">[P1]</span>
+        <span>Phase 6 — Single-Source Version (<code>1.1.0</code>), Admin API Concurrency &amp; Lifecycle Probes</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p6-t1" data-parent="phase-6" checked>
+        <label for="p6-t1">
+          Bump <code>YAMOS_VERSION</code> in <code>src/include/yamos_version.h</code> to <code>"1.1.0"</code>, sync <code>docs/build.md</code> and <code>scripts/generate_sbom.py</code>, replace hardcoded version strings in <code>src/os/apps/yaminstall.c</code> and <code>src/os/apps/spid3rwebd.matrix</code> (read live OS version), and extend <code>tools/ci/check_kernel_contracts.py</code> to flag hardcoded version literals in <code>.matrix</code> and <code>src/os/apps/*.c</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p6-t2" data-parent="phase-6" checked>
+        <label for="p6-t2">
+          Serialize shared static scratch buffers in <code>src/os/services/httpd/admin_api.c</code> (<code>g_json</code>, <code>g_db_out</code>, <code>g_stack_req</code>, <code>g_stack_resp</code>, <code>/tmp/.admin_db.out</code>) under a single admin API lock so concurrent dashboard requests (<code>Promise.all</code> in <code>loadRemote</code> / <code>loadDocker</code> / <code>loadOverview</code>) never interleave or corrupt responses.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p6-t3" data-parent="phase-6" checked>
+        <label for="p6-t3">
+          Run and fix all lifecycle and UX probes after Proxmox removal and Docker/Update Center fixes: <code>scripts/admin_probe.py</code>, <code>scripts/installer_probe.py</code>, and <code>scripts/n2_probe.py</code> through <code>scripts/n7_probe.py</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p6-g1" data-parent="phase-6" checked>
+        <label for="p6-g1">
+          <span class="tag">[GATE]</span>
+          <code>make check-contracts</code>, <code>make verify-installer</code>, <code>make verify-admin</code>, and <code>n2..n7</code> probes pass 100% with zero <code>[LOCKDEP]</code> or race corruptions under concurrent HTTP load.
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- PHASE 7 -->
+  <section class="phase">
+    <div class="phase-header">
+      <input type="checkbox" id="phase-7" data-phase="7" checked>
+      <label for="phase-7">
+        <span class="tag">[P1]</span>
+        <span>Phase 7 — CI Workflows, <code>vmware-ova</code>, Documentation &amp; <code>v1.1.0</code> Release</span>
+      </label>
+    </div>
+    <div class="phase-body">
+      <div class="task">
+        <input type="checkbox" id="p7-t1" data-parent="phase-7" checked>
+        <label for="p7-t1">
+          Wire <code>verify-phase0</code>, <code>verify-vmware</code>, <code>verify-spid3rweb</code>, <code>verify-tunnel</code>, <code>verify-docker</code>, and lifecycle probes into <code>tools/ci/run_gates.py</code>, <code>.github/workflows/ci.yml</code>, and <code>.github/workflows/release.yml</code> with strict exit codes (zero <code>|| true</code>).
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p7-t2" data-parent="phase-7" checked>
+          <label for="p7-t2">
+          Add <code>make vmware-ova</code> target and <code>scripts/build_vmware_ova.py</code> producing a reproducible OVF 1.0 + stream-optimized VMDK + <code>.mf</code> SHA-256 OVA appliance (<code>vmxnet3</code> NIC, SATA AHCI disk, UEFI/BIOS metadata) alongside <code>build/yamkernel.iso</code>.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p7-t3" data-parent="phase-7" checked>
+        <label for="p7-t3">
+          Refresh documentation set (<code>README.md</code>, <code>docs/html/doc.html</code>, <code>docs/vmware.md</code>, <code>docs/spid3rweb.md</code>, <code>docs/yamtunnel.md</code>, <code>docs/docker.md</code>, <code>docs/first-run.md</code>, <code>docs/linked-lifecycle.md</code>, <code>docs/services.md</code>, <code>docs/probes.md</code>, <code>docs/known-issues.md</code>): accurate <code>v1.1.0</code> behavior, zero Proxmox UI/connector claims, honest ESXi hardware caveats, and clear Docker host + YamPods guides.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p7-t4" data-parent="phase-7" checked>
+        <label for="p7-t4">
+          Run bounded mixed-workload soak (<code>make verify-soak</code> extended with YamTunnel, Spid3rWeb status/check, Docker proxy, and Admin API), plus <code>make sbom</code> and <code>make verify-reproducible</code>; verify zero memory/FD/slab leaks and zero audit-chain gaps.
+        </label>
+      </div>
+      <div class="task">
+        <input type="checkbox" id="p7-g1" data-parent="phase-7" checked>
+        <label for="p7-g1">
+          <span class="tag">[GATE]</span>
+          Clean-checkout Docker build + full verification suite (<code>check-contracts</code>, <code>check-secrets</code>, <code>check-vendor-lock</code>, <code>analyze</code>, <code>verify-log</code>, <code>verify-phase0</code>, <code>verify-vmware</code>, <code>verify-installer</code>, <code>verify-spid3rweb</code>, <code>verify-tunnel</code>, <code>verify-docker</code>, <code>verify-admin</code>, <code>verify-arch</code>, <code>verify-soak</code>, <code>sbom</code>) pass 100%, ready for commit, push, and automated <code>v1.1.0</code> GitHub Release.
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <h2>3. Architectural Boundaries &amp; Notes</h2>
+  <ul class="notes">
+    <li><strong>Spid3r core independence:</strong> Do not add YamOS-only bindings or OS shims to <code>spid3r</code> core; keep all <code>yam_pal_*</code> declarations strictly inside <code>YamOS/stdlib/yamos.matrix</code> and <code>YamOS/src/os/lib/pal/*.c</code>.</li>
+    <li><strong>Proxmox scope:</strong> Removing Proxmox applies to the YamOS UI, Admin API, <code>yamtunnel</code>, <code>pveproxy</code>, onboarding, and <code>yamstackd</code> VMID links. Cloud-image build metadata for generic hypervisors (<code>scripts/cloud_images/</code>) can be left intact or noted separately as desired during Phase 3 approval.</li>
+    <li><strong>Optional follow-up from <code>note.html</code>:</strong> Wrapping <code>stdlib/yamos.matrix</code> in a <code>spider.toml</code> package (<code>yamos-pal</code>) stays optional after <code>v1.1.0</code> if external projects such as <code>YSBASE</code> need <code>spid3r add</code> integration.</li>
+    <li><strong>Docker verification images:</strong> Use <code>yamos-ci:local</code> for builds/tunnel/docker/web gates and <code>yamos-ci:xarch</code> (with <code>swtpm</code>, <code>OVMF</code>, <code>virt-fw-vars</code>) for full <code>verify-security</code>.</li>
+  </ul>
+
+  <div class="meta">
+    storage key: yamos_v1_1_audit_remediation_plan_v1 &middot; monochrome local tracker &middot; no external assets
+  </div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var STORAGE_KEY = "yamos_v1_1_audit_remediation_plan_v1";
+  var phaseBoxes = Array.prototype.slice.call(document.querySelectorAll('input[type="checkbox"][data-phase]'));
+  var taskBoxes = Array.prototype.slice.call(document.querySelectorAll('input[type="checkbox"][data-parent]'));
+  var allBoxes = phaseBoxes.concat(taskBoxes);
+  var counterEl = document.getElementById("completion-counter");
+  var resetBtn = document.getElementById("reset-btn");
+
+  function loadState() {
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        return null;
+      }
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function saveState() {
+    var state = {};
+    allBoxes.forEach(function (box) {
+      state[box.id] = Boolean(box.checked);
+    });
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (_err) {
+      // ignore storage quota/privacy failures
+    }
+  }
+
+  function getChildren(phaseId) {
+    return taskBoxes.filter(function (box) {
+      return box.getAttribute("data-parent") === phaseId;
+    });
+  }
+
+  function setLabelStyle(box) {
+    var label = document.querySelector('label[for="' + box.id + '"]');
+    if (!label) {
+      return;
+    }
+    if (box.checked) {
+      label.classList.add("checked-text");
+    } else {
+      label.classList.remove("checked-text");
+    }
+  }
+
+  function syncPhaseFromChildren(phaseBox) {
+    var children = getChildren(phaseBox.id);
+    if (children.length === 0) {
+      phaseBox.indeterminate = false;
+      setLabelStyle(phaseBox);
+      return;
+    }
+    var checkedCount = 0;
+    children.forEach(function (child) {
+      if (child.checked) {
+        checkedCount += 1;
+      }
+    });
+    if (checkedCount === 0) {
+      phaseBox.checked = false;
+      phaseBox.indeterminate = false;
+    } else if (checkedCount === children.length) {
+      phaseBox.checked = true;
+      phaseBox.indeterminate = false;
+    } else {
+      phaseBox.checked = false;
+      phaseBox.indeterminate = true;
+    }
+    setLabelStyle(phaseBox);
+  }
+
+  function updateCounter() {
+    var doneTasks = 0;
+    taskBoxes.forEach(function (box) {
+      if (box.checked) {
+        doneTasks += 1;
+      }
+    });
+    var donePhases = 0;
+    phaseBoxes.forEach(function (box) {
+      if (box.checked && !box.indeterminate) {
+        donePhases += 1;
+      }
+    });
+    counterEl.textContent =
+      "Completed: " + doneTasks + " / " + taskBoxes.length +
+      " tasks (" + donePhases + " / " + phaseBoxes.length + " phases)";
+  }
+
+  function applyAllStylesAndSync() {
+    taskBoxes.forEach(setLabelStyle);
+    phaseBoxes.forEach(syncPhaseFromChildren);
+    updateCounter();
+  }
+
+  function init() {
+    var saved = loadState();
+    allBoxes.forEach(function (box) {
+      if (saved && Object.prototype.hasOwnProperty.call(saved, box.id)) {
+        box.checked = Boolean(saved[box.id]);
+      } else {
+        box.checked = box.defaultChecked;
+      }
+    });
+    applyAllStylesAndSync();
+  }
+
+  phaseBoxes.forEach(function (phaseBox) {
+    phaseBox.addEventListener("change", function () {
+      var target = Boolean(phaseBox.checked);
+      phaseBox.indeterminate = false;
+      getChildren(phaseBox.id).forEach(function (child) {
+        child.checked = target;
+        setLabelStyle(child);
+      });
+      setLabelStyle(phaseBox);
+      updateCounter();
+      saveState();
+    });
+  });
+
+  taskBoxes.forEach(function (taskBox) {
+    taskBox.addEventListener("change", function () {
+      setLabelStyle(taskBox);
+      var parentId = taskBox.getAttribute("data-parent");
+      var parentBox = parentId ? document.getElementById(parentId) : null;
+      if (parentBox) {
+        syncPhaseFromChildren(parentBox);
+      }
+      updateCounter();
+      saveState();
+    });
+  });
+
+  resetBtn.addEventListener("click", function () {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch (_err) {
+      // ignore
+    }
+    allBoxes.forEach(function (box) {
+      box.checked = box.defaultChecked;
+      box.indeterminate = false;
+    });
+    applyAllStylesAndSync();
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>
