@@ -68,6 +68,19 @@ static yam_cap_profile_t elf_profile_for_name(const char *name) {
     if (strcmp(name, "p8-hw-test") == 0 || strcmp(name, "/bin/p8-hw-test") == 0) {
         return YAM_PROFILE_HW_PROBE;
     }
+    /* YamOS 1.1 (Phase 0): least-privilege profiles for the new daemons. */
+    if (strcmp(name, "yamguestd") == 0 || strcmp(name, "/bin/yamguestd") == 0) {
+        return YAM_PROFILE_GUEST;
+    }
+    if (strcmp(name, "spid3rwebd") == 0 || strcmp(name, "/bin/spid3rwebd") == 0) {
+        return YAM_PROFILE_UPDATER;
+    }
+    if (strcmp(name, "yamtunnel") == 0 || strcmp(name, "/bin/yamtunnel") == 0) {
+        return YAM_PROFILE_TUNNEL;
+    }
+    if (strcmp(name, "yamstackd") == 0 || strcmp(name, "/bin/yamstackd") == 0) {
+        return YAM_PROFILE_ORCHESTRATOR;
+    }
     return YAM_PROFILE_USER;
 }
 
@@ -567,7 +580,7 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, const char *name, int a
                                const char *const envp[],
                                u64 *argv_user_out, u64 *envp_user_out) {
     const char *fallback[1];
-    u64 arg_ptrs[17];
+    u64 arg_ptrs[33];
     u64 env_ptrs[17];
     u64 sp = stack_top - 8;
     if (!name || !*name) name = "app";
@@ -576,7 +589,7 @@ static u64 build_initial_stack(u64 *pml4, u64 stack_top, const char *name, int a
         argv = fallback;
         argc = 1;
     }
-    if (argc > 16) argc = 16;
+    if (argc > 32) argc = 32;
     int envc = count_string_vector(envp, 16);
 
     if (!copy_string_vector(pml4, &sp, envc, envp, env_ptrs)) return 0;
@@ -609,7 +622,7 @@ static u64 build_initial_stack_ldso(u64 *pml4, u64 stack_top, const char *name, 
                                     u16 phent, u16 phnum, u64 at_entry,
                                     u64 at_base) {
   const char *fallback[1];
-  u64 arg_ptrs[17];
+  u64 arg_ptrs[33];
   u64 env_ptrs[17];
   u64 sp = stack_top - 8;
   if (!name || !*name) name = "app";
@@ -618,7 +631,7 @@ static u64 build_initial_stack_ldso(u64 *pml4, u64 stack_top, const char *name, 
     argv = fallback;
     argc = 1;
   }
-  if (argc > 16) argc = 16;
+  if (argc > 32) argc = 32;
   int envc = count_string_vector(envp, 16);
 
   if (!copy_string_vector(pml4, &sp, envc, envp, env_ptrs)) return 0;
@@ -851,7 +864,7 @@ static i64 elf_prepare_static_image(const void *file_data, usize file_size,
   out->mm = mm;
   out->entry = load_bias + ehdr->e_entry;
   out->rsp = user_rsp;
-  out->argc = (argc <= 0) ? 1 : (argc > 16 ? 16 : (u64)argc);
+  out->argc = (argc <= 0) ? 1 : (argc > 32 ? 32 : (u64)argc);
   out->argv = argv_user;
   out->envp = envp_user;
   out->brk_start = mm->brk_start;
@@ -985,7 +998,7 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
   out->mm = mm;
   out->entry = interp_bias + ieh->e_entry;
   out->rsp = user_rsp;
-  out->argc = (argc <= 0) ? 1 : (argc > 16 ? 16 : (u64)argc);
+  out->argc = (argc <= 0) ? 1 : (argc > 32 ? 32 : (u64)argc);
   out->argv = 0;
   out->envp = 0;
   out->brk_start = mm->brk_start;
@@ -996,6 +1009,16 @@ static i64 elf_prepare_dynamic_image(const void *file_data, usize file_size,
                 interp_path, interp_bias, out->entry);
   kfree(interp_buf);
   return 0;
+}
+
+/* Copy the parent's working directory into a freshly spawned task (N6 console cwd). */
+static void elf_inherit_cwd(task_t *t) {
+    if (!t) return;
+    task_t *par = sched_current();
+    if (par && par->cwd[0]) {
+        strncpy(t->cwd, par->cwd, sizeof(t->cwd) - 1);
+        t->cwd[sizeof(t->cwd) - 1] = 0;
+    }
 }
 
 static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const char *name,
@@ -1203,6 +1226,7 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
       }
 
       t->personality = elf_pers;
+    elf_inherit_cwd(t);
       if (log_this) {
         kprintf_color(0xFF00FF88,
                       "[ELF] User process '%s' spawned via ld.so (id=%lu "
@@ -1281,7 +1305,7 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
     ba->entry = load_bias + ehdr->e_entry;
     ba->mm    = mm;
     ba->stack_top = user_rsp;
-    ba->argc = (argc <= 0) ? 1 : (argc > 16 ? 16 : (u64)argc);
+    ba->argc = (argc <= 0) ? 1 : (argc > 32 ? 32 : (u64)argc);
     ba->argv = argv_user;
     ba->envp = envp_user;
     ba->tls_base = tls_base;
@@ -1315,6 +1339,7 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
         return -1;
     }
     t->personality = elf_pers;
+    elf_inherit_cwd(t);
 
     if (log_this) {
         kprintf_color(0xFF00FF88, "[ELF] User process '%s' spawned (id=%lu entry=0x%lx)\n",
@@ -1359,7 +1384,7 @@ static bool path_has_slash(const char *path) {
     return false;
 }
 
-#define BINFMT_MAX_ARGS  16
+#define BINFMT_MAX_ARGS  32
 #define BINFMT_MAX_DEPTH 4
 
 static bool binfmt_magic_is_matrixc(const u8 *buf, usize len) {
@@ -1636,7 +1661,7 @@ i64 elf_spawn_resolved_capture(const char *name, int argc,
         return -1;
     }
 
-    const char *fallback[17];
+    const char *fallback[33];
     if (argc <= 0 || !argv) {
         fallback[0] = resolved;
         fallback[1] = NULL;
@@ -1644,10 +1669,31 @@ i64 elf_spawn_resolved_capture(const char *name, int argc,
     }
 
     fallback[0] = resolved;
-    int capped = argc > 16 ? 16 : argc;
+    int capped = argc > 32 ? 32 : argc;
     for (int i = 1; i < capped; i++) fallback[i] = argv[i];
     fallback[capped] = NULL;
     return elf_spawn_path_argv_envp_ex(resolved, capped, fallback, NULL, out_path);
+}
+
+i64 elf_spawn_resolved_capture_envp(const char *name, int argc,
+                                   const char *const argv[],
+                                   const char *const envp[],
+                                   const char *out_path) {
+    char resolved[256];
+    if (!elf_resolve_executable(name, resolved, sizeof(resolved))) {
+        return -1;
+    }
+    const char *fallback[33];
+    if (argc <= 0 || !argv) {
+        fallback[0] = resolved;
+        fallback[1] = NULL;
+        return elf_spawn_path_argv_envp_ex(resolved, 1, fallback, envp, out_path);
+    }
+    fallback[0] = resolved;
+    int capped = argc > 32 ? 32 : argc;
+    for (int i = 1; i < capped; i++) fallback[i] = argv[i];
+    fallback[capped] = NULL;
+    return elf_spawn_path_argv_envp_ex(resolved, capped, fallback, envp, out_path);
 }
 
 i64 elf_spawn_resolved_argv_envp(const char *name, int argc,
@@ -1659,7 +1705,7 @@ i64 elf_spawn_resolved_argv_envp(const char *name, int argc,
         return -1;
     }
 
-    const char *fallback[17];
+    const char *fallback[33];
     if (argc <= 0 || !argv) {
         fallback[0] = resolved;
         fallback[1] = NULL;
@@ -1667,7 +1713,7 @@ i64 elf_spawn_resolved_argv_envp(const char *name, int argc,
     }
 
     fallback[0] = resolved;
-    int capped = argc > 16 ? 16 : argc;
+    int capped = argc > 32 ? 32 : argc;
     for (int i = 1; i < capped; i++) fallback[i] = argv[i];
     fallback[capped] = NULL;
     return elf_spawn_path_argv_envp(resolved, capped, fallback, envp);

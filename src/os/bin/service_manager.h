@@ -47,5 +47,7 @@ int  yam_service_shutdown_all(void);
  * -4 refused (the console cannot stop itself), -5 spawn failed. */
 int  yam_service_start(const char *name);
 int  yam_service_stop(const char *name);
+/* Phase N0: send a signal to the service's daemon/child (SIGTERM/SIGKILL). */
+int  yam_service_signal(const char *name, int sig);
 int  yam_service_restart(const char *name);
 int  yam_service_set_enabled(const char *name, bool enabled);

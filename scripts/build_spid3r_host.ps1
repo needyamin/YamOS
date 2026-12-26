@@ -12,6 +12,9 @@ try {
         throw "Spid3r compiler binary not found at $Spid3rBin"
     }
     $Sysroot = Join-Path $RepoRoot "build\sysroot"
+    if (-not (Test-Path (Join-Path $RepoRoot "stdlib\yamos.matrix"))) {
+        throw "Missing $(Join-Path $RepoRoot 'stdlib\yamos.matrix') (canonical YamOS PAL module)"
+    }
     if (-not (Test-Path (Join-Path $Sysroot "lib\libspid3r_lang.a"))) {
         throw "Missing $Sysroot\lib\libspid3r_lang.a"
     }
@@ -43,7 +46,27 @@ try {
         @{ Src = "src\os\apps\spid3r_simd_test.matrix"; Out = "build\spid3r-simd-test.elf" },
         @{ Src = "src\os\apps\spid3r_p5_test.matrix"; Out = "build\spid3r-p5-test.elf" },
         @{ Src = "src\os\apps\spid3r_p7_test.matrix"; Out = "build\spid3r-p7-test.elf" },
-        @{ Src = "src\os\apps\cli\yfw.matrix"; Out = "build\yfw.elf" }
+        @{ Src = "src\os\apps\spid3r_p8_test.matrix"; Out = "build\spid3r-p8-test.elf" },
+        @{ Src = "src\os\apps\spid3r_p9_test.matrix"; Out = "build\spid3r-p9-test.elf" },
+        @{ Src = "src\os\apps\spid3r_p10_test.matrix"; Out = "build\spid3r-p10-test.elf" },
+        @{ Src = "src\os\apps\authd.matrix"; Out = "build\authd.elf" },
+        @{ Src = "src\os\apps\yamguestd.matrix"; Out = "build\yamguestd.elf" },
+        @{ Src = "src\os\apps\vmware_probe.matrix"; Out = "build\vmware-probe.elf" },
+        @{ Src = "src\os\apps\yamssh.matrix"; Out = "build\yamssh.elf" },
+        @{ Src = "src\os\apps\yamd.matrix"; Out = "build\yamd.elf" },
+        @{ Src = "src\os\apps\yamstackd.matrix"; Out = "build\yamstackd.elf" },
+        @{ Src = "src\os\apps\spid3rwebd.matrix"; Out = "build\spid3rwebd.elf" },
+        @{ Src = "src\os\apps\yamtunnel.matrix"; Out = "build\yamtunnel.elf" },
+        @{ Src = "src\os\apps\yamweb.matrix"; Out = "build\yamweb.elf" },
+        @{ Src = "src\os\apps\yamweb_app.matrix"; Out = "build\yamweb-app.elf" },
+        @{ Src = "src\os\apps\cloud_init.matrix"; Out = "build\cloud-init.elf" },
+        @{ Src = "src\os\apps\cli\yfw.matrix"; Out = "build\yfw.elf" },
+        @{ Src = "src\os\apps\cli\yamwebctl.matrix"; Out = "build\yamwebctl.elf" },
+        @{ Src = "src\os\apps\cli\yamctl.matrix"; Out = "build\yamctl.elf" },
+        @{ Src = "src\os\apps\cli\ypkg3.matrix"; Out = "build\ypkg3.elf" },
+        @{ Src = "src\os\apps\cli\ysh.matrix"; Out = "build\ysh.elf" },
+        @{ Src = "src\os\apps\cli\yamlog.matrix"; Out = "build\yamlog.elf" },
+        @{ Src = "src\os\apps\cli\yaudit.matrix"; Out = "build\yaudit.elf" }
     )
     foreach ($app in $r3Apps) {
         Write-Host "[SPID3R-R3] Building $($app.Src) -> $($app.Out)"

@@ -279,25 +279,39 @@ int64_t lseek64(int fd, int64_t offset, int whence) {
 }
 
 int64_t pread64(int fd, void *buf, size_t count, int64_t offset) {
-    int64_t cur = lseek64(fd, 0, 1 /* SEEK_CUR */);
-    if (cur < 0) return -1;
-    if (lseek64(fd, offset, 0 /* SEEK_SET */) < 0) return -1;
-    int64_t n = read(fd, buf, count);
-    int saved = *__errno_location();
-    lseek64(fd, cur, 0);
-    if (n < 0) *__errno_location() = saved;
-    return n;
+    if (fd < 0 || offset < 0) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    if (count > 0 && !buf) {
+        *__errno_location() = PAL_EFAULT;
+        return -1;
+    }
+    int64_t rc = (int64_t)syscall4(SYS_PREAD64, (uint64_t)fd, (uint64_t)(uintptr_t)buf,
+                                   (uint64_t)count, (uint64_t)offset);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return rc;
 }
 
 int64_t pwrite64(int fd, const void *buf, size_t count, int64_t offset) {
-    int64_t cur = lseek64(fd, 0, 1);
-    if (cur < 0) return -1;
-    if (lseek64(fd, offset, 0) < 0) return -1;
-    int64_t n = write(fd, buf, count);
-    int saved = *__errno_location();
-    lseek64(fd, cur, 0);
-    if (n < 0) *__errno_location() = saved;
-    return n;
+    if (fd < 0 || offset < 0) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    if (count > 0 && !buf) {
+        *__errno_location() = PAL_EFAULT;
+        return -1;
+    }
+    int64_t rc = (int64_t)syscall4(SYS_PWRITE64, (uint64_t)fd, (uint64_t)(uintptr_t)buf,
+                                   (uint64_t)count, (uint64_t)offset);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return rc;
 }
 
 int64_t preadv(int fd, const struct pal_iovec *iov, int iovcnt, int64_t offset) {
@@ -851,4 +865,29 @@ int64_t splice(int fd_in, int64_t *off_in, int fd_out, int64_t *off_out, size_t 
     (void)fd_in; (void)off_in; (void)fd_out; (void)off_out; (void)len; (void)flags;
     *__errno_location() = PAL_ENOSYS;
     return -1;
+}
+
+/* ---- Phase 5 (p5-t3): Positional binary disk I/O PAL wrappers ---- */
+int64_t yam_pal_pread_bin(int64_t fd, uint8_t *buf, int64_t len, int64_t offset) {
+    if (fd < 0 || len < 0 || offset < 0) return -PAL_EINVAL;
+    if (len > 0 && !buf) return -PAL_EFAULT;
+    return (int64_t)syscall4(SYS_PREAD64, (uint64_t)fd, (uint64_t)(uintptr_t)buf,
+                             (uint64_t)len, (uint64_t)offset);
+}
+
+int64_t yam_pal_pwrite_bin(int64_t fd, const uint8_t *buf, int64_t len, int64_t offset) {
+    if (fd < 0 || len < 0 || offset < 0) return -PAL_EINVAL;
+    if (len > 0 && !buf) return -PAL_EFAULT;
+    return (int64_t)syscall4(SYS_PWRITE64, (uint64_t)fd, (uint64_t)(uintptr_t)buf,
+                             (uint64_t)len, (uint64_t)offset);
+}
+
+int64_t yam_pal_ftruncate(int64_t fd, int64_t length) {
+    if (fd < 0 || length < 0) return -PAL_EINVAL;
+    return (int64_t)syscall2(SYS_FTRUNCATE, (uint64_t)fd, (uint64_t)length);
+}
+
+int64_t yam_pal_fdatasync(int64_t fd) {
+    if (fd < 0) return -PAL_EBADF;
+    return (int64_t)syscall1(SYS_FDATASYNC, (uint64_t)fd);
 }

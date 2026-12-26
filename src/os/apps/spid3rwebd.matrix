@@ -1,0 +1,1224 @@
+// ============================================================================
+// YamOS 1.1 Phase 4 — /bin/spid3rwebd: Spid3rWeb always-current pipeline
+//
+// State machine (persisted in /var/lib/spid3rweb/state.json so a reboot
+// mid-update resumes safely):
+//   idle -> check -> verify -> stage -> build -> migrate -> health -> switch
+//        -> prune -> installed
+//
+// Security contract (docs/spid3rweb.md, Phase 1):
+//   * Only Ed25519-signed manifests from the pinned trust store are accepted.
+//   * The source tarball SHA-256 must match the signed digest.
+//   * Channels (stable/security) are pinned commits, never floating branches.
+//   * APP_KEY is generated once into /etc/yamos/spid3rweb.env (0600) and is
+//     never printed, audited, or included in API responses.
+//   * A YamFS snapshot is taken before stage; health failure rolls back.
+//   * Upstream generation swap calls `yamwebctl reload` (SCM_RIGHTS rolling
+//     reload in yamweb.matrix); the old generation is drained with a timeout.
+//   * Nothing listens or starts unless enabled=1 and the admin installs units.
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_p10_update_verify_manifest(manifest_json: string, installed_version: string, installed_commit: string, yamos_version: string) -> int;
+extern fn yam_pal_p10_update_verify_tarball_file(path: string, expected_sha256_hex: string) -> int;
+extern fn yam_pal_p10_update_trust_load(path: string) -> int;
+extern fn yam_pal_p10_update_reason(code: int) -> string;
+extern fn yam_pal_p10_update_audit_reason(code: int) -> string;
+extern fn yam_pal_p10_spawn_service(cmd: string, cg_id: int, listen_fd: int, log_path: string) -> int;
+extern fn yam_pal_p10_waitpid_status(pid: int) -> int;
+extern fn yam_pal_p10_read_hex_file(path: string, max_bytes: int) -> string;
+extern fn yam_pal_p10_write_hex_file(path: string, hex: string) -> int;
+extern fn yam_pal_p10_chmod(path: string, mode: int) -> int;
+extern fn yam_pal_p10_file_mode(path: string) -> int;
+extern fn yam_pal_p10_http_fetch_file(url: string, ca_path: string, out_path: string, max_bytes: int) -> string;
+extern fn yam_pal_p10_extract_archive(archive_path: string, dest_dir: string) -> int;
+extern fn yam_pal_p10_uname_str() -> string;
+
+const CONFIG_PATH      = "/etc/yamos/spid3rweb.toml";
+const ENV_PATH         = "/etc/yamos/spid3rweb.env";
+const STATE_DIR        = "/var/lib/spid3rweb";
+const STATE_PATH       = "/var/lib/spid3rweb/state.json";
+const TRUST_PATH       = "/etc/yamos/trust/spid3rweb-ed25519.pub";
+const UNITS_DIR        = "/etc/yamos/services";
+const TIMER_UNIT       = "/etc/yamos/services/50-spid3rweb.timer";
+const SERVICE_UNIT     = "/etc/yamos/services/51-spid3rweb.service";
+const SITES_DIR        = "/etc/yamos/sites";
+const DEFAULT_MANIFEST = "https://github.com/needyamin/spid3r_web/releases/latest/download/spid3rweb-manifest.json";
+const DEFAULT_APPS     = "/mnt/yamfs/apps/spid3rweb";
+
+fn runtime_yamos_version() -> string {
+    let u = yam_pal_p10_uname_str();
+    let parts = u.split(" ");
+    if parts.len() >= 3 {
+        let rel = parts[2].trim();
+        if rel != "" { return rel; }
+    }
+    return "0.0.0";
+}
+
+fn str_find(s: string, sub: string) -> int {
+    let sl = s.len();
+    let nl = sub.len();
+    if nl == 0 { return 0; }
+    if nl > sl { return -1; }
+    let i = 0;
+    while i <= sl - nl {
+        if s.slice(i, i + nl) == sub { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn unquote(s: string) -> string {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        return t.slice(1, t.len() - 1);
+    }
+    return t;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == name { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv { if a == name { return true; } }
+    return false;
+}
+
+fn audit(cat: string, msg: string) {
+    let _a = yamos_audit_log(cat, msg);
+    let _f = yamos_audit_flush();
+}
+
+fn ensure_dirs() {
+    let _d0 = dir_create("/var");
+    let _d1 = dir_create("/var/lib");
+    let _d2 = dir_create(STATE_DIR);
+    let _d3 = dir_create("/var/log");
+    let _d4 = dir_create("/var/log/spid3rweb");
+    let _d5 = dir_create("/etc/yamos");
+    let _d6 = dir_create("/etc/yamos/trust");
+    let _d7 = dir_create("/mnt");
+    let _d8 = dir_create("/mnt/yamfs");
+}
+
+fn cfg_get(cfg: map, key: string, dflt: string) -> string {
+    if not cfg.contains(key) { return dflt; }
+    let v = string(cfg[key]);
+    if v == "" { return dflt; }
+    return v;
+}
+
+fn load_config() -> map {
+    let c = map(
+        "enabled", 0,
+        "channel", "stable",
+        "install_from_source", 1,
+        "manifest_url", DEFAULT_MANIFEST,
+        "ca_path", "",
+        "stable_commit", "",
+        "security_commit", "",
+        "interval_ms", 21600000,
+        "apps_root", DEFAULT_APPS,
+        "health_url", "http://127.0.0.1:9001/api/health",
+        "upstream", "127.0.0.1:9001",
+        "drain_timeout_ms", 5000,
+        "toolchain", "/usr/bin/spid3r",
+        "snapshot_prefix", "spid3rweb"
+    );
+    let rr = read_file(CONFIG_PATH);
+    if rr.is_err() { return c; }
+    for raw in rr.unwrap().split("\n") {
+        let line = raw.trim();
+        if line == "" || line.starts_with("#") || line.starts_with("[") { continue; }
+        let eq = str_find(line, "=");
+        if eq <= 0 { continue; }
+        let k = line.slice(0, eq).trim();
+        let v = unquote(line.slice(eq + 1, line.len()));
+        if k == "enabled" {
+            c["enabled"] = if v == "1" || v == "true" || v == "yes" { 1 } else { 0 };
+        } elif k == "channel" {
+            if v == "stable" || v == "security" { c["channel"] = v; }
+        } elif k == "install_from_source" {
+            c["install_from_source"] = if v == "0" || v == "false" || v == "no" { 0 } else { 1 };
+        } elif k == "manifest_url" || k == "ca_path" || k == "stable_commit" ||
+               k == "security_commit" || k == "stable_last_verified" ||
+               k == "security_last_verified" || k == "apps_root" ||
+               k == "health_url" || k == "upstream" || k == "toolchain" ||
+               k == "snapshot_prefix" {
+            c[k] = v;
+        } elif k == "interval_ms" || k == "drain_timeout_ms" {
+            c[k] = parse_int(v, int(c[k]));
+        }
+    }
+    return c;
+}
+
+fn config_set_key(key: string, value: string) -> bool {
+    let body = "";
+    let rr = read_file(CONFIG_PATH);
+    if rr.is_ok() { body = rr.unwrap(); }
+    let prefix = key + "=";
+    let lines = [];
+    let found = false;
+    for raw in body.split("\n") {
+        let t = raw.trim();
+        if t.starts_with(prefix) {
+            if not found {
+                lines.push(key + "=" + value);
+                found = true;
+            }
+            continue;
+        }
+        lines.push(raw);
+    }
+    if not found { lines.push(key + "=" + value); }
+    let out = "";
+    for ln in lines { out = out + ln + "\n"; }
+    let wr = write_file(CONFIG_PATH, out);
+    if wr.is_err() { return false; }
+    let _fs = yamos_fsync_file(CONFIG_PATH);
+    return true;
+}
+
+fn default_state() -> map {
+    return map(
+        "state", "idle",
+        "revision", "",
+        "version", "",
+        "commit", "",
+        "channel", "stable",
+        "snapshot", "",
+        "upstream", "127.0.0.1:9001",
+        "backend_pid", 0,
+        "backend_port", 9001,
+        "last_error", "",
+        "last_check", 0,
+        "updates", 0,
+        "rollbacks", 0,
+        "secret_ready", false,
+        "last_manifest", map(),
+        "history", [],
+        "db_backups", [],
+        "rollback_mode", "code_only",
+        "prev_upstream", "",
+        "prev_revision", "",
+        "prev_version", "",
+        "prev_commit", ""
+    );
+}
+
+fn jget_str(m: map, k: string) -> string {
+    if m == null { return ""; }
+    if not m.contains(k) { return ""; }
+    let v = m[k];
+    if v == null { return ""; }
+    return string(v);
+}
+
+fn jget_int(m: map, k: string) -> int {
+    if m == null { return 0; }
+    if not m.contains(k) { return 0; }
+    let v = m[k];
+    if v == null { return 0; }
+    return parse_int(string(v), 0);
+}
+
+/* Append one event to the bounded update/health history (max 12 entries). */
+fn hist_push(st: map, event: string, detail: string) {
+    let d = detail;
+    if d.len() > 120 { d = d.slice(0, 120); }
+    let cur = [];
+    let h = st["history"];
+    if h != null {
+        let i = 0;
+        while i < h.len() {
+            cur.push(h[i]);
+            i = i + 1;
+        }
+    }
+    let out = [];
+    let start = 0;
+    if cur.len() > 11 { start = cur.len() - 11; }
+    let j = start;
+    while j < cur.len() {
+        out.push(cur[j]);
+        j = j + 1;
+    }
+    out.push(map("ts", yamos_unix_time(), "event", event, "detail", d));
+    st["history"] = out;
+}
+
+fn remember_manifest(st: map, m: map) {
+    st["last_manifest"] = map(
+        "version", jget_str(m, "version"),
+        "commit", jget_str(m, "commit"),
+        "published_at", jget_int(m, "published_at"),
+        "migration", jget_str(m, "migration"),
+        "checked_at", yamos_unix_time()
+    );
+}
+
+fn load_state() -> map {
+    let st = default_state();
+    let rr = read_file(STATE_PATH);
+    if rr.is_err() { return st; }
+    let p = json_parse(rr.unwrap());
+    for k in ["state", "revision", "version", "commit", "channel", "snapshot",
+              "upstream", "last_error", "prev_upstream", "prev_revision",
+              "prev_version", "prev_commit"] {
+        let v = string(p[k]);
+        if v != "" { st[k] = v; }
+    }
+    for k in ["backend_pid", "backend_port", "last_check", "updates", "rollbacks"] {
+        st[k] = int(p[k]);
+    }
+    if bool(p["secret_ready"]) { st["secret_ready"] = true; }
+    if p.contains("last_manifest") && p["last_manifest"] != null {
+        st["last_manifest"] = p["last_manifest"];
+    }
+    if p.contains("history") && p["history"] != null {
+        st["history"] = p["history"];
+    }
+    if p.contains("db_backups") && p["db_backups"] != null {
+        st["db_backups"] = p["db_backups"];
+    }
+    if p.contains("rollback_mode") {
+        let rm = string(p["rollback_mode"]);
+        if rm != "" { st["rollback_mode"] = rm; }
+    }
+    return st;
+}
+
+fn save_state(st: map) {
+    let _w = write_file(STATE_PATH, json_stringify(st) + "\n");
+}
+
+fn set_state(st: map, name: string) {
+    st["state"] = name;
+    save_state(st);
+}
+
+fn secret_ready() -> bool {
+    let rr = read_file(ENV_PATH);
+    if rr.is_err() { return false; }
+    return str_find(rr.unwrap(), "APP_KEY=") >= 0;
+}
+
+/* Generate APP_KEY once; never print or audit its value. */
+fn ensure_secret(st: map) -> bool {
+    if secret_ready() {
+        st["secret_ready"] = true;
+        return true;
+    }
+    let key = yamos_crypto_random_hex(32);
+    if key.len() != 64 { return false; }
+    let wr = write_file(ENV_PATH, "# YamOS Spid3rWeb runtime secret (0600)\nAPP_KEY=" + key + "\n");
+    if wr.is_err() { return false; }
+    /* 0600 = 384 decimal; use the kernel chmod syscall directly. */
+    let _fc = yam_pal_p10_chmod(ENV_PATH, 384);
+    st["secret_ready"] = true;
+    audit("SPID3RWEB_SECRET", "generated APP_KEY once path=" + ENV_PATH + " masked=true");
+    save_state(st);
+    return true;
+}
+
+/* ---------------- HTTP(S) mirror client (streaming, redirect-aware) ------ */
+
+fn http_get_status_body(url: string, ca_path: string) -> string {
+    return yam_pal_p10_http_fetch_file(url, ca_path, "", 262144);
+}
+
+fn http_get_text(url: string, ca_path: string) -> string {
+    let res = yam_pal_p10_http_fetch_file(url, ca_path, "", 262144);
+    if res.starts_with("OK:200:") {
+        return res.slice(7, res.len());
+    }
+    return "";
+}
+
+fn http_download_file(url: string, ca_path: string, out_path: string, max_bytes: int) -> string {
+    return yam_pal_p10_http_fetch_file(url, ca_path, out_path, max_bytes);
+}
+
+/* ---------------- .tar.gz / .tar archive extraction (C PAL) -------------- */
+
+fn archive_extract(archive_path: string, dest_dir: string) -> int {
+    return yam_pal_p10_extract_archive(archive_path, dest_dir);
+}
+
+/* ---------------- health / upstream / process helpers -------------------- */
+
+fn health_ok(body: string) -> bool {
+    if body == "" { return false; }
+    return body.contains("\"ok\":true") || body.contains("\"ok\": true");
+}
+
+fn port_of(upstream: string, fallback: int) -> int {
+    let c = str_find(upstream, ":");
+    if c > 0 { return parse_int(upstream.slice(c + 1, upstream.len()), fallback); }
+    return fallback;
+}
+
+const UPDATE_TARGETS_FILE = "/var/lib/yamos/update-targets.txt";
+const RELEASE_PINS_DIR    = "/etc/yamos/release-pins";
+
+fn toml_field(text: string, key: string) -> string {
+    for raw in text.split("\n") {
+        let line = raw.trim();
+        if line == "" || line.starts_with("#") || line.starts_with("[") { continue; }
+        let eq = str_find(line, "=");
+        if eq <= 0 { continue; }
+        if line.slice(0, eq).trim() == key {
+            return unquote(line.slice(eq + 1, line.len()).trim());
+        }
+    }
+    return "";
+}
+
+fn site_applicability(text: string) -> string {
+    let pol = toml_field(text, "release_policy");
+    let app = toml_field(text, "app");
+    let rpin = toml_field(text, "release_pin");
+    let sid = toml_field(text, "site_id");
+    if pol == "custom" || (app != "" && app != "/bin/yamweb-app") { return "custom"; }
+    if pol == "pinned" || rpin != "" || (sid != "" && is_file(RELEASE_PINS_DIR + "/" + sid + ".toml")) { return "pinned"; }
+    return "framework";
+}
+
+fn read_target_ids() -> list {
+    let out = [];
+    if not is_file(UPDATE_TARGETS_FILE) { return out; }
+    let rr = read_file(UPDATE_TARGETS_FILE);
+    if rr.is_err() { return out; }
+    for raw in rr.unwrap().split("\n") {
+        let t = raw.trim();
+        if t != "" { out.push(t); }
+    }
+    return out;
+}
+
+fn list_has_str(lst: list, s: string) -> bool {
+    for x in lst { if string(x) == s { return true; } }
+    return false;
+}
+
+fn ident_simple(s: string) -> bool {
+    if s.len() == 0 || s.len() > 62 { return false; }
+    let i = 0;
+    while i < s.len() {
+        let c = ord(s.slice(i, i + 1));
+        if not ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/* Capture consistent per-DB snapshots of target framework sites BEFORE migrate. */
+fn capture_pre_migration_dbs(tag: string) -> list {
+    let out = [];
+    let targets = read_target_ids();
+    let targets_present = is_file(UPDATE_TARGETS_FILE);
+    let base_dir = "/var/lib/yamos/update-db-backups";
+    let bdir = base_dir + "/" + tag;
+    let _d1 = dir_create("/var/lib/yamos");
+    let _d2 = dir_create(base_dir);
+    let _d3 = dir_create(bdir);
+    let done_keys = [];
+    let dr = list_dir(SITES_DIR);
+    if dr.is_ok() {
+        for fname in dr.unwrap() {
+            if not fname.ends_with(".toml") { continue; }
+            let rr = read_file(SITES_DIR + "/" + fname);
+            if rr.is_err() { continue; }
+            let text = rr.unwrap();
+            if site_applicability(text) != "framework" { continue; }
+            let sid = toml_field(text, "site_id");
+            if sid == "" { sid = fname.slice(0, fname.len() - 5); }
+            if targets_present && not list_has_str(targets, sid) { continue; }
+            let drv = toml_field(text, "db_driver");
+            if drv == "" || drv == "none" || drv == "ysbase" { continue; }
+            let dbn = toml_field(text, "db_name");
+            if dbn == "" { dbn = sid; }
+            if not ident_simple(dbn) { continue; }
+            let key = drv + ":" + dbn;
+            if list_has_str(done_keys, key) { continue; }
+            done_keys.push(key);
+            let outp = bdir + "/" + dbn + ".db";
+            let dbp_for_b = "";
+            if drv == "sqlite" {
+                dbp_for_b = "/var/lib/sqlite/" + dbn + ".db";
+                let dsn = toml_field(text, "db_dsn");
+                if dsn.starts_with("sqlite://") { dbp_for_b = dsn.slice(9, dsn.len()); }
+            }
+            let cmd = "/bin/yamdbctl db backup " + dbn + " --engine " + drv + " --out " + outp;
+            if drv == "sqlite" && dbp_for_b != "/var/lib/sqlite/" + dbn + ".db" {
+                cmd = "/bin/yamdbctl db backup " + dbn + " --engine sqlite --db " + dbp_for_b + " --out " + outp;
+            }
+            let res = yamos_exec_as(cmd, 0, 0, 0);
+            if res.contains("\"ok\":true") {
+                out.push(map("engine", drv, "name", dbn, "db_path", dbp_for_b, "backup_path", outp));
+            } else {
+                audit("SPID3RWEB_DB_PREMIG_FAIL", "db=" + dbn + " drv=" + drv);
+            }
+        }
+    }
+    audit("SPID3RWEB_DB_PREMIG_BACKUP", "tag=" + tag + " count=" + string(out.len()));
+    return out;
+}
+fn repoint_upstream(cfg: map, new_port: int) -> bool {
+    let new_up = "127.0.0.1:" + string(new_port);
+    let targets = read_target_ids();
+    let targets_present = is_file(UPDATE_TARGETS_FILE);
+    let dr = list_dir(SITES_DIR);
+    if dr.is_ok() {
+        for fname in dr.unwrap() {
+            if not fname.ends_with(".toml") { continue; }
+            let p = SITES_DIR + "/" + fname;
+            let rr = read_file(p);
+            if rr.is_err() { continue; }
+            let text = rr.unwrap();
+            /* Never repoint custom binaries or pinned sites. */
+            if site_applicability(text) != "framework" { continue; }
+            let sid = toml_field(text, "site_id");
+            if sid == "" { sid = fname.slice(0, fname.len() - 5); }
+            if targets_present && not list_has_str(targets, sid) { continue; }
+            let out = "";
+            for raw in text.split("\n") {
+                let t = raw.trim();
+                let eq = str_find(t, "=");
+                let is_up = false;
+                if eq > 0 && t.slice(0, eq).trim() == "upstream" { is_up = true; }
+                if is_up {
+                    out = out + "upstream = \"" + new_up + "\"\n";
+                } else {
+                    out = out + raw + "\n";
+                }
+            }
+            let _w = write_file(p, out);
+        }
+    }
+    let _fs = yamos_fsync_file(CONFIG_PATH);
+    /* yamwebctl reload queues the SCM_RIGHTS rolling worker-generation swap. */
+    let rl = yamos_exec_as("/bin/yamwebctl reload", 0, 0, 0);
+    return not rl.starts_with("-1");
+}
+
+fn kill_drain(pid: int, timeout_ms: int) {
+    if pid <= 0 { return; }
+    let _k = yamos_kill(pid, 15);
+    let waited = 0;
+    while waited < timeout_ms {
+        let wr = yam_pal_p10_waitpid_status(pid);
+        if wr > 0 { return; }
+        let _s = yamos_sleep_ms(20);
+        waited = waited + 20;
+    }
+    let _k9 = yamos_kill(pid, 9);
+    let _w = yam_pal_p10_waitpid_status(pid);
+}
+
+fn yamfs_snapshot(cfg: map, tag: string) -> string {
+    let prefix = cfg_get(cfg, "snapshot_prefix", "spid3rweb");
+    let snap = prefix + "-pre-" + tag;
+    let out = yamos_exec_as("/bin/yamfsctl snapshot /mnt/yamfs " + snap, 0, 0, 0);
+    if out.contains("rc=0") { return snap; }
+    return "";
+}
+
+fn yamfs_rollback_snapshot(snap: string) -> bool {
+    if snap == "" { return false; }
+    let out = yamos_exec_as("/bin/yamfsctl rollback /mnt/yamfs " + snap, 0, 0, 0);
+    return out.contains("rc=0");
+}
+
+/* ---------------- unit installation (default-off contract) --------------- */
+
+fn write_units(interval_ms: int) {
+    let _d = dir_create(UNITS_DIR);
+    let timer = "# YamOS Spid3rWeb update timer (Phase 4, default-off until admin enable)\n" +
+        "name = \"spid3rweb.timer\"\n" +
+        "type = \"timer\"\n" +
+        "after = \"spid3rweb.service\"\n" +
+        "exec = \"/bin/spid3rwebd --once\"\n" +
+        "interval_ms = " + string(interval_ms) + "\n" +
+        "jitter_ms = 600000\n" +
+        "critical = false\n" +
+        "profile = \"spid3rweb\"\n";
+    let svc = "# YamOS Spid3rWeb update service (Phase 4, default-off until admin enable)\n" +
+        "name = \"spid3rweb.service\"\n" +
+        "type = \"service\"\n" +
+        "exec = \"/bin/spid3rwebd --serve\"\n" +
+        "restart = \"on-failure\"\n" +
+        "backoff_ms = 250\n" +
+        "critical = false\n" +
+        "profile = \"spid3rweb\"\n" +
+        "mem_limit_kb = 131072\n" +
+        "cpu_quota_us = 150000\n";
+    let _w1 = write_file(TIMER_UNIT, timer);
+    let _w2 = write_file(SERVICE_UNIT, svc);
+}
+
+fn remove_units() {
+    let _r1 = file_delete(TIMER_UNIT);
+    let _r2 = file_delete(SERVICE_UNIT);
+}
+
+fn short_str(s: string, n: int) -> string {
+    if s.len() <= n { return s; }
+    return s.slice(0, n);
+}
+
+fn fmt_mode(m: int) -> string {
+    let d0 = (m / 64) % 8;
+    let d1 = (m / 8) % 8;
+    let d2 = m % 8;
+    return string(d0) + string(d1) + string(d2);
+}
+
+fn pinned_commit_of(cfg: map) -> string {
+    if cfg_get(cfg, "channel", "stable") == "security" {
+        return cfg_get(cfg, "security_commit", "");
+    }
+    return cfg_get(cfg, "stable_commit", "");
+}
+
+fn last_verified_key(cfg: map) -> string {
+    if cfg_get(cfg, "channel", "stable") == "security" {
+        return "security_last_verified";
+    }
+    return "stable_last_verified";
+}
+
+fn release_pin_for(sid: string) -> string {
+    if sid == "" { return ""; }
+    let p = RELEASE_PINS_DIR + "/" + sid + ".toml";
+    if is_file(p) {
+        let rr = read_file(p);
+        if rr.is_ok() {
+            let v = toml_field(rr.unwrap(), "release_pin");
+            if v != "" { return v; }
+        }
+    }
+    return "";
+}
+
+fn sites_status_list() -> list {
+    let out = [];
+    let dr = list_dir(SITES_DIR);
+    if dr.is_ok() {
+        for fname in dr.unwrap() {
+            if not fname.ends_with(".toml") { continue; }
+            let rr = read_file(SITES_DIR + "/" + fname);
+            if rr.is_err() { continue; }
+            let text = rr.unwrap();
+            let host = toml_field(text, "host");
+            if host == "" { host = fname.slice(0, fname.len() - 5); }
+            let sid = toml_field(text, "site_id");
+            if sid == "" { sid = fname.slice(0, fname.len() - 5); }
+            let app = toml_field(text, "app");
+            if app == "" { app = "/bin/yamweb-app"; }
+            let pol = toml_field(text, "release_policy");
+            let rpin = toml_field(text, "release_pin");
+            let ppin = release_pin_for(sid);
+            if rpin == "" { rpin = ppin; }
+            out.push(map("host", host, "site_id", sid, "urn", "urn:yamos:site:" + sid,
+                         "app", app, "applicability", site_applicability(text),
+                         "release_policy", pol, "release_pin", rpin,
+                         "db_driver", toml_field(text, "db_driver"),
+                         "db_name", toml_field(text, "db_name")));
+        }
+    }
+    return out;
+}
+
+fn status_json(cfg: map, st: map) -> string {
+    let secret = "present";
+    if not secret_ready() { secret = "missing"; }
+    /* APP_KEY value is never read into a response. */
+    return json_stringify(map(
+        "ok", true,
+        "state", st["state"],
+        "enabled", int(cfg["enabled"]) == 1,
+        "channel", cfg_get(cfg, "channel", "stable"),
+        "manifest_url", cfg_get(cfg, "manifest_url", DEFAULT_MANIFEST),
+        "install_from_source", int(cfg["install_from_source"]) == 1,
+        "version", st["version"],
+        "commit", st["commit"],
+        "revision", st["revision"],
+        "pinned_commit", pinned_commit_of(cfg),
+        "channel_last_verified", cfg_get(cfg, last_verified_key(cfg), ""),
+        "upstream", st["upstream"],
+        "snapshot", st["snapshot"],
+        "last_error", st["last_error"],
+        "last_check", st["last_check"],
+        "updates", st["updates"],
+        "rollbacks", st["rollbacks"],
+        "latest_version", jget_str(st["last_manifest"], "version"),
+        "latest_commit", jget_str(st["last_manifest"], "commit"),
+        "latest_published_at", jget_int(st["last_manifest"], "published_at"),
+        "latest_migration", jget_str(st["last_manifest"], "migration"),
+        "latest_checked_at", jget_int(st["last_manifest"], "checked_at"),
+        "history", st["history"],
+        "app_key", "***",
+        "app_key_status", secret,
+        "app_key_mode", fmt_mode(int(yam_pal_p10_file_mode(ENV_PATH))),
+        "app_key_file", ENV_PATH,
+        "unit_timer", TIMER_UNIT,
+        "unit_service", SERVICE_UNIT,
+        "listener", false,
+        "rollback_mode", st["rollback_mode"],
+        "db_backups", st["db_backups"],
+        "sites", sites_status_list(),
+        "update_targets", read_target_ids(),
+        "prev_upstream", st["prev_upstream"],
+        "prev_revision", st["prev_revision"]
+    ));
+}
+
+/* ---------------- rollback (snapshot + upstream repoint) ----------------- */
+
+fn cmd_rollback(cfg: map, reason: string, mode: string) -> int {
+    ensure_dirs();
+    let st = load_state();
+    if mode != "code_and_db" { mode = "code_only"; }
+    let cur_up = string(st["upstream"]);
+    let prev_up = string(st["prev_upstream"]);
+    let old_port = port_of(cur_up, 9001);
+    /* Only a rollback of an already-switched generation goes back to the
+       previous generation's port; a health-failed update never switched, so
+       the current generation stays on its port. */
+    let use_prev = true;
+    let st_before = string(st["state"]);
+    if st_before == "health_failed" || reason == "health_failed" || reason == "health_spawn_failed" {
+        use_prev = false;
+    }
+    if prev_up == "" { use_prev = false; }
+    if use_prev { old_port = port_of(prev_up, 9001); }
+    let restored = yamfs_rollback_snapshot(string(st["snapshot"]));
+    let _rp = repoint_upstream(cfg, old_port);
+    let db_restored = 0;
+    if mode == "code_and_db" {
+        let bks = st["db_backups"];
+        for b in bks {
+            let eng = string(b["engine"]);
+            let dbn = string(b["name"]);
+            let bp = string(b["backup_path"]);
+            if not ident_simple(dbn) || not is_file(bp) { continue; }
+            let cmd = "/bin/yamdbctl db restore " + dbn + " --engine " + eng + " --in " + bp;
+            if eng == "sqlite" {
+                let dp = "/var/lib/sqlite/" + dbn + ".db";
+                if b.contains("db_path") && string(b["db_path"]) != "" { dp = string(b["db_path"]); }
+                cmd = "/bin/yamdbctl db restore " + dbn + " --engine sqlite --db " + dp + " --in " + bp;
+            }
+            let rc = yamos_exec_as(cmd, 0, 0, 0);
+            if rc.contains("\"ok\":true") { db_restored = db_restored + 1; }
+        }
+        audit("SPID3RWEB_ROLLBACK_DB", "mode=code_and_db restored=" + string(db_restored) + " of " + string(bks.len()));
+        println("SPID3RWEBD ROLLBACK_DB mode=code_and_db restored=" + string(db_restored) + " total=" + string(bks.len()));
+    }
+    kill_drain(int(st["backend_pid"]), int(cfg["drain_timeout_ms"]));
+    /* Bring the previous revision's backend back on its old port so code-only
+       and code+DB rollback both leave a serving generation behind. */
+    let respawn_pid = 0;
+    if use_prev && old_port != port_of(cur_up, 9001) {
+        let apps_root = cfg_get(cfg, "apps_root", DEFAULT_APPS);
+        let prev_rev = string(st["prev_revision"]);
+        let health_file = apps_root + "/" + prev_rev + "/health.json";
+        if prev_rev == "" { health_file = "/tmp/spid3rweb-rollback-health.json"; }
+        let hcmd = "/bin/yamweb-app --port " + string(old_port) +
+                   " --fcgi-port " + string(old_port + 100) +
+                   " --health-file " + health_file;
+        let rpid = yam_pal_p10_spawn_service(hcmd, 0, -1, "/var/log/spid3rweb/rollback.log");
+        if rpid > 0 {
+            let hurl = "http://127.0.0.1:" + string(old_port) + "/api/health";
+            let tries = 0;
+            while tries < 60 {
+                let hb = http_get_text(hurl, "");
+                if health_ok(hb) { respawn_pid = rpid; break; }
+                let _sl = yamos_sleep_ms(50);
+                tries = tries + 1;
+            }
+            if respawn_pid == 0 {
+                kill_drain(rpid, int(cfg["drain_timeout_ms"]));
+            }
+        }
+    }
+    /* Channel last-verified marker moves back only to the last good commit. */
+    if string(st["commit"]) != "" {
+        let _pc = config_set_key(last_verified_key(cfg), string(st["commit"]));
+    }
+    st["state"] = "rolled_back";
+    st["last_error"] = reason;
+    st["rollback_mode"] = mode;
+    st["rollbacks"] = int(st["rollbacks"]) + 1;
+    st["backend_pid"] = respawn_pid;
+    if respawn_pid > 0 {
+        st["upstream"] = "127.0.0.1:" + string(old_port);
+        st["backend_port"] = old_port;
+    }
+    /* Restore the previous revision identity so status reflects what serves. */
+    let prev_rev2 = string(st["prev_revision"]);
+    if use_prev && prev_rev2 != "" {
+        st["revision"] = prev_rev2;
+        if string(st["prev_version"]) != "" { st["version"] = string(st["prev_version"]); }
+        if string(st["prev_commit"]) != "" { st["commit"] = string(st["prev_commit"]); }
+    }
+    hist_push(st, "rollback", "reason=" + reason + " rev=" + string(st["revision"]));
+    save_state(st);
+    audit("SPID3RWEB_ROLLBACK", "reason=" + reason + " mode=" + mode + " db_restored=" + string(db_restored) +
+          " rev=" + string(st["revision"]) +
+          " snapshot=" + string(st["snapshot"]) +
+          " restored=" + string(restored) +
+          " upstream=" + string(st["upstream"]));
+    println("SPID3RWEBD ROLLBACK reason=" + reason + " upstream=" + string(st["upstream"]));
+    return 0;
+}
+
+/* ---------------- check (signed manifest fetch + verify) ----------------- */
+
+fn cmd_check(cfg: map, st: map) -> int {
+    set_state(st, "check");
+    let _tl = yam_pal_p10_update_trust_load(TRUST_PATH);
+    let url = cfg_get(cfg, "manifest_url", DEFAULT_MANIFEST);
+    let resp = http_get_status_body(url, cfg_get(cfg, "ca_path", ""));
+    if not resp.starts_with("OK:200:") {
+        let is_404 = resp == "ERR:http_404";
+        let reason = if is_404 { "upstream_no_release_published" } else { "manifest_fetch" };
+        st["last_error"] = reason;
+        hist_push(st, "check_failed", "reason=" + reason + " err=" + resp);
+        set_state(st, "idle");
+        audit("SPID3RWEB_CHECK_FAIL", "reason=" + reason + " err=" + resp + " url=" + url);
+        if is_404 {
+            println("SPID3RWEBD REJECT reason=upstream_no_release_published hint=configure_manifest_url_or_upload_bundle");
+        } else {
+            eprint("spid3rwebd: manifest fetch failed (" + resp + ")\n");
+        }
+        return 1;
+    }
+    let text = resp.slice(7, resp.len());
+    let rc = yam_pal_p10_update_verify_manifest(text, string(st["version"]),
+                                                 string(st["commit"]), runtime_yamos_version());
+    if rc != 0 {
+        let reason = yam_pal_p10_update_reason(rc);
+        let areason = yam_pal_p10_update_audit_reason(rc);
+        hist_push(st, "verify_failed", "reason=" + areason + " code=" + string(rc));
+        set_state(st, "idle");
+        audit("SPID3RWEB_VERIFY_FAIL", "reason=" + areason + " code=" + string(rc) + " url=" + url);
+        println("SPID3RWEBD REJECT reason=" + reason + " code=" + string(rc));
+        return 2;
+    }
+    let m = json_parse(text);
+    let commit = string(m["commit"]);
+    let channel = cfg_get(cfg, "channel", "stable");
+    let pin = if channel == "security" { cfg_get(cfg, "security_commit", "") } else { cfg_get(cfg, "stable_commit", "") };
+    if pin != "" && pin != commit {
+        set_state(st, "idle");
+        audit("SPID3RWEB_PIN_REFUSE", "channel=" + channel + " pin=" + pin.slice(0, 7) +
+              " manifest=" + commit.slice(0, 7));
+        println("SPID3RWEBD REJECT reason=pin_mismatch channel=" + channel);
+        return 3;
+    }
+    st["last_error"] = "";
+    st["last_check"] = yamos_unix_time();
+    remember_manifest(st, m);
+    hist_push(st, "check", "version=" + string(m["version"]) + " commit=" + commit.slice(0, 7));
+    save_state(st);
+    println("SPID3RWEBD CHECK PASS version=" + string(m["version"]) +
+            " commit=" + commit.slice(0, 7) +
+            " channel=" + channel + " key_id=" + string(m["key_id"]));
+    return 0;
+}
+
+/* ---------------- full update pipeline ----------------------------------- */
+
+fn apply_verified_bundle(cfg: map, st: map, manifest_text: string,
+                         local_tarball: string, source_url: string,
+                         force: bool, is_offline: bool) -> int {
+    set_state(st, "verify");
+    let _tl = yam_pal_p10_update_trust_load(TRUST_PATH);
+    let rc = yam_pal_p10_update_verify_manifest(manifest_text, string(st["version"]),
+                                                 string(st["commit"]), runtime_yamos_version());
+    if rc != 0 {
+        let reason = yam_pal_p10_update_reason(rc);
+        let areason = yam_pal_p10_update_audit_reason(rc);
+        st["last_error"] = areason;
+        hist_push(st, "verify_failed", "reason=" + areason + " code=" + string(rc));
+        set_state(st, "idle");
+        audit("SPID3RWEB_VERIFY_FAIL", "reason=" + areason + " code=" + string(rc) + " url=" + source_url);
+        println("SPID3RWEBD REJECT reason=" + reason + " code=" + string(rc));
+        return 2;
+    }
+    let m = json_parse(manifest_text);
+    let commit = string(m["commit"]);
+    let version = string(m["version"]);
+    let channel = cfg_get(cfg, "channel", "stable");
+    let pin = if channel == "security" { cfg_get(cfg, "security_commit", "") } else { cfg_get(cfg, "stable_commit", "") };
+    if pin != "" && pin != commit && not force {
+        set_state(st, "idle");
+        audit("SPID3RWEB_PIN_REFUSE", "channel=" + channel + " pin=" + pin.slice(0, 7));
+        println("SPID3RWEBD REJECT reason=pin_mismatch channel=" + channel);
+        return 3;
+    }
+    if not force && commit == string(st["commit"]) && string(st["state"]) != "rolled_back" {
+        set_state(st, "installed");
+        println("SPID3RWEBD PASS up_to_date commit=" + commit.slice(0, 7));
+        return 0;
+    }
+    let short = if commit.len() >= 7 { commit.slice(0, 7) } else { commit };
+    let rev = "spid3rweb-" + version + "-" + short;
+    let apps_root = cfg_get(cfg, "apps_root", DEFAULT_APPS);
+    let stage_dir = apps_root + "/.stage";
+    let rev_dir = apps_root + "/" + rev;
+    let tarball = stage_dir + "/" + short + ".tar.gz";
+    let _d1 = dir_create("/mnt/yamfs/apps");
+    let _d2 = dir_create(apps_root);
+    let _d3 = dir_create(stage_dir);
+
+    let texpected = string(m["tarball_sha256"]);
+    if is_offline {
+        tarball = local_tarball;
+        if not is_file(tarball) {
+            set_state(st, "idle");
+            audit("SPID3RWEB_VERIFY_FAIL", "reason=tarball_missing path=" + tarball);
+            println("SPID3RWEBD REJECT reason=tarball_missing");
+            return 4;
+        }
+    } else {
+        /* Stream download directly to disk (redirect + chunked + SSRF aware). */
+        let turl = string(m["tarball_url"]);
+        let dres = http_download_file(turl, cfg_get(cfg, "ca_path", ""), tarball, 8 * 1024 * 1024);
+        if not dres.starts_with("OK:200:") {
+            st["last_error"] = dres;
+            set_state(st, "idle");
+            audit("SPID3RWEB_VERIFY_FAIL", "reason=tarball_fetch err=" + dres + " url=" + turl);
+            println("SPID3RWEBD REJECT reason=tarball_fetch err=" + dres);
+            return 4;
+        }
+    }
+
+    let hrc = yam_pal_p10_update_verify_tarball_file(tarball, texpected);
+    if hrc != 0 {
+        let hreason = yam_pal_p10_update_reason(hrc);
+        let hareason = yam_pal_p10_update_audit_reason(hrc);
+        st["last_error"] = hareason;
+        set_state(st, "idle");
+        if not is_offline { let _rm = file_delete(tarball); }
+        audit("SPID3RWEB_VERIFY_FAIL", "reason=" + hareason + " code=" + string(hrc));
+        println("SPID3RWEBD REJECT reason=" + hreason + " code=" + string(hrc));
+        return 2;
+    }
+
+    /* Stage: YamFS snapshot before touching the new revision tree. */
+    set_state(st, "stage");
+    let snap = yamfs_snapshot(cfg, short);
+    st["snapshot"] = snap;
+    let _d4 = dir_create(rev_dir);
+    let fcount = archive_extract(tarball, rev_dir);
+    if fcount < 0 {
+        st["last_error"] = "unsafe_or_malformed_archive";
+        set_state(st, "idle");
+        audit("SPID3RWEB_STAGE_FAIL", "reason=unsafe_or_malformed_tarball rev=" + rev);
+        println("SPID3RWEBD REJECT reason=unsafe_tarball");
+        return 5;
+    }
+    audit("SPID3RWEB_STAGE", "rev=" + rev + " files=" + string(fcount) +
+          " snapshot=" + snap + " sha256=" + texpected.slice(0, 12) +
+          " source=" + (if is_offline { "offline_bundle" } else { "mirror" }));
+
+    /* Build: use the in-guest Spid3r toolchain when a .matrix source is shipped. */
+    set_state(st, "build");
+    let toolchain = cfg_get(cfg, "toolchain", "/usr/bin/spid3r");
+    let src_file = rev_dir + "/app.matrix";
+    let build_mode = "source";
+    if int(cfg["install_from_source"]) == 1 && is_file(src_file) && is_file(toolchain) {
+        let bout = yamos_exec_as(toolchain + " build " + src_file +
+                                 " --target x86_64-unknown-yamos --release -o " + rev_dir + "/app.elf",
+                                 0, 0, 0);
+        if bout.starts_with("0:") { build_mode = "aot"; }
+        else {
+            set_state(st, "idle");
+            audit("SPID3RWEB_BUILD_FAIL", "rev=" + rev + " detail=" + short_str(bout, 120));
+            println("SPID3RWEBD REJECT reason=build_failed");
+            return 6;
+        }
+    } elif is_file(rev_dir + "/bundle.json") {
+        build_mode = "bundle";
+    }
+    audit("SPID3RWEB_BUILD", "rev=" + rev + " mode=" + build_mode + " toolchain=" + toolchain);
+
+    /* Migrate: capture per-DB snapshots first so code+DB rollback can restore
+     * only affected target databases (never whole-volume DB rollback). */
+    st["db_backups"] = capture_pre_migration_dbs(short);
+    save_state(st);
+    set_state(st, "migrate");
+    if is_file(toolchain) {
+        let _kg = yamos_exec_as(toolchain + " magic key:generate", 0, 0, 0);
+        let _mg = yamos_exec_as(toolchain + " magic migrate", 0, 0, 0);
+    }
+    let sql_path = rev_dir + "/migrations.sql";
+    if is_file(sql_path) {
+        let srr = read_file(sql_path);
+        if srr.is_ok() {
+            let sh = yamos_sqlite_open("/var/lib/sqlite/spid3rweb.db");
+            if sh > 0 {
+                let _se = yamos_sqlite_exec(sh, srr.unwrap());
+                let _sc = yamos_sqlite_close(sh);
+            }
+        }
+    }
+    audit("SPID3RWEB_MIGRATE", "rev=" + rev + " migration=" + short_str(string(m["migration"]), 64));
+
+    /* Health: spawn the new generation on a fresh port and poll /api/health. */
+    set_state(st, "health");
+    let cur_port = port_of(string(st["upstream"]), 9001);
+    let new_port = if cur_port == 9001 { 9002 } else { 9001 };
+    let health_file = rev_dir + "/health.json";
+    let hcmd = "/bin/yamweb-app --port " + string(new_port) +
+               " --fcgi-port " + string(new_port + 100) +
+               " --health-file " + health_file;
+    let logp = "/var/log/spid3rweb/" + short + ".log";
+    let new_pid = yam_pal_p10_spawn_service(hcmd, 0, -1, logp);
+    if new_pid <= 0 {
+        set_state(st, "health_failed");
+        audit("SPID3RWEB_HEALTH_FAIL", "rev=" + rev + " reason=spawn_failed");
+        return cmd_rollback(cfg, "health_spawn_failed", "code_only");
+    }
+    let health_url = "http://127.0.0.1:" + string(new_port) + "/api/health";
+    let tries = 0;
+    let healthy = false;
+    while tries < 60 {
+        let hb = http_get_text(health_url, "");
+        if health_ok(hb) { healthy = true; break; }
+        let _sl = yamos_sleep_ms(50);
+        tries = tries + 1;
+    }
+    if not healthy {
+        kill_drain(new_pid, int(cfg["drain_timeout_ms"]));
+        hist_push(st, "health_failed", "rev=" + rev + " tries=" + string(tries));
+        set_state(st, "health_failed");
+        audit("SPID3RWEB_HEALTH_FAIL", "rev=" + rev + " url=" + health_url + " tries=" + string(tries));
+        return cmd_rollback(cfg, "health_failed", "code_only");
+    }
+    /* Switch: repoint yamweb upstream and trigger zero-downtime SCM_RIGHTS
+     * rolling reload; then drain the old generation with a timeout. */
+    set_state(st, "switch");
+    let _rp = repoint_upstream(cfg, new_port);
+    let old_pid = int(st["backend_pid"]);
+    kill_drain(old_pid, int(cfg["drain_timeout_ms"]));
+    let prev_up = string(st["upstream"]);
+    let prev_rev = string(st["revision"]);
+    if prev_up != "" && prev_up != "127.0.0.1:" + string(new_port) {
+        st["prev_upstream"] = prev_up;
+        st["prev_revision"] = prev_rev;
+        st["prev_version"] = string(st["version"]);
+        st["prev_commit"] = string(st["commit"]);
+    }
+    st["upstream"] = "127.0.0.1:" + string(new_port);
+    st["backend_port"] = new_port;
+    st["backend_pid"] = new_pid;
+    st["version"] = version;
+    st["commit"] = commit;
+    st["revision"] = rev;
+    st["last_error"] = "";
+    st["updates"] = int(st["updates"]) + 1;
+    st["last_check"] = yamos_unix_time();
+    remember_manifest(st, m);
+    hist_push(st, "switch", "version=" + version + " commit=" + commit.slice(0, 7));
+    /* Channel last-verified marker moves only after signed manifest
+     * verification + health pass (never on a floating branch). */
+    let _pc = config_set_key(last_verified_key(cfg), commit);
+    save_state(st);
+    audit("SPID3RWEB_SWITCH", "rev=" + rev + " channel=" + channel +
+          " upstream=" + string(st["upstream"]) + " old_pid=" + string(old_pid) +
+          " new_pid=" + string(new_pid) + " reload=scm_rights");
+
+    /* Prune: keep the two most recent revisions, remove older snapshots'
+     * staged tarballs and old revision trees. */
+    set_state(st, "prune");
+    if not is_offline { let _rm = file_delete(tarball); }
+    let dr = list_dir(apps_root);
+    let revisions = [];
+    if dr.is_ok() {
+        for name in dr.unwrap() {
+            if name.starts_with("spid3rweb-") {
+                revisions.push(name);
+            }
+        }
+    }
+    let excess = revisions.len() - 2;
+    let idx = 0;
+    while idx < excess {
+        let old = revisions[idx];
+        if old != rev {
+            let old_dir = apps_root + "/" + old;
+            let fr = list_dir(old_dir);
+            if fr.is_ok() {
+                for fnm in fr.unwrap() {
+                    let _fd = file_delete(old_dir + "/" + fnm);
+                }
+            }
+            let _dd = file_delete(old_dir);
+            audit("SPID3RWEB_PRUNE", "removed=" + old);
+        }
+        idx = idx + 1;
+    }
+    set_state(st, "installed");
+    println("SPID3RWEBD PASS installed rev=" + rev + " channel=" + channel +
+            " upstream=" + string(st["upstream"]));
+    return 0;
+}
+
+fn cmd_update(cfg: map, force: bool) -> int {
+    ensure_dirs();
+    let st = load_state();
+    if int(cfg["enabled"]) != 1 {
+        println("SPID3RWEBD PASS disabled (no listener, no update)");
+        return 0;
+    }
+    if not ensure_secret(st) {
+        audit("SPID3RWEB_SECRET_FAIL", "reason=entropy_or_write");
+        eprint("spid3rwebd: failed to generate APP_KEY\n");
+        return 1;
+    }
+    set_state(st, "check");
+    let url = cfg_get(cfg, "manifest_url", DEFAULT_MANIFEST);
+    let resp = http_get_status_body(url, cfg_get(cfg, "ca_path", ""));
+    if not resp.starts_with("OK:200:") {
+        let is_404 = resp == "ERR:http_404";
+        let reason = if is_404 { "upstream_no_release_published" } else { "manifest_fetch" };
+        st["last_error"] = reason;
+        set_state(st, "idle");
+        audit("SPID3RWEB_CHECK_FAIL", "reason=" + reason + " err=" + resp + " url=" + url);
+        if is_404 {
+            println("SPID3RWEBD REJECT reason=upstream_no_release_published hint=configure_manifest_url_or_upload_bundle");
+        } else {
+            println("SPID3RWEBD REJECT reason=manifest_fetch err=" + resp);
+        }
+        return 1;
+    }
+    let text = resp.slice(7, resp.len());
+    return apply_verified_bundle(cfg, st, text, "", url, force, false);
+}
+
+fn cmd_upload_bundle(cfg: map, manifest_path: string, tarball_path: string, force: bool) -> int {
+    ensure_dirs();
+    let st = load_state();
+    if not ensure_secret(st) {
+        audit("SPID3RWEB_SECRET_FAIL", "reason=entropy_or_write");
+        eprint("spid3rwebd: failed to generate APP_KEY\n");
+        return 1;
+    }
+    if manifest_path == "" || tarball_path == "" {
+        println("SPID3RWEBD REJECT reason=missing_bundle_paths");
+        return 2;
+    }
+    let mr = read_file(manifest_path);
+    if mr.is_err() {
+        println("SPID3RWEBD REJECT reason=manifest_read_failed");
+        return 2;
+    }
+    return apply_verified_bundle(cfg, st, mr.unwrap(), tarball_path, "offline://" + manifest_path, force, true);
+}
+
+fn cmd_enable(cfg: map, enable: bool) -> int {
+    if not config_set_key("enabled", if enable { "1" } else { "0" }) {
+        eprint("spid3rwebd: failed to write " + CONFIG_PATH + "\n");
+        return 1;
+    }
+    if enable {
+        write_units(int(cfg["interval_ms"]));
+        audit("SPID3RWEB_ENABLE", "channel=" + cfg_get(cfg, "channel", "stable") +
+              " units=" + TIMER_UNIT + "," + SERVICE_UNIT);
+        println("SPID3RWEBD PASS enabled=1 units=installed");
+    } else {
+        remove_units();
+        audit("SPID3RWEB_DISABLE", "units=removed");
+        println("SPID3RWEBD PASS enabled=0 units=removed");
+    }
+    return 0;
+}
+
+fn main() -> int {
+    ensure_dirs();
+    let argv = args();
+    let cfg = load_config();
+    let st = load_state();
+    if argv.len() == 0 || argv[0] == "status" {
+        println(status_json(cfg, st));
+        return 0;
+    }
+    let c0 = argv[0];
+    if c0 == "check" {
+        return cmd_check(cfg, st);
+    }
+    if c0 == "update" || c0 == "install" {
+        return cmd_update(cfg, has_flag(argv, "--force"));
+    }
+    if c0 == "upload-bundle" {
+        return cmd_upload_bundle(cfg, flag_val(argv, "--manifest", ""),
+                                 flag_val(argv, "--tarball", ""),
+                                 has_flag(argv, "--force"));
+    }
+    if c0 == "rollback" {
+        return cmd_rollback(cfg, flag_val(argv, "--reason", "manual"), flag_val(argv, "--mode", "code_only"));
+    }
+    if c0 == "secret" {
+        if not ensure_secret(st) {
+            eprint("spid3rwebd: APP_KEY generation failed\n");
+            return 1;
+        }
+        println("SPID3RWEBD SECRET PASS path=" + ENV_PATH + " status=present masked=true");
+        return 0;
+    }
+    if c0 == "enable" { return cmd_enable(cfg, true); }
+    if c0 == "disable" { return cmd_enable(cfg, false); }
+    if c0 == "--once" {
+        if int(cfg["enabled"]) != 1 { return 0; }
+        let rc = cmd_check(cfg, load_state());
+        if rc != 0 { return 0; } /* timer failures are non-fatal; audit logged */
+        return cmd_update(cfg, false);
+    }
+    if c0 == "--serve" {
+        if int(cfg["enabled"]) != 1 {
+            println("SPID3RWEBD PASS disabled (no listener)");
+            return 0;
+        }
+        let iv = int(cfg["interval_ms"]);
+        if iv < 1000 { iv = 1000; }
+        let ticks = 0;
+        while true {
+            let _rc = cmd_update(cfg, false);
+            let steps = iv / 100;
+            let k = 0;
+            while k < steps {
+                let _s = yamos_sleep_ms(100);
+                k = k + 1;
+            }
+            ticks = ticks + 1;
+        }
+        return 0;
+    }
+    eprint("spid3rwebd usage: status|check|update|upload-bundle|rollback|secret|enable|disable|--once|--serve\n");
+    return 2;
+}

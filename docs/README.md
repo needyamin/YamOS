@@ -29,6 +29,9 @@ below is the prose version of some part of it.
 | [networking.md](networking.md) | NIC seam (virtio-net / e1000), ARP/IP/ICMP/UDP/TCP, DHCP, DNS, sockets, lwIP status |
 | [tls.md](tls.md) | mbed TLS port, the HTTPS client, trust anchors |
 | [remote-access.md](remote-access.md) | `httpd` on 80, `telnetd` on 2323, the console bridge |
+| [vmware.md](vmware.md) | VMware guest integration: vmxnet3, bounded backdoor (0x5658), `yamguestd`, boot splash/banner, storage caveats |
+| [first-run.md](first-run.md) | Phase 3 first-run UX: step-based installer TUI + safe defaults, boot volume unlock prompt, console/`/admin` wizard, onboarding checklist API, brand tokens & accessibility |
+| [yamtunnel.md](yamtunnel.md) | YamTunnel: outbound WireGuard `wg0`, one-time enrollment, TLS 1.3 gateway on wg0, Docker Engine allowlist connector, TLS pinning, kill-switch, console recovery |
 | [ypkg.md](ypkg.md) | Package manifests, signing, install/remove, the index |
 | [shell.md](shell.md) | The REPL, VTTY/COM1 consoles, full command reference |
 | [services.md](services.md) | PID 1, the service manager, accounts, `/etc/yamos` |
@@ -43,6 +46,8 @@ below is the prose version of some part of it.
 | [yamweb-databases.md](yamweb-databases.md) | `YamWeb` (`HTTP/1.1`, `h2`, `TLS 1.3`, `ACMEv2`, `FastCGI`, `WS`/`SSE`, rolling reload), `pg16d`, `mysqld`, `SQLite 3`, `yamwebctl`, `2 MiB` SHM & `YamFS` PIT snapshots |
 | [cloud-ops-yampods.md](cloud-ops-yampods.md) | `/sbin/yamd` DAG supervisor, `/bin/ypkg3` + atomic `YamFS` A/B boot rollback, `/bin/yamctl` `YamPods` namespaces, musl DB POSIX SDK, `/bin/cloud-init`, `/bin/ysh`, `/bin/yamlog` |
 | [cloud-certification-lts.md](cloud-certification-lts.md) | `1.0.0-LTS`: `NO_HZ` + `kvm-clock` + `virtio-rng` ChaCha20 CSPRNG, `make cloud-images` (EC2/GCE/Proxmox/KVM), `/bin/yam-fuzz`, `/bin/cloud-soak`, `SOURCE_DATE_EPOCH` reproducible builds & signed SPDX/CycloneDX SBOMs |
+| [security/README.md](security/README.md) | YamOS 1.1 Phase 0 security contract: threat model, key lifecycle, audit event schema, default-off rules |
+| [spid3rweb.md](spid3rweb.md) | YamOS 1.1 Phase 1 signed `spid3r_web` updates: manifest schema, canonical signing bytes, pinned/rotated trust store, `ypkg3 update-verify`, upstream release contract, `make verify-spid3rweb` |
 | [drivers.md](drivers.md) | PCI, virtio-blk, serial, timers, framebuffer, input, AHCI/xHCI, I2C/SPI/GPIO, `igb` NIC baseline |
 | [hcl.md](hcl.md) | Versioned NIC Hardware Compatibility List and `make verify-hcl` probe contract |
 | [probes.md](probes.md) | The four probe scripts and how to add another |

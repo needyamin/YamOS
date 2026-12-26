@@ -16,6 +16,33 @@ extern fn yam_pal_p10_waitpid_status(pid: int) -> int;
 extern fn yam_pal_p10_cgroup_destroy(cg_id: int) -> int;
 extern fn yam_pal_p10_unlink(path: string) -> int;
 extern fn yam_pal_p10_append_line(path: string, line: string) -> int;
+extern fn yam_pal_p10_unix_listen(path: string) -> int;
+extern fn yam_pal_p10_unix_accept(lfd: int) -> int;
+extern fn yam_pal_p10_unix_connect(path: string) -> int;
+/* Atomic state writer (tmp + fsync + rename): yamstackd and `yamd status`
+ * read state.json concurrently; a plain truncate+write let readers observe a
+ * half-written file and crash their JSON parser. */
+extern fn yam_pal_stack_write_atomic(path: string, content: string, mode: int) -> int;
+
+const YAMD_SOCK = "/run/yamos/yamd.sock";
+
+fn now_ms() -> int {
+    return sched_ticks() * 10;
+}
+
+fn is_unit_file(fname: string) -> bool {
+    return fname.ends_with(".toml") || fname.ends_with(".service") ||
+           fname.ends_with(".timer") || fname.ends_with(".socket");
+}
+
+fn unit_stem(fname: string) -> string {
+    let i = fname.len() - 1;
+    while i > 0 {
+        if fname.slice(i, i + 1) == "." { return fname.slice(0, i); }
+        i = i - 1;
+    }
+    return fname;
+}
 
 fn str_find(s: string, sub: string) -> int {
     let sl = s.len();
@@ -94,6 +121,7 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
         "readiness", "pending",
         "start_tick", 0,
         "interval_ms", 250,
+        "jitter_ms", 0,
         "mem_limit_kb", 65536,
         "cpu_quota_us", 80000,
         "profile", "default",
@@ -104,7 +132,13 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
         "last_restart_ms", 0,
         "next_fire_tick", 0,
         "status", "pending",
-        "boot_order", 0
+        "boot_order", 0,
+        "enabled", true,
+        "stopping", false,
+        "stop_requested", false,
+        "stop_deadline", 0,
+        "stop_timeout_ms", 5000,
+        "is_new", false
     );
     let rr = read_file(path);
     if rr.is_err() { return u; }
@@ -134,8 +168,14 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
             else { u["critical"] = true; }
         }
         elif k == "interval_ms" { u["interval_ms"] = parse_int(v, 250); }
+        elif k == "jitter_ms" { u["jitter_ms"] = parse_int(v, 0); }
         elif k == "mem_limit_kb" { u["mem_limit_kb"] = parse_int(v, 65536); }
         elif k == "cpu_quota_us" { u["cpu_quota_us"] = parse_int(v, 80000); }
+        elif k == "stop_timeout_ms" { u["stop_timeout_ms"] = parse_int(v, 5000); }
+        elif k == "enabled" {
+            if v == "false" || v == "0" { u["enabled"] = false; }
+            else { u["enabled"] = true; }
+        }
     }
     return u;
 }
@@ -192,6 +232,17 @@ fn topo_sort_units(units: list) -> list {
         k = k + 1;
     }
     return order;
+}
+
+fn timer_next_tick(u: map) -> int {
+    let base = int(u["interval_ms"]) / 10;
+    if base < 1 { base = 1; }
+    let jitter = int(u["jitter_ms"]) / 10;
+    let noise = 0;
+    if jitter > 1 {
+        noise = (sched_ticks() * 17 + yamos_getpid() * 31 + int(u["restarts"]) * 13) % jitter;
+    }
+    return sched_ticks() + base + noise;
 }
 
 fn setup_unit_resources(u: map) {
@@ -274,11 +325,74 @@ fn save_state(units: list, order: list) {
             "critical", u["critical"],
             "readiness", u["readiness"],
             "quarantined", u["quarantined"],
-            "crash_count", u["crash_count"]
+            "crash_count", u["crash_count"],
+            "enabled", u["enabled"],
+            "stop_timeout_ms", u["stop_timeout_ms"]
         ));
     }
     let state = map("dag_order", ordered_names, "units", items, "ts", yamos_unix_time());
-    let _w = write_file("/var/lib/yamd/state.json", json_stringify(state));
+    let _w = yam_pal_stack_write_atomic("/var/lib/yamd/state.json", json_stringify(state), 0644);
+}
+
+fn reload_units(old_units: list, units_dir: string) -> list {
+    let new_units = [];
+    let dr = list_dir(units_dir);
+    if dr.is_ok() {
+        for fname in dr.unwrap() {
+            if is_unit_file(fname) {
+                let stem = unit_stem(fname);
+                let parsed = parse_unit_toml(units_dir + "/" + fname, stem);
+                let existing = find_unit_idx(old_units, string(parsed["name"]));
+                if existing >= 0 {
+                    new_units.push(old_units[existing]);
+                } else {
+                    /* Honor TOML `enabled = false` (parse_unit_toml defaults true). */
+                    parsed["is_new"] = true;
+                    new_units.push(parsed);
+                }
+            }
+        }
+    }
+    for ou in old_units {
+        if find_unit_idx(new_units, string(ou["name"])) < 0 {
+            let pid = int(ou["pid"]);
+            if pid > 0 { let _k = yamos_kill(pid, 15); }
+            let cg = int(ou["cg_id"]);
+            if cg > 0 { let _d = yam_pal_p10_cgroup_destroy(cg); }
+            append_journal(string(ou["name"]), "removed", "reload", pid, int(ou["restarts"]));
+        }
+    }
+    return new_units;
+}
+
+fn ctl_cli_request(cmdline: string) -> int {
+    let fd = yam_pal_p10_unix_connect(YAMD_SOCK);
+    if fd < 0 {
+        eprint("yamd: control socket unavailable (" + YAMD_SOCK + ")\n");
+        return 1;
+    }
+    let _w = yamos_fd_write_str(fd, cmdline + "\n");
+    let resp = "";
+    let tries = 0;
+    while tries < 200 {
+        let rr = yamos_fd_read_str(fd, 1024);
+        if rr == "EOF" { break; }
+        if rr.starts_with("OK:") {
+            resp = resp + rr.slice(3, rr.len());
+            if resp.contains("\n") { break; }
+        }
+        let _s = yamos_sleep_ms(5);
+        tries = tries + 1;
+    }
+    let _c = yamos_fd_close(fd);
+    let line = resp.trim();
+    if line == "" {
+        eprint("yamd: no response from daemon\n");
+        return 1;
+    }
+    println(line);
+    if line.contains("\"ok\":true") { return 0; }
+    return 1;
 }
 
 fn cmd_run(argv: list) -> int {
@@ -307,13 +421,27 @@ fn cmd_run(argv: list) -> int {
     }
     let _w0 = write_file("/var/lib/yamd/yamd.pid", string(yamos_getpid()) + "\n");
 
+    /* Restore desired-state flags from a previous state.json (disabled units
+     * stay disabled across supervisor restarts). */
+    let prev_units = [];
+    let prev_rr = read_file("/var/lib/yamd/state.json");
+    if prev_rr.is_ok() {
+        let pj = json_parse(prev_rr.unwrap());
+        if pj.has("units") { prev_units = pj["units"]; }
+    }
+
     let units = [];
     let dr = list_dir(units_dir);
     if dr.is_ok() {
         for fname in dr.unwrap() {
-            if fname.ends_with(".toml") {
-                let stem = fname.slice(0, fname.len() - 5);
-                units.push(parse_unit_toml(units_dir + "/" + fname, stem));
+            if is_unit_file(fname) {
+                let stem = unit_stem(fname);
+                let pu = parse_unit_toml(units_dir + "/" + fname, stem);
+                let pidx = find_unit_idx(prev_units, string(pu["name"]));
+                if pidx >= 0 && prev_units[pidx].has("enabled") {
+                    pu["enabled"] = bool(prev_units[pidx]["enabled"]);
+                }
+                units.push(pu);
             }
         }
     }
@@ -321,8 +449,12 @@ fn cmd_run(argv: list) -> int {
     let order = topo_sort_units(units);
     for idx in order {
         let u = units[idx];
-        if string(u["type"]) == "timer" {
-            u["next_fire_tick"] = sched_ticks() + (int(u["interval_ms"]) / 10);
+        if not bool(u["enabled"]) {
+            u["status"] = "stopped";
+            u["readiness"] = "stopped";
+            append_journal(string(u["name"]), "disabled_skip", "boot", 0, 0);
+        } elif string(u["type"]) == "timer" {
+            u["next_fire_tick"] = timer_next_tick(u);
             u["status"] = "armed";
             u["readiness"] = "armed";
             append_journal(string(u["name"]), "timer_armed", "interval_ms=" + string(u["interval_ms"]), 0, 0);
@@ -334,9 +466,149 @@ fn cmd_run(argv: list) -> int {
     save_state(units, order);
     println("YAMD PASS dag_boot units=" + string(units.len()));
 
+    /* Phase N1: AF_UNIX control socket for live start/stop/enable/disable/reload. */
+    let _d6 = dir_create("/run");
+    let _d7 = dir_create("/run/yamos");
+    let ctl_lfd = yam_pal_p10_unix_listen(YAMD_SOCK);
+
     let cycles = 0;
     while max_cycles == 0 || cycles < max_cycles {
         let changed = false;
+
+        /* --- control socket --- */
+        if ctl_lfd >= 0 {
+            while true {
+                let cfd = yam_pal_p10_unix_accept(ctl_lfd);
+                if cfd < 0 { break; }
+                let buf = "";
+                let tries = 0;
+                while tries < 50 {
+                    let rr = yamos_fd_read_str(cfd, 512);
+                    if rr == "EOF" { break; }
+                    if rr.starts_with("OK:") {
+                        buf = buf + rr.slice(3, rr.len());
+                        if buf.contains("\n") { break; }
+                    }
+                    let _s = yamos_sleep_ms(2);
+                    tries = tries + 1;
+                }
+                let line = buf.trim();
+                let resp = "{\"ok\":false,\"error\":\"unknown_command\"}";
+                if line == "PING" {
+                    resp = "{\"ok\":true,\"service\":\"yamd\"}";
+                } elif line == "RELOAD" {
+                    units = reload_units(units, units_dir);
+                    order = topo_sort_units(units);
+                    /* Index-based loop: for-in yields value copies, so pid/state
+                     * changes from launch_unit() would be lost otherwise. */
+                    let ri = 0;
+                    while ri < units.len() {
+                        let u = units[ri];
+                        if bool(u["is_new"]) {
+                            u["is_new"] = false;
+                            if bool(u["enabled"]) {
+                                if string(u["type"]) == "timer" {
+                                    u["next_fire_tick"] = timer_next_tick(u);
+                                    u["status"] = "armed";
+                                    u["readiness"] = "armed";
+                                } else {
+                                    let _ok = launch_unit(u);
+                                }
+                            }
+                        }
+                        ri = ri + 1;
+                    }
+                    save_state(units, order);
+                    append_journal("yamd", "reloaded", "units=" + string(units.len()), 0, 0);
+                    resp = "{\"ok\":true,\"action\":\"reload\",\"units\":" + string(units.len()) + "}";
+                    changed = true;
+                } elif line.starts_with("START ") {
+                    let nm = line.slice(6, line.len()).trim();
+                    let idx = find_unit_idx(units, nm);
+                    if idx < 0 {
+                        resp = "{\"ok\":false,\"error\":\"unknown_unit\"}";
+                    } else {
+                        let u = units[idx];
+                        if int(u["pid"]) > 0 {
+                            resp = "{\"ok\":true,\"action\":\"start\",\"unit\":\"" + nm + "\",\"pid\":" + string(int(u["pid"])) + "}";
+                        } else {
+                            u["enabled"] = true;
+                            u["stop_requested"] = false;
+                            u["stopping"] = false;
+                            u["quarantined"] = false;
+                            u["crash_count"] = 0;
+                            u["backoff_cur"] = int(u["backoff_ms"]);
+                            let ok = launch_unit(u);
+                            if ok {
+                                save_state(units, order);
+                                changed = true;
+                                resp = "{\"ok\":true,\"action\":\"start\",\"unit\":\"" + nm + "\",\"pid\":" + string(int(u["pid"])) + "}";
+                            } else {
+                                resp = "{\"ok\":false,\"error\":\"spawn_failed\"}";
+                            }
+                        }
+                    }
+                } elif line.starts_with("STOP ") {
+                    let nm = line.slice(5, line.len()).trim();
+                    let idx = find_unit_idx(units, nm);
+                    if idx < 0 {
+                        resp = "{\"ok\":false,\"error\":\"unknown_unit\"}";
+                    } else {
+                        let u = units[idx];
+                        let pid = int(u["pid"]);
+                        if pid > 0 {
+                            let _t = yamos_kill(pid, 15);
+                            u["stopping"] = true;
+                            u["stop_requested"] = true;
+                            u["stop_deadline"] = now_ms() + int(u["stop_timeout_ms"]);
+                            u["status"] = "stopping";
+                            append_journal(nm, "stopping", "timeout_ms=" + string(int(u["stop_timeout_ms"])), pid, int(u["restarts"]));
+                            save_state(units, order);
+                            changed = true;
+                            resp = "{\"ok\":true,\"action\":\"stop\",\"unit\":\"" + nm + "\",\"pid\":" + string(pid) + "}";
+                        } else {
+                            u["stopping"] = false;
+                            u["stop_requested"] = false;
+                            u["status"] = "stopped";
+                            u["readiness"] = "stopped";
+                            save_state(units, order);
+                            changed = true;
+                            resp = "{\"ok\":true,\"action\":\"stop\",\"unit\":\"" + nm + "\",\"pid\":0}";
+                        }
+                    }
+                } elif line.starts_with("ENABLE ") {
+                    let nm = line.slice(7, line.len()).trim();
+                    let idx = find_unit_idx(units, nm);
+                    if idx < 0 {
+                        resp = "{\"ok\":false,\"error\":\"unknown_unit\"}";
+                    } else {
+                        units[idx]["enabled"] = true;
+                        append_journal(nm, "enabled", "desired=true", int(units[idx]["pid"]), int(units[idx]["restarts"]));
+                        save_state(units, order);
+                        changed = true;
+                        resp = "{\"ok\":true,\"action\":\"enable\",\"unit\":\"" + nm + "\",\"enabled\":true}";
+                    }
+                } elif line.starts_with("DISABLE ") {
+                    let nm = line.slice(8, line.len()).trim();
+                    let idx = find_unit_idx(units, nm);
+                    if idx < 0 {
+                        resp = "{\"ok\":false,\"error\":\"unknown_unit\"}";
+                    } else {
+                        units[idx]["enabled"] = false;
+                        append_journal(nm, "disabled", "desired=false", int(units[idx]["pid"]), int(units[idx]["restarts"]));
+                        save_state(units, order);
+                        changed = true;
+                        resp = "{\"ok\":true,\"action\":\"disable\",\"unit\":\"" + nm + "\",\"enabled\":false}";
+                    }
+                }
+                if line != "" {
+                    let _w = yamos_fd_write_str(cfd, resp + "\n");
+                }
+                let _cl = yamos_fd_close(cfd);
+            }
+        }
+
+        /* --- supervisor loop --- */
         let i = 0;
         while i < units.len() {
             let u = units[i];
@@ -344,20 +616,36 @@ fn cmd_run(argv: list) -> int {
             let utype = string(u["type"]);
             if pid > 0 {
                 let wr = yam_pal_p10_waitpid_status(pid);
-                if wr > 0 {
+                if bool(u["stopping"]) {
+                    if wr > 0 {
+                        let exit_code = (wr >> 8) & 255;
+                        u["pid"] = 0;
+                        u["stopping"] = false;
+                        u["stop_requested"] = false;
+                        u["status"] = "stopped";
+                        u["readiness"] = "stopped";
+                        append_journal(string(u["name"]), "stopped", "exit=" + string(exit_code), pid, int(u["restarts"]));
+                        changed = true;
+                    } elif now_ms() >= int(u["stop_deadline"]) {
+                        let _k = yamos_kill(pid, 9);
+                        append_journal(string(u["name"]), "stop_killed", "timeout_ms=" + string(int(u["stop_timeout_ms"])), pid, int(u["restarts"]));
+                        changed = true;
+                    }
+                } elif wr > 0 {
                     let exit_code = (wr >> 8) & 255;
                     let sig = if exit_code >= 128 { exit_code - 128 } else { 0 };
                     u["pid"] = 0;
                     if utype == "timer" {
                         u["status"] = "armed";
                         u["readiness"] = "armed";
-                        u["next_fire_tick"] = sched_ticks() + (int(u["interval_ms"]) / 10);
+                        u["next_fire_tick"] = timer_next_tick(u);
                         append_journal(string(u["name"]), "timer_done", "exit=" + string(exit_code), pid, int(u["restarts"]));
                         changed = true;
                     } else {
                         let failed = exit_code != 0;
                         let policy = string(u["restart"]);
-                        let want_restart = policy == "always" || (policy == "on-failure" && failed);
+                        let want_restart = bool(u["enabled"]) && not bool(u["stop_requested"]) &&
+                            (policy == "always" || (policy == "on-failure" && failed));
                         // A unit that stayed up past the stability window is no
                         // longer in a crash loop: reset quarantine counters.
                         let started = int(u["start_tick"]);
@@ -415,7 +703,11 @@ fn cmd_run(argv: list) -> int {
                 }
             } elif utype == "timer" {
                 if sched_ticks() >= int(u["next_fire_tick"]) {
-                    let _ok = launch_unit(u);
+                    if bool(u["enabled"]) && not bool(u["stop_requested"]) {
+                        let _ok = launch_unit(u);
+                    } else {
+                        u["next_fire_tick"] = timer_next_tick(u);
+                    }
                     changed = true;
                 }
             }
@@ -530,10 +822,17 @@ fn cmd_kill_unit(argv: list) -> int {
     return 1;
 }
 
+fn cmd_unit_ctl(argv: list, verb: string) -> int {
+    if argv.len() < 2 { return 2; }
+    let name = argv[1].trim();
+    if name == "" || name.starts_with("-") { return 2; }
+    return ctl_cli_request(verb + " " + name);
+}
+
 fn main() -> int {
     let argv = args();
     if argv.len() == 0 {
-        println("usage: yamd <run|status|journal|kill|stop-all> [options]");
+        println("usage: yamd <run|status|journal|kill|stop-all|start|stop|enable|disable|reload> [options]");
         return 0;
     }
     let sub = argv[0];
@@ -542,6 +841,11 @@ fn main() -> int {
     if sub == "journal"  { return cmd_journal(argv); }
     if sub == "kill"     { return cmd_kill_unit(argv); }
     if sub == "stop-all" { return cmd_stop_all(); }
+    if sub == "start"    { return cmd_unit_ctl(argv, "START"); }
+    if sub == "stop"     { return cmd_unit_ctl(argv, "STOP"); }
+    if sub == "enable"   { return cmd_unit_ctl(argv, "ENABLE"); }
+    if sub == "disable"  { return cmd_unit_ctl(argv, "DISABLE"); }
+    if sub == "reload"   { return ctl_cli_request("RELOAD"); }
     eprint("yamd: unknown subcommand\n");
     return 2;
 }

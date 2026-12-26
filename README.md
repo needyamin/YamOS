@@ -7,7 +7,7 @@
 <h1 align="center">YamOS</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/YamOS-1.0.0--LTS-D92D20?style=for-the-badge&amp;labelColor=18181B" alt="YamOS 1.0.0-LTS">
+  <img src="https://img.shields.io/badge/YamOS-1.1.0-D92D20?style=for-the-badge&amp;labelColor=18181B" alt="YamOS 1.1.0">
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Arch-x86__64%20SMP%20%2B%20AArch64%2FRISC--V%2064%20HAL-18181B?style=flat-square" alt="Arch x86_64 + AArch64/RISC-V 64 HAL">
   <img src="https://img.shields.io/badge/Kernel-C11%20%2B%20ASM%20%2B%20Zero--GC%20Spid3r-D92D20?style=flat-square" alt="Kernel Languages">
-  <img src="https://img.shields.io/badge/ABI-169%20Syscalls%20%2B%20ld--yamos.so-0F766E?style=flat-square" alt="Syscall ABI">
+  <img src="https://img.shields.io/badge/ABI-170%20Syscalls%20%2B%20ld--yamos.so-0F766E?style=flat-square" alt="Syscall ABI">
   <img src="https://img.shields.io/badge/License-MIT-16A34A?style=flat-square" alt="License MIT">
 </p>
 
@@ -39,7 +39,7 @@ YamOS is an original, headless server operating system built from scratch around
 
 | Layer | Implementation | Scope |
 | --- | --- | --- |
-| **Core Kernel Core** | Pure-integer C11 (`-mno-sse -mno-red-zone -mcmodel=kernel -DYAM_LOCKDEP`) &amp; Assembly | Scheduler, sparse `vmemmap` PMM, VMM/CoW, VFS, dual-stack TCP/IPv6, drivers, YamGraph, syscall ABI (`SYS_MAX=169`) |
+| **Core Kernel Core** | Pure-integer C11 (`-mno-sse -mno-red-zone -mcmodel=kernel -DYAM_LOCKDEP`) &amp; Assembly | Scheduler, sparse `vmemmap` PMM, VMM/CoW, VFS, dual-stack TCP/IPv6, drivers, YamGraph, syscall ABI (`SYS_MAX=170`) |
 | **Ring-0 Zero-GC Spid3r** | Freestanding AOT Spid3r (`--profile=kernel`) | `YamFS` B+tree engine (`yamfs_engine.o`), `YamFilter` firewall engine (`yamfilter.o`), kernel helpers (`spid3r_khelper.o`) |
 | **Userland &amp; Daemons** | Spid3r AOT/JIT + C11 + `/lib/ld-yamos.so` | `yamd` DAG supervisor, `authd`, `YamSSH`, `YamWeb`, `ypkg3`, `yamctl` (`YamPods`), `cloud-init`, `pg16d`, `mysqld`, CLI suite |
 | **Multi-Arch HAL** | `src/arch/arch.h` vtable (`x86_64`, `aarch64`, `riscv64`) | Full `x86_64` OS + bootable `aarch64` and `riscv64` QEMU `virt` bootstrap kernels with interactive serial shells |
@@ -50,7 +50,7 @@ YamOS is an original, headless server operating system built from scratch around
 - **Storage, Crash Safety &amp; Bare-Metal I/O:** PCIe ECAM + MSI-X, NVMe (per-CPU queues), Modern VirtIO 1.2 (`blk`/`scsi`/`rng`), AHCI SATA, xHCI USB (Mass Storage + HID hotplug), I2C/SPI/GPIO frameworks, bounded ACPI AML, `ext4` + JBD2 journaling, FatFs R0.16 (`/boot/efi` ESP), and crash-safe Copy-on-Write **YamFS** with LZ4 compression, CRC32C scrubbing, point-in-time snapshots/rollback, and mirror/RAID-Z pools.
 - **Cloud Networking &amp; Transport:** Multi-queue `virtio-net`, AWS ENA, GCP gVNIC, Intel `e1000` and `igb` server NIC baseline, dual-stack IPv6/ICMPv6/NDP/SLAAC/DHCPv6, 802.1Q VLAN, WireGuard (`wg0`), pluggable TCP CC (CUBIC + BBRv2), QUIC/HTTP/3 + Wasm edge workers, `O(1)` `epoll`, zero-copy lockless `YamRing`, `AF_UNIX` `SCM_RIGHTS`, and stateful `YamFilter` firewall/NAT.
 - **Zero-Trust Security &amp; Attestation:** Mandatory **YamGraph** capability monitor (delegation, attenuation, transitive revocation), `authd` (`Argon2id` + `/etc/yamos/shadow`), `YamSSH` (`:22`, Curve25519, ChaCha20-Poly1305, AES-256-GCM, SFTP v3), `mtls-admin` (`:8443`), SMEP/SMAP/UMIP/SSP/W^X/KASLR/PIE ASLR, Intel VT-d IOMMU DMA fault isolation, per-task `seccomp-lite`, ChaCha20-Poly1305 volume encryption, Ed25519 boot manifest &amp; `YAMOSYPKG3` verification, live OVMF Secure Boot, SHA-256 hash-chained `/var/log/audit.yamlog`, and **TPM 2.0** CRB/TIS measured boot (PCR `12–15`) + signed quotes.
-- **Web, Databases &amp; Cloud Operations:** Multi-worker `YamWeb` (`HTTP/1.1`, `HTTP/2` ALPN `h2`, TLS 1.3, RFC 8555 `ACMEv2`, FastCGI, WebSocket, SSE, zero-downtime `SCM_RIGHTS` reload), wire-compatible `pg16d` (`PostgreSQL 16`, `:5432`) and `mysqld` (`MySQL 8.4`, `:3306`) backed by 2 MiB hugepage SHM + SQLite 3 WAL, `/sbin/yamd` DAG service supervisor, `/bin/ypkg3` with atomic A/B boot rollback, daemonless `YamPods` (`/bin/yamctl` namespaces + `chroot`), `/bin/cloud-init` (EC2 IMDSv2 / GCE / NoCloud), `/bin/yaminstall` TUI/unattended disk installer, reproducible `make cloud-images` (EC2/GCE/Proxmox/KVM), and signed SPDX 2.3 / CycloneDX 1.5 SBOMs.
+- **Web, Databases, Docker &amp; Cloud Operations:** Multi-worker `YamWeb` (`HTTP/1.1`, `HTTP/2` ALPN `h2`, TLS 1.3, RFC 8555 `ACMEv2`, FastCGI, WebSocket, SSE, zero-downtime `SCM_RIGHTS` reload), `spid3rwebd` signed update pipeline (Ed25519 + SHA-256, redirects, chunked `.tar.gz`, offline bundle upload, automatic rollback), remote **Docker Engine** control plane (TCP/pinned-TLS, chunked/raw-stream log demux, hard C JSON safety scanner) + native **Local YamPods** (`/bin/yamctl`), wire-compatible `pg16d` (`:5432`) and `mysqld` (`:3306`) backed by 2 MiB hugepage SHM + SQLite 3 WAL, `/sbin/yamd`, `/bin/ypkg3` A/B rollback, `/bin/cloud-init`, `/bin/yaminstall`, `vmxnet3` + `yamguestd` (`make vmware-ova`), and signed SPDX 2.3 / CycloneDX 1.5 SBOMs.
 
 ## Documentation &amp; Honest Boundaries
 
@@ -80,12 +80,19 @@ make PYTHON=python3 \
 # 3. Build bootable ISO, launch headless QEMU, or emit cloud images
 make iso
 make run-serial-only
+make vmware-ova             # Reproducible VMware OVA (VmxNet3 + SATA AHCI + streamOptimized VMDK)
 make cloud-images
 make sbom
 
 # 4. Run focused or full verification gates
 make analyze                # GCC -fanalyzer + inline-asm audit
-make check-contracts        # Version, syscall ABI, manifest, stub & doc parity
+make check-contracts        # Version, syscall ABI, manifest, stub, docs & PAL parity gate
+make verify-phase0          # Security foundation, seccomp/cap profiles & default-off invariants
+make verify-vmware          # vmxnet3, backdoor mock gate, yamguestd, banner/QR & AHCI BIOS/UEFI
+make verify-spid3rweb       # Signed updates, 302/chunked .tar.gz, 404 diagnostic, offline upload & rollback
+make verify-tunnel          # WireGuard, pinned TLS, gateway red-team & seccomp confinement
+make verify-docker          # Docker Engine TCP/pinned-TLS, log demux, safety blocks & Local YamPods
+make verify-admin           # /admin dashboard, YamDB Studio, Spid3rWeb Apps & security checks
 make verify-log             # Boot-log & service contract gate
 make verify-smp             # SMP (4/8/16 CPUs), FD, TLB, futex & ld-yamos.so gate
 make verify-mm              # 64 GiB vmemmap, PCP, demand paging & CoW leak gate

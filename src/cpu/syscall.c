@@ -11,6 +11,7 @@
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "drivers/serial/serial.h"
+#include "drivers/timer/pit.h"
 #include "drivers/input/keyboard.h"
 #include "net/remote_console.h"
 #include "os/services/config/yamos_config.h"
@@ -45,6 +46,9 @@
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
 #include "os/services/config/ab_boot.h"
+#include "os/bin/service_manager.h"
+#include "drivers/vmware/backdoor.h"
+#include "cpu/power.h"
 #include "net/net.h"
 #include "net/ipv6.h"
 #include "net/wireguard.h"
@@ -982,7 +986,458 @@ int socket_wrap_tcp_fd_public(int tcp_fd, bool nonblock) {
     return socket_wrap_fd(tcp_fd, -1, AF_INET, SOCK_STREAM, IPPROTO_TCP, 0, false, nonblock, false);
 }
 
+/* ---- Filesystem-named AF_UNIX stream sockets (YamTunnel Docker connector) ---- */
+#define UNIXP_BUF_CAP  16384u
+#define UNIXP_MAX_LST  32
+#define UNIXP_BACKLOG  16
+
+typedef struct {
+    u8  data[UNIXP_BUF_CAP];
+    u32 head;
+    u32 tail;
+    bool closed;
+} unixp_ring_t;
+
+typedef struct {
+    spinlock_t lock;
+    int refs;
+    unixp_ring_t ring[2]; /* ring[i] is read by end i, written by end 1-i */
+} unixp_pair_t;
+
+typedef struct unixp_listener {
+    bool active;
+    char path[108];
+    spinlock_t lock;
+    unixp_pair_t *pend[UNIXP_BACKLOG];
+    int head;
+    int count;
+    u64 owner_pid;   /* task that bound the socket; 0 = unowned */
+    u32 gen;         /* bumped on every (re)bind so stale handles cannot clear a new owner */
+} unixp_listener_t;
+
+typedef struct {
+    unixp_pair_t *pair;
+    int idx;
+    bool nonblock;
+    unixp_listener_t *lst;
+    u32 lst_gen;
+} unixp_handle_t;
+
+static unixp_listener_t g_unixp_lsts[UNIXP_MAX_LST];
+static spinlock_t g_unixp_reg_lock = SPINLOCK_INIT;
+
+static file_operations_t unixp_fops; /* forward */
+
+static void unixp_pair_get(unixp_pair_t *p) {
+    if (p) __atomic_add_fetch(&p->refs, 1, __ATOMIC_RELAXED);
+}
+
+static void unixp_pair_put(unixp_pair_t *p) {
+    if (!p) return;
+    if (__atomic_sub_fetch(&p->refs, 1, __ATOMIC_RELAXED) == 0) kfree(p);
+}
+
+static unixp_pair_t *unixp_pair_alloc(void) {
+    unixp_pair_t *p = (unixp_pair_t *)kmalloc(sizeof(*p));
+    if (!p) return NULL;
+    memset(p, 0, sizeof(*p));
+    p->refs = 2; /* one per endpoint */
+    spin_init_ranked(&p->lock, LOCK_RANK_PIPE, "unixp");
+    return p;
+}
+
+static isize unixp_read(file_t *file, void *buf, usize count) {
+    unixp_handle_t *h = (unixp_handle_t *)file->private_data;
+    if (!h || !h->pair || !buf || count == 0) return -EINVAL;
+    for (;;) {
+        u64 f = spin_lock_irqsave(&h->pair->lock);
+        unixp_ring_t *me = &h->pair->ring[h->idx];
+        unixp_ring_t *peer = &h->pair->ring[1 - h->idx];
+        usize used = (usize)((me->tail - me->head) % UNIXP_BUF_CAP);
+        if (used > 0) {
+            usize r = count < used ? count : used;
+            for (usize i = 0; i < r; i++) ((u8 *)buf)[i] = me->data[(me->head + i) % UNIXP_BUF_CAP];
+            me->head = (me->head + (u32)r) % UNIXP_BUF_CAP;
+            spin_unlock_irqrestore(&h->pair->lock, f);
+            return (isize)r;
+        }
+        if (peer->closed) {
+            spin_unlock_irqrestore(&h->pair->lock, f);
+            return 0;
+        }
+        bool nb = h->nonblock;
+        spin_unlock_irqrestore(&h->pair->lock, f);
+        if (nb) return -EAGAIN;
+        sched_yield();
+    }
+}
+
+static isize unixp_write(file_t *file, const void *buf, usize count) {
+    unixp_handle_t *h = (unixp_handle_t *)file->private_data;
+    if (!h || !h->pair || !buf || count == 0) return -EINVAL;
+    u64 f = spin_lock_irqsave(&h->pair->lock);
+    unixp_ring_t *dst = &h->pair->ring[1 - h->idx];
+    if (dst->closed) {
+        spin_unlock_irqrestore(&h->pair->lock, f);
+        return -32; /* EPIPE */
+    }
+    usize used = (usize)((dst->tail - dst->head) % UNIXP_BUF_CAP);
+    usize avail = UNIXP_BUF_CAP - 1u - used;
+    usize w = count < avail ? count : avail;
+    for (usize i = 0; i < w; i++) dst->data[(dst->tail + i) % UNIXP_BUF_CAP] = ((const u8 *)buf)[i];
+    dst->tail = (dst->tail + (u32)w) % UNIXP_BUF_CAP;
+    spin_unlock_irqrestore(&h->pair->lock, f);
+    return w > 0 ? (isize)w : -EAGAIN;
+}
+
+static int unixp_poll(file_t *file) {
+    unixp_handle_t *h = (unixp_handle_t *)file->private_data;
+    if (!h) return 0;
+    if (h->lst) {
+        u64 f = spin_lock_irqsave(&h->lst->lock);
+        int ev = h->lst->count > 0 ? POLLIN : 0;
+        spin_unlock_irqrestore(&h->lst->lock, f);
+        return ev;
+    }
+    if (!h->pair) return 0;
+    u64 f = spin_lock_irqsave(&h->pair->lock);
+    unixp_ring_t *me = &h->pair->ring[h->idx];
+    unixp_ring_t *peer = &h->pair->ring[1 - h->idx];
+    int ev = 0;
+    if (me->head != me->tail || peer->closed) ev |= POLLIN;
+    if (!peer->closed) {
+        usize used = (usize)((peer->tail - peer->head) % UNIXP_BUF_CAP);
+        if (used < UNIXP_BUF_CAP - 1u) ev |= POLLOUT;
+    }
+    spin_unlock_irqrestore(&h->pair->lock, f);
+    return ev;
+}
+
+static int unixp_close(file_t *file) {
+    unixp_handle_t *h = (unixp_handle_t *)file->private_data;
+    if (!h) return 0;
+    if (h->pair) {
+        u64 f = spin_lock_irqsave(&h->pair->lock);
+        h->pair->ring[h->idx].closed = true;
+        spin_unlock_irqrestore(&h->pair->lock, f);
+        unixp_pair_put(h->pair);
+        h->pair = NULL;
+    }
+    if (h->lst) {
+        u64 f = spin_lock_irqsave(&g_unixp_reg_lock);
+        /* Only the binding generation that owns the slot may release it. A
+         * forked child that inherited the fd and outlives the binder must not
+         * deactivate a listener that a restarted daemon has since rebound. */
+        if (h->lst_gen == h->lst->gen) h->lst->active = false;
+        spin_unlock_irqrestore(&g_unixp_reg_lock, f);
+        h->lst = NULL;
+    }
+    kfree(h);
+    file->private_data = NULL;
+    return 0;
+}
+
+static file_operations_t unixp_fops = {
+    .read = unixp_read, .write = unixp_write, .mmap = NULL,
+    .poll = unixp_poll, .close = unixp_close,
+};
+
+static int unixp_wrap_fd(unixp_pair_t *pair, int idx, bool nonblock, bool cloexec) {
+    unixp_handle_t *h = (unixp_handle_t *)kmalloc(sizeof(*h));
+    if (!h) return -ENOMEM;
+    memset(h, 0, sizeof(*h));
+    h->pair = pair;
+    h->idx = idx;
+    h->nonblock = nonblock;
+    file_t *f = vfs_file_alloc();
+    if (!f) { kfree(h); return -ENOMEM; }
+    f->fops = &unixp_fops;
+    f->private_data = h;
+    f->ref_count = 1;
+    f->mount_idx = -1;
+    f->fd_cap_slot = YAM_CAP_NET;
+    f->fd_cap_perms = yamgraph_task_get_caps(sched_current(), YAM_CAP_NET);
+    f->fd_cap_epoch = yamgraph_cap_epoch();
+    strncpy(f->path, "socket:[unixp]", sizeof(f->path) - 1);
+    int fd = fd_alloc(f);
+    if (fd < 0) { vfs_file_release(f); return -EMFILE; }
+    if (cloexec) fd_set_flags(fd, YAM_FD_CLOEXEC);
+    return fd;
+}
+
+static i64 unixp_sockaddr_path(u64 uaddr, u32 len, char out[108]) {
+    if (!uaddr || len < 4) return -EINVAL;
+    struct { u16 family; char path[108]; } sa;
+    memset(&sa, 0, sizeof(sa));
+    usize cp = len < sizeof(sa) ? len : sizeof(sa);
+    if (copy_from_user(&sa, uaddr, cp) != 0) return -14;
+    if (sa.family != AF_UNIX) return -EINVAL;
+    sa.path[107] = 0;
+    if (sa.path[0] != '/') return -EINVAL;
+    int n = 0;
+    while (sa.path[n]) n++;
+    if (n < 2 || n > 107) return -EINVAL;
+    memcpy(out, sa.path, (usize)n + 1u);
+    return 0;
+}
+
+static i64 unixp_bind(int fd, u64 uaddr, u32 len) {
+    file_t *f = fd_get(fd);
+    unixp_handle_t *h = (unixp_handle_t *)f->private_data;
+    if (!h) return -EINVAL;
+    char path[108];
+    i64 pr = unixp_sockaddr_path(uaddr, len, path);
+    if (pr < 0) return pr;
+
+    /* A crashed/restarted daemon can leave its listener slot registered when
+     * a forked child still holds a cloned fd. If the binding task is gone the
+     * slot is stale: reclaim it so the supervised restart can bind again. */
+    unixp_pair_t *stale[UNIXP_BACKLOG];
+    int nstale = 0;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        int conflict = -1;
+        u64 owner = 0;
+        u64 g = spin_lock_irqsave(&g_unixp_reg_lock);
+        for (int i = 0; i < UNIXP_MAX_LST; i++) {
+            if (g_unixp_lsts[i].active && strcmp(g_unixp_lsts[i].path, path) == 0) {
+                conflict = i;
+                owner = g_unixp_lsts[conflict].owner_pid;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_unixp_reg_lock, g);
+        if (conflict < 0) break;
+        bool alive = false;
+        if (owner) {
+            task_t *t = sched_find_task_by_pid(owner);
+            alive = (t != NULL && t->state != TASK_ZOMBIE && t->state != TASK_DEAD);
+        }
+        if (alive) return -EADDRINUSE;
+        g = spin_lock_irqsave(&g_unixp_reg_lock);
+        if (g_unixp_lsts[conflict].active && g_unixp_lsts[conflict].owner_pid == owner &&
+            strcmp(g_unixp_lsts[conflict].path, path) == 0) {
+            unixp_listener_t *sl = &g_unixp_lsts[conflict];
+            for (int i = 0; i < UNIXP_BACKLOG; i++) {
+                if (sl->pend[i] && nstale < UNIXP_BACKLOG) stale[nstale++] = sl->pend[i];
+                sl->pend[i] = NULL;
+            }
+            sl->head = 0;
+            sl->count = 0;
+            sl->active = false;
+            sl->gen++;
+        }
+        spin_unlock_irqrestore(&g_unixp_reg_lock, g);
+    }
+    for (int i = 0; i < nstale; i++) {
+        unixp_pair_put(stale[i]); /* queued end1 ref */
+        unixp_pair_put(stale[i]); /* queue ref */
+    }
+
+    unixp_listener_t *slot = NULL;
+    u32 new_gen = 0;
+    u64 g = spin_lock_irqsave(&g_unixp_reg_lock);
+    for (int i = 0; i < UNIXP_MAX_LST; i++) {
+        if (!g_unixp_lsts[i].active) { slot = &g_unixp_lsts[i]; break; }
+    }
+    if (slot) {
+        memset(slot->pend, 0, sizeof(slot->pend));
+        slot->head = 0; slot->count = 0;
+        strncpy(slot->path, path, sizeof(slot->path) - 1);
+        slot->path[sizeof(slot->path) - 1] = 0;
+        spin_init_ranked(&slot->lock, LOCK_RANK_PIPE, "unixpl");
+        slot->gen++;
+        new_gen = slot->gen;
+        task_t *cur = sched_current();
+        slot->owner_pid = cur ? cur->id : 0;
+        slot->active = true;
+    }
+    if (slot && h->lst && h->lst != slot && h->lst_gen == h->lst->gen) h->lst->active = false;
+    spin_unlock_irqrestore(&g_unixp_reg_lock, g);
+    if (!slot) return -ENOSPC;
+    h->lst = slot;
+    h->lst_gen = new_gen;
+    return 0;
+}
+
+static i64 unixp_connect(int fd, u64 uaddr, u32 len) {
+    file_t *f = fd_get(fd);
+    unixp_handle_t *h = (unixp_handle_t *)f->private_data;
+    if (!h) return -EINVAL;
+    if (h->pair) return -EISCONN;
+    char path[108];
+    i64 pr = unixp_sockaddr_path(uaddr, len, path);
+    if (pr < 0) return pr;
+
+    unixp_listener_t *lst = NULL;
+    u64 g = spin_lock_irqsave(&g_unixp_reg_lock);
+    for (int i = 0; i < UNIXP_MAX_LST; i++) {
+        if (g_unixp_lsts[i].active && strcmp(g_unixp_lsts[i].path, path) == 0) {
+            lst = &g_unixp_lsts[i];
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_unixp_reg_lock, g);
+    if (!lst) return -ENOENT;
+
+    unixp_pair_t *pair = unixp_pair_alloc();
+    if (!pair) return -ENOMEM;
+    unixp_pair_get(pair); /* extra ref held by pending queue until accepted */
+
+    u64 f2 = spin_lock_irqsave(&lst->lock);
+    if (lst->count >= UNIXP_BACKLOG) {
+        spin_unlock_irqrestore(&lst->lock, f2);
+        unixp_pair_put(pair); /* queue ref */
+        unixp_pair_put(pair); /* end1 ref */
+        unixp_pair_put(pair); /* end0 ref */
+        return -ECONNREFUSED;
+    }
+    int idx = (lst->head + lst->count) % UNIXP_BACKLOG;
+    lst->pend[idx] = pair;
+    lst->count++;
+    spin_unlock_irqrestore(&lst->lock, f2);
+
+    h->pair = pair;
+    h->idx = 0;
+    return 0;
+}
+
+static i64 unixp_accept(int fd, int flags) {
+    file_t *f = fd_get(fd);
+    unixp_handle_t *h = (unixp_handle_t *)f->private_data;
+    if (!h || !h->lst || !h->lst->active || h->lst_gen != h->lst->gen) return -EINVAL;
+    unixp_listener_t *lst = h->lst;
+    bool nb = h->nonblock || ((flags & SOCK_NONBLOCK) != 0);
+    for (;;) {
+        u64 g = spin_lock_irqsave(&lst->lock);
+        if (lst->count > 0) {
+            unixp_pair_t *p = lst->pend[lst->head];
+            lst->pend[lst->head] = NULL;
+            lst->head = (lst->head + 1) % UNIXP_BACKLOG;
+            lst->count--;
+            spin_unlock_irqrestore(&lst->lock, g);
+            /* p has 3 refs: end0(ours), end1(server), queue. Drop queue ref on wrap. */
+            int afd = unixp_wrap_fd(p, 1, (flags & SOCK_NONBLOCK) != 0, (flags & SOCK_CLOEXEC) != 0);
+            unixp_pair_put(p); /* drop queue ref */
+            if (afd < 0) {
+                u64 pf = spin_lock_irqsave(&p->lock);
+                p->ring[1].closed = true;
+                spin_unlock_irqrestore(&p->lock, pf);
+                unixp_pair_put(p); /* end1 */
+            }
+            return afd;
+        }
+        spin_unlock_irqrestore(&lst->lock, g);
+        if (nb) return -EAGAIN;
+        sched_yield();
+    }
+}
+
+/* Phase N2: Ring-0 one-shot AF_UNIX request/response helper.
+ * Connects directly to a registered unixp listener (bypassing fd/user copy
+ * layers) and returns the bytes the server wrote before closing, bounded by
+ * cap and timeout_ms. Used by admin_api.c to reach /run/yamos/stackd.sock. */
+i64 yam_kunix_request(const char *path, const char *req, usize reqlen,
+                      char *resp, usize cap, u32 timeout_ms) {
+    if (!path || !path[0] || !req || !resp || cap == 0) return -EINVAL;
+    if (reqlen == 0) reqlen = strlen(req);
+    if (reqlen == 0) return -EINVAL;
+
+    unixp_listener_t *lst = NULL;
+    u64 g = spin_lock_irqsave(&g_unixp_reg_lock);
+    for (int i = 0; i < UNIXP_MAX_LST; i++) {
+        if (g_unixp_lsts[i].active && strcmp(g_unixp_lsts[i].path, path) == 0) {
+            lst = &g_unixp_lsts[i];
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_unixp_reg_lock, g);
+    if (!lst) return -ENOENT;
+
+    unixp_pair_t *pair = unixp_pair_alloc();
+    if (!pair) return -ENOMEM;
+    unixp_pair_get(pair); /* queue ref dropped by unixp_accept */
+    u64 f2 = spin_lock_irqsave(&lst->lock);
+    if (lst->count >= UNIXP_BACKLOG) {
+        spin_unlock_irqrestore(&lst->lock, f2);
+        unixp_pair_put(pair); /* queue ref */
+        unixp_pair_put(pair); /* end1 ref */
+        unixp_pair_put(pair); /* end0 ref */
+        return -ECONNREFUSED;
+    }
+    int qidx = (lst->head + lst->count) % UNIXP_BACKLOG;
+    lst->pend[qidx] = pair;
+    lst->count++;
+    spin_unlock_irqrestore(&lst->lock, f2);
+
+    /* Client is end 0: write into ring[1], read from ring[0]. */
+    u64 fw = spin_lock_irqsave(&pair->lock);
+    {
+        unixp_ring_t *dst = &pair->ring[1];
+        usize used = (usize)((dst->tail - dst->head) % UNIXP_BUF_CAP);
+        usize avail = UNIXP_BUF_CAP - 1u - used;
+        usize w = reqlen < avail ? reqlen : avail;
+        for (usize i = 0; i < w; i++)
+            dst->data[(dst->tail + i) % UNIXP_BUF_CAP] = ((const u8 *)req)[i];
+        dst->tail = (dst->tail + (u32)w) % UNIXP_BUF_CAP;
+    }
+    spin_unlock_irqrestore(&pair->lock, fw);
+
+    usize tot = 0;
+    u64 deadline = pit_uptime_ms() + (u64)(timeout_ms ? timeout_ms : 1500u);
+    for (;;) {
+        bool peer_closed = false;
+        u64 fr = spin_lock_irqsave(&pair->lock);
+        unixp_ring_t *me = &pair->ring[0];
+        unixp_ring_t *peer = &pair->ring[1];
+        usize used = (usize)((me->tail - me->head) % UNIXP_BUF_CAP);
+        while (used > 0 && tot + 1u < cap) {
+            resp[tot++] = (char)me->data[me->head];
+            me->head = (me->head + 1u) % UNIXP_BUF_CAP;
+            used--;
+        }
+        peer_closed = peer->closed;
+        spin_unlock_irqrestore(&pair->lock, fr);
+        if (tot + 1u >= cap) break;
+        if (peer_closed) break;
+        if (pit_uptime_ms() >= deadline) break;
+        sched_yield();
+    }
+    resp[tot] = '\0';
+    {
+        u64 fc = spin_lock_irqsave(&pair->lock);
+        pair->ring[0].closed = true;
+        spin_unlock_irqrestore(&pair->lock, fc);
+        unixp_pair_put(pair); /* our client-end reference */
+    }
+    return (i64)tot;
+}
+
 static i64 sys_socket_user(int domain, int type, int proto) {
+    if (domain == AF_UNIX) {
+        if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_CREATE | YAM_PERM_READ, "socket_unix")) return -1;
+        bool nb = (type & SOCK_NONBLOCK) != 0;
+        bool ce = (type & SOCK_CLOEXEC) != 0;
+        int base = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (base != SOCK_STREAM || proto != 0) return -1;
+        unixp_handle_t *h = (unixp_handle_t *)kmalloc(sizeof(*h));
+        if (!h) return -1;
+        memset(h, 0, sizeof(*h));
+        h->nonblock = nb;
+        file_t *f = vfs_file_alloc();
+        if (!f) { kfree(h); return -1; }
+        f->fops = &unixp_fops;
+        f->private_data = h;
+        f->ref_count = 1;
+        f->mount_idx = -1;
+        f->fd_cap_slot = YAM_CAP_NET;
+        f->fd_cap_perms = yamgraph_task_get_caps(sched_current(), YAM_CAP_NET);
+        f->fd_cap_epoch = yamgraph_cap_epoch();
+        strncpy(f->path, "socket:[unixp]", sizeof(f->path) - 1);
+        int fd = fd_alloc(f);
+        if (fd < 0) { vfs_file_release(f); return -1; }
+        if (ce) fd_set_flags(fd, YAM_FD_CLOEXEC);
+        return fd;
+    }
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_CREATE | YAM_PERM_READ, "socket")) return -1;
     if (domain != AF_INET && domain != AF_INET6) return -1;
     bool nonblock = (type & SOCK_NONBLOCK) != 0;
@@ -1054,6 +1509,7 @@ static i64 copy_sockaddr6_to_user(u64 uaddr, u64 ulen, const u8 ip6[16], u16 por
 static i64 sys_bind_user(int fd, u64 uaddr, u32 len) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "bind")) return -1;
     file_t *f = fd_get(fd);
+    if (f && f->fops == &unixp_fops) return unixp_bind(fd, uaddr, len);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock) return -1;
@@ -1085,6 +1541,7 @@ static i64 sys_bind_user(int fd, u64 uaddr, u32 len) {
 static i64 sys_connect_user(int fd, u64 uaddr, u32 len) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "connect")) return -1;
     file_t *f = fd_get(fd);
+    if (f && f->fops == &unixp_fops) return unixp_connect(fd, uaddr, len);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || sock->type != SOCK_STREAM) return -1;
@@ -1109,6 +1566,7 @@ static i64 sys_listen_user(int fd, int backlog) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "listen")) return -1;
     (void)backlog;
     file_t *f = fd_get(fd);
+    if (f && f->fops == &unixp_fops) return 0;
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || sock->type != SOCK_STREAM || sock->bound_port == 0) return -1;
@@ -1122,6 +1580,7 @@ static i64 sys_listen_user(int fd, int backlog) {
 static i64 sys_accept4_user(int fd, u64 uaddr, u64 ulen, int flags) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "accept")) return -1;
     file_t *f = fd_get(fd);
+    if (f && f->fops == &unixp_fops) return unixp_accept(fd, flags);
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !sock->listening) return -1;
@@ -1153,6 +1612,13 @@ static i64 sys_accept_user(int fd, u64 uaddr, u64 ulen) {
 static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u32 alen) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "sendto")) return -1;
     file_t *f = fd_get(fd);
+    if (f && f->fops == &unixp_fops) {
+        u8 kbuf[4096];
+        if (!ubuf || len == 0) return -EINVAL;
+        usize chunk = len < sizeof(kbuf) ? len : sizeof(kbuf);
+        if (copy_from_user(kbuf, ubuf, chunk) != 0) return -14;
+        return (i64)unixp_write(f, kbuf, chunk);
+    }
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !ubuf) return -EINVAL;
@@ -1192,6 +1658,16 @@ static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u3
 
 static i64 sys_recvfrom_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u64 ulen) {
     if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "recvfrom")) return -1;
+    {
+        file_t *f = fd_get(fd);
+        if (f && f->fops == &unixp_fops) {
+            u8 kbuf[4096];
+            usize chunk = len < sizeof(kbuf) ? len : sizeof(kbuf);
+            isize r = unixp_read(f, kbuf, chunk);
+            if (r > 0 && copy_to_user(ubuf, kbuf, (usize)r) != 0) return -14;
+            return (i64)r;
+        }
+    }
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
@@ -1416,6 +1892,25 @@ static i64 sys_metrics_ctl_user(u32 op, u64 uarg) {
 }
 
 static i64 sys_net_ctl_user(u32 op, u64 uarg) {
+    task_t *cur = this_cpu()->current;
+    if (cur && cur->seccomp.active && cur->seccomp.profile == YAM_SECCOMP_PROFILE_TUNNEL) {
+        switch (op) {
+            case YAM_NET_CTL_WG_CONFIG:
+            case YAM_NET_CTL_WG_ADD_PEER:
+            case YAM_NET_CTL_WG_DEL_PEER:
+            case YAM_NET_CTL_WG_DISABLE:
+            case YAM_NET_CTL_WG_HANDSHAKE:
+            case YAM_NET_CTL_WG_PEER_STATUS:
+            case YAM_NET_CTL_WG_STATS:
+            case YAM_NET_CTL_WG_SELFTEST:
+            case YAM_NET_CTL_WG_LOOPBACK_TEST:
+                break;
+            default:
+                audit_log("SECCOMP_DENY", cur->id, cur->uid, "tunnel net_ctl non-wg op denied");
+                return -EPERM;
+        }
+    }
+
     yam_net_ctl_arg_t arg;
     memset(&arg, 0, sizeof(arg));
     if (uarg && copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -14;
@@ -1761,8 +2256,22 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
                 rc = -EPERM;
                 break;
             }
-            rc = wireguard_ctl_config(arg.wg_privkey, (u16)arg.u1, arg.u2, (u8)arg.u3, arg.u4);
+            rc = wireguard_ctl_config(arg.wg_privkey, (u16)arg.u1, arg.u2, (u8)arg.u3, arg.u4, (u32)arg.wg_flags);
             arg.out1 = (u64)(rc > 0 ? rc : 0);
+            break;
+        case YAM_NET_CTL_WG_DEL_PEER:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_del_peer")) {
+                rc = -EPERM;
+                break;
+            }
+            rc = wireguard_ctl_del_peer(arg.wg_peer);
+            break;
+        case YAM_NET_CTL_WG_DISABLE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_disable")) {
+                rc = -EPERM;
+                break;
+            }
+            rc = wireguard_ctl_disable();
             break;
         case YAM_NET_CTL_WG_ADD_PEER:
             if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_add_peer")) {
@@ -1790,6 +2299,21 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             arg.out4 = hs; arg.out5 = tr; arg.out6 = rp;
             break;
         }
+        case YAM_NET_CTL_WG_LOOPBACK_TEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_loopback_test")) {
+                rc = -EPERM;
+                break;
+            }
+            u64 est = 0, rok = 0;
+            rc = wireguard_loopback_test(&est, &rok);
+            arg.out1 = est; arg.out2 = rok;
+            break;
+        }
+        case YAM_NET_CTL_WG_PEER_STATUS:
+            rc = wireguard_ctl_peer_status(arg.wg_peer);
+            arg.out1 = (rc >= 0) ? (u64)rc : 0;
+            arg.out2 = (rc >= 0) ? wireguard_ctl_peer_last_hs_age(arg.wg_peer) : 0;
+            break;
         case YAM_NET_CTL_WG_STATS: {
             u64 en = 0, np = 0, txp = 0, rxp = 0, txb = 0, rxb = 0, drops = 0, hs = 0;
             wireguard_ctl_stats(&en, &np, &txp, &rxp, &txb, &rxb, &drops, &hs);
@@ -1840,6 +2364,13 @@ extern i64 sys_yfw_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len);
 /* Phase 2 (P2-T4): firewall control-plane authorization. */
 static i64 sys_yfw_ctl_gated(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     if (op < YFW_CTL_ADD_RULE || op > YFW_CTL_SET_NAT_IF) return -EOPNOTSUPP;
+    task_t *cur = this_cpu()->current;
+    if (cur && cur->seccomp.active && cur->seccomp.profile == YAM_SECCOMP_PROFILE_TUNNEL) {
+        if (op != YFW_CTL_ADD_RULE && op != YFW_CTL_DEL_RULE && op != YFW_CTL_TEST_PKT) {
+            audit_log("SECCOMP_DENY", cur->id, cur->uid, "tunnel yfw_ctl op denied");
+            return -EPERM;
+        }
+    }
     bool mutating = (op == YFW_CTL_ADD_RULE || op == YFW_CTL_DEL_RULE ||
                      op == YFW_CTL_FLUSH || op == YFW_CTL_SET_NAT_IF);
     if (mutating &&
@@ -1848,7 +2379,6 @@ static i64 sys_yfw_ctl_gated(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     }
     i64 rc = sys_yfw_ctl_user(op, uarg, uextra, extra_len);
     if (mutating && rc >= 0) {
-        task_t *cur = this_cpu()->current;
         audit_log("YFW_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "firewall mutation");
     }
     return rc;
@@ -4608,6 +5138,145 @@ static i64 sys_tpm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
     }
 }
 
+/* ---- YamOS 1.1 Phase 2: VMware guest agent control plane (SYS_GUEST_CTL) ----
+ * yamguestd is confined to YAM_PROFILE_GUEST (VFS+IPC, no NET, no MMIO) and
+ * YAM_SECCOMP_PROFILE_GUEST. This is the only hardware-facing surface it has;
+ * every operation is bounded and audited. MOCK ops additionally require
+ * YAM_CAP_PROC write, which the guest profile does not hold. */
+static i64 sys_guest_ctl_user(u32 op, u64 uarg) {
+    if (!syscall_require_root_cap(YAM_CAP_IPC, YAM_PERM_WRITE, "guest_ctl")) return -EPERM;
+    if (op < YAM_GUEST_OP_PROBE || op > YAM_GUEST_OP_MOCK) return -EOPNOTSUPP;
+    if (op == YAM_GUEST_OP_MOCK &&
+        (!vmware_backdoor_mock_allowed() ||
+         !syscall_require_root_cap(YAM_CAP_PROC, YAM_PERM_WRITE, "guest_mock"))) return -EPERM;
+
+    task_t *cur = this_cpu()->current;
+    u64 pid = cur ? cur->id : 0ULL;
+    u32 uid = cur ? cur->uid : 0u;
+
+    if (op == YAM_GUEST_OP_PROBE) {
+        vmware_backdoor_info_t info;
+        vmware_backdoor_info(&info);
+        if (!info.present) return -ENODEV;
+        return (i64)info.version;
+    }
+    if (op == YAM_GUEST_OP_HOST_REQ) {
+        acpi_power_poll();
+        u32 req = 0;
+        if (acpi_power_button_pending()) {
+            acpi_power_button_clear();
+            req |= 1u; /* shutdown */
+        }
+        return (i64)req;
+    }
+    if (!uarg) return -EINVAL;
+
+    yam_guest_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    if (copy_from_user(&arg, uarg, sizeof(arg)) != 0) return -EFAULT;
+    arg.key[sizeof(arg.key) - 1] = 0;
+    arg.value[sizeof(arg.value) - 1] = 0;
+
+    i64 rc = 0;
+    switch (op) {
+    case YAM_GUEST_OP_INFO_GET: {
+        char out[YAM_GUEST_VAL_MAX];
+        int r = vmware_backdoor_info_get(arg.key, out, sizeof(out));
+        if (r == 0) {
+            strncpy(arg.value, out, sizeof(arg.value) - 1);
+            arg.value[sizeof(arg.value) - 1] = 0;
+        }
+        rc = (i64)r;
+        break;
+    }
+    case YAM_GUEST_OP_INFO_SET: {
+        rc = (i64)vmware_backdoor_info_set(arg.key, arg.value);
+        if (rc == 0) {
+            char msg[160];
+            ksnprintf(msg, sizeof(msg), "key=%s value=%s", arg.key, arg.value);
+            audit_log("GUESTINFO_SET", pid, uid, msg);
+        }
+        break;
+    }
+    case YAM_GUEST_OP_HOST_TIME: {
+        u64 sec = 0;
+        u32 usec = 0;
+        int r = vmware_backdoor_host_time(&sec, &usec);
+        if (r == 0) {
+            arg.aux = sec;
+            arg.result = (i64)usec;
+        }
+        rc = (i64)r;
+        break;
+    }
+    case YAM_GUEST_OP_CLOCK_SET: {
+        if (arg.aux < 1700000000ULL) { rc = -EINVAL; break; }
+        clock_realtime_set_epoch(arg.aux);
+        audit_log("GUEST_TIMESYNC", pid, uid, "clock stepped from host time");
+        rc = 0;
+        break;
+    }
+    case YAM_GUEST_OP_POWER: {
+        u32 action = (u32)arg.aux;
+        if (action != YAM_GUEST_POWER_SHUTDOWN && action != YAM_GUEST_POWER_REBOOT) {
+            rc = -EINVAL;
+            break;
+        }
+        const char *act = (action == YAM_GUEST_POWER_SHUTDOWN) ? "shutdown" : "reboot";
+        char msg[64];
+        ksnprintf(msg, sizeof(msg), "action=%s", act);
+        audit_log("GUEST_POWER", pid, uid, msg);
+        kprintf_color(0xFFFFDD00, "[VMWARE] host power request: %s (clean)\n", act);
+        (void)yam_service_shutdown_all();
+        if (action == YAM_GUEST_POWER_SHUTDOWN) {
+            if (power_acpi_s5()) {
+                for (;;) __asm__ volatile("cli; hlt");
+            }
+            rc = -EIO;
+        } else {
+            kprintf_color(0xFF00DDFF, "[POWER] clean reset (guest request)\n");
+            power_clean_reset();
+            for (;;) __asm__ volatile("cli; hlt");
+        }
+        break;
+    }
+    case YAM_GUEST_OP_MOCK: {
+        u32 sub = (u32)arg.aux;
+        switch (sub) {
+        case YAM_GUEST_MOCK_ENABLE:
+            vmware_backdoor_mock_enable(arg.result != 0);
+            kprintf("[VMWARE] mock host %s (verify-vmware test harness)\n",
+                    arg.result != 0 ? "enabled" : "disabled");
+            rc = 0;
+            break;
+        case YAM_GUEST_MOCK_RESET:
+            vmware_backdoor_mock_reset();
+            rc = 0;
+            break;
+        case YAM_GUEST_MOCK_SET_INFO:
+            rc = (i64)vmware_backdoor_mock_set_info(arg.key, arg.value);
+            break;
+        case YAM_GUEST_MOCK_SET_TIME:
+            vmware_backdoor_mock_set_time(arg.result > 0 ? (u64)arg.result : 0);
+            rc = 0;
+            break;
+        case YAM_GUEST_MOCK_DUMP:
+            rc = (i64)vmware_backdoor_mock_dump(arg.value, sizeof(arg.value));
+            break;
+        default:
+            rc = -EOPNOTSUPP;
+            break;
+        }
+        break;
+    }
+    default:
+        rc = -EOPNOTSUPP;
+        break;
+    }
+    if (copy_to_user(uarg, &arg, sizeof(arg)) != 0) return -EFAULT;
+    return rc;
+}
+
 /* ---- Dispatch ---- */
 static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
     switch (nr) {
@@ -4767,6 +5436,7 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_BUS_CTL:         return sys_bus_ctl_user((u32)a1, a2, a3, a4);
     case SYS_ACPI_CTL:        return sys_acpi_ctl_user((u32)a1, a2, a3, a4);
     case SYS_EXT4_CTL:        return sys_ext4_ctl_user((u32)a1, a2, a3, a4);
+    case SYS_GUEST_CTL:       return sys_guest_ctl_user((u32)a1, a2);
 
     /* Deliberately unsupported / retired syscall numbers (contract: -ENOSYS) */
     case SYS_IRQ_SUBSCRIBE:

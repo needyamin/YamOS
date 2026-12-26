@@ -391,6 +391,16 @@ u64 clock_realtime_ns(void) {
     return g_realtime_offset_ns + clock_monotonic_ns();
 }
 
+/* Phase 2: step the wall clock from an authoritative host time (VMware
+ * GETTIMEFULL). Monotonic time is never touched; only the realtime offset. */
+void clock_realtime_set_epoch(u64 epoch_sec) {
+    if (epoch_sec < 1700000000ULL) return;
+    u64 mono = clock_monotonic_ns();
+    u64 epoch_ns = epoch_sec * 1000000000ULL;
+    u64 off = (epoch_ns > mono) ? (epoch_ns - mono) : 0;
+    __atomic_store_n(&g_realtime_offset_ns, off, __ATOMIC_RELEASE);
+}
+
 void clock_self_test(void) {
     u64 first = clock_monotonic_ns();
     u64 prev = first;

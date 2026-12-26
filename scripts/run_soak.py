@@ -25,7 +25,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
-from p11_probe import SerialVM  # noqa: E402
+from lts_cert_probe import SerialVM  # noqa: E402
 
 
 def parse_kv(line: str) -> dict:

@@ -52,7 +52,11 @@ bool yam_account_verify(const char *user, const char *password, yam_account_t *o
 bool yam_account_verify_totp(const char *user, const char *password, const char *totp_code, yam_account_t *out);
 bool yam_account_set(const char *user, const char *password, bool admin);
 bool yam_account_set_ex(const char *user, const char *password, bool admin, bool must_change);
+bool yam_account_set_admin(const char *user, bool admin);
 bool yam_account_set_totp(const char *user, const char *secret_hex);
+/* Phase 3: verify a 6-digit code against a candidate TOTP secret without
+ * persisting it (authd TOTP_VERIFY). Used by TOTP enrollment before TOTP_SET. */
+bool yam_account_totp_verify(const char *user, const char *secret_hex, const char *code);
 bool yam_account_set_sshkey(const char *user, const char *pubkey_hex);
 bool yam_account_delete(const char *user);
 int  yam_account_list(yam_account_t *out, int max);

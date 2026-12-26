@@ -11,7 +11,7 @@
  * ============================================================================ */
 #include "../common/mini_arch.h"
 
-#define YAM_VERSION_STR "1.0.0-LTS"
+#define YAM_VERSION_STR "1.1.0"
 
 /* ---- freestanding helpers the compiler may emit calls to ---------------- */
 void *memset(void *dst, int c, size_t n) { return mini_memset(dst, c, n); }

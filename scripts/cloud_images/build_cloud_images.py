@@ -31,7 +31,7 @@ PROVIDERS = [
         "blk_driver": "nvme",
         "metadata": "ec2-imdsv2",
         "imds_url": "http://169.254.169.254",
-        "disk_mib": 256,
+        "disk_mib": 320,
         "formats": ["raw", "vmdk"],
     },
     {
@@ -51,7 +51,7 @@ PROVIDERS = [
         "blk_driver": "virtio-scsi",
         "metadata": "nocloud",
         "imds_url": "cdrom://cidata",
-        "disk_mib": 256,
+        "disk_mib": 320,
         "formats": ["qcow2"],
     },
     {
@@ -61,7 +61,7 @@ PROVIDERS = [
         "blk_driver": "virtio-blk",
         "metadata": "nocloud",
         "imds_url": "cdrom://cidata",
-        "disk_mib": 256,
+        "disk_mib": 320,
         "formats": ["qcow2"],
     },
 ]
@@ -156,7 +156,7 @@ def normalize_fat32_tree(esp_path: str, epoch: int) -> None:
 
 
 def build_esp_fat32(esp_path: str, boot_dir: str, provider: dict, epoch: int, version: str) -> None:
-    esp_mib = 128
+    esp_mib = 192
     with open(esp_path, "wb") as f:
         f.truncate(esp_mib * 1024 * 1024)
 

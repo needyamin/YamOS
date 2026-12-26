@@ -11,11 +11,11 @@
 #define _YAMOS_VERSION_H
 
 #define YAMOS_NAME          "YamOS"
-#define YAMOS_VERSION       "1.0.0-LTS"
+#define YAMOS_VERSION       "1.1.0"
 #define YAMOS_ARCH          "x86_64"
 #define YAMOS_MODEL         "YamGraph resource graph"
 
-/* "YamOS v1.0.0-LTS" — for banners that print a name and version together. */
+/* "YamOS v1.1.0" — for banners that print a name and version together. */
 #define YAMOS_VERSION_LINE  YAMOS_NAME " v" YAMOS_VERSION
 
 #endif /* _YAMOS_VERSION_H */

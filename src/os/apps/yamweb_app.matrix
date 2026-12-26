@@ -30,6 +30,88 @@ fn flag_val(argv: list, name: string, dflt: string) -> string {
     return dflt;
 }
 
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv {
+        if a == name { return true; }
+    }
+    return false;
+}
+
+fn env_load(path: string) -> map {
+    let m = map();
+    let rr = read_file(path);
+    if rr.is_err() { return m; }
+    for raw in rr.unwrap().split("\n") {
+        let line = raw.trim();
+        if line == "" || line.starts_with("#") { continue; }
+        let eq = line.index_of("=");
+        if eq <= 0 { continue; }
+        let k = line.slice(0, eq).trim();
+        let v = line.slice(eq + 1, line.len()).trim();
+        m[k] = v;
+    }
+    return m;
+}
+
+fn env_get(env: map, key: string, dflt: string) -> string {
+    if env.has(key) {
+        let v = string(env[key]);
+        if v != "" { return v; }
+    }
+    return dflt;
+}
+
+fn basename_db(path: string) -> string {
+    let p = path;
+    let sl = p.index_of("/");
+    while sl >= 0 {
+        p = p.slice(sl + 1, p.len());
+        sl = p.index_of("/");
+    }
+    if p.ends_with(".db") { p = p.slice(0, p.len() - 3); }
+    if p == "" { p = "app"; }
+    return p;
+}
+
+fn url_parse(u: string) -> map {
+    let out = map("scheme", "", "user", "", "pass", "", "host", "127.0.0.1", "port", 0, "db", "");
+    let idx = u.index_of("://");
+    if idx < 0 { return out; }
+    out["scheme"] = u.slice(0, idx).lower();
+    let rest = u.slice(idx + 3, u.len());
+    let slash = rest.index_of("/");
+    let auth = rest;
+    let path = "";
+    if slash >= 0 {
+        auth = rest.slice(0, slash);
+        path = rest.slice(slash + 1, rest.len());
+    }
+    let q = path.index_of("?");
+    if q >= 0 { path = path.slice(0, q); }
+    out["db"] = path;
+    let at = auth.index_of("@");
+    let hp = auth;
+    if at >= 0 {
+        let ui = auth.slice(0, at);
+        hp = auth.slice(at + 1, auth.len());
+        let col = ui.index_of(":");
+        if col >= 0 {
+            out["user"] = ui.slice(0, col);
+            out["pass"] = ui.slice(col + 1, ui.len());
+        } else {
+            out["user"] = ui;
+        }
+    }
+    let hcol = hp.index_of(":");
+    if hcol >= 0 {
+        out["host"] = hp.slice(0, hcol);
+        out["port"] = parse_uint(hp.slice(hcol + 1, hp.len()), 0);
+    } elif hp != "" {
+        out["host"] = hp;
+    }
+    return out;
+}
+
 fn sql_escape(s: string) -> string {
     let out = "";
     let i = 0;
@@ -83,26 +165,101 @@ fn main() -> int {
     let _m0b = dir_create("/var/lib");
     let _m1 = dir_create("/var/lib/sqlite");
 
+    let env_file = flag_val(argv, "--env-file", "");
     let have_pg = false;
     let have_my = false;
     let pg_pool = null;
     let my_pool = null;
-    if port_open(5432) {
-        let pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable",
-                                map("min_size", 1, "max_size", 4));
-        if pg_pool_r.is_ok() { have_pg = true; pg_pool = pg_pool_r.unwrap(); }
+    let sq_h = -1;
+    let db_name = "app";
+    let driver = "legacy";
+
+    if env_file == "" {
+        /* Legacy shared mode (PID-1 /bin/yamweb-app on :9001): unchanged. */
+        if port_open(5432) {
+            let pg_pool_r = db_pool("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable",
+                                    map("min_size", 1, "max_size", 4));
+            if pg_pool_r.is_ok() { have_pg = true; pg_pool = pg_pool_r.unwrap(); }
+        }
+        if port_open(3306) {
+            let my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable",
+                                    map("min_size", 1, "max_size", 4));
+            if my_pool_r.is_ok() { have_my = true; my_pool = my_pool_r.unwrap(); }
+        }
+        sq_h = yamos_sqlite_open("/var/lib/sqlite/app.db");
+        db_name = "app";
+        driver = "legacy";
+    } else {
+        /* Phase N1: per-site worker reads its own 0600 env file. */
+        let env = env_load(env_file);
+        let durl = env_get(env, "DATABASE_URL", "");
+        let up = url_parse(durl);
+        driver = env_get(env, "SPID3R_DB_DRIVER", "");
+        if driver == "" { driver = string(up["scheme"]); }
+        driver = driver.lower();
+        if driver == "pg16" { driver = "postgres"; }
+        if driver == "" { driver = "sqlite"; }
+        if driver == "postgres" {
+            let host = env_get(env, "SPID3R_PG_HOST", string(up["host"]));
+            let uport = int(up["port"]);
+            let port_s = env_get(env, "SPID3R_PG_PORT", if uport > 0 { string(uport) } else { "5432" });
+            let user = env_get(env, "SPID3R_PG_USER", string(up["user"]));
+            if user == "" { user = "postgres"; }
+            let pass = env_get(env, "SPID3R_PG_PASSWORD", env_get(env, "SPID3R_DB_PASSWORD", string(up["pass"])));
+            let dbn = env_get(env, "SPID3R_PG_DATABASE", env_get(env, "SPID3R_DB_NAME", string(up["db"])));
+            if dbn == "" { dbn = "yamos"; }
+            db_name = dbn;
+            let dsn = durl;
+            if dsn == "" {
+                if pass != "" {
+                    dsn = "postgres://" + user + ":" + pass + "@" + host + ":" + port_s + "/" + dbn + "?sslmode=disable";
+                } else {
+                    dsn = "postgres://" + user + "@" + host + ":" + port_s + "/" + dbn + "?sslmode=disable";
+                }
+            }
+            let pr = db_pool(dsn, map("min_size", 1, "max_size", 4));
+            if pr.is_ok() { have_pg = true; pg_pool = pr.unwrap(); }
+        } elif driver == "mysql" {
+            let host = env_get(env, "SPID3R_MYSQL_HOST", string(up["host"]));
+            let uport = int(up["port"]);
+            let port_s = env_get(env, "SPID3R_MYSQL_PORT", if uport > 0 { string(uport) } else { "3306" });
+            let user = env_get(env, "SPID3R_MYSQL_USER", string(up["user"]));
+            if user == "" { user = "root"; }
+            let pass = env_get(env, "SPID3R_MYSQL_PASSWORD", env_get(env, "SPID3R_DB_PASSWORD", string(up["pass"])));
+            let dbn = env_get(env, "SPID3R_MYSQL_DATABASE", env_get(env, "SPID3R_DB_NAME", string(up["db"])));
+            if dbn == "" { dbn = "yamos"; }
+            db_name = dbn;
+            let dsn = durl;
+            if dsn == "" {
+                if pass != "" {
+                    dsn = "mysql://" + user + ":" + pass + "@" + host + ":" + port_s + "/" + dbn + "?ssl=disable";
+                } else {
+                    dsn = "mysql://" + user + "@" + host + ":" + port_s + "/" + dbn + "?ssl=disable";
+                }
+            }
+            let mr = db_pool(dsn, map("min_size", 1, "max_size", 4));
+            if mr.is_ok() { have_my = true; my_pool = mr.unwrap(); }
+        } else {
+            driver = "sqlite";
+            let path = env_get(env, "SPID3R_DB_PATH", "");
+            if path == "" && durl.starts_with("sqlite://") { path = durl.slice(9, durl.len()); }
+            if path == "" {
+                let dn0 = env_get(env, "SPID3R_DB_NAME", "app");
+                path = "/var/lib/sqlite/" + dn0 + ".db";
+            }
+            sq_h = yamos_sqlite_open(path);
+            let dn = env_get(env, "SPID3R_DB_NAME", "");
+            if dn == "" { dn = basename_db(path); }
+            db_name = dn;
+        }
     }
-    if port_open(3306) {
-        let my_pool_r = db_pool("mysql://root@127.0.0.1:3306/yamos?ssl=disable",
-                                map("min_size", 1, "max_size", 4));
-        if my_pool_r.is_ok() { have_my = true; my_pool = my_pool_r.unwrap(); }
-    }
-    let sq_h = yamos_sqlite_open("/var/lib/sqlite/app.db");
     ensure_schemas(have_pg, pg_pool, have_my, my_pool, sq_h);
 
     let lfd = yamos_tcp_listen("127.0.0.1", port, 1);
     let fcgi_port = parse_uint(flag_val(argv, "--fcgi-port", "9000"), 9000);
-    let fcfd = yamos_tcp_listen("127.0.0.1", fcgi_port, 1);
+    let fcgi_on = not has_flag(argv, "--no-fcgi");
+    let fcfd = -1;
+    if fcgi_on { fcfd = yamos_tcp_listen("127.0.0.1", fcgi_port, 1); }
     if lfd < 0 {
         eprint("YAMWEB_APP listen failed on port " + string(port) + "\n");
         return 1;
@@ -111,11 +268,29 @@ fn main() -> int {
     let _ec = yamos_epoll_ctl(epfd, 1, lfd, 1);
     if fcfd >= 0 { let _ef = yamos_epoll_ctl(epfd, 1, fcfd, 1); }
 
+    /* Phase 4: a staged spid3r_web release may ship a health gate file.
+     * The backend reports itself unhealthy when that file says so, so the
+     * updater can verify real /api/health readiness before switching. */
+    let health_file = flag_val(argv, "--health-file", "");
+    let health_ready = true;
+    if health_file != "" {
+        let hr = read_file(health_file);
+        if hr.is_ok() {
+            let hbody = hr.unwrap();
+            if hbody.contains("\"healthy\":false") || hbody.contains("\"healthy\": false") ||
+               hbody.contains("\"ok\":false") || hbody.contains("\"ok\": false") {
+                health_ready = false;
+            }
+        }
+    }
+
     let app = web_app();
     app.get("/api/health", fn(_req) {
-        return json_response(200, map(
-            "ok", true,
+        return json_response(if health_ready { 200 } else { 503 }, map(
+            "ok", health_ready,
             "service", "yamweb-app",
+            "driver", driver,
+            "db_name", db_name,
             "pg16", have_pg,
             "mysql84", have_my,
             "sqlite3", sq_h > 0
@@ -239,7 +414,9 @@ fn main() -> int {
         return json_response(200, map("ok", true, "id", id));
     });
 
-    println("YAMWEB_APP listening http=127.0.0.1:" + string(port) + " fcgi=127.0.0.1:" + string(fcgi_port) +
+    let fcgi_desc = if fcgi_on { "127.0.0.1:" + string(fcgi_port) } else { "disabled" };
+    println("YAMWEB_APP listening http=127.0.0.1:" + string(port) + " fcgi=" + fcgi_desc +
+            " db=" + db_name + " driver=" + driver +
             " pg16=" + string(have_pg) + " mysql84=" + string(have_my));
 
     let fcgi_conns = map();

@@ -1,0 +1,2271 @@
+// ============================================================================
+// YamOS 1.1 Phase 5 — /bin/yamtunnel: YamTunnel (WireGuard + filtered gateway)
+//
+// Default-off: never started by boot, never listens on the physical NIC.
+//   * WireGuard wg0 driven through SYS_NET_CTL (outbound-only client by default:
+//     ephemeral UDP source port, no unsolicited INIT responses).
+//   * State machine: disabled -> idle -> configuring -> configured ->
+//     handshaking -> active | degraded | killswitch | revoked (persisted).
+//   * One-time enrollment tokens: 128-bit random, only SHA-256 stored, TTL<=600s,
+//     single-use, bound to device name.
+//   * Gateway: TLS 1.3 only, bound strictly to the wg0 address. Admin session auth
+//     (Argon2id + TOTP, plus shared /admin sessions), CSRF + Origin + rate limit,
+//     per-route allowlist, header/slowloris limits.
+//   * Docker connector: Unix socket / TCP / pinned-TLS 1.3 client over strict allowlist.
+//   * Host configs encrypted with AES-256-GCM (master.key 0600) at 0600.
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_wg_config(priv_hex: string, listen_port: int, ip: int, prefix: int, ns_id: int, flags: int) -> int;
+extern fn yam_pal_wg_add_peer(pub_hex: string, psk_hex: string, allowed_ip: int, allowed_mask: int, endpoint_ip: int, endpoint_port: int, keepalive_s: int) -> int;
+extern fn yam_pal_wg_del_peer(pub_hex: string) -> int;
+extern fn yam_pal_wg_disable() -> int;
+extern fn yam_pal_wg_handshake(pub_hex: string) -> int;
+extern fn yam_pal_wg_peer_status(pub_hex: string) -> int;
+extern fn yam_pal_wg_peer_last_hs(pub_hex: string) -> int;
+extern fn yam_pal_wg_pubkey_hex(priv_hex: string) -> string;
+extern fn yam_pal_wg_stats_json() -> string;
+extern fn yam_pal_wg_selftest() -> int;
+extern fn yam_pal_wg_loopback_test() -> string;
+extern fn yam_pal_docker_policy_check(method: string, path: string, allow_control: int) -> int;
+extern fn yam_pal_docker_policy_reason(code: int) -> string;
+extern fn yam_pal_docker_socket_valid(path: string) -> bool;
+extern fn yam_pal_docker_endpoint_valid(endpoint: string, pin: string) -> bool;
+extern fn yam_pal_docker_create_body_safe(json_body: string) -> int;
+extern fn yam_pal_tunnel_http_request(endpoint: string, pin: string, req_str: string, max_bytes: int, demux_logs: int) -> string;
+extern fn yam_pal_p11_sha256_hex(text: string) -> string;
+extern fn yam_pal_yfw_add_rule_full(action: int, dir: int, proto: int, src_ip: int, src_mask: int, dst_ip: int, dst_mask: int, dst_port: int, rate_pps: int, burst: int) -> int;
+extern fn yam_pal_yfw_del_rule(id: int) -> int;
+extern fn yam_pal_yfw_test_packet(dir: int, proto: int, src_ip: int, dst_ip: int, dport: int) -> int;
+extern fn yam_pal_tunnel_unix_request(sock_path: string, req_str: string, max_bytes: int) -> string;
+extern fn yam_pal_tunnel_pinned_https(ip_str: string, port: int, sni: string, pin: string, req_str: string, max_bytes: int) -> string;
+extern fn yam_pal_p10_chmod(path: string, mode: int) -> int;
+extern fn yam_pal_p10_file_mode(path: string) -> int;
+extern fn yam_pal_p10_unlink(path: string) -> int;
+
+const CONFIG_PATH   = "/etc/yamos/yamtunnel.toml";
+const TUN_DIR       = "/etc/yamos/tunnel";
+const WG_KEY_PATH   = "/etc/yamos/tunnel/wg.key";
+const MASTER_PATH   = "/etc/yamos/tunnel/master.key";
+const ENROLL_PATH   = "/etc/yamos/tunnel/enroll.db";
+const PEERS_PATH    = "/etc/yamos/tunnel/peers.json";
+const HOSTS_PATH    = "/etc/yamos/tunnel/hosts.enc";
+const SESS_PATH     = "/etc/yamos/tunnel/sessions.json";
+const STATE_DIR     = "/var/lib/yamtunnel";
+const STATE_PATH    = "/var/lib/yamtunnel/state.json";
+const METRICS_PATH  = "/var/lib/yamtunnel/metrics.json";
+const RULES_PATH    = "/var/lib/yamtunnel/rules.txt";
+const ROUTES_PATH   = "/etc/yamos/tunnel/routes.json";
+const STOP_PATH     = "/var/lib/yamtunnel/stop";
+const METADATA_IP   = 2852039166; /* 169.254.169.254 */
+const WG_FLAG_OUTBOUND_ONLY = 1;
+
+fn str_find(s: string, sub: string) -> int {
+    let sl = s.len();
+    let nl = sub.len();
+    if nl == 0 { return 0; }
+    if nl > sl { return -1; }
+    let i = 0;
+    while i <= sl - nl {
+        if s.slice(i, i + nl) == sub { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn short_str(s: string, n: int) -> string {
+    if s.len() <= n { return s; }
+    if n <= 0 { return ""; }
+    return s.slice(0, n);
+}
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let neg = false;
+    let i = 0;
+    if t.starts_with("-") { neg = true; i = 1; }
+    if i >= t.len() { return fallback; }
+    let v = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    if neg { return 0 - v; }
+    return v;
+}
+
+fn unquote(s: string) -> string {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        return t.slice(1, t.len() - 1);
+    }
+    return t;
+}
+
+fn mget_str(m: map, k: string, dflt: string) -> string {
+    if not m.contains(k) { return dflt; }
+    if m[k] == null { return dflt; }
+    return string(m[k]);
+}
+
+fn mget_int(m: map, k: string, dflt: int) -> int {
+    if not m.contains(k) { return dflt; }
+    if m[k] == null { return dflt; }
+    return parse_int(string(m[k]), dflt);
+}
+
+fn mget_bool(m: map, k: string, dflt: bool) -> bool {
+    if not m.contains(k) { return dflt; }
+    let s = string(m[k]);
+    if s == "true" || s == "1" { return true; }
+    if s == "false" || s == "0" { return false; }
+    return bool(m[k]);
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i + 1 < argv.len() {
+        if argv[i] == name { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn has_flag(argv: list, name: string) -> bool {
+    for a in argv { if a == name { return true; } }
+    return false;
+}
+
+fn arg_pos(argv: list, idx: int, dflt: string) -> string {
+    if idx >= 0 && idx < argv.len() { return argv[idx]; }
+    return dflt;
+}
+
+fn audit(cat: string, msg: string) {
+    let _a = yamos_audit_log(cat, msg);
+}
+
+fn audit_flush() {
+    let _a = yamos_audit_flush();
+}
+
+fn json_q(s: string) -> string {
+    return "\"" + short_str(s, 2048) + "\"";
+}
+
+fn now_ms() -> int {
+    return yamos_unix_time() * 1000;
+}
+
+fn ensure_dirs() {
+    let _d0 = dir_create("/var");
+    let _d1 = dir_create("/var/lib");
+    let _d2 = dir_create(STATE_DIR);
+    let _d3 = dir_create("/etc/yamos");
+    let _d4 = dir_create(TUN_DIR);
+    let _m = yam_pal_p10_chmod(TUN_DIR, 448); /* 0700 */
+}
+
+fn write_0600(path: string, body: string) -> bool {
+    let wr = write_file(path, body);
+    if wr.is_err() { return false; }
+    let _c = yam_pal_p10_chmod(path, 384); /* 0600 */
+    return true;
+}
+
+fn read_text(path: string) -> string {
+    let r = read_file(path);
+    if r.is_ok() { return r.unwrap(); }
+    return "";
+}
+
+fn ipv4_u32(ip: string) -> int {
+    let parts = ip.split(".");
+    if parts.len() != 4 { return -1; }
+    let val = 0;
+    for p in parts {
+        let t = p.trim();
+        if t == "" { return -1; }
+        let n = parse_int(t, -1);
+        if n < 0 || n > 255 { return -1; }
+        val = (val << 8) | n;
+    }
+    return val;
+}
+
+fn is_linklocal_or_meta(ip_u32: int) -> bool {
+    /* 169.254.0.0/16 or 0.0.0.0 */
+    if (ip_u32 & 0xFFFF0000) == 0xA9FE0000 { return true; }
+    if ip_u32 <= 0 { return true; }
+    return false;
+}
+
+fn valid_device_name(name: string) -> bool {
+    if name.len() < 1 || name.len() > 48 { return false; }
+    let i = 0;
+    while i < name.len() {
+        let c = ord(name.slice(i, i + 1));
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) ||
+                 (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46;
+        if not ok { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn valid_hex_n(s: string, n: int) -> bool {
+    if s.len() != n { return false; }
+    let h = "0123456789abcdefABCDEF";
+    let i = 0;
+    while i < n {
+        if str_find(h, s.slice(i, i + 1)) < 0 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/* ---------------- State machine & metrics ---------------- */
+
+fn default_state() -> map {
+    return map("state", "disabled", "reason", "boot_default_off", "ts", now_ms(),
+               "listen_ip", "10.99.100.1", "gateway_port", 8443, "killswitch", 0,
+               "peer_count", 0, "handshakes", 0);
+}
+
+fn load_state() -> map {
+    let st = default_state();
+    let rr = read_file(STATE_PATH);
+    if rr.is_err() { return st; }
+    try {
+        let p = json_parse(rr.unwrap());
+        st["state"] = mget_str(p, "state", st["state"]);
+        st["reason"] = mget_str(p, "reason", st["reason"]);
+        st["ts"] = mget_int(p, "ts", st["ts"]);
+        st["listen_ip"] = mget_str(p, "listen_ip", st["listen_ip"]);
+        st["gateway_port"] = mget_int(p, "gateway_port", st["gateway_port"]);
+        st["killswitch"] = mget_int(p, "killswitch", st["killswitch"]);
+        st["peer_count"] = mget_int(p, "peer_count", st["peer_count"]);
+        st["handshakes"] = mget_int(p, "handshakes", st["handshakes"]);
+    } catch (e) {
+        return default_state();
+    }
+    return st;
+}
+
+fn save_state(st: map) {
+    let _w = write_file(STATE_PATH, json_stringify(st));
+}
+
+fn set_state(name: string, reason: string) {
+    let st = load_state();
+    st["state"] = name;
+    st["reason"] = reason;
+    st["ts"] = now_ms();
+    let cfg = load_config();
+    st["killswitch"] = mget_int(cfg, "killswitch", 0);
+    save_state(st);
+}
+
+fn default_metrics() -> map {
+    return map("enroll_issued", 0, "enroll_ok", 0, "enroll_fail", 0,
+               "auth_fail", 0, "csrf_deny", 0, "origin_deny", 0,
+               "rate_limited", 0, "requests_ok", 0, "requests_denied", 0,
+               "slowloris_dropped", 0, "header_too_large", 0,
+               "too_many_headers", 0, "path_denied", 0, "ssrf_denied", 0,
+               "pin_fail", 0, "upstream_calls", 0, "peer_revokes", 0);
+}
+
+fn load_metrics() -> map {
+    let base = default_metrics();
+    let r = read_file(METRICS_PATH);
+    if r.is_err() { return base; }
+    try {
+        let v = json_parse(r.unwrap());
+        for k in ["enroll_issued","enroll_ok","enroll_fail","auth_fail","csrf_deny","origin_deny","rate_limited","requests_ok","requests_denied","slowloris_dropped","header_too_large","too_many_headers","path_denied","ssrf_denied","pin_fail","upstream_calls","peer_revokes"] {
+            if v.contains(k) { base[k] = parse_int(string(v[k]), 0); }
+        }
+    } catch (e) {
+        return default_metrics();
+    }
+    return base;
+}
+
+fn bump_metric(key: string) {
+    let m = load_metrics();
+    m[key] = mget_int(m, key, 0) + 1;
+    let _w = write_file(METRICS_PATH, json_stringify(m));
+}
+
+/* ---------------- Configuration & keys ---------------- */
+
+fn load_config() -> map {
+    let c = map(
+        "enabled", 0,
+        "mode", "outbound",
+        "wg_ip", "10.99.100.1",
+        "wg_prefix", 24,
+        "wg_listen_port", 51820,
+        "wg_endpoint", "",
+        "wg_server_pub", "",
+        "wg_psk", "",
+        "keepalive_s", 25,
+        "gateway_port", 8443,
+        "killswitch", 0,
+        "allow_control", 0,
+        "rate_limit", 160,
+        "dns_server", "10.99.100.1"
+    );
+    let rr = read_file(CONFIG_PATH);
+    if rr.is_err() { return c; }
+    for raw in rr.unwrap().split("\n") {
+        let line = raw.trim();
+        if line == "" || line.starts_with("#") || line.starts_with("[") { continue; }
+        let eq = str_find(line, "=");
+        if eq <= 0 { continue; }
+        let k = line.slice(0, eq).trim();
+        let v = unquote(line.slice(eq + 1, line.len()));
+        if k == "enabled" || k == "killswitch" || k == "allow_control" {
+            c[k] = if v == "1" || v == "true" || v == "yes" { 1 } else { 0 };
+        } elif k == "wg_prefix" || k == "wg_listen_port" || k == "keepalive_s" || k == "gateway_port" || k == "rate_limit" {
+            c[k] = parse_int(v, int(c[k]));
+        } elif k == "mode" || k == "wg_ip" || k == "wg_endpoint" || k == "wg_server_pub" ||
+               k == "wg_psk" || k == "dns_server" {
+            c[k] = v;
+        }
+    }
+    return c;
+}
+
+fn save_config(c: map) -> bool {
+    let en = mget_int(c, "enabled", 0);
+    let ks = mget_int(c, "killswitch", 0);
+    let ac = mget_int(c, "allow_control", 0);
+    let body = "# YamOS YamTunnel configuration (default off; config-only until enabled)\n" +
+               "enabled=" + string(en) + "\n" +
+               "mode=\"" + mget_str(c, "mode", "outbound") + "\"\n" +
+               "wg_ip=\"" + mget_str(c, "wg_ip", "10.99.100.1") + "\"\n" +
+               "wg_prefix=" + string(mget_int(c, "wg_prefix", 24)) + "\n" +
+               "wg_listen_port=" + string(mget_int(c, "wg_listen_port", 51820)) + "\n" +
+               "wg_endpoint=\"" + mget_str(c, "wg_endpoint", "") + "\"\n" +
+               "wg_server_pub=\"" + mget_str(c, "wg_server_pub", "") + "\"\n" +
+               "wg_psk=\"" + mget_str(c, "wg_psk", "") + "\"\n" +
+               "keepalive_s=" + string(mget_int(c, "keepalive_s", 25)) + "\n" +
+               "gateway_port=" + string(mget_int(c, "gateway_port", 8443)) + "\n" +
+               "killswitch=" + string(ks) + "\n" +
+               "allow_control=" + string(ac) + "\n" +
+               "rate_limit=" + string(mget_int(c, "rate_limit", 160)) + "\n" +
+               "dns_server=\"" + mget_str(c, "dns_server", "10.99.100.1") + "\"\n";
+    let wr = write_file(CONFIG_PATH, body);
+    if wr.is_err() { return false; }
+    let _ch = yam_pal_p10_chmod(CONFIG_PATH, 384);
+    return true;
+}
+
+fn ensure_wg_key() -> string {
+    let existing = read_text(WG_KEY_PATH).trim();
+    if valid_hex_n(existing, 64) { return existing; }
+    let key = yamos_crypto_random_hex(32);
+    if not write_0600(WG_KEY_PATH, key + "\n") { return ""; }
+    audit("TUNNEL_KEYGEN", "wg0 static keypair generated path=" + WG_KEY_PATH + " mode=0600");
+    return key;
+}
+
+fn ensure_master_key() -> string {
+    let existing = read_text(MASTER_PATH).trim();
+    if valid_hex_n(existing, 64) { return existing; }
+    let key = yamos_crypto_random_hex(32);
+    if not write_0600(MASTER_PATH, key + "\n") { return ""; }
+    return key;
+}
+
+/* ---------------- Encrypted host config & peer registry ---------------- */
+
+fn encrypt_blob(plain: string) -> string {
+    let mk = ensure_master_key();
+    if mk == "" { return ""; }
+    let nonce = yamos_crypto_random_hex(12);
+    let aad = hex_encode("yamtunnel-hosts-v1");
+    let pt_hex = hex_encode(plain);
+    let ct = yamos_aes256_gcm_enc(mk, nonce, aad, pt_hex);
+    if ct == "ERR" || ct.len() < 32 { return ""; }
+    return "v1:" + nonce + ":" + ct;
+}
+
+fn decrypt_blob(blob: string) -> string {
+    let t = blob.trim();
+    if not t.starts_with("v1:") { return ""; }
+    let parts = t.split(":");
+    if parts.len() != 3 { return ""; }
+    let mk = ensure_master_key();
+    if mk == "" { return ""; }
+    let aad = hex_encode("yamtunnel-hosts-v1");
+    let data = parts[2];
+    if data.len() < 32 { return ""; }
+    let ct = data.slice(0, data.len() - 32);
+    let tag = data.slice(data.len() - 32, data.len());
+    let pt_hex = yamos_aes256_gcm_dec(mk, parts[1], aad, ct, tag);
+    if pt_hex == "ERR" || pt_hex == "" { return ""; }
+    let dec = hex_decode(pt_hex);
+    let out = "";
+    let i = 0;
+    while i < dec.len() {
+        out = out + chr(dec[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn hosts_load() -> list {
+    let blob = read_text(HOSTS_PATH);
+    if blob == "" { return []; }
+    let plain = decrypt_blob(blob);
+    if plain == "" { return []; }
+    try {
+        let v = json_parse(plain);
+        let out = [];
+        for x in v { out.push(x); }
+        return out;
+    } catch (e) {
+        return [];
+    }
+}
+
+fn hosts_save(hosts: list) -> bool {
+    let enc = encrypt_blob(json_stringify(hosts));
+    if enc == "" { return false; }
+    return write_0600(HOSTS_PATH, enc + "\n");
+}
+
+fn host_find(hid: string) -> map {
+    for h in hosts_load() {
+        if mget_str(h, "id", "") == hid { return h; }
+    }
+    return map();
+}
+
+fn peers_load() -> list {
+    try {
+        let v = json_parse(read_text(PEERS_PATH));
+        let out = [];
+        for x in v { out.push(x); }
+        return out;
+    } catch (e) {
+        return [];
+    }
+}
+
+fn peers_save(peers: list) -> bool {
+    return write_0600(PEERS_PATH, json_stringify(peers) + "\n");
+}
+
+/* ---------------- YamFilter hardening (p5-7) ---------------- */
+
+fn clear_tunnel_rules() {
+    let body = read_text(RULES_PATH);
+    for ln in body.split("\n") {
+        let t = ln.trim();
+        if t != "" {
+            let id = parse_int(t, -1);
+            if id > 0 { let _d = yam_pal_yfw_del_rule(id); }
+        }
+    }
+    let _w = write_file(RULES_PATH, "");
+}
+
+fn add_tracked_rule(action: int, dir: int, proto: int, src_ip: int, src_mask: int,
+                    dst_ip: int, dst_mask: int, dport: int) -> int {
+    let id = yam_pal_yfw_add_rule_full(action, dir, proto, src_ip, src_mask, dst_ip, dst_mask, dport, 0, 0);
+    if id > 0 {
+        let cur = read_text(RULES_PATH);
+        write_file(RULES_PATH, cur + string(id) + "\n");
+    }
+    return id;
+}
+
+fn apply_hard_rules(cfg: map, armed: bool) {
+    clear_tunnel_rules();
+    /* 1. Block link-local / cloud metadata 169.254.169.254 and 169.254.0.0/16 from egress/forward. */
+    let _m1 = add_tracked_rule(1, 2, 0, 0, 0, METADATA_IP, 0xFFFFFFFF, 0);
+    let _m2 = add_tracked_rule(1, 3, 0, 0, 0, METADATA_IP, 0xFFFFFFFF, 0);
+    let _m3 = add_tracked_rule(1, 2, 0, 0, 0, 0xA9FE0000, 0xFFFF0000, 0);
+    /* 2. DNS inside tunnel: allow UDP/53 only toward tunnel DNS IP, drop other outbound UDP/53. */
+    let dns_ip = ipv4_u32(mget_str(cfg, "dns_server", "10.99.100.1"));
+    if dns_ip > 0 {
+        let _a1 = add_tracked_rule(0, 2, 17, 0, 0, dns_ip, 0xFFFFFFFF, 53);
+        let _d1 = add_tracked_rule(1, 2, 17, 0, 0, 0, 0, 53);
+    }
+    /* 3. No NAT hairpin: block FORWARD packets looped from wg0 subnet back to wg0 subnet. */
+    let wg_net = ipv4_u32(mget_str(cfg, "wg_ip", "10.99.100.1")) & 0xFFFFFF00;
+    if wg_net > 0 {
+        let _nh1 = add_tracked_rule(1, 3, 0, wg_net, 0xFFFFFF00, wg_net, 0xFFFFFF00, 0);
+    }
+    if armed {
+        /* Kill-switch: only wg endpoint UDP + loopback may leave physical NIC. */
+        let ep = mget_str(cfg, "wg_endpoint", "");
+        let parts = ep.split(":");
+        if parts.len() == 2 {
+            let ep_ip = ipv4_u32(parts[0]);
+            let ep_port = parse_int(parts[1], 51820);
+            if ep_ip > 0 {
+                let _e1 = add_tracked_rule(0, 2, 17, 0, 0, ep_ip, 0xFFFFFFFF, ep_port);
+            }
+        }
+        /* DNS allow rule for dns_server was already added; loopback allowed */
+        let _lo = add_tracked_rule(0, 2, 0, 0x7F000000, 0xFF000000, 0x7F000000, 0xFF000000, 0);
+        let _drop_all = add_tracked_rule(1, 2, 0, 0, 0, 0, 0, 0);
+    }
+    audit("TUNNEL_KILLSWITCH", "armed=" + string(if armed { 1 } else { 0 }) + " metadata_blocked=1 nat_hairpin=0");
+}
+
+fn hardening_check_map(cfg: map) -> map {
+    /* Evaluate YamFilter verdicts via YFW_CTL_TEST_PKT (1=DROP, 0=ACCEPT). */
+    let meta_drop_out = (yam_pal_yfw_test_packet(2, 6, ipv4_u32(mget_str(cfg, "wg_ip", "10.99.100.1")), METADATA_IP, 443) == 1);
+    let meta_drop_udp = (yam_pal_yfw_test_packet(2, 17, ipv4_u32(mget_str(cfg, "wg_ip", "10.99.100.1")), METADATA_IP, 53) == 1);
+    return map("meta_egress_drop", meta_drop_out, "meta_dns_drop", meta_drop_udp);
+}
+
+/* ---------------- Enrollment tokens (p5-2) ---------------- */
+
+fn enroll_issue(device: string, ttl_s: int) -> string {
+    if not valid_device_name(device) { return "ERR:device_name"; }
+    let ttl = ttl_s;
+    if ttl < 1 { ttl = 300; }
+    if ttl > 600 { ttl = 600; }
+    let token = yamos_crypto_random_hex(16); /* 128-bit */
+    if token.len() != 32 { return "ERR:rng"; }
+    let th = yam_pal_p11_sha256_hex(token);
+    let exp = yamos_unix_time() + ttl;
+    let line = th + ":" + device + ":" + string(exp) + ":0\n";
+    let body = read_text(ENROLL_PATH);
+    if not write_0600(ENROLL_PATH, body + line) { return "ERR:store"; }
+    bump_metric("enroll_issued");
+    audit("TUNNEL_ENROLL_ISSUE", "name=" + device + " ttl=" + string(ttl) + " token_stored=sha256_only");
+    return token;
+}
+
+fn enroll_redeem(token: string, device: string, pubkey: string) -> map {
+    if not valid_hex_n(token, 32) || not valid_device_name(device) || not valid_hex_n(pubkey, 64) {
+        bump_metric("enroll_fail");
+        audit("TUNNEL_ENROLL_FAIL", "reason=malformed");
+        return map("ok", false, "reason", "malformed");
+    }
+    let th = yam_pal_p11_sha256_hex(token);
+    let now = yamos_unix_time();
+    let lines = read_text(ENROLL_PATH).split("\n");
+    let idx = -1;
+    let found_line = "";
+    let i = 0;
+    while i < lines.len() {
+        let ln = lines[i].trim();
+        if ln != "" {
+            let c = ln.split(":");
+            if c.len() >= 4 && c[0] == th {
+                idx = i;
+                found_line = ln;
+                break;
+            }
+        }
+        i = i + 1;
+    }
+    if idx < 0 {
+        bump_metric("enroll_fail");
+        audit("TUNNEL_ENROLL_FAIL", "reason=unknown");
+        return map("ok", false, "reason", "unknown");
+    }
+    let cols = found_line.split(":");
+    if cols[3] == "1" {
+        bump_metric("enroll_fail");
+        audit("TUNNEL_ENROLL_FAIL", "reason=used name=" + device);
+        return map("ok", false, "reason", "used");
+    }
+    if now >= parse_int(cols[2], 0) {
+        bump_metric("enroll_fail");
+        audit("TUNNEL_ENROLL_FAIL", "reason=expired name=" + device);
+        return map("ok", false, "reason", "expired");
+    }
+    if cols[1] != device {
+        bump_metric("enroll_fail");
+        audit("TUNNEL_ENROLL_FAIL", "reason=device name=" + device);
+        return map("ok", false, "reason", "device");
+    }
+
+    /* Single-use: consume token on disk BEFORE registering peer. */
+    lines[idx] = th + ":" + device + ":" + cols[2] + ":1";
+    let rebuilt = "";
+    for ln in lines { rebuilt = rebuilt + ln + "\n"; }
+    if not write_0600(ENROLL_PATH, rebuilt) {
+        return map("ok", false, "reason", "store");
+    }
+
+    let slot = 20 + (peers_load().len() % 200);
+    let base_ip = ipv4_u32("10.99.100.0");
+    let allowed_ip = (base_ip & 0xFFFFFF00) | slot;
+    let pub_last = 0;
+    let pr = peer_register(device, pubkey, allowed_ip);
+    if not bool(mget_bool(pr, "ok", false)) {
+        bump_metric("enroll_fail");
+        return pr;
+    }
+    bump_metric("enroll_ok");
+    audit("TUNNEL_ENROLL_REDEEM", "name=" + device + " ip=" + mget_str(pr, "allowed_ip", ""));
+    return pr;
+}
+
+fn peer_register(name: string, pubkey: string, allowed_ip_u32: int) -> map {
+    if not valid_device_name(name) || not valid_hex_n(pubkey, 64) {
+        return map("ok", false, "reason", "invalid_peer_params");
+    }
+    let peers = peers_load();
+    let out = [];
+    let updated = false;
+    for p in peers {
+        if mget_str(p, "name", "") == name {
+            let np = map("name", name, "pubkey", pubkey, "allowed_ip", allowed_ip_u32, "revoked", false);
+            out.push(np);
+            updated = true;
+        } else {
+            out.push(p);
+        }
+    }
+    if not updated {
+        out.push(map("name", name, "pubkey", pubkey, "allowed_ip", allowed_ip_u32, "revoked", false));
+    }
+    if not peers_save(out) { return map("ok", false, "reason", "save_failed"); }
+    let cfg = load_config();
+    if mget_int(cfg, "enabled", 0) == 1 {
+        let _kp = yam_pal_wg_add_peer(pubkey, "", allowed_ip_u32, 0xFFFFFFFF, 0, 0, mget_int(cfg, "keepalive_s", 25));
+    }
+    let aip_s = ip_to_str(allowed_ip_u32);
+    audit("TUNNEL_PEER_ADD", "name=" + name + " ip=" + aip_s);
+    return map("ok", true, "name", name, "allowed_ip", aip_s, "peer_count", peers_load().len());
+}
+
+fn ip_to_str(u: int) -> string {
+    let a = (u >> 24) & 255;
+    let b = (u >> 16) & 255;
+    let c = (u >> 8) & 255;
+    let d = u & 255;
+    return string(a) + "." + string(b) + "." + string(c) + "." + string(d);
+}
+
+fn peer_revoke(name: string) -> map {
+    let peers = peers_load();
+    let out = [];
+    let found = false;
+    for p in peers {
+        if mget_str(p, "name", "") == name {
+            found = true;
+            let pub = mget_str(p, "pubkey", "");
+            if pub != "" { let _r = yam_pal_wg_del_peer(pub); }
+            out.push(map("name", name, "pubkey", pub, "allowed_ip", mget_int(p, "allowed_ip", 0), "revoked", true));
+        } else {
+            out.push(p);
+        }
+    }
+    if not found { return map("ok", false, "reason", "not_found"); }
+    peers_save(out);
+    bump_metric("peer_revokes");
+    set_state("revoked", "peer_revoked:" + name);
+    audit("TUNNEL_PEER_REVOKE", "name=" + name + " kernel_peer_removed=1");
+    return map("ok", true, "name", name);
+}
+
+/* ---------------- Transport lifecycle & kill-switch (p5-1, p5-2) ---------------- */
+
+fn restore_toml_enabled(en: int, ks: int) {
+    let cfg = load_config();
+    cfg["enabled"] = en;
+    cfg["killswitch"] = ks;
+    let _s = save_config(cfg);
+}
+
+fn cmd_enable() -> map {
+    let cfg = load_config();
+    let wg_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+    if wg_ip == "0.0.0.0" { return map("ok", false, "reason", "wildcard_listener_refused"); }
+    let wg_ip_u32 = ipv4_u32(wg_ip);
+    if wg_ip_u32 < 0 { return map("ok", false, "reason", "bad_wg_ip"); }
+
+    set_state("configuring", "enable_start");
+    let priv = ensure_wg_key();
+    if priv == "" { set_state("degraded", "keygen_failed"); return map("ok", false, "reason", "keygen"); }
+    let pub = yam_pal_wg_pubkey_hex(priv);
+    let mode = mget_str(cfg, "mode", "outbound");
+    let outbound = (mode == "outbound");
+    let flags = if outbound { WG_FLAG_OUTBOUND_ONLY } else { 0 };
+    let port = mget_int(cfg, "wg_listen_port", 51820);
+    let prefix = mget_int(cfg, "wg_prefix", 24);
+
+    let if_id = yam_pal_wg_config(priv, port, wg_ip_u32, prefix, 0, flags);
+    if if_id <= 0 {
+        set_state("degraded", "wg_config_failed");
+        audit("TUNNEL_ENABLE_FAIL", "reason=wg_config rc=" + string(if_id));
+        return map("ok", false, "reason", "wg_config_failed");
+    }
+
+    let cfg_mut = cfg;
+    cfg_mut["enabled"] = 1;
+    save_config(cfg_mut);
+
+    /* Outbound server peer, if configured */
+    let server_pub = mget_str(cfg, "wg_server_pub", "");
+    if outbound && server_pub != "" && valid_hex_n(server_pub, 64) {
+        let ep = mget_str(cfg, "wg_endpoint", "");
+        let eps = ep.split(":");
+        let ep_ip = 0;
+        let ep_port = 51820;
+        if eps.len() == 2 {
+            ep_ip = ipv4_u32(eps[0]);
+            ep_port = parse_int(eps[1], 51820);
+        }
+        if ep_ip > 0 && not is_linklocal_or_meta(ep_ip) {
+            let _ap = yam_pal_wg_add_peer(server_pub, mget_str(cfg, "wg_psk", ""), 0, 0, ep_ip, ep_port, mget_int(cfg, "keepalive_s", 25));
+            let _hs = yam_pal_wg_handshake(server_pub);
+        }
+    }
+
+    /* Re-add non-revoked registered peers */
+    for p in peers_load() {
+        if not mget_bool(p, "revoked", false) {
+            let _ap2 = yam_pal_wg_add_peer(mget_str(p, "pubkey", ""), "", mget_int(p, "allowed_ip", 0), 0xFFFFFFFF, 0, 0, mget_int(cfg, "keepalive_s", 25));
+        }
+    }
+
+    apply_hard_rules(cfg, mget_int(cfg, "killswitch", 0) == 1);
+    let st_name = if mget_int(cfg, "killswitch", 0) == 1 { "killswitch" } else { "active" };
+    set_state(st_name, "wg0_up");
+    let st = load_state();
+    st["listen_ip"] = wg_ip;
+    st["gateway_port"] = mget_int(cfg, "gateway_port", 8443);
+    st["peer_count"] = peers_load().len();
+    save_state(st);
+    audit("TUNNEL_ENABLE", "mode=" + mode + " outbound_only=" + string(if outbound { 1 } else { 0 }) + " gateway_bind=" + wg_ip + " listener_physical_nic=0");
+    audit_flush();
+    return map("ok", true, "state", st_name, "pubkey", pub, "if_id", if_id);
+}
+
+fn cmd_disable() -> map {
+    let _w = write_file(STOP_PATH, "1\n");
+    let _d = yam_pal_wg_disable();
+    clear_tunnel_rules();
+    let cfg = load_config();
+    cfg["enabled"] = 0;
+    cfg["killswitch"] = 0;
+    save_config(cfg);
+    set_state("disabled", "admin_disable");
+    audit("TUNNEL_DISABLE", "wg0_down=1 rules_removed=1");
+    audit_flush();
+    return map("ok", true, "state", "disabled");
+}
+
+fn cmd_killswitch(armed: bool) -> map {
+    let cfg = load_config();
+    cfg["killswitch"] = if armed { 1 } else { 0 };
+    save_config(cfg);
+    if mget_int(cfg, "enabled", 0) == 1 {
+        apply_hard_rules(cfg, armed);
+    } else {
+        clear_tunnel_rules();
+    }
+    let stn = if armed { "killswitch" } else { "active" };
+    if mget_int(cfg, "enabled", 0) == 1 { set_state(stn, "killswitch_toggle"); }
+    audit_flush();
+    return map("ok", true, "armed", armed, "check", hardening_check_map(cfg));
+}
+
+fn cmd_wg_loopback() -> map {
+    let kernel_mask = yam_pal_wg_selftest();
+    if kernel_mask != 127 {
+        return map("ok", false, "reason", "kernel_selftest", "mask", kernel_mask);
+    }
+    /* Real two-party Noise_IK handshake over wg0 on 127.0.0.1 UDP. */
+    let lb_raw = yam_pal_wg_loopback_test();
+    let lbp = lb_raw.split(":");
+    let hs_rc = if lbp.len() >= 4 { parse_int(lbp[0], -1) } else { -1 };
+    let est = if lbp.len() >= 4 { parse_int(lbp[1], 0) == 1 } else { false };
+    let lb_resp = if lbp.len() >= 4 { parse_int(lbp[2], 0) } else { -1 };
+    let lb_cb = if lbp.len() >= 4 { parse_int(lbp[3], 0) } else { -1 };
+    audit("TUNNEL_SELFTEST", "wg_loopback=" + string(if est { "pass" } else { "fail" }) + " kernel_mask=" + string(kernel_mask));
+    audit_flush();
+    return map("ok", est, "kernel_selftest_mask", kernel_mask, "handshake_rc", hs_rc, "established", est, "lb_resp", lb_resp, "lb_cb", lb_cb);
+}
+
+/* ---------------- Connectors & host onboarding (p5-4, p5-5, p5-6) ---------------- */
+
+fn host_public_view(h: map) -> map {
+    let kind = mget_str(h, "kind", "");
+    return map("id", mget_str(h, "id", ""),
+               "kind", kind,
+               "name", mget_str(h, "name", ""),
+               "endpoint", mget_str(h, "endpoint", mget_str(h, "socket", "")),
+               "secret", "***",
+               "pin_sha256", mget_str(h, "pin_sha256", ""),
+               "views", mget_str(h, "views", ""),
+               "allow_control", mget_bool(h, "allow_control", false));
+}
+
+fn parse_host_port(url: string) -> map {
+    if not url.starts_with("https://") { return map(); }
+    let rest = url.slice(8, url.len());
+    let slash = str_find(rest, "/");
+    let hp = if slash >= 0 { rest.slice(0, slash) } else { rest };
+    let col = str_find(hp, ":");
+    let host = if col > 0 { hp.slice(0, col) } else { hp };
+    let port = if col > 0 { parse_int(hp.slice(col + 1, hp.len()), 8006) } else { 8006 };
+    return map("host", host, "port", port);
+}
+
+fn http_status_code(raw: string) -> int {
+    let nl = str_find(raw, "\r\n");
+    if nl < 0 { return 0; }
+    let first = raw.slice(0, nl);
+    let parts = first.split(" ");
+    if parts.len() >= 2 { return parse_int(parts[1], 0); }
+    return 0;
+}
+
+fn http_split_body(raw: string) -> string {
+    let sep = str_find(raw, "\r\n\r\n");
+    if sep < 0 { return raw; }
+    return raw.slice(sep + 4, raw.len());
+}
+
+fn docker_engine_request(h: map, method: string, path: string, body_str: string, demux_logs: int) -> map {
+    let ep = mget_str(h, "endpoint", mget_str(h, "socket", ""));
+    let pin = mget_str(h, "pin_sha256", "");
+    if not yam_pal_docker_endpoint_valid(ep, pin) {
+        return map("ok", false, "status", 403, "reason", "bad_endpoint");
+    }
+    if ep.starts_with("https://") && pin.len() != 64 {
+        bump_metric("pin_fail");
+        return map("ok", false, "status", 403, "reason", "pin_required");
+    }
+    let body_len = body_str.len();
+    let req = method + " " + path + " HTTP/1.1\r\nHost: docker\r\nUser-Agent: yamtunnel/1.1\r\n" +
+              "Content-Type: application/json\r\nContent-Length: " + string(body_len) +
+              "\r\nConnection: close\r\n\r\n" + body_str;
+    bump_metric("upstream_calls");
+    let raw = yam_pal_tunnel_http_request(ep, pin, req, 131072, demux_logs);
+    if raw.starts_with("ERR:pin_mismatch") {
+        bump_metric("pin_fail");
+        audit("CONNECTOR_TLS_PIN_FAIL", "kind=docker ep=" + short_str(ep, 64));
+        return map("ok", false, "status", 502, "reason", "tls_pin_mismatch");
+    }
+    if raw.starts_with("ERR:") {
+        return map("ok", false, "status", 502, "reason", short_str(raw, 64));
+    }
+    let code = http_status_code(raw);
+    let body = http_split_body(raw);
+    return map("ok", (code >= 200 && code < 300), "status", code, "body", body);
+}
+
+fn host_test_conn(h: map) -> map {
+    let kind = mget_str(h, "kind", "");
+    if kind == "docker" {
+        let ping = docker_engine_request(h, "GET", "/_ping", "", 0);
+        if not mget_bool(ping, "ok", false) {
+            return map("ok", false, "status", mget_int(ping, "status", 0),
+                       "reason", mget_str(ping, "reason", "ping_failed"));
+        }
+        let ver = docker_engine_request(h, "GET", "/version", "", 0);
+        return map("ok", mget_bool(ver, "ok", false), "status", mget_int(ver, "status", 0),
+                   "reason", mget_str(ver, "reason", ""),
+                   "version", short_str(mget_str(ver, "body", ""), 256));
+    }
+    return map("ok", false, "reason", "unknown_kind");
+}
+
+fn views_has(views_csv: string, want: string) -> bool {
+    let parts = views_csv.split(",");
+    for p in parts { if p.trim() == want { return true; } }
+    return false;
+}
+
+fn host_add(spec: map, test_first: bool) -> map {
+    let kind = mget_str(spec, "kind", "");
+    let name = mget_str(spec, "name", "");
+    if kind != "docker" {
+        bump_metric("ssrf_denied");
+        audit("CONNECTOR_ONBOARD_DENY", "reason=kind");
+        return map("ok", false, "reason", "invalid_kind");
+    }
+    if not valid_device_name(name) {
+        return map("ok", false, "reason", "invalid_name");
+    }
+    let id = kind + "-" + yamos_crypto_random_hex(4);
+    let views = mget_str(spec, "views", "containers,logs,stats,inspect,images");
+    let h = map("id", id, "kind", kind, "name", name, "views", views,
+                "allow_control", mget_bool(spec, "allow_control", false),
+                "pin_sha256", mget_str(spec, "pin_sha256", ""));
+
+    let ep = mget_str(spec, "endpoint", mget_str(spec, "socket", ""));
+    let pin = mget_str(spec, "pin_sha256", "");
+    if not yam_pal_docker_endpoint_valid(ep, pin) {
+        bump_metric("ssrf_denied");
+        audit("CONNECTOR_SSRF_DENY", "reason=invalid_docker_endpoint");
+        return map("ok", false, "reason", "invalid_docker_endpoint");
+    }
+    h["socket"] = ep;
+    h["endpoint"] = ep;
+    h["pin_sha256"] = pin;
+
+    if test_first {
+        let t = host_test_conn(h);
+        if not mget_bool(t, "ok", false) {
+            audit("CONNECTOR_ONBOARD_FAIL", "id=" + id + " reason=" + mget_str(t, "reason", "") + " status=" + string(mget_int(t, "status", 0)));
+            return map("ok", false, "reason", "connection_test_failed", "detail", t, "id", id);
+        }
+        h["test_status"] = mget_int(t, "status", 200);
+    }
+
+    let all = hosts_load();
+    all.push(h);
+    if not hosts_save(all) { return map("ok", false, "reason", "encrypted_save_failed"); }
+    audit("CONNECTOR_ONBOARD", "kind=" + kind + " id=" + id + " encrypted=1 mode=0600 secret_persisted_enc=1");
+    let res = host_public_view(h);
+    res["ok"] = true;
+    res["mode"] = yam_pal_p10_file_mode(HOSTS_PATH);
+    return res;
+}
+
+fn host_remove(hid: string) -> map {
+    let all = hosts_load();
+    let out = [];
+    let found = false;
+    for h in all {
+        if mget_str(h, "id", "") == hid { found = true; }
+        else { out.push(h); }
+    }
+    if not found { return map("ok", false, "reason", "not_found"); }
+    hosts_save(out);
+    audit("CONNECTOR_REMOVE", "id=" + hid);
+    return map("ok", true, "id", hid);
+}
+
+fn host_update(hid: string, allow_ctrl_s: string, new_name: string, new_ep: string, new_pin: string) -> map {
+    let all = hosts_load();
+    let out = [];
+    let updated = map();
+    let found = false;
+    for h in all {
+        if mget_str(h, "id", "") == hid {
+            found = true;
+            let nh = h;
+            if new_name != "" && valid_device_name(new_name) { nh["name"] = new_name; }
+            if allow_ctrl_s == "1" || allow_ctrl_s == "true" { nh["allow_control"] = true; }
+            elif allow_ctrl_s == "0" || allow_ctrl_s == "false" { nh["allow_control"] = false; }
+            let eff_ep = if new_ep != "" { new_ep } else { mget_str(nh, "endpoint", "") };
+            let eff_pin = if new_pin != "" { new_pin } else { mget_str(nh, "pin_sha256", "") };
+            if not yam_pal_docker_endpoint_valid(eff_ep, eff_pin) {
+                return map("ok", false, "reason", "invalid_docker_endpoint");
+            }
+            nh["endpoint"] = eff_ep;
+            nh["socket"] = eff_ep;
+            nh["pin_sha256"] = eff_pin;
+            updated = nh;
+            out.push(nh);
+        } else {
+            out.push(h);
+        }
+    }
+    if not found { return map("ok", false, "reason", "not_found"); }
+    if not hosts_save(out) { return map("ok", false, "reason", "encrypted_save_failed"); }
+    audit("CONNECTOR_UPDATE", "id=" + hid);
+    let res = host_public_view(updated);
+    res["ok"] = true;
+    return res;
+}
+
+/* ---------------- Phase N3: published site exposure routes ---------------- */
+
+fn route_host_ok(h: string) -> bool {
+    if h == "" || h.len() > 253 { return false; }
+    let i = 0;
+    while i < h.len() {
+        let c = ord(h.slice(i, i + 1));
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
+                 c == 45 || c == 46 || c == 95;
+        if not ok { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn route_target_ok(t: string) -> bool {
+    if t == "" || t.len() > 64 { return false; }
+    let colon = -1;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        let ok = (c >= 48 && c <= 57) || c == 46 || c == 58 || c == 45 ||
+                 (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+        if not ok { return false; }
+        if c == 58 { colon = i; }
+        i = i + 1;
+    }
+    if colon <= 0 || colon >= t.len() - 1 { return false; }
+    return true;
+}
+
+fn routes_load() -> list {
+    let raw = read_text(ROUTES_PATH);
+    if raw == "" { return []; }
+    try {
+        let v = json_parse(raw);
+        let out = [];
+        for x in v { out.push(x); }
+        return out;
+    } catch (e) {
+        return [];
+    }
+}
+
+fn routes_save(routes: list) -> bool {
+    let _d = dir_create(TUN_DIR);
+    return write_0600(ROUTES_PATH, json_stringify(routes) + "\n");
+}
+
+fn route_publish(host: string, target: string, site_id: string) -> map {
+    if not route_host_ok(host) { return map("ok", false, "reason", "invalid_host"); }
+    if not route_target_ok(target) { return map("ok", false, "reason", "invalid_target"); }
+    let routes = routes_load();
+    let idx = -1;
+    let i = 0;
+    while i < routes.len() {
+        if mget_str(routes[i], "host", "") == host { idx = i; }
+        i = i + 1;
+    }
+    let entry = map("host", host, "target", target, "site_id", site_id, "published_ms", now_ms());
+    let out = [];
+    i = 0;
+    while i < routes.len() {
+        if i == idx { out.push(entry); } else { out.push(routes[i]); }
+        i = i + 1;
+    }
+    if idx < 0 { out.push(entry); }
+    if not routes_save(out) { return map("ok", false, "reason", "routes_write_failed"); }
+    audit("TUNNEL_ROUTE_PUBLISH", "host=" + host + " target=" + target + " site=" + site_id);
+    audit_flush();
+    return map("ok", true, "host", host, "target", target, "site_id", site_id,
+               "published_ms", int(entry["published_ms"]), "count", out.len());
+}
+
+fn route_unpublish(host: string) -> map {
+    if not route_host_ok(host) { return map("ok", false, "reason", "invalid_host"); }
+    let routes = routes_load();
+    let keep = [];
+    let removed = false;
+    for r in routes {
+        if mget_str(r, "host", "") == host { removed = true; } else { keep.push(r); }
+    }
+    if not routes_save(keep) { return map("ok", false, "reason", "routes_write_failed"); }
+    audit("TUNNEL_ROUTE_UNPUBLISH", "host=" + host + " removed=" + string(removed));
+    audit_flush();
+    return map("ok", true, "host", host, "removed", removed, "count", keep.len());
+}
+
+fn docker_proxy_body(hid: string, method: string, full_path: string, body_str: string) -> map {
+    let h = host_find(hid);
+    if mget_str(h, "kind", "") != "docker" { return map("ok", false, "status", 404, "reason", "docker_host_not_found"); }
+    let allow_ctrl = mget_bool(h, "allow_control", false);
+    let ctrl_flag = if allow_ctrl { 1 } else { 0 };
+    let rc = yam_pal_docker_policy_check(method, full_path, ctrl_flag);
+    if rc != 0 {
+        bump_metric("requests_denied");
+        bump_metric("path_denied");
+        let rsn = yam_pal_docker_policy_reason(rc);
+        audit("CONNECTOR_DENY", "kind=docker id=" + hid + " method=" + method + " reason=" + rsn);
+        return map("ok", false, "status", 403, "reason", rsn);
+    }
+    /* Hard C JSON safety scan on POST /containers/create (blocks Privileged/Binds/host namespaces). */
+    if method == "POST" && full_path.contains("/containers/create") {
+        let brc = yam_pal_docker_create_body_safe(body_str);
+        if brc != 0 {
+            bump_metric("requests_denied");
+            let brsn = yam_pal_docker_policy_reason(brc);
+            audit("CONNECTOR_DENY", "kind=docker id=" + hid + " method=POST reason=" + brsn);
+            return map("ok", false, "status", 403, "reason", brsn);
+        }
+    }
+    let is_logs = if full_path.contains("/logs") { 1 } else { 0 };
+    let r = docker_engine_request(h, method, full_path, body_str, is_logs);
+    if not mget_bool(r, "ok", false) {
+        let st = mget_int(r, "status", 0);
+        if st == 403 {
+            audit("CONNECTOR_DENY", "kind=docker id=" + hid + " reason=upstream_denied");
+        }
+    }
+    return r;
+}
+
+fn docker_proxy(hid: string, method: string, full_path: string) -> map {
+    return docker_proxy_body(hid, method, full_path, "");
+}
+
+/* ---------------- Auth: Argon2id + TOTP + session store (p5-3) ---------------- */
+
+fn secure_cmp(a: string, b: string) -> bool {
+    if a.len() != b.len() { return false; }
+    let diff = 0;
+    let i = 0;
+    while i < a.len() {
+        diff = diff | (ord(a.slice(i, i + 1)) ^ ord(b.slice(i, i + 1)));
+        i = i + 1;
+    }
+    return diff == 0;
+}
+
+fn u64_be_hex16(v: int) -> string {
+    let h = "0123456789abcdef";
+    let out = "";
+    let i = 0;
+    while i < 16 {
+        let shift = (15 - i) * 4;
+        let nib = (v >> shift) & 15;
+        out = out + h.slice(nib, nib + 1);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn totp_at_step(secret_hex: string, step: int) -> string {
+    let mac_hex = yamos_hmac_sha1(secret_hex, u64_be_hex16(step));
+    if mac_hex == "ERR" || mac_hex.len() != 40 { return "------"; }
+    let mb = hex_decode(mac_hex);
+    let off = mb[19] & 15;
+    let bin_code = ((mb[off] & 127) << 24) | ((mb[off + 1] & 255) << 16) |
+                   ((mb[off + 2] & 255) << 8) | (mb[off + 3] & 255);
+    let otp = bin_code % 1000000;
+    let s = string(otp);
+    while s.len() < 6 { s = "0" + s; }
+    return s;
+}
+
+fn verify_totp(secret_hex: string, code: string) -> bool {
+    if secret_hex == "-" || secret_hex == "" { return true; }
+    if code.len() != 6 { return false; }
+    let step = yamos_unix_time() / 30;
+    let delta = -1;
+    while delta <= 1 {
+        if secure_cmp(totp_at_step(secret_hex, step + delta), code) { return true; }
+        delta = delta + 1;
+    }
+    return false;
+}
+
+fn load_sessions() -> list {
+    try {
+        let v = json_parse(read_text(SESS_PATH));
+        let out = [];
+        for x in v { out.push(x); }
+        return out;
+    } catch (e) {
+        return [];
+    }
+}
+
+fn write_sessions(ss: list) {
+    let _w = write_0600(SESS_PATH, json_stringify(ss) + "\n");
+}
+
+fn session_create(user: string, uid: int) -> map {
+    let sid = yamos_crypto_random_hex(32);
+    let csrf = yamos_crypto_random_hex(16);
+    let ss = [];
+    let now = yamos_unix_time();
+    for old in load_sessions() {
+        if mget_int(old, "exp", 0) > now { ss.push(old); }
+    }
+    ss.push(map("sid_hash", yam_pal_p11_sha256_hex(sid), "csrf", csrf, "user", user,
+                "uid", uid, "exp", now + 1800));
+    write_sessions(ss);
+    audit("TUNNEL_LOGIN", "user=" + user + " uid=" + string(uid) + " method=argon2id");
+    audit_flush();
+    return map("sid", sid, "csrf", csrf, "user", user);
+}
+
+let g_login_fails = map();
+let g_login_lock_until = map();
+let g_rate_window_start = 0;
+let g_rate_window_count = 0;
+
+fn rate_allow(bucket: string) -> bool {
+    let now = now_ms();
+    let win = load_runtime_rate(bucket);
+    if now - mget_int(win, "start", 0) > 10000 {
+        win["start"] = now;
+        win["count"] = 0;
+    }
+    let lim = if bucket == "auth" { 30 } else { mget_int(load_config(), "rate_limit", 160) };
+    win["count"] = mget_int(win, "count", 0) + 1;
+    save_runtime_rate(bucket, win);
+    if mget_int(win, "count", 0) > lim {
+        bump_metric("rate_limited");
+        audit("TUNNEL_GATEWAY_RATELIMIT", "bucket=" + bucket + " limit=" + string(lim));
+        return false;
+    }
+    return true;
+}
+
+let g_rate_buckets = map();
+
+fn load_runtime_rate(bucket: string) -> map {
+    if not g_rate_buckets.contains(bucket) { return map("start", now_ms(), "count", 0); }
+    return g_rate_buckets[bucket];
+}
+
+fn save_runtime_rate(bucket: string, m: map) {
+    g_rate_buckets[bucket] = m;
+}
+
+fn json_str(s: string) -> string {
+    let out = "\"";
+    let i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        let c = ord(ch);
+        if ch == "\"" { out = out + "\\\""; }
+        elif ch == "\\" { out = out + "\\\\"; }
+        elif ch == "\n" { out = out + "\\n"; }
+        elif ch == "\r" { out = out + "\\r"; }
+        elif c >= 32 { out = out + ch; }
+        i = i + 1;
+    }
+    return out + "\"";
+}
+
+fn httpd_loopback_login(user: string, password: string, totp: string) -> map {
+    /* Reuse httpd's real Argon2id+TOTP login via loopback HTTP (never read shadow). */
+    let port = 80;
+    let fd = yamos_tcp_connect("127.0.0.1", port);
+    if fd < 0 { return map("ok", false, "status", 502, "reason", "httpd_unreachable"); }
+    let payload = "{\"user\":" + json_str(user) + ",\"password\":" + json_str(password) + ",\"totp\":" + json_str(totp) + "}";
+    let req = "POST /api/admin/login HTTP/1.1\r\nHost: 127.0.0.1:80\r\nContent-Type: application/json\r\n" +
+              "Content-Length: " + string(payload.len()) + "\r\nConnection: close\r\n\r\n" + payload;
+    let _w = yamos_fd_write_str(fd, req);
+    let raw = "";
+    let idle = 0;
+    while idle < 300 {
+        let rr = yamos_fd_read_str(fd, 8192);
+        if rr == "EOF" { break; }
+        if rr == "" { idle = idle + 1; yamos_sleep_ms(5); continue; }
+        if rr.starts_with("OK:") { raw = raw + rr.slice(3, rr.len()); idle = 0; }
+    }
+    let _c = yamos_fd_close(fd);
+    let code = http_status_code(raw);
+    let b = http_split_body(raw);
+    if code != 200 { return map("ok", false, "status", code, "reason", "admin_login_failed"); }
+
+    let csrf = "";
+    try {
+        let m = json_parse(b);
+        csrf = mget_str(m, "csrf", "");
+    } catch (e) { csrf = ""; }
+    let sid = "";
+    for ln in raw.split("\r\n") {
+        let l = ln.lower();
+        if l.starts_with("set-cookie:") {
+            let p = str_find(ln, "yam_admin_sid=");
+            if p >= 0 {
+                let rem = ln.slice(p + 14, ln.len());
+                let sc = str_find(rem, ";");
+                sid = if sc > 0 { rem.slice(0, sc) } else { rem };
+                sid = sid.trim();
+            }
+        }
+    }
+    if sid.len() != 64 || csrf.len() != 32 { return map("ok", false, "status", 502, "reason", "bad_login_response"); }
+    return map("ok", true, "sid", sid, "csrf", csrf);
+}
+
+fn httpd_loopback_logout(sid: string, csrf: string) -> bool {
+    let fd = yamos_tcp_connect("127.0.0.1", 80);
+    if fd < 0 { return false; }
+    let req = "POST /api/admin/logout HTTP/1.1\r\nHost: 127.0.0.1:80\r\n" +
+              "Cookie: yam_admin_sid=" + sid + "\r\n" +
+              "X-Yam-CSRF: " + csrf + "\r\n" +
+              "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    let _w = yamos_fd_write_str(fd, req);
+    let raw = "";
+    let idle = 0;
+    while idle < 200 {
+        let rr = yamos_fd_read_str(fd, 4096);
+        if rr == "EOF" { break; }
+        if rr == "" { idle = idle + 1; yamos_sleep_ms(5); continue; }
+        if rr.starts_with("OK:") { raw = raw + rr.slice(3, rr.len()); idle = 0; }
+    }
+    let _c = yamos_fd_close(fd);
+    return http_status_code(raw) == 200;
+}
+
+fn gateway_login(user: string, password: string, totp: string) -> map {
+    if not rate_allow("auth") { return map("ok", false, "status", 429, "reason", "rate_limited"); }
+    let lr = httpd_loopback_login(user, password, totp);
+    if not mget_bool(lr, "ok", false) {
+        bump_metric("auth_fail");
+        let code = mget_int(lr, "status", 401);
+        return map("ok", false, "status", if code == 429 { 429 } else { 401 }, "reason", mget_str(lr, "reason", "unauthorized"));
+    }
+    let sid = mget_str(lr, "sid", "");
+    let csrf = mget_str(lr, "csrf", "");
+    let now = yamos_unix_time();
+    let ss = [];
+    for old in load_sessions() {
+        if mget_int(old, "exp", 0) > now { ss.push(old); }
+    }
+    ss.push(map("sid_hash", yam_pal_p11_sha256_hex(sid), "csrf", csrf, "user", user,
+                "uid", 0, "exp", now + 1800));
+    write_sessions(ss);
+    bump_metric("requests_ok");
+    audit("TUNNEL_LOGIN", "user=" + user + " via=httpd_admin_session argon2id=true");
+    audit_flush();
+    return map("ok", true, "status", 200, "sid", sid, "csrf", csrf);
+}
+
+fn session_verify(cookie_sid: string) -> map {
+    if not valid_hex_n(cookie_sid, 64) { return map(); }
+    let want_hash = yam_pal_p11_sha256_hex(cookie_sid);
+    let now = yamos_unix_time();
+    for s in load_sessions() {
+        if mget_int(s, "exp", 0) > now && mget_str(s, "sid_hash", "") == want_hash {
+            return s;
+        }
+    }
+    /* Also accept shared /admin sessions exported by httpd */
+    let ad = read_text("/etc/yamos/tunnel/httpd_sessions.json");
+    if ad != "" {
+        try {
+            let arr = json_parse(ad);
+            for row in arr {
+                let sid_plain = mget_str(row, "sid", "");
+                if sid_plain != cookie_sid { continue; }
+                return map("csrf", mget_str(row, "csrf", ""), "user", mget_str(row, "user", "admin"),
+                           "uid", mget_int(row, "uid", 0), "exp", now + 1800, "src", "httpd");
+            }
+        } catch (e) { }
+    }
+    return map();
+}
+
+/* ---------------- HTTP request parsing & routing (p5-3) ---------------- */
+
+fn parse_headers(header_block: string) -> map {
+    let m = map();
+    let lines = header_block.split("\r\n");
+    let i = 1;
+    while i < lines.len() {
+        let ln = lines[i];
+        if ln != "" {
+            let colon = str_find(ln, ":");
+            if colon > 0 {
+                let k = ln.slice(0, colon).trim().lower();
+                let v = short_str(ln.slice(colon + 1, ln.len()).trim(), 2048);
+                m[k] = v;
+            }
+        }
+        i = i + 1;
+    }
+    return m;
+}
+
+fn hget(h: map, k: string) -> string {
+    if not h.contains(k) { return ""; }
+    return string(h[k]);
+}
+
+fn gateway_reply(status: int, body: string) -> map {
+    return map("status", status, "body", body);
+}
+
+fn gateway_json(status: int, m: map) -> map {
+    let j = try_json(m);
+    return map("status", status, "body", j);
+}
+
+fn try_json(m: map) -> string {
+    try { return json_stringify(m); } catch (e) { return "{\"ok\":false}"; }
+}
+
+fn gateway_dispatch(method: string, target: string, hdrs: map, body: string, cfg: map) -> map {
+    /* Per-route allowlist: path must be in our explicit tunnel API namespace. */
+    if not target.starts_with("/api/tunnel/") {
+        bump_metric("requests_denied");
+        audit("TUNNEL_GATEWAY_ROUTE_DENY", "target=" + short_str(target, 120));
+        return gateway_json(404, map("ok", false, "reason", "route_not_allowlisted"));
+    }
+    let qmark = str_find(target, "?");
+    let path = if qmark >= 0 { target.slice(0, qmark) } else { target };
+    let query = if qmark >= 0 { target.slice(qmark + 1, target.len()) } else { "" };
+
+    if path == "/api/tunnel/login" && method == "POST" {
+        let bmap = map();
+        try { bmap = json_parse(body); } catch (e) { bmap = map(); }
+        let user = mget_str(bmap, "user", "");
+        let pw = mget_str(bmap, "password", "");
+        let totp = mget_str(bmap, "totp", "");
+        let res = gateway_login(user, pw, totp);
+        if mget_bool(res, "ok", false) {
+            bump_metric("requests_ok");
+            return map("status", 200, "body", json_stringify(res),
+                       "cookie", "yamtunnel_sid=" + mget_str(res, "sid", "") + "; Path=/; HttpOnly; Secure; SameSite=Strict");
+        }
+        return gateway_json(mget_int(res, "status", 401), map("ok", false, "reason", mget_str(res, "reason", "unauthorized")));
+    }
+
+    /* Everything below requires an authenticated admin session. */
+    let cookie = hget(hdrs, "cookie");
+    let sid = extract_sid(cookie);
+    let sess = session_verify(sid);
+    if not sess.contains("csrf") {
+        bump_metric("auth_fail");
+        audit("TUNNEL_GATEWAY_AUTH_DENY", "path=" + path);
+        return gateway_json(401, map("ok", false, "reason", "authentication_required"));
+    }
+
+    if method == "POST" {
+        if not secure_cmp(hget(hdrs, "x-csrf-token"), mget_str(sess, "csrf", "")) {
+            bump_metric("csrf_deny");
+            audit("TUNNEL_GATEWAY_CSRF_DENY", "path=" + path + " user=" + mget_str(sess, "user", ""));
+            return gateway_json(403, map("ok", false, "reason", "csrf_invalid"));
+        }
+        let origin = hget(hdrs, "origin");
+        let gw_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+        let gw_port = mget_int(cfg, "gateway_port", 8443);
+        let exp_o1 = "https://" + gw_ip + ":" + string(gw_port);
+        let exp_o2 = "https://" + gw_ip;
+        if origin != exp_o1 && origin != exp_o2 {
+            bump_metric("origin_deny");
+            audit("TUNNEL_GATEWAY_ORIGIN_DENY", "origin=" + short_str(origin, 80));
+            return gateway_json(403, map("ok", false, "reason", "origin_denied"));
+        }
+    }
+
+    if path == "/api/tunnel/logout" && method == "POST" {
+        let want = yam_pal_p11_sha256_hex(sid);
+        let keep = [];
+        for old in load_sessions() {
+            if mget_str(old, "sid_hash", "") != want { keep.push(old); }
+        }
+        write_sessions(keep);
+        /* Revoke the underlying httpd admin session too, otherwise the
+         * shared-session fallback would still accept the logged-out cookie. */
+        let _hl = httpd_loopback_logout(sid, mget_str(sess, "csrf", ""));
+        audit("TUNNEL_LOGOUT", "user=" + mget_str(sess, "user", ""));
+        return gateway_json(200, map("ok", true));
+    }
+    if method == "GET" && path == "/api/tunnel/status" {
+        bump_metric("requests_ok");
+        return gateway_json(200, status_map());
+    }
+    if method == "GET" && path == "/api/tunnel/metrics" {
+        bump_metric("requests_ok");
+        return gateway_json(200, map("ok", true, "metrics", load_metrics(), "wg", wg_stats_map()));
+    }
+    if method == "POST" && path == "/api/tunnel/killswitch" {
+        let bm = map();
+        try { bm = json_parse(body); } catch (e) { bm = map(); }
+        let armed = mget_bool(bm, "armed", false);
+        let r = cmd_killswitch(armed);
+        bump_metric("requests_ok");
+        return gateway_json(200, r);
+    }
+    if method == "POST" && path == "/api/tunnel/peers" {
+        let bm = map();
+        try { bm = json_parse(body); } catch (e) { bm = map(); }
+        let r = peer_register(mget_str(bm, "name", ""), mget_str(bm, "pubkey", ""), ipv4_u32(mget_str(bm, "allowed_ip", "10.99.100.50")));
+        bump_metric("requests_ok");
+        return gateway_json(200, r);
+    }
+    if method == "POST" && path == "/api/tunnel/revoke" {
+        let bm = map();
+        try { bm = json_parse(body); } catch (e) { bm = map(); }
+        let r = peer_revoke(mget_str(bm, "name", ""));
+        bump_metric("requests_ok");
+        return gateway_json(200, r);
+    }
+    if method == "GET" && path == "/api/tunnel/hosts" {
+        let out = [];
+        for h in hosts_load() { out.push(host_public_view(h)); }
+        bump_metric("requests_ok");
+        return gateway_json(200, map("ok", true, "hosts", out));
+    }
+    if method == "POST" && path == "/api/tunnel/hosts" {
+        let bm = map();
+        try { bm = json_parse(body); } catch (e) { bm = map(); }
+        let r = host_add(bm, true);
+        if mget_bool(r, "ok", false) { bump_metric("requests_ok"); }
+        return gateway_json(if mget_bool(r, "ok", false) { 200 } else { 400 }, r);
+    }
+    if method == "POST" && path == "/api/tunnel/hosts/test" {
+        let bm = map();
+        try { bm = json_parse(body); } catch (e) { bm = map(); }
+        let h = host_find(mget_str(bm, "id", ""));
+        if not h.contains("kind") { return gateway_json(404, map("ok", false, "reason", "host_not_found")); }
+        return gateway_json(200, host_test_conn(h));
+    }
+    if method == "POST" && path == "/api/tunnel/hosts/remove" {
+        let bm = map();
+        try { bm = json_parse(body); } catch (e) { bm = map(); }
+        let r = host_remove(mget_str(bm, "id", ""));
+        return gateway_json(if mget_bool(r, "ok", false) { 200 } else { 404 }, r);
+    }
+
+    /* Host-scoped connector routes: /api/tunnel/hosts/<hid>/<sub> */
+    let prefix = "/api/tunnel/hosts/";
+    if path.starts_with(prefix) {
+        let rest = path.slice(prefix.len(), path.len());
+        let slash = str_find(rest, "/");
+        if slash > 0 {
+            let hid = rest.slice(0, slash);
+            let sub = rest.slice(slash + 1, rest.len());
+            if sub == "docker" && method == "POST" {
+                let bm = map();
+                try { bm = json_parse(body); } catch (e) { bm = map(); }
+                let r = docker_proxy(hid, mget_str(bm, "method", "GET"), mget_str(bm, "path", "/containers/json"));
+                return gateway_json(mget_int(r, "status", 200), map("ok", mget_bool(r, "ok", false), "data", parse_body_json_or_str(mget_str(r, "body", "")), "reason", mget_str(r, "reason", "")));
+            }
+            /* Friendly allowlisted Docker convenience routes */
+            if sub == "containers" && method == "GET" {
+                let r = docker_proxy(hid, "GET", "/containers/json?all=1");
+                return gateway_json(mget_int(r, "status", 200), map("ok", mget_bool(r, "ok", false), "data", parse_body_json_or_str(mget_str(r, "body", ""))));
+            }
+            if sub.starts_with("containers/") {
+                let tail = sub.slice(12, sub.len()); /* <cid>/<op> */
+                let sl2 = str_find(tail, "/");
+                if sl2 > 0 {
+                    let cid = tail.slice(0, sl2);
+                    let op = tail.slice(sl2 + 1, tail.len());
+                    let dpath = "";
+                    if op == "inspect" { dpath = "/containers/" + cid + "/json"; }
+                    elif op == "logs" || op == "stats" { dpath = "/containers/" + cid + "/" + op; }
+                    elif (op == "start" || op == "stop") && method == "POST" { dpath = "/containers/" + cid + "/" + op; }
+                    if dpath != "" {
+                        let r = docker_proxy(hid, method, dpath);
+                        return gateway_json(mget_int(r, "status", 200), map("ok", mget_bool(r, "ok", false), "data", parse_body_json_or_str(mget_str(r, "body", "")), "reason", mget_str(r, "reason", "")));
+                    }
+                }
+            }
+        }
+    }
+
+    bump_metric("requests_denied");
+    audit("TUNNEL_GATEWAY_ROUTE_DENY", "path=" + short_str(path, 120));
+    return gateway_json(404, map("ok", false, "reason", "route_not_allowlisted"));
+}
+
+fn query_val(query: string, key: string) -> string {
+    let parts = query.split("&");
+    for p in parts {
+        let eq = str_find(p, "=");
+        if eq > 0 && p.slice(0, eq) == key { return p.slice(eq + 1, p.len()); }
+    }
+    return "";
+}
+
+fn parse_body_json_or_str(body: string) -> string {
+    if body == "" { return ""; }
+    let t = body.trim();
+    if t.starts_with("{") || t.starts_with("[") {
+        try { let _v = json_parse(t); return t; } catch (e) { }
+    }
+    return json_stringify(t);
+}
+
+fn extract_sid(cookie: string) -> string {
+    for part in cookie.split(";") {
+        let p = part.trim();
+        if p.starts_with("yamtunnel_sid=") { return p.slice(14, p.len()); }
+        if p.starts_with("yam_admin_sid=") { return p.slice(14, p.len()); }
+    }
+    return "";
+}
+
+fn status_map() -> map {
+    let cfg = load_config();
+    let st = load_state();
+    let priv = read_text(WG_KEY_PATH).trim();
+    let pub = if valid_hex_n(priv, 64) { yam_pal_wg_pubkey_hex(priv) } else { "" };
+    let mode = mget_str(cfg, "mode", "outbound");
+    let routes = routes_load();
+    return map("ok", true,
+               "state", mget_str(st, "state", "disabled"),
+               "state_reason", mget_str(st, "reason", ""),
+               "enabled", mget_int(cfg, "enabled", 0),
+               "mode", mode,
+               "pubkey", pub,
+               "killswitch", mget_int(cfg, "killswitch", 0),
+               "gateway_ip", mget_str(cfg, "wg_ip", "10.99.100.1"),
+               "gateway_port", mget_int(cfg, "gateway_port", 8443),
+               "physical_nic_listener", false,
+               "wg_outbound_only", (mode == "outbound"),
+               "peers", peers_load().len(),
+               "published_routes", routes,
+               "published_count", routes.len(),
+               "wg_key_mode", yam_pal_p10_file_mode(WG_KEY_PATH),
+               "master_key_mode", yam_pal_p10_file_mode(MASTER_PATH),
+               "enroll_db_mode", yam_pal_p10_file_mode(ENROLL_PATH),
+               "hosts_enc_mode", yam_pal_p10_file_mode(HOSTS_PATH),
+               "wg", wg_stats_map(),
+               "metrics", load_metrics(),
+               "app_key", "***");
+}
+
+fn wg_stats_map() -> map {
+    try {
+        let m = json_parse(yam_pal_wg_stats_json());
+        return m;
+    } catch (e) {
+        return map("enabled", 0);
+    }
+}
+
+fn reason_phrase(code: int) -> string {
+    if code == 200 { return "OK"; }
+    if code == 400 { return "Bad Request"; }
+    if code == 401 { return "Unauthorized"; }
+    if code == 403 { return "Forbidden"; }
+    if code == 404 { return "Not Found"; }
+    if code == 405 { return "Method Not Allowed"; }
+    if code == 413 { return "Payload Too Large"; }
+    if code == 429 { return "Too Many Requests"; }
+    if code == 431 { return "Request Header Fields Too Large"; }
+    if code == 502 { return "Bad Gateway"; }
+    return "Error";
+}
+
+/* ---------------- TLS 1.3 gateway loop (p5-3) ---------------- */
+
+fn close_conn(c: map) {
+    let ssl = mget_int(c, "ssl", 0);
+    if ssl > 0 { let _cl = yamos_tls_close(ssl); }
+    else {
+        let fd = mget_int(c, "fd", -1);
+        if fd >= 0 { let _fc = yamos_fd_close(fd); }
+    }
+    c["closed"] = true;
+}
+
+fn send_response(c: map, resp: map) {
+    let code = mget_int(resp, "status", 200);
+    let body = mget_str(resp, "body", "{}");
+    let ck = mget_str(resp, "cookie", "");
+    let ckline = if ck != "" { "Set-Cookie: " + ck + "\r\n" } else { "" };
+    let hdr = "HTTP/1.1 " + string(code) + " " + reason_phrase(code) + "\r\n" +
+              "Content-Type: application/json\r\nCache-Control: no-store\r\n" +
+              "Strict-Transport-Security: max-age=31536000\r\n" + ckline +
+              "Content-Length: " + string(body.len()) + "\r\nConnection: close\r\n\r\n";
+    let full = hdr + body;
+    let ssl = mget_int(c, "ssl", 0);
+    let _ok = tls_write_all(ssl, full);
+}
+
+fn try_handle_complete(c: map, cfg: map) -> bool {
+    let buf = mget_str(c, "buf", "");
+    let sep = str_find(buf, "\r\n\r\n");
+    if sep < 0 {
+        /* Header limits checked before complete: 16KB max or 66 header lines max. */
+        if buf.len() > 16384 {
+            bump_metric("header_too_large");
+            audit("TUNNEL_GATEWAY_HEADER_LIMIT", "reason=header_bytes limit=16384");
+            send_response(c, gateway_json(431, map("ok", false, "reason", "headers_too_large")));
+            close_conn(c);
+            return true;
+        }
+        let crlf_count = count_sub(buf, "\r\n");
+        if crlf_count > 64 {
+            bump_metric("too_many_headers");
+            audit("TUNNEL_GATEWAY_HEADER_LIMIT", "reason=header_count limit=64");
+            send_response(c, gateway_json(431, map("ok", false, "reason", "too_many_headers")));
+            close_conn(c);
+            return true;
+        }
+        return false;
+    }
+    let hdr_block = buf.slice(0, sep);
+    if hdr_block.len() > 16384 || count_sub(hdr_block, "\r\n") > 64 {
+        if hdr_block.len() > 16384 {
+            bump_metric("header_too_large");
+            audit("TUNNEL_GATEWAY_HEADER_LIMIT", "reason=header_bytes limit=16384");
+            send_response(c, gateway_json(431, map("ok", false, "reason", "headers_too_large")));
+        } else {
+            bump_metric("too_many_headers");
+            audit("TUNNEL_GATEWAY_HEADER_LIMIT", "reason=header_count limit=64");
+            send_response(c, gateway_json(431, map("ok", false, "reason", "too_many_headers")));
+        }
+        close_conn(c);
+        return true;
+    }
+    let first_nl = str_find(hdr_block, "\r\n");
+    let first_line = if first_nl >= 0 { hdr_block.slice(0, first_nl) } else { hdr_block };
+    let parts = first_line.split(" ");
+    if parts.len() != 3 {
+        send_response(c, gateway_json(400, map("ok", false, "reason", "bad_request_line")));
+        close_conn(c);
+        return true;
+    }
+    let method = parts[0];
+    let target = parts[1];
+    if method != "GET" && method != "POST" {
+        bump_metric("requests_denied");
+        audit("TUNNEL_GATEWAY_ROUTE_DENY", "reason=method method=" + short_str(method, 16));
+        send_response(c, gateway_json(405, map("ok", false, "reason", "method_not_allowed")));
+        close_conn(c);
+        return true;
+    }
+    let hdrs = parse_headers(hdr_block);
+    let cl = parse_int(hget(hdrs, "content-length"), 0);
+    if cl < 0 || cl > 32768 {
+        bump_metric("header_too_large");
+        send_response(c, gateway_json(413, map("ok", false, "reason", "body_too_large")));
+        close_conn(c);
+        return true;
+    }
+    let have_body = buf.len() - (sep + 4);
+    if have_body < cl { return false; }
+    let body = if cl > 0 { buf.slice(sep + 4, sep + 4 + cl) } else { "" };
+
+    /* Enforce global request rate limit */
+    if not rate_allow("global") {
+        send_response(c, gateway_json(429, map("ok", false, "reason", "rate_limited")));
+        close_conn(c);
+        return true;
+    }
+    /* Host header sanity: refuse non-gateway Host values (DNS rebinding). */
+    let host_hdr = hget(hdrs, "host");
+    let gw_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+    let gw_port = mget_int(cfg, "gateway_port", 8443);
+    if host_hdr != "" && not host_hdr.starts_with(gw_ip) && host_hdr != "localhost" && not host_hdr.starts_with("localhost:") {
+        bump_metric("origin_deny");
+        audit("TUNNEL_GATEWAY_HOST_DENY", "host=" + short_str(host_hdr, 64));
+        send_response(c, gateway_json(403, map("ok", false, "reason", "host_denied")));
+        close_conn(c);
+        return true;
+    }
+
+    let resp = gateway_dispatch(method, target, hdrs, body, cfg);
+    audit_flush();
+    send_response(c, resp);
+    close_conn(c);
+    return true;
+}
+
+fn count_sub(s: string, sub: string) -> int {
+    let cnt = 0;
+    let pos = 0;
+    while pos < s.len() {
+        let idx = str_find(s.slice(pos, s.len()), sub);
+        if idx < 0 { break; }
+        cnt = cnt + 1;
+        pos = pos + idx + sub.len();
+    }
+    return cnt;
+}
+
+fn run_gateway(ms_budget: int) -> int {
+    let cfg = load_config();
+    if mget_int(cfg, "enabled", 0) != 1 {
+        println("YAMTUNNEL GATEWAY REFUSED enabled=0 default_off");
+        return 1;
+    }
+    let bind_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+    if bind_ip == "0.0.0.0" || bind_ip == "::" {
+        audit("TUNNEL_GATEWAY_DENY", "reason=wildcard_bind_refused");
+        return 1;
+    }
+    let port = mget_int(cfg, "gateway_port", 8443);
+    let tls_ctx = yamos_tls_srv_init("/etc/yamos/server.crt", "/etc/yamos/server.key", "http/1.1");
+    if tls_ctx <= 0 {
+        println("YAMTUNNEL GATEWAY FAIL tls_init");
+        return 1;
+    }
+    let lfd = yamos_tcp_listen(bind_ip, port, 0);
+    if lfd < 0 {
+        println("YAMTUNNEL GATEWAY FAIL bind " + bind_ip + ":" + string(port));
+        return 1;
+    }
+    let _rm = yam_pal_p10_unlink(STOP_PATH);
+    let conns = [];
+    let t0 = now_ms();
+    println("YAMTUNNEL GATEWAY LISTEN ip=" + bind_ip + " port=" + string(port) + " tls=1.3");
+
+    while now_ms() - t0 < ms_budget {
+        if read_file(STOP_PATH).is_ok() { break; }
+        /* Accept non-blocking */
+        while true {
+            let cfd = yamos_tcp_accept(lfd);
+            if cfd < 0 { break; }
+            if conns.len() >= 32 {
+                let _fc = yamos_fd_close(cfd);
+                bump_metric("rate_limited");
+                audit("TUNNEL_GATEWAY_RATELIMIT", "reason=conn_cap");
+                continue;
+            }
+            let ssl = yamos_tls_accept(tls_ctx, cfd);
+            if ssl <= 0 { let _fc2 = yamos_fd_close(cfd); continue; }
+            conns.push(map("fd", cfd, "ssl", ssl, "hs_done", false, "buf", "", "start_ms", now_ms(), "closed", false));
+        }
+
+        let i = conns.len() - 1;
+        while i >= 0 {
+            if i < conns.len() {
+                let c = conns[i];
+                if not mget_bool(c, "closed", false) {
+                    let age = now_ms() - mget_int(c, "start_ms", now_ms());
+                    if age > 4500 {
+                        bump_metric("slowloris_dropped");
+                        audit("TUNNEL_GATEWAY_TIMEOUT", "reason=slowloris age_ms=" + string(age));
+                        close_conn(c);
+                    } else {
+                        let hs_done = mget_bool(c, "hs_done", false);
+                        let ssl = mget_int(c, "ssl", 0);
+                        if not hs_done {
+                            let hrc = yamos_tls_handshake_step(ssl);
+                            if hrc == 1 {
+                                /* in progress */
+                            } elif hrc < 0 {
+                                close_conn(c);
+                            } else {
+                                let ver = yamos_tls_version(ssl);
+                                if ver != "TLSv1.3" {
+                                    audit("TUNNEL_GATEWAY_TLS_VERSION", "version=" + ver);
+                                    close_conn(c);
+                                } else {
+                                    c["hs_done"] = true;
+                                }
+                            }
+                        }
+                        if not mget_bool(c, "closed", false) && mget_bool(c, "hs_done", false) {
+                            let rr = yamos_tls_read_str(ssl, 4096);
+                            if rr == "EOF" {
+                                close_conn(c);
+                            } elif rr != "" {
+                                if rr.starts_with("OK:") {
+                                    let nb = mget_str(c, "buf", "") + rr.slice(3, rr.len());
+                                    c["buf"] = nb;
+                                }
+                                if not mget_bool(c, "closed", false) {
+                                    try_handle_complete(c, cfg);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = i - 1;
+        }
+        let alive = [];
+        for cc in conns {
+            if not mget_bool(cc, "closed", false) { alive.push(cc); }
+        }
+        conns = alive;
+        yamos_sleep_ms(10);
+    }
+    for c in conns { close_conn(c); }
+    let _cl = yamos_fd_close(lfd);
+    println("YAMTUNNEL GATEWAY STOPPED");
+    return 0;
+}
+
+
+/* mbedtls_ssl_write may accept only part of a large buffer (one record). */
+fn tls_write_all(ssl: int, s: string) -> bool {
+    let off = 0;
+    let idle = 0;
+    while off < s.len() && idle < 2000 {
+        let w = yamos_tls_write_str(ssl, s.slice(off, s.len()));
+        if w > 0 {
+            off = off + w;
+            idle = 0;
+        } elif w == -11 {
+            idle = idle + 1;
+            yamos_sleep_ms(2);
+        } else {
+            return false;
+        }
+    }
+    return off >= s.len();
+}
+
+fn tls_roundtrip_raw(req: string) -> string {
+    let cfg = load_config();
+    let gw_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+    let gw_port = mget_int(cfg, "gateway_port", 8443);
+    let ssl = yamos_tls_cli_connect(gw_ip, gw_port, gw_ip, "");
+    if ssl <= 0 { return "CONN_FAIL"; }
+    let _w = tls_write_all(ssl, req);
+    let out = "";
+    let idle = 0;
+    while idle < 120 {
+        let rr = yamos_tls_read_str(ssl, 8192);
+        if rr == "EOF" { break; }
+        if rr == "" { idle = idle + 1; yamos_sleep_ms(10); continue; }
+        if rr.starts_with("OK:") { out = out + rr.slice(3, rr.len()); }
+    }
+    let _c = yamos_tls_close(ssl);
+    if out == "" { return "NO_RESP"; }
+    return string(http_status_code(out));
+}
+
+fn cmd_redteam(case: string, argv: list) -> int {
+    let cfg = load_config();
+    let gw_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+    let gw_port = mget_int(cfg, "gateway_port", 8443);
+    if case == "headers" {
+        let val = repeat_str("A", 20000);
+        let req = "GET /api/tunnel/status HTTP/1.1\r\nHost: " + gw_ip + ":" + string(gw_port) + "\r\nX-Big: " + val + "\r\nConnection: close\r\n\r\n";
+        println("REDTEAM headers status=" + tls_roundtrip_raw(req));
+        return 0;
+    }
+    if case == "manyheaders" {
+        let val = "X-H: v\r\n";
+        let req = "GET /api/tunnel/status HTTP/1.1\r\nHost: " + gw_ip + ":" + string(gw_port) + "\r\n" + repeat_str(val, 80) + "\r\n";
+        println("REDTEAM manyheaders status=" + tls_roundtrip_raw(req));
+        return 0;
+    }
+    if case == "rate" {
+        let total = parse_int(arg_pos(argv, 2, "170"), 170);
+        if total < 1 { total = 1; }
+        if total > 400 { total = 400; }
+        let n429 = 0;
+        let k = 0;
+        while k < total {
+            let st = tls_roundtrip_raw("GET /api/tunnel/status HTTP/1.1\r\nHost: " + gw_ip + ":" + string(gw_port) + "\r\nConnection: close\r\n\r\n");
+            if st == "429" { n429 = n429 + 1; }
+            k = k + 1;
+        }
+        println("REDTEAM rate sent=" + string(total) + " status429=" + string(n429));
+        return 0;
+    }
+    if case == "slowloris" {
+        let ss = map();
+        let ns = 0;
+        let i = 0;
+        while i < 8 {
+            let s = yamos_tls_cli_connect(gw_ip, gw_port, gw_ip, "");
+            if s > 0 {
+                let _w = yamos_tls_write_str(s, "GET /api/tunnel/status HTTP/1.1\r\nHost: " + gw_ip + "\r\nX-Part: ");
+                ss["k" + string(i)] = string(s);
+                ns = ns + 1;
+            }
+            i = i + 1;
+        }
+        yamos_sleep_ms(5000);
+        let probe = cmd_client_req("GET", "/api/tunnel/status", argv);
+        let alive = 0;
+        let j = 0;
+        while j < 8 {
+            if ss.contains("k" + string(j)) {
+                let s2 = parse_int(mget_str(ss, "k" + string(j), "-1"), -1);
+                let r = yamos_tls_read_str(s2, 128);
+                if r == "" { alive = alive + 1; }
+                let _c = yamos_tls_close(s2);
+            }
+            j = j + 1;
+        }
+        println("REDTEAM slowloris held=" + string(ns) + " lingering_after_5s=" + string(alive) + " normal_req_rc=" + string(probe));
+        return 0;
+    }
+    println("REDTEAM unknown");
+    return 2;
+}
+
+fn repeat_str(unit: string, count: int) -> string {
+    let out = "";
+    let i = 0;
+    while i < count {
+        out = out + unit;
+        i = i + 1;
+    }
+    return out;
+}
+
+/* ---------------- HTTPS client for `yamtunnel req` ---------------- */
+
+fn cmd_client_req(method: string, target: string, argv: list) -> int {
+    let cfg = load_config();
+    let gw_ip = flag_val(argv, "--gw-ip", mget_str(cfg, "wg_ip", "10.99.100.1"));
+    let gw_port = parse_int(flag_val(argv, "--port", string(mget_int(cfg, "gateway_port", 8443))), 8443);
+    let cookie = flag_val(argv, "--cookie", "");
+    let csrf = flag_val(argv, "--csrf", "");
+    let origin = flag_val(argv, "--origin", "");
+    let body = flag_val(argv, "--body", "");
+    let bh = flag_val(argv, "--body-hex", "");
+    let bfile = flag_val(argv, "--body-file", "");
+    if bfile != "" {
+        body = read_text(bfile).trim();
+    } elif bh != "" {
+        let dec = hex_decode(bh);
+        let out_b = "";
+        let bi = 0;
+        while bi < dec.len() { out_b = out_b + chr(dec[bi]); bi = bi + 1; }
+        body = out_b;
+    }
+    let hdr_extra = flag_val(argv, "--extra-header", "");
+    let host_ov = flag_val(argv, "--host-override", "");
+    let hv = if host_ov != "" { host_ov } else { gw_ip + ":" + string(gw_port) };
+    let req = method + " " + target + " HTTP/1.1\r\nHost: " + hv + "\r\n";
+    if cookie != "" {
+        if cookie.starts_with("yamtunnel_sid=") { req = req + "Cookie: " + cookie + "\r\n"; }
+        else { req = req + "Cookie: yamtunnel_sid=" + cookie + "\r\n"; }
+    }
+    if csrf != "" { req = req + "x-csrf-token: " + csrf + "\r\n"; }
+    if origin != "" { req = req + "Origin: " + origin + "\r\n"; }
+    if hdr_extra != "" { req = req + hdr_extra + "\r\n"; }
+    req = req + "Content-Length: " + string(body.len()) + "\r\nConnection: close\r\n\r\n" + body;
+
+    let ssl = yamos_tls_cli_connect(gw_ip, gw_port, gw_ip, "");
+    if ssl <= 0 {
+        println("REQ_ERR tls_connect_failed");
+        return 1;
+    }
+    let tls_ver = yamos_tls_version(ssl);
+    if not tls_write_all(ssl, req) {
+        let _c = yamos_tls_close(ssl);
+        println("REQ_ERR write_failed");
+        return 1;
+    }
+    let raw = "";
+    let idle = 0;
+    while idle < 200 {
+        let rr = yamos_tls_read_str(ssl, 16384);
+        if rr == "EOF" { break; }
+        if rr == "" { idle = idle + 1; yamos_sleep_ms(10); continue; }
+        if rr.starts_with("OK:") { raw = raw + rr.slice(3, rr.len()); idle = 0; }
+    }
+    let _cl = yamos_tls_close(ssl);
+    if raw == "" {
+        println("REQ_ERR empty_response tls=" + tls_ver);
+        return 1;
+    }
+    let code = http_status_code(raw);
+    let rbody = http_split_body(raw);
+    println("REQ_OK status=" + string(code) + " tls=" + tls_ver);
+    println(rbody);
+    return 0;
+}
+
+fn cmd_peers() -> map {
+    let out = [];
+    for p in peers_load() {
+        let pub = mget_str(p, "pubkey", "");
+        let revoked = mget_bool(p, "revoked", false);
+        let hs = "idle";
+        let age_s = -1;
+        if revoked {
+            hs = "revoked";
+        } else {
+            let st = yam_pal_wg_peer_status(pub);
+            if st == 2 { hs = "established"; } elif st == 1 { hs = "handshaking"; } else { hs = "idle"; }
+            let age_ms = yam_pal_wg_peer_last_hs(pub);
+            if age_ms > 0 { age_s = age_ms / 1000; }
+        }
+        out.push(map("name", mget_str(p, "name", ""),
+                     "allowed_ip", ip_to_str(mget_int(p, "allowed_ip", 0)),
+                     "pubkey_short", short_str(pub, 12),
+                     "revoked", revoked,
+                     "handshake", hs,
+                     "last_handshake_age_s", age_s));
+    }
+    return map("ok", true, "peers", out, "count", out.len());
+}
+
+/* ---------------- Status / main ---------------- */
+
+fn status_json_text() -> string {
+    return json_stringify(status_map());
+}
+
+fn main() -> int {
+    ensure_dirs();
+    let argv = args();
+    let c0 = arg_pos(argv, 0, "status");
+    let cfg = load_config();
+
+    if c0 == "status" { println(status_json_text()); return 0; }
+
+    if c0 == "init" {
+        ensure_wg_key();
+        ensure_master_key();
+        if mget_int(cfg, "enabled", 0) == 0 { save_config(cfg); }
+        set_state("idle", "initialized_no_listener");
+        println("YAMTUNNEL INIT OK key_mode=" + string(yam_pal_p10_file_mode(WG_KEY_PATH)) + " enabled=0");
+        return 0;
+    }
+    if c0 == "enable" {
+        let r = cmd_enable();
+        println("YAMTUNNEL " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "disable" {
+        println("YAMTUNNEL " + json_stringify(cmd_disable()));
+        return 0;
+    }
+    if c0 == "killswitch" {
+        let on = (arg_pos(argv, 1, "off") == "on");
+        let r = cmd_killswitch(on);
+        println("YAMTUNNEL KILLSWITCH " + json_stringify(r));
+        return 0;
+    }
+    if c0 == "hardening-check" {
+        println(json_stringify(hardening_check_map(load_config())));
+        return 0;
+    }
+    if c0 == "wg-loopback" {
+        let r = cmd_wg_loopback();
+        println("YAMTUNNEL WG_LOOPBACK " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "wg-status" {
+        println(yam_pal_wg_stats_json());
+        return 0;
+    }
+    if c0 == "peers" {
+        println("YAMTUNNEL PEERS " + json_stringify(cmd_peers()));
+        return 0;
+    }
+    if c0 == "enroll-issue" {
+        let dev = arg_pos(argv, 1, "laptop");
+        let ttl = parse_int(arg_pos(argv, 2, "300"), 300);
+        let tok = enroll_issue(dev, ttl);
+        println("YAMTUNNEL ENROLL_TOKEN " + json_stringify(map("token", tok, "device", dev, "ttl", ttl)));
+        if tok.starts_with("ERR:") { return 1; }
+        return 0;
+    }
+    if c0 == "enroll-redeem" {
+        let r = enroll_redeem(arg_pos(argv, 1, ""), arg_pos(argv, 2, ""), arg_pos(argv, 3, ""));
+        println("YAMTUNNEL ENROLL_REDEEM " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "peer-add" {
+        let r = peer_register(arg_pos(argv, 1, ""), arg_pos(argv, 2, ""), ipv4_u32(arg_pos(argv, 3, "10.99.100.51")));
+        println("YAMTUNNEL PEER_ADD " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "peer-revoke" {
+        let r = peer_revoke(arg_pos(argv, 1, ""));
+        println("YAMTUNNEL PEER_REVOKE " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "host-add" {
+        let spec = map(
+            "kind", flag_val(argv, "--kind", ""),
+            "name", flag_val(argv, "--name", ""),
+            "endpoint", flag_val(argv, "--endpoint", ""),
+            "token_id", flag_val(argv, "--token-id", ""),
+            "token_secret", flag_val(argv, "--token-secret", ""),
+            "pin_sha256", flag_val(argv, "--pin", ""),
+            "views", flag_val(argv, "--views", "containers,logs,stats,inspect,nodes,vms"),
+            "allow_control", (flag_val(argv, "--allow-control", "0") == "1"),
+            "allow_console", (flag_val(argv, "--allow-console", "0") == "1")
+        );
+        let r = host_add(spec, not has_flag(argv, "--no-test"));
+        println("YAMTUNNEL HOST_ADD " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "host-add-file" {
+        let raw = read_text(arg_pos(argv, 1, ""));
+        if raw == "" { println("YAMTUNNEL HOST_ADD {\"ok\":false,\"reason\":\"missing_file\"}"); return 1; }
+        try {
+            let spec = json_parse(raw);
+            let r = host_add(spec, true);
+            println("YAMTUNNEL HOST_ADD " + json_stringify(r));
+            return if mget_bool(r, "ok", false) { 0 } else { 1 };
+        } catch (e) {
+            println("YAMTUNNEL HOST_ADD {\"ok\":false,\"reason\":\"bad_json\"}");
+            return 1;
+        }
+    }
+    if c0 == "set-config" {
+        let k = arg_pos(argv, 1, "");
+        let v = arg_pos(argv, 2, "");
+        if k != "allow_control" && k != "mode" && k != "wg_endpoint" &&
+           k != "wg_server_pub" && k != "wg_psk" && k != "killswitch" && k != "dns_server" &&
+           k != "rate_limit" {
+            println("YAMTUNNEL CONFIG DENIED key=" + k);
+            return 1;
+        }
+        let c2 = load_config();
+        if k == "allow_control" || k == "killswitch" || k == "rate_limit" { c2[k] = parse_int(v, 0); }
+        else { c2[k] = v; }
+        save_config(c2);
+        println("YAMTUNNEL CONFIG OK key=" + k);
+        return 0;
+    }
+    if c0 == "host-list" {
+        let out = [];
+        for h in hosts_load() { out.push(host_public_view(h)); }
+        println(json_stringify(map("hosts", out, "hosts_file_mode", yam_pal_p10_file_mode(HOSTS_PATH))));
+        return 0;
+    }
+    if c0 == "host-test" {
+        let h = host_find(arg_pos(argv, 1, ""));
+        println("YAMTUNNEL HOST_TEST " + json_stringify(host_test_conn(h)));
+        return 0;
+    }
+    if c0 == "host-remove" {
+        println(json_stringify(host_remove(arg_pos(argv, 1, ""))));
+        return 0;
+    }
+    if c0 == "route-publish" {
+        let r = route_publish(flag_val(argv, "--host", ""), flag_val(argv, "--target", ""),
+                              flag_val(argv, "--site-id", ""));
+        println("YAMTUNNEL ROUTE_PUBLISH " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "route-unpublish" {
+        let r = route_unpublish(flag_val(argv, "--host", ""));
+        println("YAMTUNNEL ROUTE_UNPUBLISH " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "route-list" {
+        let routes = routes_load();
+        println(json_stringify(map("ok", true, "routes", routes, "count", routes.len())));
+        return 0;
+    }
+    if c0 == "docker" {
+        let body_arg = flag_val(argv, "--body", "");
+        let r = docker_proxy_body(arg_pos(argv, 1, ""), arg_pos(argv, 2, "GET"), arg_pos(argv, 3, "/containers/json"), body_arg);
+        println(json_stringify(r));
+        return 0;
+    }
+    if c0 == "host-update" {
+        let r = host_update(arg_pos(argv, 1, ""), flag_val(argv, "--allow-control", ""),
+                            flag_val(argv, "--name", ""), flag_val(argv, "--endpoint", ""),
+                            flag_val(argv, "--pin", ""));
+        println("YAMTUNNEL HOST_UPDATE " + json_stringify(r));
+        return if mget_bool(r, "ok", false) { 0 } else { 1 };
+    }
+    if c0 == "serve" {
+        let ms = parse_int(flag_val(argv, "--ms", "3600000"), 3600000);
+        return run_gateway(ms);
+    }
+    if c0 == "stop-gateway" {
+        let _w = write_file(STOP_PATH, "1\n");
+        println("YAMTUNNEL STOP_REQUESTED");
+        return 0;
+    }
+    if c0 == "recover" {
+        /* Console recovery path: always works locally, independent of network. */
+        cmd_disable();
+        let cfg2 = load_config();
+        cfg2["enabled"] = 0;
+        cfg2["killswitch"] = 0;
+        save_config(cfg2);
+        set_state("disabled", "console_recovery");
+        audit("TUNNEL_RECOVER", "via=console killswitch=off listener=stopped config_disabled=1");
+        audit_flush();
+        println("YAMTUNNEL RECOVER OK console_path=works tunnel=disabled killswitch=off");
+        return 0;
+    }
+    if c0 == "redteam" {
+        return cmd_redteam(arg_pos(argv, 1, ""), argv);
+    }
+    if c0 == "req" {
+        return cmd_client_req(arg_pos(argv, 1, "GET"), arg_pos(argv, 2, "/api/tunnel/status"), argv);
+    }
+    eprint("yamtunnel usage: status|init|enable|disable|killswitch|hardening-check|wg-loopback|wg-status|peers|enroll-issue|enroll-redeem|peer-add|peer-revoke|host-add|host-list|host-test|host-remove|host-update|route-publish|route-unpublish|route-list|docker|serve|stop-gateway|recover|req\n");
+    return 2;
+}

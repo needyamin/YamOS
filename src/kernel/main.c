@@ -33,6 +33,8 @@
 #include "mem/swap.h"
 #include "drivers/serial/serial.h"
 #include "drivers/video/framebuffer.h"
+#include "drivers/video/splash.h"
+#include "lib/qr.h"
 #include "drivers/timer/pit.h"
 #include "drivers/timer/hpet.h"
 #include "drivers/timer/rtc.h"
@@ -62,6 +64,7 @@
 #include "drivers/block/virtio_scsi.h"
 #include "drivers/block/nvme.h"
 #include "drivers/block/ahci.h"
+#include "drivers/vmware/backdoor.h"
 #include "drivers/usb/xhci.h"
 #include "drivers/crypto/virtio_rng.h"
 #include "drivers/input/keyboard.h"
@@ -378,6 +381,9 @@ void kernel_main(void) {
     }
     KINFO("BOOT", "User chose boot mode %d (safe=%d)", (int)choice, g_yamboot_safe);
 
+    /* ---- Phase 2: branded boot splash (framebuffer only; serial untouched) ---- */
+    splash_show();
+
     /* ---- Boot modules: userspace app images only (no splash assets) ---- */
     KINFO("SPLASH", "--- Boot Module Init (headless: no splash) ---");
     if (module_request.response) {
@@ -555,6 +561,8 @@ void kernel_main(void) {
     audit_init();
     audit_self_test();
     seccomp_init();
+    vmware_backdoor_selftest();
+    qr_selftest();
     yam_chacha20poly1305_self_test();
     block_crypto_self_test();
     yamfs_crypto_self_test();
@@ -639,11 +647,15 @@ void kernel_main(void) {
     }
     smp_signal_sched_ready();
 
-    /* No splash spinner: the headless build boots straight to the text console. */
     __asm__ volatile ("sti");
 
-    fb_clear(FB_COLOR_DARK_BG);
-    fb_enable_text(true);
+    /* Keep the splash on screen until PID 1 reports services ready; headless
+     * boots have no framebuffer and the splash was never shown. */
+    if (!splash_active()) {
+        fb_clear(FB_COLOR_DARK_BG);
+        fb_enable_text(true);
+    }
+    splash_stage(SPLASH_STAGE_INIT);
 
     /* ---- Phase 11: System Init (PID 1) ---- */
     KINFO("BOOT", "Spawning PID 1...");

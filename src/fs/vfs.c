@@ -13,6 +13,7 @@
 #include "../drivers/serial/serial.h"
 #include "../drivers/video/framebuffer.h"
 #include "../cpu/msr.h"
+#include "../cpu/tsc.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
@@ -1167,6 +1168,73 @@ static void vfs_promote_server_tree_to_yamfs(vfs_mount_t *src) {
             src->block_dev ? src->block_dev->name : "blk");
 }
 
+/* Phase 3: boot-time passphrase prompt for an encrypted YamFS data volume.
+ * Runs during vfs_init() before the scheduler, so it polls COM1 directly
+ * (serial_read_char) with a monotonic-clock timeout.
+ * Returns:
+ *   1  passphrase accepted and volume unlocked
+ *   0  no input within the window (caller keeps the legacy format-if-blank path)
+ *  -1  input given but unlock failed (caller must NOT format the volume) */
+static int vfs_unlock_encrypted_volume(block_device_t *dev, u64 lba, u64 sectors) {
+    char pass[65];
+    kprintf("\n[VFS] encrypted volume on %s: enter passphrase: ", dev->name);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        usize len = 0;
+        if (attempt > 0)
+            kprintf("[VFS] wrong passphrase - try again (%d/3): ", attempt + 1);
+        u64 start = clock_monotonic_ns();
+        u64 last = start;
+        int got_any = 0;
+        for (;;) {
+            int c = serial_read_char();
+            if (c >= 0) {
+                got_any = 1;
+                last = clock_monotonic_ns();
+                if (c == '\r' || c == '\n') {
+                    if (len > 0) break;
+                    continue;
+                }
+                if ((c == 0x7f || c == 0x08) && len > 0) {
+                    len--;
+                    continue;
+                }
+                if (c >= 0x20 && c < 0x7f && len + 1 < sizeof(pass))
+                    pass[len++] = (char)c;
+                continue;
+            }
+            u64 now = clock_monotonic_ns();
+            if (!got_any && now - start > 3000000000ULL) {
+                kprintf("\n");
+                return 0;
+            }
+            if (got_any && now - last > 15000000000ULL) {
+                kprintf("\n");
+                return -1;
+            }
+            __asm__ volatile ("pause");
+        }
+        pass[len] = 0;
+        kprintf("\n");
+        if (len == 0) return 0;
+        u8 key[32];
+        int krc = block_crypto_derive_key(pass, dev->name, key);
+        memset(pass, 0, sizeof(pass));
+        if (krc != 0) {
+            memset(key, 0, sizeof(key));
+            return -1;
+        }
+        if (!block_crypto_enabled(dev))
+            (void)block_crypto_enable(dev, key);
+        memset(key, 0, sizeof(key));
+        if (yamfs_probe(dev, lba, sectors)) {
+            kprintf("[VFS] encrypted volume on %s unlocked\n", dev->name);
+            return 1;
+        }
+        block_crypto_disable(dev);
+    }
+    return -1;
+}
+
 static void vfs_mount_block_devices(void) {
     u8 sector[512];
     char mount_point[32];
@@ -1206,7 +1274,18 @@ static void vfs_mount_block_devices(void) {
                     continue;
                 }
                 if (part->kind == GPT_PART_YAMFS) {
-                    if (yamfs_format(dev, part->first_lba, part->sector_count)) {
+                    /* Phase 3: an encrypted volume fails the raw probe above.
+                     * Ask for the passphrase before ever formatting, so a
+                     * wrong/missing passphrase can never wipe user data. */
+                    int urc = vfs_unlock_encrypted_volume(dev, part->first_lba,
+                                                          part->sector_count);
+                    if (urc < 0) {
+                        kprintf("[VFS] WARNING: encrypted YamFS on %s not unlocked - "
+                                "skipping partition (no format)\n", dev->name);
+                        continue;
+                    }
+                    if (urc == 1 ||
+                        yamfs_format(dev, part->first_lba, part->sector_count)) {
                         if (yam_idx == 0) ksnprintf(mount_point, sizeof(mount_point), "/mnt/%s", dev->name);
                         else              ksnprintf(mount_point, sizeof(mount_point), "/mnt/%sp%u", dev->name, p + 1);
                         if (vfs_mount_yamfs_block(dev, part->first_lba, part->sector_count, mount_point, -1, NULL)) {

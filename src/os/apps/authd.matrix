@@ -405,6 +405,32 @@ fn handle_request(body: string) -> string {
         return upsert_account(parts[1], parts[2], parts[3], mc);
     }
 
+    if op == "SETROLE" && parts.len() >= 3 {
+        let user = parts[1];
+        let adm = if parts[2] == "1" { "1" } else { "0" };
+        if user == "" { return "ERR|bad user"; }
+        let found = false;
+        let np = [];
+        for r in parse_passwd_rows() {
+            if r["name"] == user {
+                let m = map();
+                m["name"] = r["name"];
+                m["salt"] = r["salt"];
+                m["hash"] = r["hash"];
+                m["uid"] = r["uid"];
+                m["gid"] = r["gid"];
+                m["home"] = r["home"];
+                m["admin"] = adm;
+                np.push(m);
+                found = true;
+            } else { np.push(r); }
+        }
+        if not found { return "ERR|unknown user"; }
+        if not save_passwd_rows(np) { return "ERR|write failed"; }
+        let _a = yamos_audit_log("AUTH_ROLE", "role updated user=" + user + " admin=" + adm);
+        return "OK|role_set";
+    }
+
     if op == "DEL" && parts.len() >= 2 {
         let user = parts[1];
         if user == "" || user == "root" {
@@ -455,6 +481,21 @@ fn handle_request(body: string) -> string {
         }
         let _a = yamos_audit_log("AUTH_TOTP", "totp secret updated user=" + user);
         return "OK|totp_set";
+    }
+
+    if op == "TOTP_VERIFY" && parts.len() >= 4 {
+        let user = parts[1];
+        let sec_hex = parts[2];
+        let code = parts[3];
+        if sec_hex == "-" || sec_hex == "" || sec_hex.len() != 40 || code.len() != 6 {
+            return "ERR|bad totp input";
+        }
+        if verify_totp_code(sec_hex, code) {
+            let _a = yamos_audit_log("AUTH_TOTP", "totp enrollment code verified user=" + user);
+            return "OK|totp_verified";
+        }
+        let _a = yamos_audit_log("AUTH_FAIL", "totp enrollment code rejected user=" + user);
+        return "ERR|bad totp";
     }
 
     if op == "SSHKEY_SET" && parts.len() >= 3 {

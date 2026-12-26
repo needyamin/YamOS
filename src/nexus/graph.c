@@ -515,6 +515,42 @@ static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT
         out[YAM_CAP_PROC]   = proc_rwx;
         out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
         break;
+    /* YamOS 1.1 (Phase 0): least-privilege defaults for the new daemons.
+     * None of them receive SHADOW, MMIO or AUDIT rights. */
+    case YAM_PROFILE_GUEST:
+        /* yamguestd talks to the VMware backdoor and local config only:
+         * no network, no process spawn, no exec, no shadow. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        break;
+    case YAM_PROFILE_UPDATER:
+        /* spid3rwebd fetches the signed manifest over HTTPS, stages into
+         * YamFS, and spawns the in-guest Spid3r build/migrate tooling. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
+    case YAM_PROFILE_TUNNEL:
+        /* yamtunnel drives WireGuard, runs the TLS gateway and may spawn
+         * gateway workers. No shadow, no MMIO, no raw device access. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
+    case YAM_PROFILE_ORCHESTRATOR:
+        /* yamstackd coordinates sites/workers/DBs via AF_UNIX control sockets,
+         * child CLIs (yamdbctl/yamtunnel/yamd) and site files. No shadow, no MMIO,
+         * no net delegation rights. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
     case YAM_PROFILE_USER:
     default:
         out[YAM_CAP_VFS]    = data_rwcx;

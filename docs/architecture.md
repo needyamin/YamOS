@@ -121,7 +121,7 @@ and `halt`/`reboot`.
 
 ## Implemented vs. Deferred Scope
 
-| Capability | Status in `1.0.0-LTS` | Notes / Owner |
+| Capability | Status in `1.1.0` | Notes / Owner |
 | --- | --- | --- |
 | Multi-core EEVDF scheduler + tickless `NO_HZ` | Implemented | Per-CPU RB-trees, 256-CPU affinity, LLC idle work-stealing, `lapic-oneshot`/`tsc-deadline` |
 | Demand paging, CoW, 2 MiB huge pages, PCID/TLB shootdowns | Implemented | `src/mem/` + `madvise(MADV_FREE)` + OOM reaper |

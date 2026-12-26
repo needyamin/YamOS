@@ -67,7 +67,7 @@ def main() -> int:
     ap.add_argument("--disk", default=os.path.join(REPO, "build/yamos-fat32.disk"))
     ap.add_argument("--log", default=os.path.join(REPO, "build/verify.log"))
     ap.add_argument("--smp", default="2")
-    ap.add_argument("--mem", default="256M")
+    ap.add_argument("--mem", default="512M")
     ap.add_argument("--cpu", default="")
     ap.add_argument("--accel", default="")
     ap.add_argument("--expect-extra", default=os.environ.get("VERIFY_EXTRA_PATTERN", ""))

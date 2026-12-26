@@ -148,7 +148,7 @@ The version string lives in exactly one place: `src/include/yamos_version.h`.
 
 ```c
 #define YAMOS_NAME          "YamOS"
-#define YAMOS_VERSION       "1.0.0-LTS"
+#define YAMOS_VERSION       "1.1.0"
 #define YAMOS_ARCH          "x86_64"
 #define YAMOS_MODEL         "YamGraph resource graph"
 #define YAMOS_VERSION_LINE  YAMOS_NAME " v" YAMOS_VERSION

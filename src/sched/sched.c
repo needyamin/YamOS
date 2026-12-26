@@ -1988,6 +1988,7 @@ u32 sched_snapshot_tasks(sched_task_snapshot_t *out, u32 max) {
             }
             dst->rss_pages = rss;
             dst->cpu_ticks = t->ticks;
+            dst->start_tick = t->start_tick;
             usize i = 0;
             while (i + 1 < sizeof(dst->name) && i < sizeof(t->name) && t->name[i]) {
                 dst->name[i] = t->name[i];

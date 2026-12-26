@@ -23,7 +23,10 @@
 #define TCP_HASH_BUCKETS    65536u
 #define TCP_HASH_MASK       (TCP_HASH_BUCKETS - 1u)
 
-#define TCP_DEFAULT_RECV    16384u
+/* Must exceed one max-size TLS 1.3 record (16406 B) so a peer that writes a
+ * full record is never deadlocked against a zero window while mbedtls waits
+ * for the complete record before returning bytes to the application. */
+#define TCP_DEFAULT_RECV    65536u
 #define TCP_DEFAULT_SEND    16384u
 #define TCP_MAX_BUF_CAP     (1u << 20)
 #define TCP_DEFAULT_MSS     1460u
@@ -306,15 +309,27 @@ static void tcp_unregister_listener(int fd) {
     }
 }
 
-static int tcp_find_listener_fd(u16 local_port, u32 src_ip, u16 src_port, bool want_v6) {
+static int tcp_find_listener_fd(u16 local_port, u32 dst_ip, u32 src_ip, u16 src_port, bool want_v6) {
     int matches[16];
     int mcnt = 0;
+    /* Pass 1: exact-IP-bound sockets (e.g. tunnel-only listeners). */
     for (u32 i = 0; i < g_listen_cnt && mcnt < 16; i++) {
         int lfd = g_listen_fds[i];
         tcp_sock_t *ls = tcp_slot(lfd);
         if (ls && ls->active && ls->listening && ls->local_port == local_port &&
-            ls->is_v6 == want_v6) {
+            ls->is_v6 == want_v6 && ls->local_ip != 0u && ls->local_ip == dst_ip) {
             matches[mcnt++] = lfd;
+        }
+    }
+    /* Pass 2: wildcard INADDR_ANY sockets only if no exact-IP listener matched. */
+    if (mcnt == 0) {
+        for (u32 i = 0; i < g_listen_cnt && mcnt < 16; i++) {
+            int lfd = g_listen_fds[i];
+            tcp_sock_t *ls = tcp_slot(lfd);
+            if (ls && ls->active && ls->listening && ls->local_port == local_port &&
+                ls->is_v6 == want_v6 && ls->local_ip == 0u) {
+                matches[mcnt++] = lfd;
+            }
         }
     }
     if (mcnt == 0) return -1;
@@ -1082,7 +1097,9 @@ static int tcp_alloc_slot_locked(void) {
     s->active = true;
     s->state = SOCK_STATE_CLOSED;
     s->net_ns_id = net_current_ns();
-    s->local_ip = g_net_iface.ip_addr;
+    /* INADDR_ANY by default (POSIX): listeners stay wildcard unless bind()
+     * pins an exact IP; connect() picks the source IP from the route. */
+    s->local_ip = 0;
     s->mss = TCP_DEFAULT_MSS;
     s->recv_cap = TCP_DEFAULT_RECV;
     s->listen_fd = -1;
@@ -1620,7 +1637,7 @@ static void tcp_receive_core(u32 src_ip, u32 dst_ip,
 
     /* Inbound SYN to listener */
     if ((flags & TCP_SYN) && !(flags & TCP_ACK) && !s) {
-        int lfd = tcp_find_listener_fd(dst_port, src_ip, src_port, v6);
+        int lfd = tcp_find_listener_fd(dst_port, dst_ip, src_ip, src_port, v6);
         tcp_sock_t *ls = (lfd >= 0) ? tcp_slot(lfd) : NULL;
         if (!ls) {
             spin_unlock_irqrestore(&g_tcp_lock, f);
@@ -1716,7 +1733,7 @@ static void tcp_receive_core(u32 src_ip, u32 dst_ip,
 
     /* Check for stateless SYN cookie ACK completion when no socket exists */
     if (!s && (flags & TCP_ACK) && !(flags & (TCP_SYN | TCP_RST))) {
-        int lfd = tcp_find_listener_fd(dst_port, src_ip, src_port, v6);
+        int lfd = tcp_find_listener_fd(dst_port, dst_ip, src_ip, src_port, v6);
         tcp_sock_t *ls = (lfd >= 0) ? tcp_slot(lfd) : NULL;
         u16 cmss = TCP_DEFAULT_MSS;
         u8 cwscale = 0;

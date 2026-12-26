@@ -57,6 +57,22 @@ static const u32 g_yamssh_extra[] = { SYS_SETUID, SYS_CAP_CTL };
 static const u32 g_yamweb_extra[] = { SYS_SHM_CTL, SYS_YAMRING_SETUP, SYS_YAMRING_ENTER,
                                       SYS_YAMRING_CTL, SYS_SETUID };
 static const u32 g_mtls_extra[] = { SYS_SETUID, SYS_AUDIT_LOG };
+/* YamOS 1.1: guest runs on the base runtime + SYS_GUEST_CTL only; updater runs
+ * on the base runtime surface only. The tunnel gateway adds shared-memory/ring
+ * calls plus SYS_NET_CTL and SYS_YFW_CTL — syscall.c enforces narrow sub-op
+ * allowlists (WireGuard-only WG_* ops and YFW ADD/DEL/TEST_PKT only) whenever
+ * cur->seccomp.profile == YAM_SECCOMP_PROFILE_TUNNEL. */
+static const u32 g_tunnel_extra[] = { SYS_SHM_CTL, SYS_YAMRING_SETUP, SYS_YAMRING_ENTER,
+                                      SYS_YAMRING_CTL, SYS_SETUID, SYS_NET_CTL, SYS_YFW_CTL };
+/* YamOS 1.1 Phase 2: yamguestd talks to the bounded VMware backdoor bridge
+ * through SYS_GUEST_CTL only (no port I/O, no MMIO, no NET). */
+static const u32 g_guest_extra[] = { SYS_GUEST_CTL };
+/* YamOS Phase N2: the Ring-3 lifecycle orchestrator (yamstackd) needs the
+ * supervisor surface: cgroup control for worker units, read-only engine SHM
+ * stats, and the YamFilter control plane for owner-tagged firewall rules
+ * (Phase N3: site cascade fw.remove_owner). Raw MMIO, /dev/mem, boot control
+ * and network reconfiguration remain denied by the base profile. */
+static const u32 g_orchestrator_extra[] = { SYS_CGROUP_CTL, SYS_SHM_CTL, SYS_YFW_CTL };
 
 /* High-risk syscalls that are actively lethal inside a confined service. */
 static const u32 g_kill_rules[] = {
@@ -85,6 +101,10 @@ const char *seccomp_profile_name(u32 profile_id) {
         case YAM_SECCOMP_PROFILE_YAMSSH:     return "yamssh";
         case YAM_SECCOMP_PROFILE_YAMWEB:     return "yamweb";
         case YAM_SECCOMP_PROFILE_MTLS_ADMIN: return "mtls-admin";
+        case YAM_SECCOMP_PROFILE_GUEST:      return "guest";
+        case YAM_SECCOMP_PROFILE_UPDATER:    return "updater";
+        case YAM_SECCOMP_PROFILE_TUNNEL:     return "tunnel";
+        case YAM_SECCOMP_PROFILE_ORCHESTRATOR: return "orchestrator";
         default:                             return "none";
     }
 }
@@ -95,6 +115,10 @@ u32 seccomp_profile_for_service(const char *name) {
     if (strcmp(name, "yamssh") == 0) return YAM_SECCOMP_PROFILE_YAMSSH;
     if (strcmp(name, "yamweb") == 0) return YAM_SECCOMP_PROFILE_YAMWEB;
     if (strcmp(name, "mtls-admin") == 0) return YAM_SECCOMP_PROFILE_MTLS_ADMIN;
+    if (strcmp(name, "yamguestd") == 0) return YAM_SECCOMP_PROFILE_GUEST;
+    if (strcmp(name, "spid3rwebd") == 0) return YAM_SECCOMP_PROFILE_UPDATER;
+    if (strcmp(name, "yamtunnel") == 0) return YAM_SECCOMP_PROFILE_TUNNEL;
+    if (strcmp(name, "yamstackd") == 0) return YAM_SECCOMP_PROFILE_ORCHESTRATOR;
     return YAM_SECCOMP_PROFILE_NONE;
 }
 
@@ -170,7 +194,7 @@ int seccomp_set_rules(const yam_seccomp_rule_t *rules, u32 count, u32 default_ac
 
 int seccomp_apply_profile_to(task_t *t, u32 profile_id, u32 flags) {
     if (profile_id == YAM_SECCOMP_PROFILE_NONE) return -EINVAL;
-    if (profile_id > YAM_SECCOMP_PROFILE_MTLS_ADMIN) return -EINVAL;
+    if (profile_id > YAM_SECCOMP_PROFILE_ORCHESTRATOR) return -EINVAL;
     if (!t) return -EINVAL;
 
     u64 bits[4] = { 0, 0, 0, 0 };
@@ -189,7 +213,20 @@ int seccomp_apply_profile_to(task_t *t, u32 profile_id, u32 flags) {
         for (usize i = 0; i < sizeof(g_mtls_extra) / sizeof(g_mtls_extra[0]); i++) {
             sec_bit_set(bits, g_mtls_extra[i]);
         }
+    } else if (profile_id == YAM_SECCOMP_PROFILE_TUNNEL) {
+        for (usize i = 0; i < sizeof(g_tunnel_extra) / sizeof(g_tunnel_extra[0]); i++) {
+            sec_bit_set(bits, g_tunnel_extra[i]);
+        }
+    } else if (profile_id == YAM_SECCOMP_PROFILE_GUEST) {
+        for (usize i = 0; i < sizeof(g_guest_extra) / sizeof(g_guest_extra[0]); i++) {
+            sec_bit_set(bits, g_guest_extra[i]);
+        }
+    } else if (profile_id == YAM_SECCOMP_PROFILE_ORCHESTRATOR) {
+        for (usize i = 0; i < sizeof(g_orchestrator_extra) / sizeof(g_orchestrator_extra[0]); i++) {
+            sec_bit_set(bits, g_orchestrator_extra[i]);
+        }
     }
+    /* YAM_SECCOMP_PROFILE_UPDATER runs on the base runtime surface only. */
 
     yam_seccomp_rule_t rules[YAM_SECCOMP_MAX_RULES];
     u32 n = 0;
@@ -370,9 +407,17 @@ void seccomp_self_test(void) {
     static const u32 service_profiles[] = {
         YAM_SECCOMP_PROFILE_AUTHD, YAM_SECCOMP_PROFILE_YAMSSH,
         YAM_SECCOMP_PROFILE_YAMWEB, YAM_SECCOMP_PROFILE_MTLS_ADMIN,
+        YAM_SECCOMP_PROFILE_GUEST, YAM_SECCOMP_PROFILE_UPDATER,
+        YAM_SECCOMP_PROFILE_TUNNEL, YAM_SECCOMP_PROFILE_ORCHESTRATOR,
     };
     bool prof_ok = true;
-    for (usize i = 0; i < sizeof(service_profiles) / sizeof(service_profiles[0]); i++) {
+    /* YamOS 1.1 (Phase 0): the three new daemons must resolve to their own
+     * sealed profiles by service name before any of them may spawn. */
+    if (seccomp_profile_for_service("yamguestd") != YAM_SECCOMP_PROFILE_GUEST) prof_ok = false;
+    if (seccomp_profile_for_service("spid3rwebd") != YAM_SECCOMP_PROFILE_UPDATER) prof_ok = false;
+    if (seccomp_profile_for_service("yamtunnel") != YAM_SECCOMP_PROFILE_TUNNEL) prof_ok = false;
+    if (seccomp_profile_for_service("yamstackd") != YAM_SECCOMP_PROFILE_ORCHESTRATOR) prof_ok = false;
+    for (usize i = 0; i < sizeof(service_profiles) / sizeof(service_profiles[0]) && prof_ok; i++) {
         u32 p = service_profiles[i];
         t->seccomp = saved; /* reset sealed state between synthetic test profiles */
         if (seccomp_apply_profile_to(t, p, 0) != 0) { prof_ok = false; break; }
@@ -392,6 +437,26 @@ void seccomp_self_test(void) {
             seccomp_check_syscall(SYS_AUDIT_LOG) != 0) prof_ok = false;
         if (p == YAM_SECCOMP_PROFILE_AUTHD &&
             seccomp_check_syscall(SYS_SETUID) != -EPERM) prof_ok = false;
+        if (p == YAM_SECCOMP_PROFILE_GUEST &&
+            (seccomp_check_syscall(SYS_GUEST_CTL) != 0 ||
+             seccomp_check_syscall(SYS_NET_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_SETUID) != -EPERM ||
+             seccomp_check_syscall(SYS_IOPORT_READ) != -EPERM)) prof_ok = false;
+        if (p == YAM_SECCOMP_PROFILE_UPDATER &&
+            (seccomp_check_syscall(SYS_SOCKET) != 0 ||
+             seccomp_check_syscall(SYS_NET_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_CAP_CTL) != -EPERM)) prof_ok = false;
+        if (p == YAM_SECCOMP_PROFILE_TUNNEL &&
+            (seccomp_check_syscall(SYS_SHM_CTL) != 0 ||
+             seccomp_check_syscall(SYS_NET_CTL) != 0 ||
+             seccomp_check_syscall(SYS_YFW_CTL) != 0 ||
+             seccomp_check_syscall(SYS_CAP_CTL) != -EPERM)) prof_ok = false;
+        if (p == YAM_SECCOMP_PROFILE_ORCHESTRATOR &&
+            (seccomp_check_syscall(SYS_CGROUP_CTL) != 0 ||
+             seccomp_check_syscall(SYS_SHM_CTL) != 0 ||
+             seccomp_check_syscall(SYS_BOOT_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_NET_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_MAP_MMIO) != -EPERM)) prof_ok = false;
         if (!prof_ok) break;
     }
     t->pending_kill = saved_kill;
@@ -401,5 +466,5 @@ void seccomp_self_test(void) {
     kprintf_color(0xFF00FF88,
                   "[SECCOMP] seccomp-lite policy/seal self-test: PASS "
                   "(allow=ok errno=EPERM kill=queued sealed=irreversible "
-                  "profiles=authd,yamssh,yamweb,mtls-admin)\n");
+                  "profiles=authd,yamssh,yamweb,mtls-admin,guest,updater,tunnel,orchestrator)\n");
 }

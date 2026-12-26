@@ -6,6 +6,7 @@
 #include "net.h"
 #include "ipv6.h"
 #include "../drivers/net/virtio_net.h"
+#include "../drivers/net/vmxnet3.h"
 #include "../drivers/net/e1000.h"
 #include "../drivers/net/igb.h"
 #include "../drivers/net/ixgbe.h"
@@ -21,6 +22,7 @@
 /* NIC probe order. virtio-net first, then cloud/legacy NICs. Each driver fills
  * g_net_iface (and registers its net_if_t) and returns true when it bound. */
 bool virtio_net_init(void);
+bool vmxnet3_init(void);
 bool ena_init(void);
 bool gvnic_init(void);
 bool e1000_init(void);
@@ -40,6 +42,7 @@ typedef struct {
  * ixgbe 10GbE, ice 25/100GbE) are appended after the existing drivers. */
 static const nic_driver_t g_nics[] = {
     { "virtio-net", virtio_net_init, 0x1AF4, "1000,1041",        10000,   8, 0 },
+    { "vmxnet3",    vmxnet3_init,    0x15AD, "07b0",             10000,   1, 0 },
     { "ena",        ena_init,        0x1D0F, "ec20,ec21",        25000,   8, 0 },
     { "gvnic",      gvnic_init,      0x1AE0, "0042",             10000,   8, 0 },
     { "e1000",      e1000_init,      0x8086, "100e,100f,1004",    1000,   1, 0 },

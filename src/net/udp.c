@@ -47,6 +47,23 @@ void udp_register_callback(u16 port, udp_callback_t cb) {
     g_udp_cb_count++;
 }
 
+void udp_unregister_callback(u16 port, udp_callback_t cb) {
+    for (int i = 0; i < g_udp_cb_count; i++) {
+        if (g_udp_cbs[i].port == port && g_udp_cbs[i].cb == cb) {
+            for (int j = i + 1; j < g_udp_cb_count; j++) {
+                g_udp_cbs[j - 1] = g_udp_cbs[j];
+            }
+            g_udp_cb_count--;
+            i--;
+        }
+    }
+}
+
+u16 udp_local_port(int fd) {
+    if (fd < 0 || fd >= UDP_MAX_SOCKETS || !g_udp_socks[fd].active) return 0;
+    return g_udp_socks[fd].local_port;
+}
+
 int udp_socket(void) {
     for (int i = 0; i < UDP_MAX_SOCKETS; i++) {
         if (!g_udp_socks[i].active) {

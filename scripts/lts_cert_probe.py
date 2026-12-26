@@ -62,7 +62,15 @@ class SerialVM:
                 raise RuntimeError(f"QEMU exited early rc={self.proc.returncode}: {err}")
             time.sleep(0.05)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(self.sock_path)
+        t_conn = time.monotonic()
+        while True:
+            try:
+                self.sock.connect(self.sock_path)
+                break
+            except OSError:
+                if time.monotonic() > t_conn + 10.0:
+                    raise
+                time.sleep(0.05)
         self.sock.settimeout(0.25)
         self._rx_thread = threading.Thread(target=self._reader, daemon=True)
         self._rx_thread.start()

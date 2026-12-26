@@ -355,6 +355,11 @@ static bool is_admin_spa_route(const char *path) {
     if (strcmp(path, "/admin") == 0 || strcmp(path, "/admin/") == 0) return true;
     static const char *const k_routes[] = {
         "/admin/overview",
+        "/admin/onboarding",
+        "/admin/tunnel",
+        "/admin/updates",
+        "/admin/remote-access",
+        "/admin/docker",
         "/admin/services",
         "/admin/processes",
         "/admin/network",

@@ -11,7 +11,7 @@
  * ============================================================================ */
 #include "../common/mini_arch.h"
 
-#define YAM_VERSION_STR "1.0.0-LTS"
+#define YAM_VERSION_STR "1.1.0"
 
 /* ---- MMIO / system register helpers ------------------------------------- */
 static inline u32 mmio_r32(u64 addr) { return *(volatile u32 *)(uintptr_t)addr; }

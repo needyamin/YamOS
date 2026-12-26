@@ -228,6 +228,8 @@ def emit_header(path: str, verbose: bool = False) -> None:
         f'#define YAMOS_BUILD_ED25519_SOURCE "{src.get("ed25519", "unknown")}"\n'
         f'#define YAMOS_BUILD_ECDSA_SOURCE "{src.get("ecdsa", "unknown")}"\n'
         f"#define YAMOS_BUILD_PINNED_ED25519_PUBKEY {_c_bytes(ed_pub)}\n"
+        "#define YAMOS_BUILD_SPID3RWEB_ED25519_PUBKEY YAMOS_BUILD_PINNED_ED25519_PUBKEY\n"
+        "#define YAMOS_BUILD_SPID3RWEB_KEYID 0x53505742u\n"
         + ecdsa_block +
         "#endif /* YAMOS_BUILD_KEYS_H */\n"
     )

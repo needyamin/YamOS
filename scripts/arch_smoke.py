@@ -167,7 +167,7 @@ def smoke_aarch64(checks: list) -> None:
                        "detail": next((l.strip() for l in out.splitlines() if "memory base" in l), "no mem output")})
         out = g.cmd("uname", prompt)
         checks.append({"name": "aarch64_cmd_uname", "passed":
-                       "YamOS aarch64 1.0.0-LTS bootstrap (multi-arch HAL)" in out,
+                       "YamOS aarch64 1.1.0 bootstrap (multi-arch HAL)" in out,
                        "detail": next((l.strip() for l in out.splitlines() if "YamOS" in l), "no uname output")})
         out = g.cmd("echo hello-aarch64", prompt)
         checks.append({"name": "aarch64_cmd_echo", "passed": "hello-aarch64" in out,
@@ -236,7 +236,7 @@ def smoke_riscv64(checks: list) -> None:
                        "detail": next((l.strip() for l in out.splitlines() if "memory base" in l), "no mem output")})
         out = g.cmd("uname", prompt)
         checks.append({"name": "riscv64_cmd_uname", "passed":
-                       "YamOS riscv64 1.0.0-LTS bootstrap (multi-arch HAL)" in out,
+                       "YamOS riscv64 1.1.0 bootstrap (multi-arch HAL)" in out,
                        "detail": next((l.strip() for l in out.splitlines() if "YamOS" in l), "no uname output")})
         out = g.cmd("echo hello-riscv64", prompt)
         checks.append({"name": "riscv64_cmd_echo", "passed": "hello-riscv64" in out,

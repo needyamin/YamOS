@@ -382,6 +382,41 @@ int64_t yam_pal_yamring_submit_sendfile(int64_t ring_fd, int64_t out_fd, int64_t
     return pal_ring_queue_sqe(ring_fd, &s);
 }
 
+int64_t yam_pal_yamring_submit_pread(int64_t ring_fd, int64_t fd, uint64_t buf_addr, int64_t len, int64_t offset, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_READ;
+    s.flags = YAMRING_SQE_OFFSET;
+    s.fd = (i32)fd;
+    s.addr = buf_addr;
+    s.addr2 = (u64)offset;
+    s.len = (u32)len;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_submit_pwrite(int64_t ring_fd, int64_t fd, uint64_t buf_addr, int64_t len, int64_t offset, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_WRITE;
+    s.flags = YAMRING_SQE_OFFSET;
+    s.fd = (i32)fd;
+    s.addr = buf_addr;
+    s.addr2 = (u64)offset;
+    s.len = (u32)len;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
+int64_t yam_pal_yamring_submit_fsync(int64_t ring_fd, int64_t fd, int64_t user_data) {
+    yamring_sqe_t s;
+    for (size_t i = 0; i < sizeof(s); i++) ((uint8_t *)&s)[i] = 0;
+    s.opcode = YAMRING_OP_FSYNC;
+    s.fd = (i32)fd;
+    s.user_data = (uint64_t)user_data;
+    return pal_ring_queue_sqe(ring_fd, &s);
+}
+
 int64_t yam_pal_yamring_enter(int64_t ring_fd, int64_t to_submit, int64_t min_complete) {
     pal_yamring_slot_t *r = pal_ring_find((int)ring_fd);
     if (!r) return -1;

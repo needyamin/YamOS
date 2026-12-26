@@ -313,6 +313,19 @@ bool yam_account_set_ex(const char *user, const char *password, bool admin, bool
     return true;
 }
 
+bool yam_account_set_admin(const char *user, bool admin) {
+    if (!user || !*user) return false;
+    char req[160], rep[128];
+    ksnprintf(req, sizeof(req), "SETROLE|%s|%d", user, admin ? 1 : 0);
+    bool ok = cfg_authd_rpc(req, rep, sizeof(rep));
+    if (!ok) {
+        audit_log("AUTH_FAIL", sched_current() ? sched_current()->id : 0ULL,
+                  sched_current() ? sched_current()->uid : 0u,
+                  "role update rejected: authd unavailable");
+    }
+    return ok;
+}
+
 bool yam_account_set(const char *user, const char *password, bool admin) {
     return yam_account_set_ex(user, password, admin, false);
 }
@@ -322,6 +335,28 @@ bool yam_account_set_totp(const char *user, const char *secret_hex) {
     char req[220], rep[256];
     ksnprintf(req, sizeof(req), "TOTP_SET|%s|%s", user, (secret_hex && *secret_hex) ? secret_hex : "-");
     return cfg_authd_rpc(req, rep, sizeof(rep));
+}
+
+bool yam_account_totp_verify(const char *user, const char *secret_hex, const char *code) {
+    if (!user || !*user || !secret_hex || !code) return false;
+    usize sl = strlen(secret_hex), cl = strlen(code);
+    if (sl != 40 || cl != 6) return false;
+    for (usize i = 0; i < sl; i++) {
+        char c = secret_hex[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    for (usize i = 0; i < cl; i++) {
+        if (code[i] < '0' || code[i] > '9') return false;
+    }
+    char req[160], rep[128];
+    ksnprintf(req, sizeof(req), "TOTP_VERIFY|%s|%s|%s", user, secret_hex, code);
+    bool ok = false;
+    if (cfg_authd_rpc(req, rep, sizeof(rep))) {
+        ok = (strncmp(rep, "OK|", 3) == 0);
+    }
+    cfg_secure_zero(req, sizeof(req));
+    cfg_secure_zero(rep, sizeof(rep));
+    return ok;
 }
 
 bool yam_account_set_sshkey(const char *user, const char *pubkey_hex) {

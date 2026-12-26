@@ -349,6 +349,8 @@ int  udp_close(int fd);
 void udp_set_nonblock(int fd, bool nonblock);
 bool udp_is_nonblock(int fd);
 void udp_register_callback(u16 port, udp_callback_t cb);
+void udp_unregister_callback(u16 port, udp_callback_t cb);
+u16  udp_local_port(int fd);
 void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usize len);
 
 /* Phase 9 t1: IPv6 (AF_INET6) UDP sockets */

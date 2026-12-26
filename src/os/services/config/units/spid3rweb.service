@@ -1,0 +1,11 @@
+# YamOS 1.1 Phase 4 — Spid3rWeb update service (default-off until admin enable)
+# Restart backoff + yamd crash-loop quarantine (5 rapid failures).
+name = "spid3rweb.service"
+type = "service"
+exec = "/bin/spid3rwebd --serve"
+restart = "on-failure"
+backoff_ms = 250
+critical = false
+profile = "spid3rweb"
+mem_limit_kb = 131072
+cpu_quota_us = 150000

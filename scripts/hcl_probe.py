@@ -26,7 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from p11_probe import SerialVM  # noqa: E402
+from lts_cert_probe import SerialVM  # noqa: E402
 from test_report import write_reports  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

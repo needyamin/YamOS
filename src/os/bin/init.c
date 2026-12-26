@@ -23,12 +23,44 @@
 #include "../services/config/yamos_config.h"
 #include "../services/config/ab_boot.h"
 #include "../../security/audit.h"
+#include "../../drivers/vmware/backdoor.h"
+#include "../../drivers/video/splash.h"
+#include "../../lib/qr.h"
 #include "../../nexus/graph.h"
 #include <yamos_version.h>
 
 extern void dhcp_start(void);
 extern void vtty_init(void);
 extern void devfs_init(void);
+extern void devfs_rng_bytes(u8 *out, usize len);
+extern bool admin_net_pending_tick(void);
+extern void admin_exec_async_tick(void);
+
+/* Phase N3: per-boot identifier used by the safe network apply watcher to
+ * detect a reboot during a pending window (stale pending -> revert). */
+static char g_boot_id[40];
+
+static void init_boot_id_setup(void) {
+    u8 rnd[16];
+    devfs_rng_bytes(rnd, sizeof(rnd));
+    static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < 16; i++) {
+        g_boot_id[i * 2]     = hx[(rnd[i] >> 4) & 0xF];
+        g_boot_id[i * 2 + 1] = hx[rnd[i] & 0xF];
+    }
+    g_boot_id[32] = 0;
+    /* /tmp is a volatile ramfs: a fresh id is generated on every boot and is
+     * readable by the Ring-0 net safe-apply watcher. */
+    int fd = sys_open("/tmp/yamos-boot.id", 1u | 0x0040u | 0x0200u);
+    if (fd >= 0) {
+        (void)sys_write(fd, g_boot_id, 32);
+        (void)sys_write(fd, "\n", 1);
+        (void)sys_close(fd);
+    }
+    /* A net-pending.json left by a previous boot (unconfirmed change) is
+     * reverted here; net.conf was never updated while pending. */
+    (void)admin_net_pending_tick();
+}
 extern void vtty_write(int id, const char *s, usize len);
 extern int  g_active_vtty;
 
@@ -68,10 +100,16 @@ static void init_yamssh_task(void *arg);
 static void init_mtls_admin_task(void *arg);
 static void init_pg16d_task(void *arg);
 static void init_mysqld_task(void *arg);
+static void init_yamd_task(void *arg);
+static void init_yamstackd_task(void *arg);
 static void init_yamweb_app_task(void *arg);
 static void init_yamweb_task(void *arg);
 static void init_httpd_task(void *arg);
 static void init_dhcpd_task(void *arg);
+static void init_yamguestd_task(void *arg);
+static void init_first_boot_banner_task(void *arg);
+static bool init_write_file(const char *path, const void *data, usize size);
+static bool init_file_exists(const char *path);
 static void init_syslog_task(void *arg);
 static void init_cron_task(void *arg);
 static void init_shell_task(void *arg);
@@ -121,6 +159,7 @@ static const service_policy_t g_service_policy[] = {
     { "authd",       SERVICE_RESTART_ALWAYS,     true,  0,    true  },
     { "net-init",    SERVICE_RESTART_NEVER,      false, 0,    false },
     { "dhcpd",       SERVICE_RESTART_NEVER,      false, 0,    false },
+    { "yamguestd",   SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "syslog",      SERVICE_RESTART_ALWAYS,     true,  0,    false },
     { "cron",        SERVICE_RESTART_ALWAYS,     false, 0,    false },
     { "httpd",       SERVICE_RESTART_ALWAYS,     true,  80,   false },
@@ -129,6 +168,8 @@ static const service_policy_t g_service_policy[] = {
     { "mtls-admin",  SERVICE_RESTART_ALWAYS,     true,  8443, true  },
     { "pg16d",       SERVICE_RESTART_ON_FAILURE, false, 5432, true  },
     { "mysqld",      SERVICE_RESTART_ON_FAILURE, false, 3306, true  },
+    { "yamd",        SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
+    { "yamstackd",   SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamweb-app",  SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamweb",      SERVICE_RESTART_ON_FAILURE, false, 443,  true  },
     { "shell",       SERVICE_RESTART_NEVER,      true,  0,    false },
@@ -252,15 +293,22 @@ static void service_supervise_tick(void) {
  * clears when the task returns instead of staying stale forever. */
 static void service_trampoline(void *arg) {
     usize idx = (usize)arg;
+    task_t *self = sched_current();
+    u64 my_tid = self ? self->id : 0;
     g_services[idx].fn((void *)idx);
     const service_policy_t *pol = service_policy_for(idx);
-    if (!pol->daemon) {
+    if (!pol->daemon && g_service_task_id[idx] == my_tid) {
         /* Kernel services that return exited cleanly (code 0). */
         g_service_last_exit[idx] = 0;
         g_service_last_signal[idx] = 0;
     }
-    g_services[idx].running = false;
-    g_service_task_id[idx] = 0;
+    /* Only clear the slot when this trampoline is still the registered one;
+     * a killed instance finishing after `service restart` must not wipe the
+     * replacement's running/task state (that caused duplicate daemon spawns). */
+    if (g_service_task_id[idx] == my_tid) {
+        g_services[idx].running = false;
+        g_service_task_id[idx] = 0;
+    }
     task_exit();
 }
 
@@ -359,26 +407,58 @@ int yam_service_start(const char *name) {
     return 0;
 }
 
+/* Phase N0: bounded graceful stop — SIGTERM first, poll for exit up to 1500ms
+ * (yielding so the service can run its shutdown path), SIGKILL only on
+ * timeout. Never touches the boot-enabled policy. */
+static void service_graceful_stop(usize idx) {
+    u64 cpid = g_service_child_pid[idx];
+    u64 tid = g_service_task_id[idx];
+    if (cpid) sched_send_signal(cpid, SIGTERM);
+    else if (tid) sched_send_signal(tid, SIGTERM);
+    u64 deadline = pit_uptime_ms() + 1500;
+    while (pit_uptime_ms() < deadline) {
+        if (!g_services[idx].running && g_service_child_pid[idx] == 0) break;
+        net_poll();
+        sched_yield();
+        task_sleep_ms(5);
+    }
+    cpid = g_service_child_pid[idx];
+    if (cpid) {
+        sched_kill_task(cpid);
+        g_service_child_pid[idx] = 0;
+    }
+    tid = g_service_task_id[idx];
+    if (tid) {
+        sched_kill_task(tid);
+        g_service_task_id[idx] = 0;
+    }
+    g_services[idx].running = false;
+}
+
+int yam_service_signal(const char *name, int sig) {
+    int idx = yam_service_find(name);
+    if (idx < 0) return -1;
+    if (strcmp(g_services[idx].name, "shell") == 0) return -4;
+    u64 cpid = g_service_child_pid[idx];
+    u64 tid = g_service_task_id[idx];
+    if (cpid) sched_send_signal(cpid, (u32)sig);
+    else if (tid) sched_send_signal(tid, (u32)sig);
+    return (cpid || tid) ? 0 : -3;
+}
+
 int yam_service_stop(const char *name) {
     int idx = yam_service_find(name);
     if (idx < 0) return -1;
     /* The console cannot stop the console. */
     if (strcmp(g_services[idx].name, "shell") == 0) return -4;
     g_service_desired[idx] = false;
-    g_service_enabled[idx] = false;
-    yam_service_cfg_set(g_services[idx].name, false);
+    /* Phase N0: Stop != Disable. Boot policy (g_service_enabled + on-disk
+     * service config) is only changed by yam_service_set_enabled. */
     if (!g_services[idx].running) {
         klog_event("[ INFO ]", "service %s already stopped", g_services[idx].name);
         return -3;
     }
-
-    u64 cpid = g_service_child_pid[idx];
-    if (cpid) sched_kill_task(cpid);
-    u64 id = g_service_task_id[idx];
-    if (id) sched_kill_task(id);
-    g_services[idx].running = false;
-    g_service_child_pid[idx] = 0;
-    g_service_task_id[idx] = 0;
+    service_graceful_stop((usize)idx);
     klog_event("[ INFO ]", "service %s stopped", g_services[idx].name);
     /* Kernel services are cooperative: clear slot state immediately so
      * status polls reflect the stop without stale running flags. */
@@ -489,32 +569,46 @@ static u32 init_seccomp_profile_for(const char *path) {
     if (!path) return 0;
     if (strstr(path, "authd"))      return YAM_SECCOMP_PROFILE_AUTHD;
     if (strstr(path, "yamssh"))     return YAM_SECCOMP_PROFILE_YAMSSH;
+    if (strstr(path, "spid3rwebd")) return YAM_SECCOMP_PROFILE_UPDATER;
     if (strstr(path, "yamweb"))     return YAM_SECCOMP_PROFILE_YAMWEB;
     if (strstr(path, "mtls-admin")) return YAM_SECCOMP_PROFILE_MTLS_ADMIN;
+    if (strstr(path, "yamguestd"))  return YAM_SECCOMP_PROFILE_GUEST;
+    if (strstr(path, "yamtunnel"))  return YAM_SECCOMP_PROFILE_TUNNEL;
+    if (strstr(path, "yamstackd"))  return YAM_SECCOMP_PROFILE_ORCHESTRATOR;
+    if (strstr(path, "yamd"))       return YAM_SECCOMP_PROFILE_NONE; /* supervisor: spawn/cgroup/socket surface */
     return 0;
 }
 
-static void init_spawn_daemon(const char *path, usize idx) {
-    const char *argv[] = { path, NULL };
-    const char *envp[] = { "PATH=/bin:/usr/local/bin", NULL };
+static void init_spawn_daemon_argv(const char *path, const char *const *extra_argv, usize idx) {
+    const char *argv[8];
+    int n = 0;
+    argv[n++] = path;
+    if (extra_argv) {
+        for (int i = 0; extra_argv[i] && n < 7; i++) argv[n++] = extra_argv[i];
+    }
+    argv[n] = NULL;
+    const char *envp[] = { "PATH=/bin:/usr/local/bin:/sbin", NULL };
     /* Confine the service image: the one-shot profile is applied to the
      * child task inside sched_spawn before it can execute a syscall. */
     task_t *self = sched_current();
+    u64 my_tid = self ? self->id : 0;
     if (self) self->spawn_seccomp_profile = init_seccomp_profile_for(path);
-    i64 pid = elf_spawn_resolved_argv_envp(path, 1, argv, envp);
+    i64 pid = elf_spawn_resolved_argv_envp(path, n, argv, envp);
     if (self) self->spawn_seccomp_profile = 0;
     if (pid < 0) {
         klog_event("[ WARN ]", "service daemon spawn failed: %s", path);
-        if (idx < SERVICE_COUNT) {
+        if (idx < SERVICE_COUNT && g_service_task_id[idx] == my_tid) {
             g_service_last_exit[idx] = 127;
             g_service_last_signal[idx] = 0;
         }
         return;
     }
-    if (idx < SERVICE_COUNT) g_service_child_pid[idx] = (u64)pid;
+    if (idx < SERVICE_COUNT && g_service_task_id[idx] == my_tid) g_service_child_pid[idx] = (u64)pid;
     i32 st = 0;
     i64 reaped = sched_waitpid(pid, &st, 0);
-    if (idx < SERVICE_COUNT) {
+    /* A restart may already have replaced this slot with a newer trampoline;
+     * never let the previous instance clobber the new instance's bookkeeping. */
+    if (idx < SERVICE_COUNT && g_service_task_id[idx] == my_tid) {
         g_service_child_pid[idx] = 0;
         if (reaped == pid) {
             int code = (st >> 8) & 0xFF;
@@ -525,12 +619,27 @@ static void init_spawn_daemon(const char *path, usize idx) {
     }
 }
 
+static void init_spawn_daemon(const char *path, usize idx) {
+    init_spawn_daemon_argv(path, NULL, idx);
+}
+
 static void init_authd_task(void *arg) {
     init_spawn_daemon("/bin/authd", (usize)arg);
 }
 
 static void init_yamssh_task(void *arg) {
     init_spawn_daemon("/bin/yamssh", (usize)arg);
+}
+
+/* VMware guest agent (Phase 2). It has no network listener and only talks to
+ * the kernel's bounded backdoor bridge; on non-VMware machines the backdoor
+ * probe fails and the agent stays idle. */
+static void init_yamguestd_task(void *arg) {
+    if (!vmware_backdoor_present()) {
+        kprintf_color(0xFF888888, "[ INFO ] yamguestd: no VMware backdoor (agent idle)\n");
+        return;
+    }
+    init_spawn_daemon("/bin/yamguestd", (usize)arg);
 }
 
 static void init_mtls_admin_task(void *arg) {
@@ -545,8 +654,23 @@ static void init_mysqld_task(void *arg) {
     init_spawn_daemon("/bin/mysqld", (usize)arg);
 }
 
+/* Phase N1: persistent Ring-3 unit supervisor (yamd run, foreground so PID-1
+ * supervises it directly and its control socket /run/yamos/yamd.sock is live
+ * from boot). Seccomp profile stays NONE (full base surface) because yamd must
+ * spawn children, create cgroups, signals and bind AF_UNIX sockets. */
+static void init_yamd_task(void *arg) {
+    static const char *const yamd_argv[] = { "run", NULL };
+    init_spawn_daemon_argv("/sbin/yamd", yamd_argv, (usize)arg);
+}
+
 static void init_yamweb_app_task(void *arg) {
     init_spawn_daemon("/bin/yamweb-app", (usize)arg);
+}
+
+/* Phase N2: Ring-3 lifecycle orchestrator (yamstackd). */
+static void init_yamstackd_task(void *arg) {
+    const char *argv[] = { "run", NULL };
+    init_spawn_daemon_argv("/bin/yamstackd", argv, (usize)arg);
 }
 
 static void init_yamweb_task(void *arg) {
@@ -1074,6 +1198,65 @@ static void init_orphan_cleanup_probe_task(void *arg) {
     }
 }
 
+/* ---- Phase 2: first-boot welcome banner (p2-6) ----
+ * Styled console welcome with hostname, IP, dashboard URL and a QR code to
+ * http://<ip>/admin (matching kernel httpd on TCP port 80). Shown once per
+ * installation; the marker is persisted on the YamFS root so later boots go
+ * straight to the console. */
+#define FIRSTBOOT_MARKER "/var/lib/yamos/firstboot.done"
+
+static void init_first_boot_banner_task(void *arg) {
+    (void)arg;
+    if (init_file_exists(FIRSTBOOT_MARKER)) return;
+
+    for (int i = 0; i < 150; i++) {
+        if (g_net_iface.ip_addr != 0) break;
+        task_sleep_ms(100);
+    }
+    if (g_net_iface.ip_addr == 0) return;
+
+    char host[64];
+    if (!yam_hostname_get(host, sizeof(host))) {
+        memset(host, 0, sizeof(host));
+        strncpy(host, "yamos", sizeof(host) - 1);
+    }
+    u32 ip = g_net_iface.ip_addr;
+    char url[64];
+    ksnprintf(url, sizeof(url), "http://%u.%u.%u.%u/admin",
+              (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+
+    kprintf_color(0xFF00DDFF, "\n  ================================================================\n");
+    kprintf_color(0xFF00FF88, "    Welcome to " YAMOS_VERSION_LINE "\n");
+    kprintf_color(0xFFE8ECF4, "    Hostname : %s\n", host);
+    kprintf_color(0xFFE8ECF4, "    Address  : %u.%u.%u.%u\n",
+                  (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    kprintf_color(0xFF00DDFF, "    Dashboard: %s\n", url);
+    kprintf_color(0xFFE8ECF4, "    Setup    : run `wizard` on this console (skippable, resumable)\n");
+    kprintf_color(0xFF9AA3AF, "    Scan to open the admin dashboard:\n\n");
+
+    qr_code_t q;
+    if (qr_encode(url, &q)) {
+        const int quiet = 2;
+        char line[QR_MAX_SIZE * 2 + 8];
+        for (int y = -quiet; y < q.size + quiet; y++) {
+            int pos = 0;
+            for (int x = -quiet; x < q.size + quiet; x++) {
+                int dark = (y >= 0 && y < q.size && x >= 0 && x < q.size) ? q.m[y][x] : 0;
+                line[pos++] = dark ? '#' : ' ';
+                line[pos++] = dark ? '#' : ' ';
+            }
+            line[pos] = 0;
+            kprintf_color(0xFFE8ECF4, "    %s\n", line);
+        }
+    }
+    kprintf_color(0xFF00DDFF, "  ================================================================\n\n");
+    kprintf("[BOOT] first-boot banner host=%s url=%s\n", host, url);
+
+    (void)sys_mkdir("/var/lib", 0755);
+    (void)sys_mkdir("/var/lib/yamos", 0755);
+    (void)init_write_file(FIRSTBOOT_MARKER, "1\n", 2);
+}
+
 /* ---- Init Main (runs as PID 1) ---- */
 
 extern void *g_authd_module;
@@ -1138,12 +1321,14 @@ static void init_seed_tls_credentials(void) {
 void init_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00FF88, "[INIT] PID 1 starting...\n");
+    splash_stage(SPLASH_STAGE_INIT);
 
     net_tls_psa_late_init();
 
     /* Initialize virtual consoles */
     vtty_init();
     devfs_init();
+    init_boot_id_setup();
     
     kprintf_color(0xFF888888, "[INIT] authd_module=%p size=%lu\n", g_authd_module, (u64)g_authd_module_size);
     if (g_authd_module) {
@@ -1186,6 +1371,16 @@ void init_task(void *arg) {
     kprintf_color(0xFF00DDFF, "[INIT] Mounting filesystems...\n");
     /* initrd is already mounted by vfs_init(), add more here */
 
+    /* One-way boot gate for VMware mock-host test harness (verify-vmware only). */
+    bool allow_vmw_mock =
+        init_file_exists("/etc/yamos/vmware-mock.enable") ||
+        init_file_exists("/mnt/vd0/vmware-mock.enable") ||
+        init_file_exists("/vmware-mock.enable");
+    vmware_backdoor_mock_allow_boot(allow_vmw_mock);
+    if (allow_vmw_mock) {
+        kprintf_color(0xFFFFAA44, "[VMWARE] test-mode mock gate enabled by marker file\n");
+    }
+
     /* ---- Persistent config: hostname, accounts, service policy ---- */
     kprintf_color(0xFF00DDFF, "[INIT] Loading %s ...\n", YAM_CFG_DIR);
 
@@ -1212,6 +1407,7 @@ void init_task(void *arg) {
     int skipped = 0;
     int failed = 0;
     for (usize i = 0; i < SERVICE_COUNT; i++) {
+        splash_poll();
         bool want = g_service_enabled[i];
         if (!want) {
             skipped++;
@@ -1256,9 +1452,19 @@ void init_task(void *arg) {
     kprintf_color(0xFF00FF88, "[INIT] System ready - %d/%lu services started\n",
                   started, (u64)SERVICE_COUNT);
 
+    /* Phase 2: finish the boot splash and show the first-boot banner once the
+     * network has an address (the banner task waits for the DHCP lease). */
+    splash_stage(SPLASH_STAGE_SERVICES);
+    task_sleep_ms(250);
+    splash_finish();
+    sched_spawn("first-boot", init_first_boot_banner_task, NULL, 1);
+
     /* Idle loop — PID 1 must never exit. Also runs the service supervisor. */
+    u32 net_tick = 0;
     for (;;) {
+        splash_poll();
         service_supervise_tick();
+        if ((net_tick++ & 7u) == 0u) (void)admin_net_pending_tick();
         task_sleep_ms(50);
     }
 }

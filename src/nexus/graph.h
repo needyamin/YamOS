@@ -33,7 +33,13 @@ typedef enum {
     YAM_PROFILE_SANDBOX    = 4,
     /* Root-run hardware/driver diagnostic utilities (e.g. p8-hw-test) that
      * exercise SYS_BUS_CTL / SYS_ACPI_CTL telemetry and self-tests. */
-    YAM_PROFILE_HW_PROBE   = 5
+    YAM_PROFILE_HW_PROBE   = 5,
+    /* YamOS 1.1 (Phase 0): least-privilege profiles for the new daemons.
+     * Defaults live in cap_profile_defaults(); never grant SHADOW or MMIO. */
+    YAM_PROFILE_GUEST      = 6, /* yamguestd: VMware backdoor guest agent, no net */
+    YAM_PROFILE_UPDATER    = 7, /* spid3rwebd: verified updater, net + vfs + spawn */
+    YAM_PROFILE_TUNNEL     = 8, /* yamtunnel: WireGuard + filtered gateway */
+    YAM_PROFILE_ORCHESTRATOR = 9 /* yamstackd: lifecycle orchestrator, vfs+net+spawn, no shadow/mmio */
 } yam_cap_profile_t;
 
 struct task;

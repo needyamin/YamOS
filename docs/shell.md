@@ -131,3 +131,36 @@ Anything that is not a builtin is resolved as an ELF against
 | `src/os/dev/vtty.c` | Virtual terminals |
 | `src/drivers/serial/serial.c` | COM1 |
 | `src/drivers/input/keyboard.c` | PS/2 (decorative — IRQ1 never arrives) |
+
+## Web Console API & yamstackctl (Phase N6)
+
+`POST /api/admin/exec` keeps the legacy synchronous `{cmd}` contract and adds:
+
+- `cwd`: per-session working directory (also `pwd` / `cd <path>` built-ins, relative
+  `ls`/`cat`).
+- `context_site`: host or URN; switches cwd to the site doc root and passes the site env
+  file to the child process without printing secrets.
+- `read_only:true`: rejects mutating commands with `403 read_only_denied`.
+- `async:true`: spawns the child into a per-job output file and returns `{job_id}`;
+  `GET /api/admin/jobs?job_id=job-exec-…&offset=N` streams incremental output (`chunk`,
+  `next_offset`, `eof`, `state`, `exit_code`). `sleep N` runs as a timer-backed async job.
+
+`GET /api/admin/fs/complete?path=<prefix>` returns path completions for Tab.
+
+`/bin/yamstackctl` provides CLI parity with the admin UI and Impact Modal by speaking the
+same AF_UNIX JSON protocol to `/run/yamos/stackd.sock`:
+
+```
+yamstackctl graph status [--json]
+yamstackctl graph orphans [--json]
+yamstackctl plan <action> <target> [--json] [--option k=v]
+yamstackctl job run <action> <target> --yes [--option k=v] [--json]
+yamstackctl job list [--json]
+yamstackctl job status <job-id> [--json]
+yamstackctl reconcile now [--json]
+yamstackctl recovery list|restore <urn> --yes [--json]
+```
+
+`plan` calls the same `build_plan` in `yamstackd` so `plan_hash` is byte-identical for the
+same `graph_rev`; `job run` uses the durable job queue and audits `actor=cli:<uid>`.
+See `docs/linked-lifecycle.md` for the full N6 surface.

@@ -21,6 +21,7 @@
 #include "mbedtls/error.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509.h"
@@ -454,19 +455,111 @@ int64_t yam_pal_sqlite_last_rowid(int64_t h) {
     return (int64_t)sqlite3_last_insert_rowid(g_sq_handles[slot]);
 }
 
-static size_t json_append_escaped(char *dst, size_t pos, size_t cap, const char *s) {
-    if (pos + 2 < cap) dst[pos++] = '"';
-    for (size_t i = 0; s && s[i] && pos + 8 < cap; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '"' || c == '\\') { dst[pos++] = '\\'; dst[pos++] = (char)c; }
-        else if (c == '\n') { dst[pos++] = '\\'; dst[pos++] = 'n'; }
-        else if (c == '\r') { dst[pos++] = '\\'; dst[pos++] = 'r'; }
-        else if (c == '\t') { dst[pos++] = '\\'; dst[pos++] = 't'; }
-        else if (c < 32) { dst[pos++] = ' '; }
-        else dst[pos++] = (char)c;
+/* Growable JSON string builder: never truncates a row or drops a delimiter. */
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+    int oom;
+} p9_jb_t;
+
+static int p9_jb_reserve(p9_jb_t *b, size_t extra) {
+    if (b->oom) return -1;
+    if (extra > (size_t)1u << 30) { b->oom = 1; return -1; }
+    if (b->len + extra + 1u <= b->cap) return 0;
+    size_t need = b->len + extra + 1u;
+    size_t nc = b->cap ? b->cap : 256u;
+    while (nc < need) {
+        if (nc > ((size_t)1u << 24)) { nc = need; break; }
+        nc *= 2u;
     }
-    if (pos + 2 < cap) dst[pos++] = '"';
-    return pos;
+    char *nb = (char *)realloc(b->buf, nc);
+    if (!nb) { b->oom = 1; return -1; }
+    b->buf = nb;
+    b->cap = nc;
+    return 0;
+}
+
+static void p9_jb_putc(p9_jb_t *b, char c) {
+    if (p9_jb_reserve(b, 1) != 0) return;
+    b->buf[b->len++] = c;
+}
+
+static void p9_jb_puts(p9_jb_t *b, const char *s, size_t n) {
+    if (p9_jb_reserve(b, n) != 0) return;
+    memcpy(b->buf + b->len, s, n);
+    b->len += n;
+}
+
+static void p9_jb_escaped(p9_jb_t *b, const char *s) {
+    p9_jb_putc(b, '"');
+    for (size_t i = 0; s && s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') { p9_jb_putc(b, '\\'); p9_jb_putc(b, (char)c); }
+        else if (c == '\n') { p9_jb_putc(b, '\\'); p9_jb_putc(b, 'n'); }
+        else if (c == '\r') { p9_jb_putc(b, '\\'); p9_jb_putc(b, 'r'); }
+        else if (c == '\t') { p9_jb_putc(b, '\\'); p9_jb_putc(b, 't'); }
+        else if (c < 32) { p9_jb_putc(b, ' '); }
+        else { p9_jb_putc(b, (char)c); }
+    }
+    p9_jb_putc(b, '"');
+}
+
+/* Serializes all rows of stmt into a JSON array of objects and copies it into
+ * the shared PAL return buffer (valid until the next p9_buf_ensure call). */
+static const char *p9_stmt_to_json(sqlite3 *db, sqlite3_stmt *stmt) {
+    p9_jb_t b;
+    b.buf = NULL; b.len = 0; b.cap = 0; b.oom = 0;
+    p9_jb_putc(&b, '[');
+    int ncols = sqlite3_column_count(stmt);
+    int row_idx = 0;
+    int rc = SQLITE_DONE;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if (row_idx++ > 0) p9_jb_putc(&b, ',');
+        p9_jb_putc(&b, '{');
+        for (int c = 0; c < ncols; c++) {
+            if (c > 0) p9_jb_putc(&b, ',');
+            const char *cname = sqlite3_column_name(stmt, c);
+            p9_jb_escaped(&b, cname ? cname : "col");
+            p9_jb_putc(&b, ':');
+            int ctype = sqlite3_column_type(stmt, c);
+            if (ctype == SQLITE_INTEGER) {
+                char nbuf[32];
+                size_t nl = p9_fmt_i64(sqlite3_column_int64(stmt, c), nbuf);
+                p9_jb_puts(&b, nbuf, nl);
+            } else if (ctype == SQLITE_FLOAT) {
+                const char *ftxt = (const char *)sqlite3_column_text(stmt, c);
+                if (ftxt) p9_jb_puts(&b, ftxt, strlen(ftxt));
+                else p9_jb_putc(&b, '0');
+            } else if (ctype == SQLITE_NULL) {
+                p9_jb_puts(&b, "null", 4);
+            } else {
+                const char *txt = (const char *)sqlite3_column_text(stmt, c);
+                p9_jb_escaped(&b, txt ? txt : "");
+            }
+        }
+        p9_jb_putc(&b, '}');
+    }
+    sqlite3_finalize(stmt);
+    if (!b.oom && rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        free(b.buf);
+        sq_set_err(sqlite3_errmsg(db));
+        char *out = p9_buf_ensure(512);
+        if (!out) return "ERR:oom";
+        memcpy(out, "ERR:", 4);
+        strncpy(out + 4, g_sq_err, 480);
+        out[484] = '\0';
+        return out;
+    }
+    if (!b.oom) p9_jb_putc(&b, ']');
+    if (b.oom || !b.buf) { free(b.buf); return "ERR:oom"; }
+    size_t total = b.len + 1u;
+    char *out = p9_buf_ensure(total);
+    if (!out) { free(b.buf); return "ERR:oom"; }
+    memcpy(out, b.buf, b.len);
+    out[b.len] = '\0';
+    free(b.buf);
+    return out;
 }
 
 const char *yam_pal_sqlite_query_json(int64_t h, const char *sql) {
@@ -485,60 +578,72 @@ const char *yam_pal_sqlite_query_json(int64_t h, const char *sql) {
         out[484] = '\0';
         return out;
     }
+    return p9_stmt_to_json(db, stmt);
+}
 
-    size_t cap = 16384u;
-    char *out = p9_buf_ensure(cap);
-    if (!out) { sqlite3_finalize(stmt); return "ERR:oom"; }
-    size_t pos = 0;
-    out[pos++] = '[';
+/* ============================================================================
+ * 1b. Phase N2 — parameter-bound SQLite helpers for the yamstackd graph store.
+ * Parameters travel as a single string of \x1F-separated fields (one per ?
+ * placeholder, max 32); a field equal to a single \x1E byte binds SQL NULL.
+ * Values are ALWAYS bound through sqlite3_bind_text — never interpolated.
+ * ============================================================================ */
+static sqlite3 *p9_db_for(int64_t h) {
+    int slot = (int)h - 1;
+    if (slot < 0 || slot >= P9_SQLITE_MAX) return NULL;
+    return g_sq_handles[slot];
+}
 
-    int ncols = sqlite3_column_count(stmt);
-    int row_idx = 0;
-    int rc;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        if (pos + 1024u >= cap) {
-            cap *= 2u;
-            if (cap > 1048576u) break;
-            out = p9_buf_ensure(cap);
-            if (!out) break;
+static int p9_bind_params(sqlite3_stmt *stmt, const char *params) {
+    if (!stmt || !params || !params[0]) return 0;
+    int idx = 1;
+    const char *p = params;
+    while (idx <= 256) {
+        const char *sep = NULL;
+        for (const char *q = p; *q; q++) { if (*q == '\x1f') { sep = q; break; } }
+        size_t len = sep ? (size_t)(sep - p) : strlen(p);
+        if (len == 1u && p[0] == '\x1e') {
+            sqlite3_bind_null(stmt, idx);
+        } else {
+            sqlite3_bind_text(stmt, idx, p, (int)len, SQLITE_TRANSIENT);
         }
-        if (row_idx++ > 0) out[pos++] = ',';
-        out[pos++] = '{';
-        for (int c = 0; c < ncols; c++) {
-            if (c > 0) out[pos++] = ',';
-            const char *cname = sqlite3_column_name(stmt, c);
-            pos = json_append_escaped(out, pos, cap, cname ? cname : "col");
-            if (pos + 4 < cap) out[pos++] = ':';
-            int ctype = sqlite3_column_type(stmt, c);
-            if (ctype == SQLITE_INTEGER) {
-                char nbuf[32];
-                size_t nl = p9_fmt_i64(sqlite3_column_int64(stmt, c), nbuf);
-                if (pos + nl + 4 < cap) { memcpy(out + pos, nbuf, nl); pos += nl; }
-            } else if (ctype == SQLITE_FLOAT) {
-                /* Format fixed-point integer if exact, else text */
-                const char *ftxt = (const char *)sqlite3_column_text(stmt, c);
-                size_t fl = ftxt ? strlen(ftxt) : 1u;
-                if (pos + fl + 4 < cap) { memcpy(out + pos, ftxt ? ftxt : "0", fl); pos += fl; }
-            } else if (ctype == SQLITE_NULL) {
-                if (pos + 8 < cap) { memcpy(out + pos, "null", 4); pos += 4; }
-            } else {
-                const char *txt = (const char *)sqlite3_column_text(stmt, c);
-                pos = json_append_escaped(out, pos, cap, txt ? txt : "");
-            }
-        }
-        if (pos + 4 < cap) out[pos++] = '}';
+        idx++;
+        if (!sep) break;
+        p = sep + 1;
     }
-    sqlite3_finalize(stmt);
-    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+    return 0;
+}
+
+int64_t yam_pal_stack_sql_exec(int64_t h, const char *sql, const char *params) {
+    sqlite3 *db = p9_db_for(h);
+    if (!db || !sql) { sq_set_err("invalid sqlite handle"); return -1; }
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK || !stmt) {
         sq_set_err(sqlite3_errmsg(db));
+        return -1;
+    }
+    p9_bind_params(stmt, params);
+    int rc;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) { /* discard rows */ }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) { sq_set_err(sqlite3_errmsg(db)); return -1; }
+    return (int64_t)sqlite3_changes(db);
+}
+
+const char *yam_pal_stack_sql_json(int64_t h, const char *sql, const char *params) {
+    sqlite3 *db = p9_db_for(h);
+    if (!db || !sql) return "ERR:invalid sqlite handle";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK || !stmt) {
+        sq_set_err(sqlite3_errmsg(db));
+        char *out = p9_buf_ensure(512);
+        if (!out) return "ERR:oom";
         memcpy(out, "ERR:", 4);
         strncpy(out + 4, g_sq_err, 480);
         out[484] = '\0';
         return out;
     }
-    if (pos + 2 <= cap) out[pos++] = ']';
-    out[pos] = '\0';
-    return out;
+    p9_bind_params(stmt, params);
+    return p9_stmt_to_json(db, stmt);
 }
 
 /* ============================================================================
@@ -858,6 +963,17 @@ int64_t yam_pal_shm_write(int64_t shm_id, int64_t offset, const char *data) {
     return (int64_t)len;
 }
 
+int64_t yam_pal_shm_write_bin(int64_t shm_id, int64_t offset, const uint8_t *src, int64_t len) {
+    if (yam_pal_shm_attach(shm_id) < 0 || offset < 0 || len < 0) return -1;
+    if (len > 0 && !src) return -1;
+    uint64_t sz = g_shm_sizes[shm_id];
+    if ((uint64_t)offset > sz || (uint64_t)len > sz - (uint64_t)offset) return -1;
+    if (len > 0) {
+        memcpy((uint8_t *)g_shm_ptrs[shm_id] + offset, src, (size_t)len);
+    }
+    return len;
+}
+
 const char *yam_pal_shm_read(int64_t shm_id, int64_t offset, int64_t max_len) {
     if (yam_pal_shm_attach(shm_id) < 0 || offset < 0) return "";
     uint64_t sz = g_shm_sizes[shm_id];
@@ -872,6 +988,17 @@ const char *yam_pal_shm_read(int64_t shm_id, int64_t offset, int64_t max_len) {
     for (; i < lim && src[i]; i++) out[i] = src[i];
     out[i] = '\0';
     return out;
+}
+
+int64_t yam_pal_shm_read_bin(int64_t shm_id, int64_t offset, uint8_t *dst, int64_t len) {
+    if (yam_pal_shm_attach(shm_id) < 0 || offset < 0 || len < 0) return -1;
+    if (len > 0 && !dst) return -1;
+    uint64_t sz = g_shm_sizes[shm_id];
+    if ((uint64_t)offset >= sz || len == 0) return 0;
+    uint64_t avail = sz - (uint64_t)offset;
+    size_t n = ((uint64_t)len < avail) ? (size_t)len : (size_t)avail;
+    memcpy(dst, (const uint8_t *)g_shm_ptrs[shm_id] + offset, n);
+    return (int64_t)n;
 }
 
 const char *yam_pal_shm_stat_str(int64_t shm_id) {
@@ -1045,6 +1172,9 @@ typedef struct {
     p9_sni_slot_t snis[12];
     p9_sni_slot_t acme_snis[8];
     char ocsp_staple_hex[2048];
+    mbedtls_x509_crt client_ca;
+    int has_client_ca;
+    int client_auth_mode;
 } p9_tls_srv_t;
 
 #define P9_MAX_TLS_SRV 4
@@ -1062,6 +1192,8 @@ typedef struct {
     mbedtls_x509_crt cli_ca;
     mbedtls_entropy_context cli_ent;
     mbedtls_ctr_drbg_context cli_drbg;
+    char peer_fpr[65];
+    char peer_subj[256];
 } p9_tls_conn_t;
 
 static p9_tls_conn_t g_tls_conns[P9_MAX_TLS_SSL];
@@ -1165,6 +1297,72 @@ int64_t yam_pal_tls_srv_init(const char *cert_path, const char *key_path, const 
     return (int64_t)(slot + 1);
 }
 
+int64_t yam_pal_tls_srv_set_client_ca(int64_t ctx_id, const char *ca_path, int64_t verify_mode) {
+    int idx = (int)ctx_id - 1;
+    if (idx < 0 || idx >= P9_MAX_TLS_SRV || !g_tls_srvs[idx].active) return -1;
+    if (!ca_path || !ca_path[0]) return -1;
+    p9_tls_srv_t *s = &g_tls_srvs[idx];
+
+    unsigned char capem[16384];
+    int cl = p9_read_file_pem(ca_path, capem, sizeof(capem));
+    if (cl <= 0) return -1;
+
+    mbedtls_x509_crt tmp_ca;
+    mbedtls_x509_crt_init(&tmp_ca);
+    int prc = mbedtls_x509_crt_parse(&tmp_ca, capem, (size_t)cl + 1u);
+    mbedtls_platform_zeroize(capem, sizeof(capem));
+    if (prc != 0) {
+        mbedtls_x509_crt_free(&tmp_ca);
+        return -1;
+    }
+
+    if (s->has_client_ca) {
+        mbedtls_x509_crt_free(&s->client_ca);
+    }
+    s->client_ca = tmp_ca;
+    s->has_client_ca = 1;
+
+    int mode = MBEDTLS_SSL_VERIFY_REQUIRED;
+    if (verify_mode == 0) mode = MBEDTLS_SSL_VERIFY_NONE;
+    else if (verify_mode == 1) mode = MBEDTLS_SSL_VERIFY_OPTIONAL;
+    s->client_auth_mode = mode;
+
+    mbedtls_ssl_conf_ca_chain(&s->conf, &s->client_ca, NULL);
+    mbedtls_ssl_conf_authmode(&s->conf, mode);
+    return 0;
+}
+
+int64_t yam_pal_tls_srv_init_mtls(const char *cert_path, const char *key_path,
+                                  const char *alpn_csv, const char *client_ca_path,
+                                  int64_t require_client_cert) {
+    if (require_client_cert != 0 && (!client_ca_path || !client_ca_path[0])) {
+        return -1;
+    }
+    int64_t ctx_id = yam_pal_tls_srv_init(cert_path, key_path, alpn_csv);
+    if (ctx_id < 0) return -1;
+    if (client_ca_path && client_ca_path[0]) {
+        int64_t mode = require_client_cert ? 2 : 1;
+        if (yam_pal_tls_srv_set_client_ca(ctx_id, client_ca_path, mode) != 0) {
+            p9_tls_srv_t *s = &g_tls_srvs[(int)ctx_id - 1];
+            if (s->dflt_gens[0].active) {
+                mbedtls_x509_crt_free(&s->dflt_gens[0].cert);
+                mbedtls_pk_free(&s->dflt_gens[0].key);
+                s->dflt_gens[0].active = 0;
+            }
+            if (s->has_client_ca) {
+                mbedtls_x509_crt_free(&s->client_ca);
+                s->has_client_ca = 0;
+            }
+            mbedtls_ssl_config_free(&s->conf);
+            mbedtls_ctr_drbg_free(&s->drbg);
+            mbedtls_entropy_free(&s->ent);
+            s->active = 0;
+            return -1;
+        }
+    }
+    return ctx_id;
+}
+
 int64_t yam_pal_tls_srv_reload_cert(int64_t ctx_id, const char *sni_host,
                                     const char *cert_path, const char *key_path) {
     int idx = (int)ctx_id - 1;
@@ -1212,6 +1410,104 @@ int64_t yam_pal_tls_srv_reload_cert(int64_t ctx_id, const char *sni_host,
     __atomic_store_n(&ent->cur_idx, nxt, __ATOMIC_RELEASE);
     ent->active = 1;
     return (int64_t)nxt;
+}
+
+/* Phase N3: generate a self-signed per-site certificate (ECDSA P-256, SAN DNS)
+ * and write PEM files. Used by yamstackd's cert adapter for tls=local sites
+ * and as bootstrap cert material while an ACME order is pending. */
+int64_t yam_pal_tls_gen_self_signed(const char *domain, const char *cert_path,
+                                    const char *key_path, int64_t days) {
+    (void)days;
+    if (!domain || !domain[0] || !cert_path || !key_path) return -1;
+    p9_ensure_psa();
+    mbedtls_entropy_context ent;
+    mbedtls_ctr_drbg_context drbg;
+    mbedtls_pk_context key;
+    mbedtls_x509write_cert crt;
+    unsigned char cert_pem[4096];
+    unsigned char key_pem[2048];
+    memset(cert_pem, 0, sizeof(cert_pem));
+    memset(key_pem, 0, sizeof(key_pem));
+    mbedtls_entropy_init(&ent);
+    mbedtls_ctr_drbg_init(&drbg);
+    mbedtls_pk_init(&key);
+    mbedtls_x509write_crt_init(&crt);
+    int64_t rc = -1;
+    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent,
+                              (const unsigned char *)"yamweb-site", 11) != 0) goto out;
+    if (mbedtls_pk_setup(&key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0 ||
+        mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(key),
+                            mbedtls_ctr_drbg_random, &drbg) != 0) goto out;
+    mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
+    mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
+    mbedtls_x509write_crt_set_subject_key(&crt, &key);
+    mbedtls_x509write_crt_set_issuer_key(&crt, &key);
+    char subj[160];
+    memset(subj, 0, sizeof(subj));
+    memcpy(subj, "CN=", 3);
+    strncpy(subj + 3, domain, sizeof(subj) - 4);
+    if (mbedtls_x509write_crt_set_subject_name(&crt, subj) != 0 ||
+        mbedtls_x509write_crt_set_issuer_name(&crt, subj) != 0) goto out;
+    uint8_t ser[8];
+    if (mbedtls_ctr_drbg_random(&drbg, ser, sizeof(ser)) != 0) goto out;
+    ser[0] &= 0x7Fu;
+    if (ser[0] == 0) ser[0] = 1;
+    mbedtls_x509write_crt_set_serial_raw(&crt, ser, sizeof(ser));
+    mbedtls_x509write_crt_set_validity(&crt, "20250101000000", "20350101000000");
+    mbedtls_x509_san_list san;
+    memset(&san, 0, sizeof(san));
+    san.node.type = MBEDTLS_X509_SAN_DNS_NAME;
+    san.node.san.unstructured_name.p = (unsigned char *)domain;
+    san.node.san.unstructured_name.len = strlen(domain);
+    if (mbedtls_x509write_crt_set_subject_alternative_name(&crt, &san) != 0) goto out;
+    if (mbedtls_x509write_crt_pem(&crt, cert_pem, sizeof(cert_pem),
+                                  mbedtls_ctr_drbg_random, &drbg) != 0) goto out;
+    if (mbedtls_pk_write_key_pem(&key, key_pem, sizeof(key_pem)) != 0) goto out;
+    int kfd = open64(key_path, 01 | 0100 | 01000 /* WRONLY|CREAT|TRUNC */, 0600);
+    if (kfd < 0) goto out;
+    size_t klen = strlen((char *)key_pem);
+    if (write(kfd, key_pem, klen) != (int64_t)klen) { close(kfd); goto out; }
+    (void)fsync(kfd);
+    close(kfd);
+    int cfd = open64(cert_path, 01 | 0100 | 01000, 0644);
+    if (cfd < 0) goto out;
+    size_t clen = strlen((char *)cert_pem);
+    if (write(cfd, cert_pem, clen) != (int64_t)clen) { close(cfd); goto out; }
+    (void)fsync(cfd);
+    close(cfd);
+    rc = 0;
+out:
+    mbedtls_platform_zeroize(key_pem, sizeof(key_pem));
+    mbedtls_x509write_crt_free(&crt);
+    mbedtls_pk_free(&key);
+    mbedtls_ctr_drbg_free(&drbg);
+    mbedtls_entropy_free(&ent);
+    return rc;
+}
+
+/* Phase N3: remove a per-site SNI entry from the TLS server context so a
+ * deleted site no longer serves its certificate. Idempotent. */
+int64_t yam_pal_tls_srv_remove_sni(int64_t ctx_id, const char *sni_host) {
+    int idx = (int)ctx_id - 1;
+    if (idx < 0 || idx >= P9_MAX_TLS_SRV || !g_tls_srvs[idx].active) return -1;
+    if (!sni_host || !sni_host[0]) return -1;
+    p9_tls_srv_t *s = &g_tls_srvs[idx];
+    for (int i = 0; i < 12; i++) {
+        if (s->snis[i].active && strcmp(s->snis[i].host, sni_host) == 0) {
+            s->snis[i].active = 0;
+            for (int g = 0; g < 8; g++) {
+                p9_cert_gen_t *cg = &s->snis[i].gens[g];
+                if (cg->active) {
+                    mbedtls_x509_crt_free(&cg->cert);
+                    mbedtls_pk_free(&cg->key);
+                    cg->active = 0;
+                }
+            }
+            memset(&s->snis[i], 0, sizeof(s->snis[i]));
+            return 0;
+        }
+    }
+    return 0;
 }
 
 /* RFC 8737 TLS-ALPN-01 Ephemeral ECDSA P-256 Cert with id-pe-acmeIdentifier (1.3.6.1.5.5.7.1.31) */
@@ -1362,6 +1658,72 @@ const char *yam_pal_tls_version(int64_t ssl_id) {
     return mbedtls_ssl_get_version(&g_tls_conns[slot].ssl);
 }
 
+static char g_tls_fpr_hex[65];
+
+const char *yam_pal_tls_peer_cert_sha256(int64_t ssl_id) {
+    int slot = (int)ssl_id - 1;
+    if (slot < 0 || slot >= P9_MAX_TLS_SSL || !g_tls_conns[slot].active) return "";
+    p9_tls_conn_t *c = &g_tls_conns[slot];
+    const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&c->ssl);
+    if (!crt || !crt->raw.p || crt->raw.len == 0) return "";
+    unsigned char dig[32];
+    if (mbedtls_sha256(crt->raw.p, crt->raw.len, dig, 0) != 0) return "";
+    static const char hd[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        c->peer_fpr[i * 2]     = hd[(dig[i] >> 4) & 0xF];
+        c->peer_fpr[i * 2 + 1] = hd[dig[i] & 0xF];
+    }
+    c->peer_fpr[64] = '\0';
+    mbedtls_platform_zeroize(dig, sizeof(dig));
+    return c->peer_fpr;
+}
+
+const char *yam_pal_tls_peer_subject(int64_t ssl_id) {
+    int slot = (int)ssl_id - 1;
+    if (slot < 0 || slot >= P9_MAX_TLS_SSL || !g_tls_conns[slot].active) return "";
+    p9_tls_conn_t *c = &g_tls_conns[slot];
+    const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&c->ssl);
+    if (!crt) return "";
+    int n = mbedtls_x509_dn_gets(c->peer_subj, sizeof(c->peer_subj), &crt->subject);
+    if (n < 0) {
+        c->peer_subj[0] = '\0';
+        return "";
+    }
+    c->peer_subj[sizeof(c->peer_subj) - 1u] = '\0';
+    return c->peer_subj;
+}
+
+const char *yam_pal_tls_cert_file_sha256(const char *path) {
+    unsigned char buf[16384];
+    int n = p9_read_file_pem(path, buf, sizeof(buf));
+    if (n <= 0) return "";
+    mbedtls_x509_crt crt;
+    mbedtls_x509_crt_init(&crt);
+    int rc = mbedtls_x509_crt_parse(&crt, buf, (size_t)n + 1u);
+    if (rc != 0) {
+        mbedtls_x509_crt_free(&crt);
+        mbedtls_x509_crt_init(&crt);
+        rc = mbedtls_x509_crt_parse_der(&crt, buf, (size_t)n);
+    }
+    if (rc != 0 || !crt.raw.p || crt.raw.len == 0) {
+        mbedtls_x509_crt_free(&crt);
+        mbedtls_platform_zeroize(buf, sizeof(buf));
+        return "";
+    }
+    unsigned char dig[32];
+    mbedtls_sha256(crt.raw.p, crt.raw.len, dig, 0);
+    static const char hd[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        g_tls_fpr_hex[i * 2]     = hd[(dig[i] >> 4) & 0xF];
+        g_tls_fpr_hex[i * 2 + 1] = hd[dig[i] & 0xF];
+    }
+    g_tls_fpr_hex[64] = '\0';
+    mbedtls_x509_crt_free(&crt);
+    mbedtls_platform_zeroize(dig, sizeof(dig));
+    mbedtls_platform_zeroize(buf, sizeof(buf));
+    return g_tls_fpr_hex;
+}
+
 const char *yam_pal_tls_read_str(int64_t ssl_id, int64_t max_bytes) {
     int slot = (int)ssl_id - 1;
     if (slot < 0 || slot >= P9_MAX_TLS_SSL || !g_tls_conns[slot].active) return "EOF";
@@ -1409,6 +1771,28 @@ int64_t yam_pal_tls_write_hex(int64_t ssl_id, const char *hex) {
     int w = mbedtls_ssl_write(&g_tls_conns[slot].ssl, tmp, n);
     if (w == MBEDTLS_ERR_SSL_WANT_WRITE || w == MBEDTLS_ERR_SSL_WANT_READ) return -11;
     return (int64_t)w;
+}
+
+int64_t yam_pal_tls_read_bin(int64_t ssl_id, uint8_t *dst, int64_t max_bytes) {
+    int slot = (int)ssl_id - 1;
+    if (slot < 0 || slot >= P9_MAX_TLS_SSL || !g_tls_conns[slot].active) return -1;
+    if (!dst || max_bytes <= 0) return -1;
+    int n = mbedtls_ssl_read(&g_tls_conns[slot].ssl, dst, (size_t)max_bytes);
+    if (n > 0) return (int64_t)n;
+    if (n == 0 || n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
+    if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) return -11;
+    return -1;
+}
+
+int64_t yam_pal_tls_write_bin(int64_t ssl_id, const uint8_t *src, int64_t len) {
+    int slot = (int)ssl_id - 1;
+    if (slot < 0 || slot >= P9_MAX_TLS_SSL || !g_tls_conns[slot].active) return -1;
+    if (len < 0 || (len > 0 && !src)) return -1;
+    if (len == 0) return 0;
+    int w = mbedtls_ssl_write(&g_tls_conns[slot].ssl, src, (size_t)len);
+    if (w >= 0) return (int64_t)w;
+    if (w == MBEDTLS_ERR_SSL_WANT_WRITE || w == MBEDTLS_ERR_SSL_WANT_READ) return -11;
+    return -1;
 }
 
 int64_t yam_pal_tls_close(int64_t ssl_id) {

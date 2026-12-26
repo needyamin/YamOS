@@ -27,6 +27,21 @@
     "limine",
     "seedfile"
   ],
+  "update_trust": [
+    {
+      "name": "spid3r_web",
+      "manifest_url": "https://github.com/needyamin/spid3r_web/releases/latest/download/spid3rweb-manifest.json",
+      "manifest_schema": 1,
+      "alg": "ed25519",
+      "key_id": "0x53505742",
+      "pinned_pubkey_hex": "164cde3efee9b183f93e93ff2bd8656943b751ad7184bf80f1aed2264fec0a4c",
+      "pinned_pubkey_sha256": "60947c69f7f8dff4a63d0e63b2173dd586f461a5811529e906a227993a860eb1",
+      "source_anchor": "src/security/update_verify.c",
+      "source_header": "src/security/update_verify.h",
+      "source_keyid_macro": "YAM_UPDATE_KEYID_SPID3RWEB",
+      "source_pal": "src/os/lib/pal/yam_pal_p10.c"
+    }
+  ],
   "vendors": [
     {
       "name": "mbedtls",

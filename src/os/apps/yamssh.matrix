@@ -721,7 +721,7 @@ fn exec_session_cmd(cmd: string, sess: map) -> list {
     }
     if c == "ver" { return [0, "YamOS Zero-Trust Kernel (YamSSH/1.0)\n"]; }
     if c == "uname" || c == "uname -a" {
-        return [0, "YamOS v1.0.0-LTS (YamGraph resource graph x86_64)\n"];
+        return [0, "YamOS v1.1.0 (YamGraph resource graph x86_64)\n"];
     }
     if c == "help" {
         return [0, "YamSSH built-ins: help, ver, uname, whoami, id, pwd, cd [dir], ls [dir], cat <file>, echo <text>, exit\nSystem binaries (/bin/*): yps, ytop, ymem, ynet, yconf, yfw, yaudit, yamctl, yamd, yamlog, yamwebctl\n"];

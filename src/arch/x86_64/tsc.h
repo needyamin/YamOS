@@ -18,6 +18,7 @@ u64         clock_tsc_hz(void);
 u64         clock_res_ns(void);
 u64         clock_monotonic_ns(void);
 u64         clock_realtime_ns(void);
+void        clock_realtime_set_epoch(u64 epoch_sec);
 void        clock_self_test(void);
 
 #endif

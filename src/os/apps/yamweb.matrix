@@ -11,6 +11,8 @@ const ACME_DIR       = "/var/lib/yamweb/acme";
 const CERTS_DIR      = "/etc/yamos/certs";
 const RELOAD_FLAG    = "/etc/yamos/yamweb.reload";
 
+extern fn yam_pal_tls_srv_remove_sni(ctx_id: int, sni_host: string) -> int;
+
 // ---- Small Pure Utilities ----
 fn parse_uint(s: string, fallback: int) -> int {
     let t = s.trim();
@@ -572,7 +574,29 @@ fn acme_run_provision(dir_url: string, domain: string, ch_type: string, tls_ctx:
                "sync_cmd", "ACME:" + domain + "|" + crt_path + "|" + key_path);
 }
 
-fn log_access_json(st: map, method: string, path: string, proto: string, status: int, bytes: int) {
+fn site_urn_for_host(host: string) -> string {
+    let h = host.lower();
+    let sid = "";
+    let i = 0;
+    while i < h.len() {
+        let c = ord(h.slice(i, i + 1));
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { sid = sid + h.slice(i, i + 1); }
+        else { sid = sid + "_"; }
+        i = i + 1;
+    }
+    if sid == "" { return ""; }
+    return "urn:yamos:site:" + sid;
+}
+
+fn log_access_json(st: map, method: string, path: string, proto: string, status: int, bytes: int, host: string) {
+    let h = host;
+    if h == "" && path.starts_with("/site/") {
+        let rest = path.slice(6, path.len());
+        let sl = rest.index_of("/");
+        if sl > 0 { h = rest.slice(0, sl); } else { h = rest; }
+    }
+    let urn = "";
+    if h != "" && h != "default" && h != "localhost" { urn = site_urn_for_host(h); }
     let entry = json_stringify(map(
         "ts", yamos_unix_time(),
         "method", method,
@@ -580,7 +604,9 @@ fn log_access_json(st: map, method: string, path: string, proto: string, status:
         "proto", proto,
         "status", status,
         "bytes", bytes,
-        "gen", st["gen"]
+        "gen", st["gen"],
+        "host", h,
+        "urn", urn
     )) + "\n";
     let nbuf = string(st["log_buf"]) + entry;
     if nbuf.len() > 4096 { nbuf = nbuf.slice(nbuf.len() - 2048, nbuf.len()); }
@@ -602,6 +628,22 @@ fn log_access_json(st: map, method: string, path: string, proto: string, status:
 }
 
 // ---- Core Router, WAF, Rate Limiter, Static ETag/Gzip/Sendfile, OpenMetrics ----
+// Phase N0: reject dotfiles (.env, .git, .htaccess) and traversal segments in
+// every routed path, including percent-encoded dot/slash variants. The ACME
+// http-01 challenge prefix is handled before this check and stays reachable.
+fn yamweb_path_unsafe(p: string) -> bool {
+    let lp = p.lower();
+    if lp.contains("%2e") || lp.contains("%2f") || lp.contains("%5c") || lp.contains("\\") {
+        return true;
+    }
+    for seg in p.split("/") {
+        if seg.starts_with(".") {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn waf_is_blocked(path: string, body: string) -> bool {
     let lp = path.lower();
     let lb = body.lower();
@@ -635,6 +677,11 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
             }
         }
         return map("status", 404, "ctype", "text/plain", "body", "challenge not found", "sendfile_path", "");
+    }
+
+    if yamweb_path_unsafe(path) {
+        return map("status", 403, "ctype", "application/json",
+                   "body", "{\"error\":\"forbidden_path\",\"rule\":\"dotfile_or_traversal\"}", "sendfile_path", "");
     }
 
     if path == "/__admin/reload" {
@@ -719,7 +766,9 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
             doc_root = string(sites[host]["doc_root"]);
         }
         let fpath = doc_root + "/" + rel;
-        if not is_file(fpath) { fpath = "/var/www/default/index.html"; }
+        if not is_file(fpath) {
+            return map("status", 404, "ctype", "text/plain", "body", "Not Found", "sendfile_path", "");
+        }
         let rd = read_file(fpath);
         if rd.is_ok() {
             let content = rd.unwrap();
@@ -730,6 +779,7 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
             let sf = if not is_tls && proto == "HTTP/1.1" && raw_fd >= 0 && not (hdrs.has("accept-encoding") && string(hdrs["accept-encoding"]).contains("gzip")) { fpath } else { "" };
             return map("status", 200, "ctype", "text/html", "body", content, "etag", etag, "sendfile_path", sf);
         }
+        return map("status", 404, "ctype", "text/plain", "body", "Not Found", "sendfile_path", "");
     }
 
     if path == "/favicon.ico" {
@@ -737,21 +787,58 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
     }
 
     if path.starts_with("/site/") {
-        let shost = path.slice(6, path.len());
-        if shost.ends_with("/index.html") { shost = shost.slice(0, shost.len() - 11); }
-        if shost.ends_with("/") { shost = shost.slice(0, shost.len() - 1); }
+        let sp = path.slice(6, path.len());
+        let slash = sp.index_of("/");
+        let shost = if slash >= 0 { sp.slice(0, slash) } else { sp };
+        let srest = if slash >= 0 { sp.slice(slash + 1, sp.len()) } else { "" };
+        if srest == "index.html" { srest = ""; }
         shost = shost.trim().lower();
-        if shost != "" && not shost.contains("..") && not shost.contains("/") {
-            let sites_s = load_sites(string(st["sites_dir"]));
-            let doc_root_s = "/var/www/" + shost;
-            if sites_s.has(shost) && sites_s[shost].has("doc_root") {
-                doc_root_s = string(sites_s[shost]["doc_root"]);
-            }
+        if shost == "" || shost.contains("..") || shost.contains("/") {
+            return map("status", 404, "ctype", "text/html; charset=utf-8",
+                       "body", "<html><body><h1>404 Site Not Found</h1><p>Site not installed in YamWeb.</p></body></html>\n",
+                       "sendfile_path", "");
+        }
+        // Phase N0: deleted/unknown sites must 404 — never guess /var/www/<host>
+        // and never proxy unknown hosts to the default upstream.
+        let sites_s = load_sites(string(st["sites_dir"]));
+        if not sites_s.has(shost) {
+            return map("status", 404, "ctype", "text/html; charset=utf-8",
+                       "body", "<html><body><h1>404 Site Not Found</h1><p>Site not installed in YamWeb.</p></body></html>\n",
+                       "sendfile_path", "");
+        }
+        let doc_root_s = if sites_s[shost].has("doc_root") { string(sites_s[shost]["doc_root"]) } else { "" };
+        if doc_root_s == "" {
+            return map("status", 404, "ctype", "text/html; charset=utf-8",
+                       "body", "<html><body><h1>404 Site Not Found</h1><p>Site has no document root.</p></body></html>\n",
+                       "sendfile_path", "");
+        }
+        let upstream_s = if sites_s[shost].has("upstream") { string(sites_s[shost]["upstream"]) } else { "127.0.0.1:9001" };
+        if srest == "" {
             let spath = doc_root_s + "/index.html";
             if is_file(spath) {
                 let srd = read_file(spath);
                 if srd.is_ok() {
                     return map("status", 200, "ctype", "text/html; charset=utf-8", "body", srd.unwrap(), "sendfile_path", "");
+                }
+            }
+        } elif srest.starts_with("api/") || srest.starts_with("proxy/") {
+            let qpart = if qidx >= 0 { raw_path.slice(qidx, raw_path.len()) } else { "" };
+            let fwd = "/" + srest + qpart;
+            let pres = proxy_http_upstream(upstream_s, method, fwd, body, if is_tls { "https" } else { "http" });
+            pres["sendfile_path"] = "";
+            return pres;
+        } elif not srest.contains("..") {
+            let spath = doc_root_s + "/" + srest;
+            if is_file(spath) {
+                let srd = read_file(spath);
+                if srd.is_ok() {
+                    let sct = "text/plain; charset=utf-8";
+                    if srest.ends_with(".html") { sct = "text/html; charset=utf-8"; }
+                    elif srest.ends_with(".css") { sct = "text/css; charset=utf-8"; }
+                    elif srest.ends_with(".js") { sct = "application/javascript; charset=utf-8"; }
+                    elif srest.ends_with(".json") { sct = "application/json"; }
+                    elif srest.ends_with(".svg") { sct = "image/svg+xml"; }
+                    return map("status", 200, "ctype", sct, "body", srd.unwrap(), "sendfile_path", "");
                 }
             }
         }
@@ -785,7 +872,7 @@ fn yamweb_dispatch(st: map, method: string, raw_path: string, hdrs: map, body: s
         "worker_gen", st["gen"],
         "sites_count", sites.len()
     ));
-    log_access_json(st, method, path, proto, 200, body_out.len());
+    log_access_json(st, method, path, proto, 200, body_out.len(), host);
     return map("status", 200, "ctype", "application/json", "body", body_out, "sendfile_path", "");
 }
 
@@ -903,7 +990,7 @@ fn process_h2_buffer(st: map, conn: map) -> string {
             let body_hex = str_to_hex(string(res["body"]));
             send_h2_frame(ssl_id, fd, 1, 4, sid, hblk);
             send_h2_frame(ssl_id, fd, 0, 1, sid, body_hex);
-            log_access_json(st, m, p, "h2", int(res["status"]), string(res["body"]).len());
+            let lh = ""; if reqh.has("host") { lh = string(reqh["host"]).split(":")[0]; } elif reqh.has(":authority") { lh = string(reqh[":authority"]).split(":")[0]; } log_access_json(st, m, p, "h2", int(res["status"]), string(res["body"]).len(), lh);
         }
         pos_b = pos_b + 9 + flen;
     }
@@ -1014,7 +1101,7 @@ fn process_http1_buffer(st: map, conn: map) -> bool {
 
         let res = yamweb_dispatch(st, method, path, hdrs, body, ssl_id > 0, "HTTP/1.1", fd);
         send_http1_response(st, ssl_id, fd, res, hdrs);
-        log_access_json(st, method, path, "HTTP/1.1", int(res["status"]), string(res["body"]).len());
+        let lh1 = ""; if hdrs.has("host") { lh1 = string(hdrs["host"]).split(":")[0]; } log_access_json(st, method, path, "HTTP/1.1", int(res["status"]), string(res["body"]).len(), lh1);
         if hdrs.has("connection") && string(hdrs["connection"]).lower() == "close" {
             close_after = true;
             break;
@@ -1029,12 +1116,28 @@ fn sync_shm_tls_state(st: map) {
     let tls_ctx = int(st["tls_ctx"]);
     if shm_id <= 0 || tls_ctx <= 0 { return; }
     let cert_sync = yamos_shm_read(shm_id, 128, 256);
-    if cert_sync.starts_with("ACME:") && cert_sync != string(st["last_cert"]) {
-        st["last_cert"] = cert_sync;
-        let cp = cert_sync.slice(5, cert_sync.len()).split("|");
-        if cp.len() == 3 {
-            let _r1 = yamos_tls_srv_reload_cert(tls_ctx, cp[0], cp[1], cp[2]);
-            let _r2 = yamos_tls_srv_reload_cert(tls_ctx, "", cp[1], cp[2]);
+    if cert_sync != string(st["last_cert"]) {
+        if cert_sync.starts_with("ACME:") {
+            st["last_cert"] = cert_sync;
+            let cp = cert_sync.slice(5, cert_sync.len()).split("|");
+            if cp.len() == 3 {
+                let _r1 = yamos_tls_srv_reload_cert(tls_ctx, cp[0], cp[1], cp[2]);
+                let _r2 = yamos_tls_srv_reload_cert(tls_ctx, "", cp[1], cp[2]);
+            }
+        } elif cert_sync.starts_with("SNI:") {
+            /* Phase N3: per-site cert adapter publishes an SNI-only entry;
+             * never replaces the shared default certificate. */
+            st["last_cert"] = cert_sync;
+            let cp = cert_sync.slice(4, cert_sync.len()).split("|");
+            if cp.len() == 3 && cp[0] != "" {
+                let _r1 = yamos_tls_srv_reload_cert(tls_ctx, cp[0], cp[1], cp[2]);
+            }
+        } elif cert_sync.starts_with("SNI_DEL:") {
+            st["last_cert"] = cert_sync;
+            let host = cert_sync.slice(8, cert_sync.len());
+            if host != "" {
+                let _rd = yam_pal_tls_srv_remove_sni(tls_ctx, host);
+            }
         }
     }
     let alpn_sync = yamos_shm_read(shm_id, 512, 256);
@@ -1044,6 +1147,31 @@ fn sync_shm_tls_state(st: map) {
         if ap.len() == 2 {
             let _ta2 = yamos_tls_srv_set_acme_alpn(tls_ctx, ap[0], ap[1]);
         }
+    }
+}
+
+fn load_site_certs(st: map) {
+    let tls_ctx = int(st["tls_ctx"]);
+    if tls_ctx <= 0 { return; }
+    let base = "/etc/yamos/certs/sites";
+    let dr = list_dir(base);
+    if dr.is_err() { return; }
+    for sid in dr.unwrap() {
+        let mp = base + "/" + sid + "/meta.json";
+        if not is_file(mp) { continue; }
+        let rr = read_file(mp);
+        if rr.is_err() { continue; }
+        try {
+            let m = json_parse(rr.unwrap());
+            if m.contains("host") && m.contains("cert_path") && m.contains("key_path") {
+                let host = string(m["host"]);
+                let cp = string(m["cert_path"]);
+                let kp = string(m["key_path"]);
+                if host != "" && is_file(cp) && is_file(kp) {
+                    let _r = yamos_tls_srv_reload_cert(tls_ctx, host, cp, kp);
+                }
+            }
+        } catch (e) { }
     }
 }
 
@@ -1080,6 +1208,7 @@ fn run_worker(http_fd: int, https_fd: int, ctl_fd: int, shm_id: int, tls_ctx: in
         "last_cert", "",
         "last_alpn", ""
     );
+    load_site_certs(st);
 
     let conns = map();
     let draining = false;

@@ -59,10 +59,12 @@ def scan_stale_version_literals() -> list[str]:
     patterns = [
         re.compile(r"1\.0\.0-p\d+"),
         re.compile(r"0\.6\.0-server"),
+        re.compile(r"1\.0\.0-LTS"),
+        re.compile(r'const\s+YAMOS_VERSION\s*=\s*"'),
     ]
     hits: list[str] = []
     roots = ["src", os.path.join("docs", "build.md"), os.path.join("docs", "architecture.md")]
-    exts = (".c", ".h", ".md")
+    exts = (".c", ".h", ".md", ".matrix")
 
     def inspect_file(path: str) -> None:
         rel = os.path.relpath(path, REPO).replace("\\", "/")
@@ -186,6 +188,61 @@ def check_docs_consistency(arch_md: str, readme_md: str, known_md: str) -> list[
     return errs
 
 
+def collect_pal_defined_symbols() -> set[str]:
+    pal_dir = os.path.join(REPO, "src", "os", "lib", "pal")
+    syms: set[str] = set()
+    if not os.path.isdir(pal_dir):
+        return syms
+    def_re = re.compile(r"\b(yam_pal_[a-zA-Z0-9_]+)\s*\([^;]*\)\s*\{")
+    for fn in os.listdir(pal_dir):
+        if not fn.endswith(".c"):
+            continue
+        with open(os.path.join(pal_dir, fn), "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+        for m in def_re.finditer(txt):
+            syms.add(m.group(1))
+    return syms
+
+
+def check_stdlib_pal_parity(
+    stdlib_text: str,
+    defined_syms: set[str],
+    app_externs: list[tuple[str, str]],
+) -> list[str]:
+    errs: list[str] = []
+    if not stdlib_text.strip():
+        return ["stdlib/yamos.matrix: missing or empty canonical YamOS PAL module"]
+    decls = re.findall(r"\bextern\s+fn\s+(yam_pal_[a-zA-Z0-9_]+)\s*\(", stdlib_text)
+    if not decls:
+        errs.append("stdlib/yamos.matrix: no extern fn yam_pal_* declarations found")
+    for sym in sorted(set(decls)):
+        if sym not in defined_syms:
+            errs.append(f"stdlib/yamos.matrix: extern fn {sym} has no definition in src/os/lib/pal/*.c")
+    for rel, sym in app_externs:
+        if sym not in defined_syms:
+            errs.append(f"{rel}: extern fn {sym} has no definition in src/os/lib/pal/*.c")
+    return errs
+
+
+def collect_app_pal_externs() -> list[tuple[str, str]]:
+    apps_dir = os.path.join(REPO, "src", "os", "apps")
+    out: list[tuple[str, str]] = []
+    if not os.path.isdir(apps_dir):
+        return out
+    ext_re = re.compile(r"\bextern\s+fn\s+(yam_pal_[a-zA-Z0-9_]+)\s*\(")
+    for dirpath, _, filenames in os.walk(apps_dir):
+        for fn in sorted(filenames):
+            if not fn.endswith(".matrix"):
+                continue
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, REPO).replace("\\", "/")
+            with open(full, "r", encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            for sym in ext_re.findall(txt):
+                out.append((rel, sym))
+    return out
+
+
 def run_self_test() -> int:
     failures: list[str] = []
 
@@ -240,12 +297,20 @@ def run_self_test() -> int:
         "stale_arch_doc",
         check_docs_consistency("77 handlers stub-contract.md", "stub-contract.md", "stub-contract.md"),
     )
+    expect_caught(
+        "missing_pal_symbol",
+        check_stdlib_pal_parity(
+            "extern fn yam_pal_does_not_exist() -> int;\n",
+            {"yam_pal_getpid"},
+            [],
+        ),
+    )
 
     if failures:
         for f in failures:
             print(f"[CONTRACTS-SELFTEST] FAIL: {f}", file=sys.stderr)
         return 1
-    print("[CONTRACTS-SELFTEST] PASS (6/6 injected drifts caught)")
+    print("[CONTRACTS-SELFTEST] PASS (7/7 injected drifts caught)")
     return 0
 
 
@@ -255,6 +320,9 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return run_self_test()
+
+    stdlib_path = os.path.join(REPO, "stdlib", "yamos.matrix")
+    stdlib_text = read_text("stdlib/yamos.matrix") if os.path.isfile(stdlib_path) else ""
 
     suites = [
         ("version_truth", check_version_truth(
@@ -281,6 +349,11 @@ def main() -> int:
             read_text("docs/architecture.md"),
             read_text("docs/README.md"),
             read_text("docs/known-issues.md"),
+        )),
+        ("stdlib_pal_parity", check_stdlib_pal_parity(
+            stdlib_text,
+            collect_pal_defined_symbols(),
+            collect_app_pal_externs(),
         )),
     ]
 

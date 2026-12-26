@@ -63,7 +63,31 @@ fn main() -> int {
         return 8;
     }
 
-    // 4. Capability attenuation test: drop YAM_CAP_NET (slot 2) and verify tcp_listen denied (-EPERM)
+    // 4. Phase 5 PAL fail-closed & TPM/mTLS/YamRing/fsync API smoke tests
+    if yamos_tls_srv_init_mtls("", "", "http/1.1", "", 1) >= 0 {
+        println("P8_SPID3R FAIL mtls_init accepted empty cert/ca");
+        return 11;
+    }
+    if yamos_tls_peer_cert_sha256(-1) != "" {
+        println("P8_SPID3R FAIL tls_peer_cert_sha256(-1) non-empty");
+        return 12;
+    }
+    if yamos_ftruncate(-1, 0) >= 0 || yamos_fdatasync(-1) >= 0 {
+        println("P8_SPID3R FAIL ftruncate/fdatasync accepted bad fd");
+        return 13;
+    }
+    let pcr0 = yamos_tpm_pcr_read_hex(0);
+    if pcr0 != "" && pcr0.len() != 64 {
+        println("P8_SPID3R FAIL tpm_pcr_read_hex malformed: " + pcr0);
+        return 14;
+    }
+    let rfd = yamos_yamring_setup(16);
+    if rfd >= 0 {
+        let _fsq = yamos_yamring_submit_fsync(rfd, -1, 42);
+        let _rc = yamos_yamring_close(rfd);
+    }
+
+    // 5. Capability attenuation test: drop YAM_CAP_NET (slot 2) and verify tcp_listen denied (-EPERM)
     if yamos_cap_drop(2, 255) != 0 {
         println("P8_SPID3R FAIL yamos_cap_drop");
         return 9;
@@ -74,8 +98,8 @@ fn main() -> int {
         return 10;
     }
 
-    let _al = yamos_audit_log("P8_SPID3R", "verified shadow/audit/crypto/caps");
+    let _al = yamos_audit_log("P8_SPID3R", "verified shadow/audit/crypto/caps/pal5");
     let _fl = yamos_audit_flush();
-    println("P8_SPID3R PASS caps=dropped crypto=x25519+chachapoly+aesgcm shadow_denied=1 audit_denied=1");
+    println("P8_SPID3R PASS caps=dropped crypto=x25519+chachapoly+aesgcm shadow_denied=1 audit_denied=1 pal5=ok");
     return 0;
 }

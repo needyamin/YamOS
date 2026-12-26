@@ -1,0 +1,43 @@
+/* ============================================================================
+ * YamOS brand tokens — canonical source for the /admin dashboard, docs and
+ * first-run surfaces. `src/os/services/httpd/admin_ui.html` embeds the same
+ * declarations (it is a self-contained page); `scripts/admin_probe.py`
+ * verifies token parity so the two can never drift.
+ *
+ * Accessibility contract (also mirrored in admin_ui.html):
+ *   - visible :focus-visible ring on every interactive control
+ *   - prefers-reduced-motion disables animation/transition
+ *   - colour is never the only signal (icons/labels accompany state)
+ * ============================================================================ */
+:root{
+  --bg:#090d14;--bg2:#0d1320;--panel:#111827;--panel2:#162033;--panel3:#1c2940;
+  --border:#233046;--border2:#2e3f5c;--text:#f1f5f9;--muted:#94a3b8;--dim:#64748b;
+  --accent:#e11d48;--accent2:#f43f5e;--accent-soft:rgba(225,29,72,.14);
+  --ok:#10b981;--ok-soft:rgba(16,185,129,.13);
+  --sky:#38bdf8;--sky-soft:rgba(56,189,248,.13);
+  --warn:#f59e0b;--warn-soft:rgba(245,158,11,.13);
+  --err:#ef4444;--err-soft:rgba(239,68,68,.13);
+  --shadow:0 12px 32px rgba(0,0,0,.32);
+  --glow:radial-gradient(900px 420px at 8% -8%,rgba(225,29,72,.16),transparent 62%),radial-gradient(700px 360px at 95% 0%,rgba(56,189,248,.08),transparent 60%);
+  --mono:ui-monospace,SFMono-Regular,Consolas,Menlo,monospace;
+  --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --r:12px;--rs:8px;
+  --ds-radius:12px;--ds-radius-sm:8px;--ds-gap:14px;--ds-card-bg:var(--panel);--ds-card-border:var(--border);--ds-table-head:var(--panel2);--ds-table-hover:var(--panel2);--ds-form-bg:var(--panel2);--ds-form-border:var(--border);--ds-qr-bg:#ffffff;
+  --focus-ring:2px solid var(--accent2);--focus-offset:2px;
+}
+html[data-theme="light"]{
+  --bg:#f3f5f8;--bg2:#ebeef4;--panel:#ffffff;--panel2:#f8fafc;--panel3:#f1f5f9;
+  --border:#e2e8f0;--border2:#cbd5e1;--text:#0f172a;--muted:#475569;--dim:#64748b;
+  --accent:#e11d48;--accent2:#be123c;--accent-soft:rgba(225,29,72,.09);
+  --ok:#059669;--ok-soft:rgba(5,150,105,.10);
+  --sky:#0284c7;--sky-soft:rgba(2,132,199,.10);
+  --warn:#d97706;--warn-soft:rgba(217,119,6,.10);
+  --err:#dc2626;--err-soft:rgba(220,38,38,.09);
+  --shadow:0 10px 26px rgba(15,23,42,.08);
+  --glow:radial-gradient(900px 380px at 6% -10%,rgba(225,29,72,.07),transparent 60%),radial-gradient(640px 300px at 94% 0%,rgba(2,132,199,.06),transparent 58%);
+}
+/* Reference focus + motion rules (mirrored in admin_ui.html) */
+:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-offset)}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
+}

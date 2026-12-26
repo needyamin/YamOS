@@ -9,6 +9,12 @@ extern fn yam_pal_p10_ed25519_trusted_pub_hex() -> string;
 extern fn yam_pal_p10_boot_ctl(op: int, version: string, snap_name: string) -> int;
 extern fn yam_pal_p10_last_boot_json() -> string;
 extern fn yam_pal_p10_yamfs_ctl(op: int, vol: string, name1: string, name2: string) -> int;
+extern fn yam_pal_p10_update_verify_manifest(manifest_json: string, installed_version: string, installed_commit: string, yamos_version: string) -> int;
+extern fn yam_pal_p10_update_verify_tarball_file(path: string, expected_sha256_hex: string) -> int;
+extern fn yam_pal_p10_update_reason(code: int) -> string;
+extern fn yam_pal_p10_update_audit_reason(code: int) -> string;
+extern fn yam_pal_p10_update_anchor_hex() -> string;
+extern fn yam_pal_p10_update_trust_load(path: string) -> int;
 
 fn str_find(s: string, sub: string) -> int {
     let sl = s.len();
@@ -327,10 +333,113 @@ fn cmd_boot(argv: list) -> int {
     return 2;
 }
 
+// ---- Phase 1: signed spid3r_web update manifest verification ------------
+
+fn fetch_manifest_text(src: string) -> string {
+    if src.starts_with("https://") || src.starts_with("http://") {
+        let is_tls = src.starts_with("https://");
+        let rest = src.slice(if is_tls { 8 } else { 7 }, src.len());
+        let slash = str_find(rest, "/");
+        let hp = if slash >= 0 { rest.slice(0, slash) } else { rest };
+        let base_p = if slash >= 0 { rest.slice(slash, rest.len()) } else { "/" };
+        let col = str_find(hp, ":");
+        let host = if col > 0 { hp.slice(0, col) } else { hp };
+        let port = if col > 0 { parse_int(hp.slice(col + 1, hp.len()), if is_tls { 443 } else { 80 }) } else { if is_tls { 443 } else { 80 } };
+        let req = "GET " + base_p + " HTTP/1.1\r\nHost: " + hp +
+                  "\r\nUser-Agent: YamOS-ypkg3/1.1\r\nConnection: close\r\n\r\n";
+        let raw = "";
+        if is_tls {
+            let ssl = yamos_tls_cli_connect(host, port, host, "");
+            if ssl <= 0 { return ""; }
+            let _w = yamos_tls_write_str(ssl, req);
+            let tries = 0;
+            while tries < 400 {
+                let rr = yamos_tls_read_str(ssl, 16384);
+                if rr == "EOF" { break; }
+                if rr.starts_with("OK:") { raw = raw + rr.slice(3, rr.len()); }
+                else { let _s = yamos_sleep_ms(5); }
+                tries = tries + 1;
+            }
+            let _cl = yamos_tls_close(ssl);
+        } else {
+            let fd = yamos_tcp_connect(host, port);
+            if fd < 0 { return ""; }
+            let _w = yamos_fd_write_str(fd, req);
+            let tries = 0;
+            while tries < 400 {
+                let chunk = yamos_fd_read_str(fd, 16384);
+                if chunk == "EOF" { break; }
+                elif chunk.starts_with("OK:") { raw = raw + chunk.slice(3, chunk.len()); }
+                else { let _s = yamos_sleep_ms(10); }
+                tries = tries + 1;
+            }
+            let _c = yamos_fd_close(fd);
+        }
+        let sep = str_find(raw, "\r\n\r\n");
+        if sep >= 0 { return raw.slice(sep + 4, raw.len()); }
+        return raw;
+    }
+    let rr = read_file(src);
+    if rr.is_ok() { return rr.unwrap(); }
+    return "";
+}
+
+fn cmd_update_verify(argv: list) -> int {
+    if argv.len() < 2 {
+        eprint("usage: ypkg3 update-verify <manifest.json|url> [--installed <ver>] [--installed-commit <sha>] [--yamos <ver>] [--tarball <path>] [--trust <file>]\n");
+        return 2;
+    }
+    let src = argv[1];
+    let installed = flag_val(argv, "--installed", "");
+    let installed_commit = flag_val(argv, "--installed-commit", "");
+    let yamos_ver = flag_val(argv, "--yamos", "1.1.0");
+    let tarball = flag_val(argv, "--tarball", "");
+    let trust = flag_val(argv, "--trust", "/etc/yamos/trust/spid3rweb-ed25519.pub");
+    let _tl = yam_pal_p10_update_trust_load(trust);
+
+    let text = fetch_manifest_text(src);
+    if text == "" {
+        let _al = yamos_audit_log("UPDATE_VERIFY_FAIL", "reason=manifest code=-2 src=" + src);
+        let _fl = yamos_audit_flush();
+        println("YPKG3 UPDATE REJECT reason=manifest code=-2");
+        return 1;
+    }
+
+    let rc = yam_pal_p10_update_verify_manifest(text, installed, installed_commit, yamos_ver);
+    if rc != 0 {
+        let areason = yam_pal_p10_update_audit_reason(rc);
+        let _al = yamos_audit_log("UPDATE_VERIFY_FAIL", "reason=" + areason + " code=" + string(rc) + " src=" + src);
+        let _fl = yamos_audit_flush();
+        println("YPKG3 UPDATE REJECT reason=" + yam_pal_p10_update_reason(rc) + " code=" + string(rc));
+        return 1;
+    }
+
+    let m = json_parse(text);
+    if tarball != "" {
+        let hrc = yam_pal_p10_update_verify_tarball_file(tarball, string(m["tarball_sha256"]));
+        if hrc != 0 {
+            let areason = yam_pal_p10_update_audit_reason(hrc);
+            let _al = yamos_audit_log("UPDATE_VERIFY_FAIL", "reason=" + areason + " code=" + string(hrc) + " tarball=" + tarball);
+            let _fl = yamos_audit_flush();
+            println("YPKG3 UPDATE REJECT reason=" + yam_pal_p10_update_reason(hrc) + " code=" + string(hrc));
+            return 1;
+        }
+    }
+
+    let commit = string(m["commit"]);
+    let c7 = if commit.len() >= 7 { commit.slice(0, 7) } else { commit };
+    let inst7 = if installed.len() >= 7 { installed.slice(0, 7) } else { installed };
+    let _al = yamos_audit_log("UPDATE_CHECK", "latest=" + c7 + " installed=" + inst7 + " newer=1");
+    let _fl = yamos_audit_flush();
+    println("YPKG3 UPDATE PASS version=" + string(m["version"]) + " commit=" + c7 +
+            " key_id=" + string(m["key_id"]) + " anchor=" + yam_pal_p10_update_anchor_hex());
+    return 0;
+}
+
 fn main() -> int {
     let argv = args();
     if argv.len() == 0 {
-        println("usage: ypkg3 <verify|resolve|install|boot|list> [args...]");
+        println("usage: ypkg3 <verify|resolve|install|boot|update-verify|list> [args...]");
         return 0;
     }
     let sub = argv[0];
@@ -338,6 +447,7 @@ fn main() -> int {
     if sub == "resolve" { return cmd_resolve(argv); }
     if sub == "install" { return cmd_install(argv); }
     if sub == "boot"    { return cmd_boot(argv); }
+    if sub == "update-verify" { return cmd_update_verify(argv); }
     if sub == "list" {
         let rr = read_file("/etc/yamos/ypkg/installed.json");
         println(if rr.is_ok() { rr.unwrap() } else { "[]" });

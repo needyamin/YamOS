@@ -30,6 +30,7 @@
  * ============================================================================ */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -37,7 +38,7 @@
 #include "../../os/lib/libyam/syscall.h"
 #include "../../../limine-git/limine-bios-hdd.h"
 
-#define YAMOS_INSTALLER_VERSION "1.0.0-LTS"
+#define YAMOS_INSTALLER_VERSION "1.1.0"
 
 /* ---- ABI helpers ------------------------------------------------------- */
 
@@ -157,10 +158,12 @@ typedef struct {
     char net_gw[32];
     char net_dns[32];
     char profiles[64];       /* comma-separated: base,web,db,ops */
-    int  encrypt;
+    int  encrypt;            /* default ON (Phase 3 safe defaults) */
     char vol_pass[64];
     u32  esp_mib;
     int  force;
+    int  spid3rweb;          /* opt-in "Install Spid3rWeb", default ON */
+    int  remote_tunnel;      /* opt-in "Remote tunnel", default OFF */
 } install_plan_t;
 
 static void plan_defaults(install_plan_t *p) {
@@ -170,6 +173,25 @@ static void plan_defaults(install_plan_t *p) {
     strcpy(p->net_mode, "dhcp");
     strcpy(p->profiles, "base");
     p->esp_mib = 96;
+    /* Phase 3 p3-2 safe defaults: encryption on, Spid3rWeb opt-in on,
+     * remote tunnel strictly off (it is the only option that opens a path in). */
+    p->encrypt = 1;
+    p->spid3rweb = 1;
+    p->remote_tunnel = 0;
+}
+
+static int parse_yesno(const char *v, int *out) {
+    if (strcmp(v, "yes") == 0 || strcmp(v, "1") == 0 || strcmp(v, "true") == 0 ||
+        strcmp(v, "on") == 0) {
+        *out = 1;
+        return 0;
+    }
+    if (strcmp(v, "no") == 0 || strcmp(v, "0") == 0 || strcmp(v, "false") == 0 ||
+        strcmp(v, "off") == 0) {
+        *out = 0;
+        return 0;
+    }
+    return -1;
 }
 
 static void trim(char *s) {
@@ -261,16 +283,22 @@ static int parse_answer_text(char *text, install_plan_t *p, char *err, usize err
         } else if (strcmp(k, "profiles") == 0) {
             strncpy(p->profiles, v, sizeof(p->profiles) - 1);
         } else if (strcmp(k, "encrypt") == 0) {
-            if (strcmp(v, "yes") == 0 || strcmp(v, "1") == 0 || strcmp(v, "true") == 0)
-                p->encrypt = 1;
-            else if (strcmp(v, "no") == 0 || strcmp(v, "0") == 0 || strcmp(v, "false") == 0)
-                p->encrypt = 0;
-            else {
+            if (parse_yesno(v, &p->encrypt) != 0) {
                 snprintf(err, errcap, "encrypt must be yes or no");
                 return -1;
             }
         } else if (strcmp(k, "volume_passphrase") == 0) {
             strncpy(p->vol_pass, v, sizeof(p->vol_pass) - 1);
+        } else if (strcmp(k, "spid3rweb") == 0) {
+            if (parse_yesno(v, &p->spid3rweb) != 0) {
+                snprintf(err, errcap, "spid3rweb must be yes or no");
+                return -1;
+            }
+        } else if (strcmp(k, "remote_tunnel") == 0) {
+            if (parse_yesno(v, &p->remote_tunnel) != 0) {
+                snprintf(err, errcap, "remote_tunnel must be yes or no");
+                return -1;
+            }
         } else if (strcmp(k, "esp_mib") == 0) {
             u32 v32 = 0;
             if (parse_uint(v, &v32) != 0) {
@@ -626,6 +654,7 @@ static const payload_entry_t g_payload_db[] = {
 };
 static const payload_entry_t g_payload_ops[] = {
     { "/sbin/yamd",        "yamd.elf" },
+    { "/bin/yamstackd",    "yamstackd.elf" },
     { "/bin/ypkg3",        "ypkg3.elf" },
     { "/bin/yamctl",       "yamctl.elf" },
     { "/bin/cloud-init",   "cloud-init.elf" },
@@ -754,6 +783,8 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
              "network=%s\n"
              "profiles=%s\n"
              "encrypt=%s\n"
+             "spid3rweb=%s\n"
+             "remote_tunnel=%s\n"
              "boot_bios=limine\n"
              "boot_uefi=limine\n",
              YAMOS_INSTALLER_VERSION, p->disk,
@@ -761,8 +792,29 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
              (unsigned long)L->bios_lba, (unsigned long)L->bios_sectors,
              (unsigned long)L->yamfs_lba, (unsigned long)L->yamfs_sectors,
              p->hostname, p->admin_user, p->net_mode, p->profiles,
-             p->encrypt ? "yes" : "no");
+             p->encrypt ? "yes" : "no",
+             p->spid3rweb ? "yes" : "no",
+             p->remote_tunnel ? "yes" : "no");
     if (write_str_file("/mnt/target/etc/yamos/install.conf", buf) != 0) return -1;
+
+    /* Phase 3 p3-2: install-time opt-in switches are persisted as plain config
+     * only. They never start a daemon or open a listener here: spid3rwebd
+     * (Phase 4) and yamtunnel (Phase 5) are started explicitly by the admin. */
+    snprintf(buf, sizeof(buf),
+             "# YamOS Spid3rWeb install option (written by yaminstall)\n"
+             "# Service activation happens only when the admin enables it.\n"
+             "enabled=%d\n"
+             "channel=stable\n"
+             "install_from_source=%d\n",
+             p->spid3rweb ? 1 : 0, p->spid3rweb ? 1 : 0);
+    if (write_str_file("/mnt/target/etc/yamos/spid3rweb.toml", buf) != 0) return -1;
+
+    snprintf(buf, sizeof(buf),
+             "# YamOS remote tunnel opt-in (default off; no listener unless enabled)\n"
+             "enabled=%d\n"
+             "mode=outbound\n",
+             p->remote_tunnel ? 1 : 0);
+    if (write_str_file("/mnt/target/etc/yamos/yamtunnel.toml", buf) != 0) return -1;
     return 0;
 }
 
@@ -898,90 +950,517 @@ static int install_run(const install_plan_t *p) {
     (void)blk_flush(p->disk);
 
     printf("INSTALL PASS disk=%s hostname=%s admin=%s profiles=%s network=%s "
-           "encrypt=%s esp_lba=%lu yamfs_lba=%lu\n",
+           "encrypt=%s esp_lba=%lu yamfs_lba=%lu spid3rweb=%s remote_tunnel=%s\n",
            p->disk, p->hostname, p->admin_user, p->profiles, p->net_mode,
            p->encrypt ? "yes" : "no", (unsigned long)L.esp_lba,
-           (unsigned long)L.yamfs_lba);
+           (unsigned long)L.yamfs_lba,
+           p->spid3rweb ? "yes" : "no",
+           p->remote_tunnel ? "yes" : "no");
     return 0;
 }
 
-/* ---- TUI --------------------------------------------------------------- */
+/* ---- TUI ---------------------------------------------------------------
+ * Phase 3 (p3-1/p3-2/p3-5): a step-based, keyboard-only installer that fits
+ * an 80x24 console. Six rail steps: Disk > Network > Admin > Options > Review
+ * > Install. Every screen validates live and prints readable errors; the
+ * wizard edits the same `install_plan_t` the answer-file front-end parses and
+ * the same install engine executes (full parity). */
 
 enum {
-    F_DISK = 0, F_HOST, F_USER, F_PASS, F_NET, F_PROFILES, F_ENCRYPT,
-    F_VOLPASS, F_INSTALL, F_CANCEL, F_COUNT
+    STEP_DISK = 0, STEP_NET, STEP_ADMIN, STEP_OPTIONS, STEP_REVIEW, STEP_COUNT
+};
+enum {
+    F_DISK = 0, F_NETMODE, F_ADDR, F_GW, F_DNS,
+    F_HOST, F_USER, F_PASS, F_PASS2,
+    F_ENCRYPT, F_VOLPASS, F_VOLPASS2,
+    F_PROF_WEB, F_PROF_DB, F_PROF_OPS,
+    F_SPID3RWEB, F_TUNNEL,
+    F_CONTINUE, F_CANCEL,
+    F_COUNT
 };
 
-static const char *g_field_labels[F_COUNT] = {
-    "Disk", "Hostname", "Admin user", "Admin password", "Network",
-    "Profiles", "Encrypt", "Volume passphrase", "Install", "Cancel"
+static const char *g_step_names[STEP_COUNT] = {
+    "Disk", "Network", "Admin", "Options", "Review"
 };
+
+static const int g_step_fields[STEP_COUNT][10] = {
+    { F_DISK, F_CONTINUE, -1 },
+    { F_NETMODE, F_ADDR, F_GW, F_DNS, F_CONTINUE, -1 },
+    { F_HOST, F_USER, F_PASS, F_PASS2, F_CONTINUE, -1 },
+    { F_ENCRYPT, F_VOLPASS, F_VOLPASS2, F_PROF_WEB, F_PROF_DB, F_PROF_OPS,
+      F_SPID3RWEB, F_TUNNEL, F_CONTINUE, -1 },
+    { F_CONTINUE, F_CANCEL, -1 }
+};
+static const int g_step_field_counts[STEP_COUNT] = { 2, 5, 5, 9, 2 };
 
 typedef struct {
     install_plan_t plan;
+    char pass2[64];
+    char volpass2[64];
+    int prof_web, prof_db, prof_ops;
     yam_installer_disk_t disks[16];
     int ndisks;
     int disk_idx;
-    int sel;
+    int step;
+    int field;
     int running;
-    char status[128];
+    char status[160];
 } tui_state_t;
 
-static void tui_render(tui_state_t *t) {
-    printf("\x1b[2J\x1b[H");
-    printf("+----------------------------------------------------------------+\n");
-    printf("|  YamOS " YAMOS_INSTALLER_VERSION " Installer (TUI)                              |\n");
-    printf("+----------------------------------------------------------------+\n");
-    printf("  Up/Down: select field   Left/Right/Enter: cycle   type to edit\n\n");
+/* Whole-frame buffer: a TUI screen is assembled and written with one write()
+ * so concurrent kernel/service log lines can never interleave inside a frame
+ * (they may still appear between frames, which the probe filters out). */
+static char g_tui_frame[8192];
+static usize g_tui_len;
 
-    for (int i = 0; i < F_COUNT; i++) {
-        char value[160];
-        value[0] = 0;
-        switch (i) {
-        case F_DISK:
-            if (t->ndisks > 0 && t->disk_idx < t->ndisks)
-                snprintf(value, sizeof(value), "%s (%lu MiB, %s)  < >",
-                         t->disks[t->disk_idx].name,
-                         (unsigned long)(t->disks[t->disk_idx].sectors / 2048ULL),
-                         t->disks[t->disk_idx].writable ? "writable" : "read-only");
-            else
-                snprintf(value, sizeof(value), "(no block devices)");
-            break;
-        case F_HOST: strncpy(value, t->plan.hostname, sizeof(value) - 1); break;
-        case F_USER: strncpy(value, t->plan.admin_user, sizeof(value) - 1); break;
-        case F_PASS: {
-            usize n = strlen(t->plan.admin_password);
-            for (usize k = 0; k < n && k + 1 < sizeof(value); k++) value[k] = '*';
-            value[n] = 0;
-            break;
-        }
-        case F_NET: snprintf(value, sizeof(value), "%s  < >", t->plan.net_mode); break;
-        case F_PROFILES: strncpy(value, t->plan.profiles, sizeof(value) - 1); break;
-        case F_ENCRYPT:
-            snprintf(value, sizeof(value), "%s  < >", t->plan.encrypt ? "yes" : "no");
-            break;
-        case F_VOLPASS: {
-            usize n = strlen(t->plan.vol_pass);
-            for (usize k = 0; k < n && k + 1 < sizeof(value); k++) value[k] = '*';
-            value[n] = 0;
-            if (!t->plan.encrypt) snprintf(value, sizeof(value), "(disabled)");
-            break;
-        }
-        case F_INSTALL: snprintf(value, sizeof(value), "<Enter to install>"); break;
-        case F_CANCEL: snprintf(value, sizeof(value), "<Enter to cancel>"); break;
-        }
-        char label[24];
-        usize ll = strlen(g_field_labels[i]);
-        memcpy(label, g_field_labels[i], ll);
-        while (ll < 16 && ll + 1 < sizeof(label)) label[ll++] = ' ';
-        label[ll] = 0;
-        if (i == t->sel)
-            printf("\x1b[7m> %s %s\x1b[0m\n", label, value);
-        else
-            printf("  %s %s\n", label, value);
+static void tui_emitf(const char *fmt, ...) {
+    char tmp[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    usize len = (usize)n;
+    if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
+    for (usize i = 0; i < len && g_tui_len + 1 < sizeof(g_tui_frame); i++)
+        g_tui_frame[g_tui_len++] = tmp[i];
+}
+
+static void tui_flush(void) {
+    if (g_tui_len > 0) {
+        (void)write(1, g_tui_frame, g_tui_len);
+        g_tui_len = 0;
     }
-    printf("\n  %s\n", t->status[0] ? t->status : "Ready.");
-    printf("  Note: 'Profiles' is a comma list: base,web,db,ops\n");
+}
+
+static const char *tui_field_label(int f) {
+    switch (f) {
+    case F_DISK: return "Disk";
+    case F_NETMODE: return "Network mode";
+    case F_ADDR: return "Address (CIDR)";
+    case F_GW: return "Gateway";
+    case F_DNS: return "DNS server";
+    case F_HOST: return "Hostname";
+    case F_USER: return "Admin user";
+    case F_PASS: return "Admin password";
+    case F_PASS2: return "Confirm password";
+    case F_ENCRYPT: return "Encrypt volume";
+    case F_VOLPASS: return "Volume passphrase";
+    case F_VOLPASS2: return "Confirm passphrase";
+    case F_PROF_WEB: return "Profile: web";
+    case F_PROF_DB: return "Profile: db";
+    case F_PROF_OPS: return "Profile: ops";
+    case F_SPID3RWEB: return "Install Spid3rWeb";
+    case F_TUNNEL: return "Remote tunnel";
+    case F_CONTINUE: return "Continue";
+    case F_CANCEL: return "Cancel";
+    default: return "?";
+    }
+}
+
+static int tui_field_is_toggle(int f) {
+    return f == F_DISK || f == F_NETMODE || f == F_ENCRYPT ||
+           f == F_PROF_WEB || f == F_PROF_DB || f == F_PROF_OPS ||
+           f == F_SPID3RWEB || f == F_TUNNEL;
+}
+
+static int tui_field_is_text(int f) {
+    return f == F_ADDR || f == F_GW || f == F_DNS || f == F_HOST ||
+           f == F_USER || f == F_PASS || f == F_PASS2 ||
+           f == F_VOLPASS || f == F_VOLPASS2;
+}
+
+static int tui_field_active(const tui_state_t *t, int f) {
+    if (f == F_ADDR || f == F_GW || f == F_DNS)
+        return strcmp(t->plan.net_mode, "static") == 0;
+    if (f == F_VOLPASS || f == F_VOLPASS2)
+        return t->plan.encrypt != 0;
+    return 1;
+}
+
+static char *tui_field_buf(tui_state_t *t, int f, usize *cap) {
+    *cap = 0;
+    switch (f) {
+    case F_ADDR: *cap = sizeof(t->plan.net_addr); return t->plan.net_addr;
+    case F_GW: *cap = sizeof(t->plan.net_gw); return t->plan.net_gw;
+    case F_DNS: *cap = sizeof(t->plan.net_dns); return t->plan.net_dns;
+    case F_HOST: *cap = sizeof(t->plan.hostname); return t->plan.hostname;
+    case F_USER: *cap = sizeof(t->plan.admin_user); return t->plan.admin_user;
+    case F_PASS: *cap = sizeof(t->plan.admin_password); return t->plan.admin_password;
+    case F_PASS2: *cap = sizeof(t->pass2); return t->pass2;
+    case F_VOLPASS: *cap = sizeof(t->plan.vol_pass); return t->plan.vol_pass;
+    case F_VOLPASS2: *cap = sizeof(t->volpass2); return t->volpass2;
+    default: return NULL;
+    }
+}
+
+static int valid_ipv4_str(const char *s) {
+    if (!s || !*s) return 0;
+    int parts = 0, digits = 0;
+    u32 val = 0;
+    for (const char *p = s; ; p++) {
+        if (*p >= '0' && *p <= '9') {
+            if (++digits > 3) return 0;
+            val = val * 10u + (u32)(*p - '0');
+            if (val > 255u) return 0;
+        } else if (*p == '.' || *p == 0) {
+            if (digits == 0) return 0;
+            parts++;
+            val = 0;
+            digits = 0;
+            if (*p == 0) break;
+        } else {
+            return 0;
+        }
+    }
+    return parts == 4;
+}
+
+static int valid_cidr_str(const char *s) {
+    if (!s || !*s) return 0;
+    const char *slash = strchr(s, '/');
+    if (!slash) return 0;
+    char ip[32];
+    usize n = (usize)(slash - s);
+    if (n == 0 || n >= sizeof(ip)) return 0;
+    memcpy(ip, s, n);
+    ip[n] = 0;
+    if (!valid_ipv4_str(ip)) return 0;
+    const char *p = slash + 1;
+    if (!*p) return 0;
+    u32 pref = 0;
+    int d = 0;
+    for (; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        pref = pref * 10u + (u32)(*p - '0');
+        if (++d > 2) return 0;
+    }
+    return pref >= 1 && pref <= 32;
+}
+
+static void tui_rebuild_profiles(tui_state_t *t) {
+    char buf[64];
+    strcpy(buf, "base");
+    usize l = strlen(buf);
+    if (t->prof_web) {
+        snprintf(buf + l, sizeof(buf) - l, ",web");
+        l = strlen(buf);
+    }
+    if (t->prof_db) {
+        snprintf(buf + l, sizeof(buf) - l, ",db");
+        l = strlen(buf);
+    }
+    if (t->prof_ops) {
+        snprintf(buf + l, sizeof(buf) - l, ",ops");
+        l = strlen(buf);
+    }
+    strncpy(t->plan.profiles, buf, sizeof(t->plan.profiles) - 1);
+    t->plan.profiles[sizeof(t->plan.profiles) - 1] = 0;
+}
+
+/* Returns 1 when the step is valid; otherwise fills err with a readable
+ * sentence the operator can act on. */
+static int tui_validate_step(const tui_state_t *t, int step, char *err, usize cap) {
+    const install_plan_t *p = &t->plan;
+    switch (step) {
+    case STEP_DISK:
+        if (t->ndisks <= 0) {
+            snprintf(err, cap, "No block devices found - attach a disk and reboot.");
+            return 0;
+        }
+        if (!p->disk[0]) {
+            snprintf(err, cap, "Select an install disk (Left/Right changes the choice).");
+            return 0;
+        }
+        if (t->disk_idx < 0 || t->disk_idx >= t->ndisks) {
+            snprintf(err, cap, "Selected disk is not available.");
+            return 0;
+        }
+        if (!t->disks[t->disk_idx].writable) {
+            snprintf(err, cap, "Disk %s is read-only - choose a writable disk.", p->disk);
+            return 0;
+        }
+        if (t->disks[t->disk_idx].sector_size != 512) {
+            snprintf(err, cap, "Disk %s uses %u-byte sectors; 512 is required.",
+                     p->disk, t->disks[t->disk_idx].sector_size);
+            return 0;
+        }
+        if (t->disks[t->disk_idx].sectors < 262144ULL) {
+            snprintf(err, cap, "Disk %s is too small - at least 128 MiB is required.", p->disk);
+            return 0;
+        }
+        return 1;
+    case STEP_NET:
+        if (strcmp(p->net_mode, "dhcp") == 0) return 1;
+        if (!p->net_addr[0]) {
+            snprintf(err, cap, "Static network needs an address like 192.168.1.50/24.");
+            return 0;
+        }
+        if (!valid_cidr_str(p->net_addr)) {
+            snprintf(err, cap, "Address must be IPv4 with prefix, e.g. 192.168.1.50/24.");
+            return 0;
+        }
+        if (p->net_gw[0] && !valid_ipv4_str(p->net_gw)) {
+            snprintf(err, cap, "Gateway must be an IPv4 address, e.g. 192.168.1.1.");
+            return 0;
+        }
+        if (p->net_dns[0] && !valid_ipv4_str(p->net_dns)) {
+            snprintf(err, cap, "DNS server must be an IPv4 address, e.g. 1.1.1.1.");
+            return 0;
+        }
+        return 1;
+    case STEP_ADMIN:
+        if (!str_valid_token(p->hostname, 1) || strlen(p->hostname) > 32) {
+            snprintf(err, cap, "Hostname: use letters, digits, '-' or '.' (max 32).");
+            return 0;
+        }
+        if (!str_valid_token(p->admin_user, 0) || strlen(p->admin_user) > 31) {
+            snprintf(err, cap, "Admin user: use letters, digits, '-' or '_' (max 31).");
+            return 0;
+        }
+        if (strlen(p->admin_password) < 8) {
+            snprintf(err, cap, "Admin password must be at least 8 characters.");
+            return 0;
+        }
+        if (strcmp(p->admin_password, t->pass2) != 0) {
+            snprintf(err, cap, "Admin passwords do not match.");
+            return 0;
+        }
+        return 1;
+    case STEP_OPTIONS:
+        if (p->encrypt) {
+            if (strlen(p->vol_pass) < 8) {
+                snprintf(err, cap, "Volume passphrase must be at least 8 characters (encryption is on).");
+                return 0;
+            }
+            if (strcmp(p->vol_pass, t->volpass2) != 0) {
+                snprintf(err, cap, "Volume passphrases do not match.");
+                return 0;
+            }
+        }
+        if (!p->profiles[0]) {
+            snprintf(err, cap, "Select at least the base profile.");
+            return 0;
+        }
+        return 1;
+    case STEP_REVIEW:
+        for (int s = 0; s < STEP_REVIEW; s++) {
+            if (!tui_validate_step(t, s, err, cap)) return 0;
+        }
+        return 1;
+    default:
+        snprintf(err, cap, "Unknown step.");
+        return 0;
+    }
+}
+
+static int tui_first_bad_step(const tui_state_t *t, char *err, usize cap) {
+    for (int s = 0; s < STEP_REVIEW; s++) {
+        if (!tui_validate_step(t, s, err, cap)) return s;
+    }
+    err[0] = 0;
+    return -1;
+}
+
+static void tui_mask(char *out, usize cap, const char *src) {
+    usize n = strlen(src);
+    if (n == 0) {
+        snprintf(out, cap, "(empty)");
+        return;
+    }
+    if (n + 1 > cap) n = cap - 1;
+    for (usize i = 0; i < n; i++) out[i] = '*';
+    out[n] = 0;
+}
+
+static void tui_field_value(tui_state_t *t, int f, char *out, usize cap) {
+    out[0] = 0;
+    switch (f) {
+    case F_DISK:
+        if (t->ndisks > 0 && t->disk_idx >= 0 && t->disk_idx < t->ndisks) {
+            const yam_installer_disk_t *d = &t->disks[t->disk_idx];
+            snprintf(out, cap, "%s (%lu MiB, %s)  < >", d->name,
+                     (unsigned long)(d->sectors / 2048ULL),
+                     d->writable ? "writable" : "read-only");
+        } else {
+            snprintf(out, cap, "(no block devices)");
+        }
+        break;
+    case F_NETMODE:
+        snprintf(out, cap, "%s  < >", t->plan.net_mode);
+        break;
+    case F_ADDR:
+        if (!tui_field_active(t, f)) snprintf(out, cap, "(not used in DHCP mode)");
+        else if (t->plan.net_addr[0]) snprintf(out, cap, "%s", t->plan.net_addr);
+        else snprintf(out, cap, "(required, e.g. 192.168.1.50/24)");
+        break;
+    case F_GW:
+        if (!tui_field_active(t, f)) snprintf(out, cap, "(not used in DHCP mode)");
+        else if (t->plan.net_gw[0]) snprintf(out, cap, "%s", t->plan.net_gw);
+        else snprintf(out, cap, "(optional, e.g. 192.168.1.1)");
+        break;
+    case F_DNS:
+        if (!tui_field_active(t, f)) snprintf(out, cap, "(not used in DHCP mode)");
+        else if (t->plan.net_dns[0]) snprintf(out, cap, "%s", t->plan.net_dns);
+        else snprintf(out, cap, "(optional, e.g. 1.1.1.1)");
+        break;
+    case F_HOST:
+        snprintf(out, cap, "%s", t->plan.hostname);
+        break;
+    case F_USER:
+        snprintf(out, cap, "%s", t->plan.admin_user);
+        break;
+    case F_PASS:
+        tui_mask(out, cap, t->plan.admin_password);
+        break;
+    case F_PASS2:
+        tui_mask(out, cap, t->pass2);
+        break;
+    case F_ENCRYPT:
+        snprintf(out, cap, "%s  < >", t->plan.encrypt ? "yes (recommended)" : "NO");
+        break;
+    case F_VOLPASS:
+        if (!tui_field_active(t, f)) snprintf(out, cap, "(disabled - encryption off)");
+        else if (t->plan.vol_pass[0]) tui_mask(out, cap, t->plan.vol_pass);
+        else snprintf(out, cap, "(required, min 8 characters)");
+        break;
+    case F_VOLPASS2:
+        if (!tui_field_active(t, f)) snprintf(out, cap, "(disabled - encryption off)");
+        else if (t->volpass2[0]) tui_mask(out, cap, t->volpass2);
+        else snprintf(out, cap, "(repeat the passphrase)");
+        break;
+    case F_PROF_WEB:
+        snprintf(out, cap, "%s  [Space/Enter toggles]", t->prof_web ? "[x]" : "[ ]");
+        break;
+    case F_PROF_DB:
+        snprintf(out, cap, "%s  [Space/Enter toggles]", t->prof_db ? "[x]" : "[ ]");
+        break;
+    case F_PROF_OPS:
+        snprintf(out, cap, "%s  [Space/Enter toggles]", t->prof_ops ? "[x]" : "[ ]");
+        break;
+    case F_SPID3RWEB:
+        snprintf(out, cap, "%s  < >", t->plan.spid3rweb ? "yes (default)" : "no");
+        break;
+    case F_TUNNEL:
+        snprintf(out, cap, "%s  < >", t->plan.remote_tunnel ? "YES - opt-in" : "no (default off)");
+        break;
+    case F_CONTINUE:
+        if (t->step == STEP_REVIEW) snprintf(out, cap, "<Enter to install now>");
+        else snprintf(out, cap, "<Enter to continue>");
+        break;
+    case F_CANCEL:
+        snprintf(out, cap, "<Enter to cancel>");
+        break;
+    default:
+        break;
+    }
+}
+
+static void tui_boxline(const char *text) {
+    char line[80];
+    usize pos = 0;
+    line[pos++] = '|';
+    line[pos++] = ' ';
+    line[pos++] = ' ';
+    for (const char *p = text; *p && pos < 71; p++) line[pos++] = *p;
+    while (pos < 71) line[pos++] = ' ';
+    line[pos++] = '|';
+    line[pos] = 0;
+    tui_emitf("%s\n", line);
+}
+
+static void tui_render_rail(int step) {
+    static const char *names[6] = { "Disk", "Network", "Admin", "Options", "Review", "Install" };
+    tui_emitf("  ");
+    for (int i = 0; i < 6; i++) {
+        char item[20];
+        snprintf(item, sizeof(item), "[%d %s]", i + 1, names[i]);
+        if (i > 0) tui_emitf(" > ");
+        if (i == step) tui_emitf("\x1b[7m%s\x1b[0m", item);
+        else tui_emitf("%s", item);
+    }
+    tui_emitf("\n");
+}
+
+static void tui_render_field(tui_state_t *t, int f) {
+    char label[28];
+    const char *src = tui_field_label(f);
+    usize ll = strlen(src);
+    if (ll > 18) ll = 18;
+    memcpy(label, src, ll);
+    while (ll < 18) label[ll++] = ' ';
+    label[ll] = 0;
+
+    char value[160];
+    tui_field_value(t, f, value, sizeof(value));
+    /* Keep each line within 80 columns (4 prefix + 18 label + 1 space + 48 value). */
+    if (strlen(value) > 48) value[48] = 0;
+    int cur = g_step_fields[t->step][t->field];
+    if (f == cur) tui_emitf("\x1b[7m>   %s %s\x1b[0m\n", label, value);
+    else tui_emitf("    %s %s\n", label, value);
+}
+
+static void tui_review_line(const char *label, const char *value) {
+    char pad[20];
+    usize l = strlen(label);
+    if (l > 14) l = 14;
+    memcpy(pad, label, l);
+    while (l < 14) pad[l++] = ' ';
+    pad[l] = 0;
+    tui_emitf("    %s : %s\n", pad, value);
+}
+
+static void tui_render_review(tui_state_t *t) {
+    char pass[32];
+    char diskline[64];
+    const install_plan_t *p = &t->plan;
+    snprintf(pass, sizeof(pass), "%s", p->encrypt ? "yes (ChaCha20-Poly1305)" : "NO - unencrypted");
+    tui_review_line("Hostname", p->hostname);
+    tui_review_line("Admin user", p->admin_user);
+    tui_review_line("Network", p->net_mode);
+    tui_review_line("Profiles", p->profiles);
+    if (t->ndisks > 0 && t->disk_idx >= 0 && t->disk_idx < t->ndisks) {
+        snprintf(diskline, sizeof(diskline), "%s (%lu MiB)", p->disk,
+                 (unsigned long)(t->disks[t->disk_idx].sectors / 2048ULL));
+        tui_review_line("Disk", diskline);
+    } else {
+        tui_review_line("Disk", p->disk);
+    }
+    tui_review_line("Encryption", pass);
+    tui_review_line("Spid3rWeb", p->spid3rweb ? "install (default on)" : "skip");
+    tui_review_line("Remote tunnel",
+                    p->remote_tunnel ? "ON - opt-in (no listener until enabled)" : "off (default)");
+}
+
+static void tui_render(tui_state_t *t) {
+    g_tui_len = 0;
+    tui_emitf("\x1b[2J\x1b[H");
+    tui_emitf("+----------------------------------------------------------------------+\n");
+    tui_boxline("YamOS " YAMOS_INSTALLER_VERSION "  -  First-run installer");
+    tui_boxline("Keyboard-only setup: disk > network > admin > options > review");
+    tui_emitf("+----------------------------------------------------------------------+\n");
+    tui_render_rail(t->step);
+    tui_emitf("\n");
+    if (t->step == STEP_REVIEW) {
+        tui_emitf("  Step 5/6 - Review (nothing is written until you confirm)\n");
+        tui_emitf("  ----------------------------------------------------------------------\n");
+        tui_render_review(t);
+    } else {
+        tui_emitf("  Step %d/6 - %s\n", t->step + 1, g_step_names[t->step]);
+        tui_emitf("  ----------------------------------------------------------------------\n");
+        int n = g_step_field_counts[t->step];
+        for (int i = 0; i < n; i++) tui_render_field(t, g_step_fields[t->step][i]);
+    }
+    tui_emitf("\n");
+    tui_emitf("  Up/Down field  Left/Right change  Enter select/next  Tab next step\n");
+    tui_emitf("  Esc back  Space toggle  Type to edit  (fits 80x24, no mouse needed)\n");
+    char err[160];
+    if (tui_validate_step(t, t->step, err, sizeof(err)))
+        tui_emitf("  OK  This step is valid.\n");
+    else
+        tui_emitf("  ! %s\n", err);
+    if (t->status[0]) tui_emitf("  %s\n", t->status);
+    tui_flush();
 }
 
 static void tui_set_status(tui_state_t *t, const char *msg) {
@@ -1001,6 +1480,46 @@ static void tui_edit_text(char *dst, usize cap, int c) {
     }
 }
 
+static void tui_toggle_field(tui_state_t *t, int f, int dir) {
+    switch (f) {
+    case F_DISK:
+        if (t->ndisks > 0) {
+            t->disk_idx = (t->disk_idx + dir + t->ndisks) % t->ndisks;
+            strncpy(t->plan.disk, t->disks[t->disk_idx].name,
+                    sizeof(t->plan.disk) - 1);
+            t->plan.disk[sizeof(t->plan.disk) - 1] = 0;
+        }
+        break;
+    case F_NETMODE:
+        strcpy(t->plan.net_mode,
+               strcmp(t->plan.net_mode, "dhcp") == 0 ? "static" : "dhcp");
+        break;
+    case F_ENCRYPT:
+        t->plan.encrypt = !t->plan.encrypt;
+        break;
+    case F_PROF_WEB:
+        t->prof_web = !t->prof_web;
+        tui_rebuild_profiles(t);
+        break;
+    case F_PROF_DB:
+        t->prof_db = !t->prof_db;
+        tui_rebuild_profiles(t);
+        break;
+    case F_PROF_OPS:
+        t->prof_ops = !t->prof_ops;
+        tui_rebuild_profiles(t);
+        break;
+    case F_SPID3RWEB:
+        t->plan.spid3rweb = !t->plan.spid3rweb;
+        break;
+    case F_TUNNEL:
+        t->plan.remote_tunnel = !t->plan.remote_tunnel;
+        break;
+    default:
+        break;
+    }
+}
+
 static int tui_run(install_plan_t *out_plan) {
     static tui_state_t t;
     memset(&t, 0, sizeof(t));
@@ -1010,10 +1529,12 @@ static int tui_run(install_plan_t *out_plan) {
     for (int i = 0; i < t.ndisks; i++) {
         if (t.disks[i].writable) { t.disk_idx = i; break; }
     }
-    if (t.ndisks > 0) strncpy(t.plan.disk, t.disks[t.disk_idx].name,
-                              sizeof(t.plan.disk) - 1);
-    t.sel = 0;
+    if (t.ndisks > 0)
+        strncpy(t.plan.disk, t.disks[t.disk_idx].name, sizeof(t.plan.disk) - 1);
+    t.step = STEP_DISK;
+    t.field = 0;
     t.running = 1;
+    tui_set_status(&t, "Welcome. Use the arrow keys and Enter; Esc goes back.");
 
     while (t.running) {
         tui_render(&t);
@@ -1028,80 +1549,102 @@ static int tui_run(install_plan_t *out_plan) {
                 else if (c3 == 'B') key = 'D';
                 else if (c3 == 'C') key = 'R';
                 else if (c3 == 'D') key = 'L';
-                else key = 0;
+                else key = 'B';
             } else {
-                key = 0;
+                key = 'B';
             }
         }
+        int n = g_step_field_counts[t.step];
+        int cur_f = g_step_fields[t.step][t.field];
         if (key == 'U') {
-            t.sel = (t.sel + F_COUNT - 1) % F_COUNT;
+            t.field = (t.field + n - 1) % n;
+            t.status[0] = 0;
         } else if (key == 'D') {
-            t.sel = (t.sel + 1) % F_COUNT;
-        } else if (key == 'L' || key == 'R' || key == '\r' || key == '\n') {
+            t.field = (t.field + 1) % n;
+            t.status[0] = 0;
+        } else if (key == 'L' || key == 'R') {
             int dir = (key == 'L') ? -1 : 1;
-            switch (t.sel) {
-            case F_DISK:
-                if (t.ndisks > 0) {
-                    t.disk_idx = (t.disk_idx + dir + t.ndisks) % t.ndisks;
-                    strncpy(t.plan.disk, t.disks[t.disk_idx].name,
-                            sizeof(t.plan.disk) - 1);
-                    t.plan.disk[sizeof(t.plan.disk) - 1] = 0;
-                }
-                break;
-            case F_NET:
-                strcpy(t.plan.net_mode,
-                       strcmp(t.plan.net_mode, "dhcp") == 0 ? "static" : "dhcp");
-                break;
-            case F_ENCRYPT:
-                t.plan.encrypt = !t.plan.encrypt;
-                break;
-            case F_HOST:
-            case F_USER:
-            case F_PASS:
-            case F_PROFILES:
-            case F_VOLPASS:
-                if (key == '\r' || key == '\n') t.sel = (t.sel + 1) % F_COUNT;
-                break;
-            case F_INSTALL:
-                if (key == '\r' || key == '\n') {
-                    t.plan.esp_mib = t.plan.esp_mib ? t.plan.esp_mib : 96;
-                    char err[128];
-                    if (validate_plan(&t.plan, err, sizeof(err)) != 0) {
-                        tui_set_status(&t, err);
+            if (tui_field_is_toggle(cur_f)) {
+                tui_toggle_field(&t, cur_f, dir);
+                t.status[0] = 0;
+            }
+        } else if (key == '\t') {
+            char err[160];
+            if (t.step == STEP_REVIEW) {
+                tui_set_status(&t, "Review: press Enter on 'Install now' or Esc to go back.");
+            } else if (tui_validate_step(&t, t.step, err, sizeof(err))) {
+                t.step++;
+                t.field = 0;
+                t.status[0] = 0;
+            } else {
+                tui_set_status(&t, "Not yet - fix the error shown below.");
+            }
+        } else if (key == 'B') {
+            if (t.step > 0) {
+                t.step--;
+                t.field = 0;
+                tui_set_status(&t, "Went back. Nothing has been written yet.");
+            } else {
+                tui_set_status(&t, "Already at the first step.");
+            }
+        } else if (key == '\r' || key == '\n') {
+            if (cur_f == F_CONTINUE) {
+                if (t.step == STEP_REVIEW) {
+                    char err[160];
+                    int bad = tui_first_bad_step(&t, err, sizeof(err));
+                    if (bad >= 0) {
+                        t.step = bad;
+                        t.field = 0;
+                        tui_set_status(&t, "Cannot install yet - fix the error shown below.");
                     } else {
                         printf("\x1b[2J\x1b[H");
-                        printf("[TUI] starting install\n");
+                        printf("[TUI] Step 6/6 - Install\n[TUI] starting install\n");
                         int rc = install_run(&t.plan);
                         *out_plan = t.plan;
                         return rc;
                     }
+                } else {
+                    char err[160];
+                    if (tui_validate_step(&t, t.step, err, sizeof(err))) {
+                        t.step++;
+                        t.field = 0;
+                        t.status[0] = 0;
+                    } else {
+                        tui_set_status(&t, "Not yet - fix the error shown below.");
+                    }
                 }
-                break;
-            case F_CANCEL:
-                if (key == '\r' || key == '\n') {
-                    printf("\n[TUI] cancelled\n");
-                    t.running = 0;
-                    return -2;
-                }
-                break;
+            } else if (cur_f == F_CANCEL) {
+                printf("\n[TUI] cancelled\n");
+                t.running = 0;
+                return -2;
+            } else if (tui_field_is_toggle(cur_f)) {
+                tui_toggle_field(&t, cur_f, 1);
+                t.status[0] = 0;
+            } else {
+                t.field = (t.field + 1) % n;
+            }
+        } else if (key == ' ') {
+            if (tui_field_is_toggle(cur_f)) {
+                tui_toggle_field(&t, cur_f, 1);
+                t.status[0] = 0;
+            } else if (tui_field_is_text(cur_f) && tui_field_active(&t, cur_f)) {
+                usize cap = 0;
+                char *buf = tui_field_buf(&t, cur_f, &cap);
+                if (buf) tui_edit_text(buf, cap, ' ');
             }
         } else if (key == 0x7f || key == 0x08) {
-            switch (t.sel) {
-            case F_HOST: tui_edit_text(t.plan.hostname, sizeof(t.plan.hostname), key); break;
-            case F_USER: tui_edit_text(t.plan.admin_user, sizeof(t.plan.admin_user), key); break;
-            case F_PASS: tui_edit_text(t.plan.admin_password, sizeof(t.plan.admin_password), key); break;
-            case F_PROFILES: tui_edit_text(t.plan.profiles, sizeof(t.plan.profiles), key); break;
-            case F_VOLPASS: tui_edit_text(t.plan.vol_pass, sizeof(t.plan.vol_pass), key); break;
-            default: break;
+            if (tui_field_is_text(cur_f) && tui_field_active(&t, cur_f)) {
+                usize cap = 0;
+                char *buf = tui_field_buf(&t, cur_f, &cap);
+                if (buf) tui_edit_text(buf, cap, key);
+                t.status[0] = 0;
             }
         } else if (key >= 0x20 && key < 0x7f) {
-            switch (t.sel) {
-            case F_HOST: tui_edit_text(t.plan.hostname, sizeof(t.plan.hostname), key); break;
-            case F_USER: tui_edit_text(t.plan.admin_user, sizeof(t.plan.admin_user), key); break;
-            case F_PASS: tui_edit_text(t.plan.admin_password, sizeof(t.plan.admin_password), key); break;
-            case F_PROFILES: tui_edit_text(t.plan.profiles, sizeof(t.plan.profiles), key); break;
-            case F_VOLPASS: tui_edit_text(t.plan.vol_pass, sizeof(t.plan.vol_pass), key); break;
-            default: break;
+            if (tui_field_is_text(cur_f) && tui_field_active(&t, cur_f)) {
+                usize cap = 0;
+                char *buf = tui_field_buf(&t, cur_f, &cap);
+                if (buf) tui_edit_text(buf, cap, key);
+                t.status[0] = 0;
             }
         }
     }
@@ -1111,9 +1654,10 @@ static int tui_run(install_plan_t *out_plan) {
 /* ---- CLI --------------------------------------------------------------- */
 
 static void print_plan(const install_plan_t *p) {
-    printf("PLAN disk=%s hostname=%s admin=%s network=%s profiles=%s encrypt=%s esp_mib=%u\n",
+    printf("PLAN disk=%s hostname=%s admin=%s network=%s profiles=%s encrypt=%s esp_mib=%u spid3rweb=%s remote_tunnel=%s\n",
            p->disk, p->hostname, p->admin_user, p->net_mode, p->profiles,
-           p->encrypt ? "yes" : "no", p->esp_mib);
+           p->encrypt ? "yes" : "no", p->esp_mib,
+           p->spid3rweb ? "yes" : "no", p->remote_tunnel ? "yes" : "no");
     if (strcmp(p->net_mode, "static") == 0)
         printf("PLAN address=%s gateway=%s dns=%s\n", p->net_addr, p->net_gw,
                p->net_dns);

@@ -288,6 +288,7 @@ typedef struct {
     char name[32];
     u64  rss_pages;
     u64  cpu_ticks;
+    u64  start_tick;
 } sched_task_snapshot_t;
 u32     sched_snapshot_tasks(sched_task_snapshot_t *out, u32 max);
 

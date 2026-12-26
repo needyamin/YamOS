@@ -19,6 +19,7 @@
 #include "../mem/heap.h"
 #include "../cpu/tsc.h"
 #include "../sched/sched.h"
+#include "../drivers/timer/pit.h"
 
 extern void devfs_rng_bytes(u8 *out, usize len);
 
@@ -155,6 +156,9 @@ typedef struct {
 } wg_peer_t;
 
 static spinlock_t g_wg_lock = SPINLOCK_INIT; /* rank NONE: calls into rng/udp under lock */
+/* Set while wireguard_loopback_test runs: keeps other vCPUs out of the
+ * peer table / TX queue so the loopback handshake is deterministic. */
+static volatile bool g_wg_lb_active = false;
 static bool g_wg_enabled = false;
 static u8 g_wg_priv[32];
 static u8 g_wg_pub[32];
@@ -162,6 +166,17 @@ static u16 g_wg_port = WG_PORT_DEFAULT;
 static u32 g_wg_if_id = 0;
 static u32 g_wg_ns_id = 0;
 static int g_wg_udp_fd = -1;
+static u16 g_wg_cb_port = 0;
+static bool g_wg_outbound_only = false;
+
+/* Deferred UDP TX ring: WireGuard control/transport paths hold g_wg_lock (IRQs
+ * disabled) and must never call kmalloc/IP output/udp_sendto under that lock.
+ * Frames are enqueued here and flushed with the lock released. */
+#define WG_TXQ_MAX 16u
+#define WG_TXQ_CAP 1664u
+typedef struct { u8 buf[WG_TXQ_CAP]; usize len; u32 ip; u16 port; } wg_txq_ent_t;
+static wg_txq_ent_t g_wg_txq[WG_TXQ_MAX];
+static u32 g_wg_txq_head = 0, g_wg_txq_count = 0;
 static wg_peer_t g_wg_peers[WG_MAX_PEERS];
 static u64 g_wg_tx_packets, g_wg_rx_packets, g_wg_tx_bytes, g_wg_rx_bytes;
 static u64 g_wg_replay_drops, g_wg_handshakes;
@@ -464,13 +479,48 @@ static wg_peer_t *wg_peer_for_ip(u32 dst_ip) {
     return fallback;
 }
 
+static void wg_udp_rx_cb(u32 src_ip, u16 src_port, const void *data, usize len);
+
+/* Called with g_wg_lock held. Enqueues only (no kmalloc, no network output). */
 static void wg_udp_send(const u8 *data, usize len, u32 ip, u16 port) {
-    if (ip == 0 || port == 0) return;
-    if (g_wg_udp_fd < 0) {
-        g_wg_udp_fd = udp_socket();
-        if (g_wg_udp_fd >= 0) udp_bind(g_wg_udp_fd, g_wg_port);
+    if (!data || len == 0 || len > WG_TXQ_CAP || ip == 0 || port == 0) return;
+    if (g_wg_txq_count >= WG_TXQ_MAX) return;
+    u32 idx = (g_wg_txq_head + g_wg_txq_count) % WG_TXQ_MAX;
+    wg_txq_ent_t *e = &g_wg_txq[idx];
+    memcpy(e->buf, data, len);
+    e->len = len;
+    e->ip = ip;
+    e->port = port;
+    g_wg_txq_count++;
+}
+
+void wireguard_flush_tx(void) {
+    while (1) {
+        u8 fbuf[WG_TXQ_CAP];
+        usize flen = 0;
+        u32 fip = 0;
+        u16 fport = 0;
+        int fd = -1;
+        u64 flags = spin_lock_irqsave(&g_wg_lock);
+        if (g_wg_txq_count == 0 || g_wg_udp_fd < 0) {
+            spin_unlock_irqrestore(&g_wg_lock, flags);
+            break;
+        }
+        wg_txq_ent_t *e = &g_wg_txq[g_wg_txq_head];
+        flen = e->len;
+        fip = e->ip;
+        fport = e->port;
+        fd = g_wg_udp_fd;
+        memcpy(fbuf, e->buf, flen);
+        g_wg_txq_head = (g_wg_txq_head + 1u) % WG_TXQ_MAX;
+        g_wg_txq_count--;
+        spin_unlock_irqrestore(&g_wg_lock, flags);
+
+        /* Send outside the spinlock: loopback UDP RX may synchronously call
+         * back into WireGuard and re-acquire g_wg_lock. */
+        udp_sendto(fd, fbuf, flen, fip, fport);
+        memset(fbuf, 0, sizeof(fbuf));
     }
-    if (g_wg_udp_fd >= 0) udp_sendto(g_wg_udp_fd, data, len, ip, port);
 }
 
 static void wg_start_handshake_locked(wg_peer_t *p) {
@@ -569,6 +619,12 @@ static void wg_udp_rx_cb(u32 src_ip, u16 src_port, const void *data, usize len) 
     const u8 *msg = (const u8 *)data;
     u64 flags = spin_lock_irqsave(&g_wg_lock);
 
+    /* Outbound-only client mode: never answer unsolicited handshake INITs. */
+    if (g_wg_outbound_only && msg[0] == 1) {
+        spin_unlock_irqrestore(&g_wg_lock, flags);
+        return;
+    }
+
     if (msg[0] == 1 && len == WG_HANDSHAKE_INIT_LEN) {
         u8 resp[WG_HANDSHAKE_RESP_LEN];
         for (int i = 0; i < WG_MAX_PEERS; i++) {
@@ -665,23 +721,42 @@ void wireguard_init(void) {
     memset(g_wg_pub, 0, sizeof(g_wg_pub));
     g_wg_enabled = false;
     g_wg_udp_fd = -1;
+    g_wg_cb_port = 0;
+    g_wg_outbound_only = false;
+    g_wg_txq_head = 0;
+    g_wg_txq_count = 0;
     g_wg_if_id = 0;
     kprintf_color(0xFF888888, "[WG] WireGuard (Noise_IKpsk2/BLAKE2s/ChaCha20-Poly1305) ready\n");
 }
 
 int wireguard_ctl_config(const u8 privkey[32], u16 listen_port, u32 ip,
-                         u8 prefix, u32 ns_id) {
+                         u8 prefix, u32 ns_id, u32 cfg_flags) {
     if (!privkey) return -1;
     u64 flags = spin_lock_irqsave(&g_wg_lock);
+    if (g_wg_cb_port) {
+        udp_unregister_callback(g_wg_cb_port, wg_udp_rx_cb);
+        g_wg_cb_port = 0;
+    }
     memcpy(g_wg_priv, privkey, 32);
     yam_x25519_base(g_wg_pub, g_wg_priv);
+    g_wg_outbound_only = (cfg_flags & YAM_WG_FLAG_OUTBOUND_ONLY) != 0;
     g_wg_port = listen_port ? listen_port : WG_PORT_DEFAULT;
     g_wg_ns_id = ns_id;
     g_wg_enabled = true;
     if (g_wg_udp_fd >= 0) { udp_close(g_wg_udp_fd); g_wg_udp_fd = -1; }
     g_wg_udp_fd = udp_socket();
-    if (g_wg_udp_fd >= 0) udp_bind(g_wg_udp_fd, g_wg_port);
-    udp_register_callback(g_wg_port, wg_udp_rx_cb);
+    if (g_wg_outbound_only) {
+        /* Outbound-only client: ephemeral source port, no 51820 listener. */
+        g_wg_port = udp_local_port(g_wg_udp_fd);
+        if (g_wg_port) {
+            udp_register_callback(g_wg_port, wg_udp_rx_cb);
+            g_wg_cb_port = g_wg_port;
+        }
+    } else {
+        if (g_wg_udp_fd >= 0) udp_bind(g_wg_udp_fd, g_wg_port);
+        udp_register_callback(g_wg_port, wg_udp_rx_cb);
+        g_wg_cb_port = g_wg_port;
+    }
 
     net_if_t *wgif = g_wg_if_id ? net_if_by_id(g_wg_if_id) : net_if_by_name("wg0");
     if (!wgif) {
@@ -707,6 +782,8 @@ int wireguard_ctl_config(const u8 privkey[32], u16 listen_port, u32 ip,
         wgif->netmask = prefix ? (prefix >= 32 ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - prefix))) : 0;
         wgif->is_up = true;
     }
+    g_wg_txq_head = 0;
+    g_wg_txq_count = 0;
     spin_unlock_irqrestore(&g_wg_lock, flags);
     return g_wg_if_id ? (int)g_wg_if_id : 0;
 }
@@ -745,16 +822,78 @@ int wireguard_ctl_add_peer(const u8 pubkey[32], const u8 psk[32],
     return 0;
 }
 
+int wireguard_ctl_disable(void) {
+    u64 flags = spin_lock_irqsave(&g_wg_lock);
+    if (g_wg_cb_port) {
+        udp_unregister_callback(g_wg_cb_port, wg_udp_rx_cb);
+        g_wg_cb_port = 0;
+    }
+    if (g_wg_udp_fd >= 0) { udp_close(g_wg_udp_fd); g_wg_udp_fd = -1; }
+    for (int i = 0; i < WG_MAX_PEERS; i++) g_wg_peers[i].active = false;
+    g_wg_enabled = false;
+    g_wg_outbound_only = false;
+    if (g_wg_if_id) {
+        net_if_t *wgif = net_if_by_id(g_wg_if_id);
+        if (wgif) wgif->is_up = false;
+    }
+    spin_unlock_irqrestore(&g_wg_lock, flags);
+    return 0;
+}
+
+int wireguard_ctl_del_peer(const u8 pubkey[32]) {
+    if (!pubkey) return -1;
+    u64 flags = spin_lock_irqsave(&g_wg_lock);
+    wg_peer_t *p = wg_find_peer(pubkey);
+    if (!p) { spin_unlock_irqrestore(&g_wg_lock, flags); return -ENOENT; }
+    u32 old_ip = p->allowed_ip;
+    u32 old_mask = p->allowed_mask;
+    memset(p, 0, sizeof(*p));
+    if (old_ip && old_mask) {
+        u8 pfx = 0;
+        u32 m = old_mask;
+        while (m & 0x80000000u) { pfx++; m <<= 1; }
+        net_route_del(g_wg_ns_id, old_ip & old_mask, pfx);
+    }
+    spin_unlock_irqrestore(&g_wg_lock, flags);
+    return 0;
+}
+
+u64 wireguard_ctl_peer_last_hs_age(const u8 pubkey[32]) {
+    if (!pubkey) return 0;
+    u64 flags = spin_lock_irqsave(&g_wg_lock);
+    wg_peer_t *p = wg_find_peer(pubkey);
+    u64 age = 0;
+    if (p && p->active && p->established && p->last_handshake_ms) {
+        u64 now = wg_now_ms();
+        if (now >= p->last_handshake_ms) age = now - p->last_handshake_ms;
+    }
+    spin_unlock_irqrestore(&g_wg_lock, flags);
+    return age;
+}
+
+int wireguard_ctl_peer_status(const u8 pubkey[32]) {
+    wireguard_flush_tx();
+    if (!pubkey) return -1;
+    u64 flags = spin_lock_irqsave(&g_wg_lock);
+    wg_peer_t *p = wg_find_peer(pubkey);
+    if (!p || !p->active) { spin_unlock_irqrestore(&g_wg_lock, flags); return -ENOENT; }
+    int st = p->established ? 2 : (p->hs_pending ? 1 : 0);
+    spin_unlock_irqrestore(&g_wg_lock, flags);
+    return st;
+}
+
 int wireguard_ctl_handshake(const u8 pubkey[32], u64 *out_local_idx, u64 *out_remote_idx) {
     if (!pubkey) return -1;
     u64 flags = spin_lock_irqsave(&g_wg_lock);
     wg_peer_t *p = wg_find_peer(pubkey);
     if (!p || !g_wg_enabled) { spin_unlock_irqrestore(&g_wg_lock, flags); return -ENOENT; }
-    wg_start_handshake_locked(p);
+    if (!p->hs_pending) wg_start_handshake_locked(p);
     if (out_local_idx) *out_local_idx = p->hs.local_index;
     if (out_remote_idx) *out_remote_idx = p->hs.remote_index;
+    bool est = p->established;
     spin_unlock_irqrestore(&g_wg_lock, flags);
-    return p->established ? 0 : -EINPROGRESS;
+    wireguard_flush_tx();
+    return est ? 0 : -EINPROGRESS;
 }
 
 void wireguard_ctl_stats(u64 *enabled, u64 *peers, u64 *tx_pkts, u64 *rx_pkts,
@@ -776,25 +915,167 @@ void wireguard_ctl_stats(u64 *enabled, u64 *peers, u64 *tx_pkts, u64 *rx_pkts,
 
 void wireguard_poll(void) {
     if (!g_wg_enabled) return;
+    if (__atomic_load_n(&g_wg_lb_active, __ATOMIC_ACQUIRE)) return;
     u64 now = wg_now_ms();
     u64 flags = spin_lock_irqsave(&g_wg_lock);
     for (int i = 0; i < WG_MAX_PEERS; i++) {
         wg_peer_t *p = &g_wg_peers[i];
         if (!p->active) continue;
         if (!p->established) {
-            if (p->hs_pending && now - p->hs_started_ms >= WG_RETRY_MS)
+            /* Guard against cross-CPU monotonic skew (now < started) making
+             * the unsigned subtraction wrap and firing an instant retry. */
+            if (p->hs_pending && now >= p->hs_started_ms &&
+                now - p->hs_started_ms >= WG_RETRY_MS)
                 wg_start_handshake_locked(p);
             continue;
         }
-        if (now - p->last_handshake_ms >= WG_REKEY_MS) {
+        if (now >= p->last_handshake_ms && now - p->last_handshake_ms >= WG_REKEY_MS) {
             wg_start_handshake_locked(p);
             continue;
         }
         u64 ka = p->keepalive_s ? (u64)p->keepalive_s * 1000ULL : WG_KEEPALIVE_MS;
-        if (now - p->last_tx_ms >= ka)
+        if (now >= p->last_tx_ms && now - p->last_tx_ms >= ka)
             wg_send_keepalive_locked(p);
     }
     spin_unlock_irqrestore(&g_wg_lock, flags);
+    wireguard_flush_tx();
+}
+
+/* ---- Live wg0 loopback handshake over 127.0.0.1 UDP ----
+ * Exercises the real wg0 UDP socket, callback table, route lookup and Noise_IK
+ * state machine against an independent responder keypair/socket on loopback.
+ *
+ * State shared with the responder callback (which may run on another vCPU when
+ * the TX queue is flushed by net_poll) is protected by g_lb_lock; keys are
+ * only zeroed after the test disarms the responder. */
+static wg_hs_t g_lb_resp_tmpl;
+static u8 g_lb_resp_priv[32], g_lb_resp_pub[32];
+static int g_lb_resp_fd = -1;
+static u16 g_lb_resp_port = 0;
+static bool g_lb_armed = false;
+static bool g_lb_resp_done = false;
+static u8 g_lb_resp_pkt[WG_HANDSHAKE_RESP_LEN];
+static bool g_lb_resp_pkt_pending = false;
+static u32 g_lb_cb_init_seen = 0;
+static u32 g_lb_resp_dst_ip = 0;
+static u16 g_lb_resp_dst_port = 0;
+static spinlock_t g_lb_lock = SPINLOCK_INIT; /* leaf lock, no nested locks */
+
+static void wg_lb_resp_cb(u32 src_ip, u16 src_port, const void *data, usize len) {
+    u64 f = spin_lock_irqsave(&g_lb_lock);
+    g_lb_cb_init_seen++;
+    const u8 *m = (const u8 *)data;
+    bool armed = g_lb_armed && !g_lb_resp_done && data &&
+                 len == WG_HANDSHAKE_INIT_LEN && m[0] == 1;
+    wg_hs_t tmp;
+    if (armed) {
+        memset(&tmp, 0, sizeof(tmp));
+        memcpy(tmp.s_priv, g_lb_resp_priv, 32);
+        memcpy(tmp.s_pub, g_lb_resp_pub, 32);
+        memcpy(tmp.psk, g_lb_resp_tmpl.psk, 32);
+    }
+    spin_unlock_irqrestore(&g_lb_lock, f);
+    if (!armed) return;
+
+    u8 resp[WG_HANDSHAKE_RESP_LEN];
+    if (wg_hs_consume_init(&tmp, m, resp) != 0) return;
+
+    /* Defer TX to the flat test loop: nested loopback UDP inside an RX
+     * callback doubles IP+crypto stack frames on 16 KiB kernel stacks. */
+    f = spin_lock_irqsave(&g_lb_lock);
+    if (g_lb_armed && !g_lb_resp_done) {
+        g_lb_resp_tmpl = tmp;
+        memcpy(g_lb_resp_pkt, resp, sizeof(resp));
+        g_lb_resp_dst_ip = src_ip;
+        g_lb_resp_dst_port = src_port;
+        g_lb_resp_done = true;
+        g_lb_resp_pkt_pending = true;
+    }
+    spin_unlock_irqrestore(&g_lb_lock, f);
+}
+
+int wireguard_loopback_test(u64 *out_est, u64 *out_resp) {
+    __atomic_store_n(&g_wg_lb_active, true, __ATOMIC_RELEASE);
+    u8 loc_priv[32], loc_pub[32];
+    wg_rand_bytes(loc_priv, sizeof(loc_priv));
+    wg_rand_bytes(g_lb_resp_priv, sizeof(g_lb_resp_priv));
+    yam_x25519_base(loc_pub, loc_priv);
+    yam_x25519_base(g_lb_resp_pub, g_lb_resp_priv);
+    u64 lf = spin_lock_irqsave(&g_lb_lock);
+    memset(&g_lb_resp_tmpl, 0, sizeof(g_lb_resp_tmpl));
+    g_lb_resp_done = false;
+    g_lb_resp_pkt_pending = false;
+    g_lb_cb_init_seen = 0;
+    g_lb_armed = true;
+    spin_unlock_irqrestore(&g_lb_lock, lf);
+
+    wireguard_ctl_disable();
+    int cfg_rc = wireguard_ctl_config(loc_priv, 51955, 0x0A634D01u, 24, 0, 0);
+    int rfd = -1;
+    u16 rport = 0;
+    int est_ok = 0;
+    int resp_ok = 0;
+    if (cfg_rc > 0) {
+        rfd = udp_socket();
+        if (rfd >= 0) {
+            rport = udp_local_port(rfd);
+            g_lb_resp_fd = rfd;
+            g_lb_resp_port = rport;
+            udp_register_callback(rport, wg_lb_resp_cb);
+            if (wireguard_ctl_add_peer(g_lb_resp_pub, NULL, 0x0A634D02u, 0xFFFFFFFFu,
+                                      0x7F000001u, rport, 25) == 0) {
+                u64 li = 0, ri = 0;
+                /* Loopback TX is synchronous: the responder callback may already
+                 * have queued the RESP during handshake() — keep that pending
+                 * flag so the loop below transmits it. */
+                (void)wireguard_ctl_handshake(g_lb_resp_pub, &li, &ri);
+                /* Another vCPU's net_poll may flush the INIT and run the
+                 * responder callback concurrently; allow up to ~1s. */
+                for (int i = 0; i < 200; i++) {
+                    wireguard_flush_tx();
+                    u8 resp[WG_HANDSHAKE_RESP_LEN];
+                    u32 dip = 0;
+                    u16 dport = 0;
+                    bool have = false;
+                    lf = spin_lock_irqsave(&g_lb_lock);
+                    if (g_lb_resp_pkt_pending) {
+                        g_lb_resp_pkt_pending = false;
+                        memcpy(resp, g_lb_resp_pkt, sizeof(resp));
+                        dip = g_lb_resp_dst_ip;
+                        dport = g_lb_resp_dst_port;
+                        have = true;
+                    }
+                    spin_unlock_irqrestore(&g_lb_lock, lf);
+                    if (have && g_lb_resp_fd >= 0)
+                        udp_sendto(g_lb_resp_fd, resp, sizeof(resp), dip, dport);
+                    int st = wireguard_ctl_peer_status(g_lb_resp_pub);
+                    if (st == 2) break;
+                    pit_sleep_ms(5);
+                    wireguard_poll();
+                }
+                est_ok = (wireguard_ctl_peer_status(g_lb_resp_pub) == 2) ? 1 : 0;
+            }
+        }
+    }
+    lf = spin_lock_irqsave(&g_lb_lock);
+    g_lb_armed = false;
+    resp_ok = g_lb_resp_done ? 1 : 0;
+    u32 seen = g_lb_cb_init_seen;
+    memset(g_lb_resp_priv, 0, sizeof(g_lb_resp_priv));
+    memset(&g_lb_resp_tmpl, 0, sizeof(g_lb_resp_tmpl));
+    spin_unlock_irqrestore(&g_lb_lock, lf);
+    if (g_lb_resp_port) {
+        udp_unregister_callback(g_lb_resp_port, wg_lb_resp_cb);
+        g_lb_resp_port = 0;
+    }
+    if (rfd >= 0) udp_close(rfd);
+    g_lb_resp_fd = -1;
+    wireguard_ctl_disable();
+    memset(loc_priv, 0, sizeof(loc_priv));
+    __atomic_store_n(&g_wg_lb_active, false, __ATOMIC_RELEASE);
+    if (out_est) *out_est = (u64)est_ok;
+    if (out_resp) *out_resp = (u64)(resp_ok | ((u64)seen << 8));
+    return (est_ok && resp_ok) ? 0 : -ETIMEDOUT;
 }
 
 /* ---- Self-test (two-party handshake + transport + replay) ---- */

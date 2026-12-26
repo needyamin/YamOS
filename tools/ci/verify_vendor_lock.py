@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -79,6 +80,111 @@ def tree_digest(
         h.update(b"\n")
     return h.hexdigest(), len(entries), total_bytes
 
+
+
+def _parse_c_pubkey_hex(path: str) -> str | None:
+    """Parse the 32 literal bytes of `#define UPDATE_PINNED_PUBKEY { ... }`."""
+    try:
+        txt = open(path, "r", encoding="utf-8").read()
+    except OSError:
+        return None
+    m = re.search(r"#define\s+UPDATE_PINNED_PUBKEY\s*\{(.*?)\}", txt, re.S)
+    if not m:
+        return None
+    bs = re.findall(r"0x([0-9a-fA-F]{2})", m.group(1))
+    if len(bs) != 32:
+        return None
+    return "".join(b.lower() for b in bs)
+
+
+def verify_update_trust(lock: dict, repo: str) -> tuple[list[dict], list[str]]:
+    """Verify the pinned spid3r_web update trust anchor against lock + sources.
+
+    Fails CI if the manifest URL stops being HTTPS, the schema/algorithm
+    changes, the pinned pubkey hash disagrees, or the C source anchor/key id
+    drifts from the lockfile without an explicit lockfile update.
+    """
+    results: list[dict] = []
+    errors: list[str] = []
+    entries = lock.get("update_trust", [])
+    if not entries:
+        errors.append("update_trust: lockfile has no update_trust entries")
+        return results, errors
+
+    for e in entries:
+        name = e.get("name", "<unnamed>")
+        prefix = f"update_trust:{name}"
+        before = len(errors)
+        res: dict = {
+            "name": prefix,
+            "path": "update_trust",
+            "ref": e.get("manifest_url", ""),
+            "commit": e.get("key_id", ""),
+            "expected": e.get("pinned_pubkey_sha256", ""),
+            "actual": "",
+            "files": 1,
+            "bytes": 32,
+            "ok": False,
+        }
+        url = e.get("manifest_url", "")
+        if not isinstance(url, str) or not url.startswith("https://"):
+            errors.append(f"{prefix}: manifest_url must be https://")
+        if e.get("manifest_schema") != 1:
+            errors.append(f"{prefix}: manifest_schema must be 1")
+        if e.get("alg") != "ed25519":
+            errors.append(f"{prefix}: alg must be ed25519")
+        key_id = str(e.get("key_id", ""))
+        if not re.fullmatch(r"0x[0-9a-f]{8}", key_id):
+            errors.append(f"{prefix}: key_id must be 0x + 8 lowercase hex digits")
+        hexpub = str(e.get("pinned_pubkey_hex", ""))
+        if not re.fullmatch(r"[0-9a-f]{64}", hexpub):
+            errors.append(f"{prefix}: pinned_pubkey_hex must be 64 lowercase hex chars")
+        else:
+            actual = hashlib.sha256(bytes.fromhex(hexpub)).hexdigest()
+            res["actual"] = actual
+            if actual != e.get("pinned_pubkey_sha256"):
+                errors.append(
+                    f"{prefix}: pinned_pubkey_sha256 mismatch "
+                    f"(expected {str(e.get('pinned_pubkey_sha256'))[:16]}..., got {actual[:16]}...)"
+                )
+            src_rel = e.get("source_anchor", "src/security/update_verify.c")
+            src_hex = _parse_c_pubkey_hex(os.path.join(repo, src_rel))
+            if src_hex is None:
+                errors.append(f"{prefix}: cannot parse UPDATE_PINNED_PUBKEY in {src_rel}")
+            elif src_hex != hexpub:
+                errors.append(
+                    f"{prefix}: trust anchor changed silently in {src_rel} "
+                    f"(source {src_hex[:16]}... != lockfile {hexpub[:16]}...)"
+                )
+
+        hdr_rel = e.get("source_header", "src/security/update_verify.h")
+        macro = e.get("source_keyid_macro", "YAM_UPDATE_KEYID_SPID3RWEB")
+        try:
+            hdr = open(os.path.join(repo, hdr_rel), "r", encoding="utf-8").read()
+        except OSError:
+            hdr = ""
+        mm = re.search(r"#define\s+" + re.escape(macro) + r"\s+0x([0-9a-fA-F]+)u?", hdr)
+        if not mm:
+            errors.append(f"{prefix}: cannot find {macro} in {hdr_rel}")
+        else:
+            src_key = "0x" + mm.group(1).lower().zfill(8)
+            if src_key != key_id:
+                errors.append(f"{prefix}: key_id {key_id} != {macro} {src_key}")
+
+        pal_rel = e.get("source_pal", "src/os/lib/pal/yam_pal_p10.c")
+        try:
+            pal = open(os.path.join(repo, pal_rel), "r", encoding="utf-8").read()
+        except OSError:
+            pal = ""
+        for sym in ("yam_pal_p10_update_verify_manifest",
+                    "yam_pal_p10_update_verify_tarball_file",
+                    "yam_pal_p10_update_anchor_hex"):
+            if sym not in pal:
+                errors.append(f"{prefix}: PAL helper missing: {sym} in {pal_rel}")
+
+        res["ok"] = len(errors) == before
+        results.append(res)
+    return results, errors
 
 def git_head(root: str) -> str | None:
     git_marker = os.path.join(root, ".git")
@@ -166,6 +272,10 @@ def verify_lock(
         res["ok"] = not any(e.startswith(f"{name}:") for e in errors)
         results.append(res)
 
+    ut_results, ut_errors = verify_update_trust(lock, repo)
+    results.extend(ut_results)
+    errors.extend(ut_errors)
+
     return len(errors) == 0, results, errors
 
 
@@ -184,6 +294,11 @@ def update_lock(lock_path: str, repo: str = REPO) -> int:
         v["files"] = nfiles
         v["bytes"] = nbytes
         print(f"[VENDOR] Updated {v.get('name')}: {digest} ({nfiles} files, {nbytes} bytes)")
+    for e in lock.get("update_trust", []):
+        hexpub = str(e.get("pinned_pubkey_hex", ""))
+        if re.fullmatch(r"[0-9a-f]{64}", hexpub):
+            e["pinned_pubkey_sha256"] = hashlib.sha256(bytes.fromhex(hexpub)).hexdigest()
+            print(f"[VENDOR] Updated update_trust:{e.get('name')}: {e['pinned_pubkey_sha256']}")
     with open(lock_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(lock, f, indent=2)
         f.write("\n")

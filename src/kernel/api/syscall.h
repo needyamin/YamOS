@@ -196,7 +196,10 @@
 
 /* Phase 10 t1: disk installer control plane (TUI + unattended answer file) */
 #define SYS_INSTALLER_CTL     168
-#define SYS_MAX               169
+
+/* YamOS 1.1 Phase 2: VMware guest agent control plane (bounded backdoor) */
+#define SYS_GUEST_CTL         169
+#define SYS_MAX               170
 
 #ifndef YAM_INSTALLER_CTL_ABI_DEFINED
 #define YAM_INSTALLER_CTL_ABI_DEFINED
@@ -979,9 +982,11 @@ typedef struct {
 #define YAMRING_OP_POLL_ADD  7u
 #define YAMRING_OP_CLOSE     8u
 #define YAMRING_OP_TIMEOUT   9u
+#define YAMRING_OP_FSYNC     10u
 
 #define YAMRING_SQE_FIXED_BUF  (1u << 0)
 #define YAMRING_SQE_NONBLOCK   (1u << 1)
+#define YAMRING_SQE_OFFSET     (1u << 2)
 
 #define YAMRING_ENTER_GETEVENTS (1u << 0)
 #define YAMRING_CTL_REG_BUFFERS 1u
@@ -1075,6 +1080,11 @@ typedef struct {
 #define YAM_NET_CTL_WG_HANDSHAKE     34u
 #define YAM_NET_CTL_WG_SELFTEST      35u
 #define YAM_NET_CTL_WG_STATS         36u
+#define YAM_NET_CTL_WG_DEL_PEER       39u
+#define YAM_NET_CTL_WG_DISABLE        40u
+#define YAM_NET_CTL_WG_PEER_STATUS    41u
+#define YAM_NET_CTL_WG_LOOPBACK_TEST 42u
+#define YAM_WG_FLAG_OUTBOUND_ONLY     0x1u
 #define YAM_NET_CTL_HCL_COUNT        37u   /* Phase 10 t4: NIC HCL catalog */
 #define YAM_NET_CTL_HCL_GET          38u
 
@@ -1360,6 +1370,11 @@ typedef struct {
 #define YAM_SECCOMP_PROFILE_YAMSSH     3u
 #define YAM_SECCOMP_PROFILE_YAMWEB     4u
 #define YAM_SECCOMP_PROFILE_MTLS_ADMIN 5u
+/* Phase 0 (YamOS 1.1): profiles for the three new least-privilege daemons. */
+#define YAM_SECCOMP_PROFILE_GUEST      6u
+#define YAM_SECCOMP_PROFILE_UPDATER    7u
+#define YAM_SECCOMP_PROFILE_TUNNEL     8u
+#define YAM_SECCOMP_PROFILE_ORCHESTRATOR 9u
 
 typedef struct {
     u32 nr;
@@ -1633,6 +1648,38 @@ typedef struct {
 
 #endif /* YAM_PHASE8_STORAGE_ABI_DEFINED */
 
+/* ---- SYS_GUEST_CTL operations (YamOS 1.1 Phase 2: VMware guest agent) ----
+ * Bounded backdoor surface for yamguestd: probe, guestinfo get/set, host
+ * time, host power request and clean power actions. No arbitrary command
+ * execution, no arbitrary port I/O, no network. */
+#define YAM_GUEST_OP_PROBE       1u  /* returns backdoor version or -ENODEV */
+#define YAM_GUEST_OP_INFO_GET    2u  /* arg.key -> arg.value */
+#define YAM_GUEST_OP_INFO_SET    3u  /* arg.key + arg.value (kernel allow-list) */
+#define YAM_GUEST_OP_HOST_TIME   4u  /* arg.aux=sec, arg.result=usec */
+#define YAM_GUEST_OP_HOST_REQ    5u  /* bitmask: 1=shutdown, 2=reboot (ACPI) */
+#define YAM_GUEST_OP_POWER       6u  /* arg.aux: 1=shutdown, 2=reboot */
+#define YAM_GUEST_OP_CLOCK_SET   7u  /* arg.aux = epoch seconds */
+#define YAM_GUEST_OP_MOCK        8u  /* test harness; needs root + PROC write */
+
+#define YAM_GUEST_POWER_SHUTDOWN 1u
+#define YAM_GUEST_POWER_REBOOT   2u
+
+#define YAM_GUEST_MOCK_ENABLE    1u  /* arg.aux=1, arg.result=1 enable / 0 disable */
+#define YAM_GUEST_MOCK_RESET     2u
+#define YAM_GUEST_MOCK_SET_INFO  3u  /* arg.key + arg.value (host-provided) */
+#define YAM_GUEST_MOCK_SET_TIME  4u  /* arg.result = epoch seconds */
+#define YAM_GUEST_MOCK_DUMP      5u  /* arg.value <- "key=value\n" lines */
+
+#define YAM_GUEST_KEY_MAX        48u
+#define YAM_GUEST_VAL_MAX        512u
+
+typedef struct {
+    char key[YAM_GUEST_KEY_MAX];
+    char value[YAM_GUEST_VAL_MAX];
+    u64  aux;
+    i64  result;
+} yam_guest_arg_t;
+
 typedef struct syscall_frame {
     u64 r10;
     u64 r9;
@@ -1656,5 +1703,11 @@ void syscall_init(void);
 void syscall_abi_selftest(void);
 void syscall_dispatch_frame(syscall_frame_t *frame);
 i64  syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
+
+/* Phase N2: Ring-0 one-shot AF_UNIX client used by the admin gateway to talk
+ * to the Ring-3 lifecycle orchestrator (/run/yamos/stackd.sock). Runs with
+ * kernel buffers (no copy_from_user) and a bounded poll timeout in ms. */
+i64  yam_kunix_request(const char *path, const char *req, usize reqlen,
+                       char *resp, usize cap, u32 timeout_ms);
 
 #endif

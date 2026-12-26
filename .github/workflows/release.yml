@@ -94,6 +94,11 @@ jobs:
       - name: Run QEMU verification gates
         run: |
           make verify-log
+          make verify-phase0
+          make verify-vmware
+          make verify-spid3rweb
+          make verify-tunnel
+          make verify-docker
           make verify-admin
           make verify-arch
 
@@ -141,6 +146,11 @@ jobs:
           - \`make check-secrets\` & \`make check-vendor-lock\` (pinned Limine, mbedTLS 3.6.2, FatFs R0.16, SQLite 3.46.1)
           - \`make analyze\` (GCC \`-fanalyzer\` + inline-asm audit, zero warnings under \`-Wall -Wextra -Werror -DYAM_LOCKDEP\`)
           - \`make verify-log\` (boot & service manifest verification in QEMU)
+          - \`make verify-phase0\` (security foundation, seccomp/cap profiles, default-off invariants)
+          - \`make verify-vmware\` (vmxnet3, backdoor mock gate, yamguestd, first-boot banner & QR, AHCI BIOS/UEFI)
+          - \`make verify-spid3rweb\` (Ed25519 + SHA-256 trust chain, 302 redirect/chunked \`.tar.gz\`, 404 diagnostic, offline upload, rollback)
+          - \`make verify-tunnel\` (WireGuard, pinned TLS, gateway red-team & seccomp confinement)
+          - \`make verify-docker\` (Docker Engine TCP/pinned-TLS, \`?stream=false\`, chunked/raw-stream log demux, C JSON safety blocks, Local YamPods)
           - \`make verify-admin\` (Web Admin Dashboard \`/admin\`, brand assets, YamDB Studio, Spid3rWeb Apps live browser & security checks)
           - \`make verify-arch\` (AArch64 & RISC-V 64 HAL bootstrap kernels)
 

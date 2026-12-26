@@ -33,6 +33,7 @@
 #include "os/services/ypkg/ypkg.h"
 #include "lib/klog.h"
 #include "os/services/config/yamos_config.h"
+#include "os/services/config/onboarding.h"
 #include "os/bin/service_manager.h"
 #include "cpu/acpi.h"
 #include "cpu/power.h"
@@ -167,6 +168,7 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    login     "); kprintf_color(C_TEXT, "Log in: login [user] (prompts for password)\n");
     kprintf_color(C_OK,      "    logout    "); kprintf_color(C_TEXT, "End the current console session (also: exit)\n");
     kprintf_color(C_OK,      "    setup     "); kprintf_color(C_TEXT, "First boot: setup <computer> <user> <password>\n");
+    kprintf_color(C_OK,      "    wizard    "); kprintf_color(C_TEXT, "First-run wizard: hostname, password, TOTP, timezone, opt-ins\n");
     kprintf_color(C_OK,      "    whoami    "); kprintf_color(C_TEXT, "Current console user\n\n");
     kprintf_color(C_HEADER,  "  FILES\n");
     kprintf_color(C_OK,      "    ls [path] "); kprintf_color(C_TEXT, "List a directory\n");
@@ -1418,6 +1420,358 @@ static void cmd_setup(char *args) {
     kprintf_color(C_OK, "  Logged in as %s@%s\n", user, computer);
 }
 
+/* ============================================================================
+ * Phase 3 — first-run console wizard (`wizard`)
+ *
+ * Shares /etc/yamos/onboarding.conf with /admin: hostname, admin password,
+ * TOTP enrollment, timezone, Spid3rWeb opt-in and Docker walkthrough.
+ * Skippable (skip a step or 'q' to save & quit) and resumable ('wizard').
+ * Opt-ins write configuration only; no service/listener is started here.
+ * ============================================================================ */
+
+static int sh_wiz_hostname_valid(const char *s) {
+    if (!s || !*s) return 0;
+    usize n = strlen(s);
+    if (n > 32) return 0;
+    for (usize i = 0; i < n; i++) {
+        char c = s[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '.';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static void sh_wiz_trim(char *s) {
+    usize n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r'))
+        s[--n] = 0;
+    usize i = 0;
+    while (s[i] == ' ' || s[i] == '\t') i++;
+    if (i > 0) memmove(s, s + i, strlen(s + i) + 1);
+}
+
+static void sh_wiz_status(const yam_onboarding_t *s) {
+    kprintf_color(C_TITLE, "  YamOS first-run wizard status\n");
+    kprintf_color(C_DIM, "  ------------------------------------------------\n");
+    for (int i = 0; i < YAM_ONBOARD_STEPS; i++) {
+        const char *id = yam_onboarding_step_id(i);
+        int done = yam_onboarding_step_done(s, id);
+        kprintf_color(done ? C_OK : C_WARN, "  [%s] ", done ? "x" : " ");
+        kprintf_color(C_TEXT, "%s\n", yam_onboarding_step_title(id));
+    }
+    kprintf_color(C_DIM, "  wizard_step=%d skipped=%d completed=%d dismissed=%d\n",
+                  s->wizard_step, s->wizard_skipped ? 1 : 0,
+                  s->wizard_completed ? 1 : 0, s->dismissed ? 1 : 0);
+    kprintf_color(C_DIM, "  timezone=%s spid3rweb=%s tunnel=%s\n",
+                  s->timezone,
+                  yam_onboarding_spid3rweb_enabled() ? "enabled" : "disabled",
+                  yam_onboarding_tunnel_enabled() ? "opt-in" : "off");
+}
+
+static void cmd_wizard_impl(char *args);
+
+static void cmd_wizard(char *args) {
+    bool is_status = args && strcmp(args, "status") == 0;
+    bool is_reset = args && strcmp(args, "reset") == 0;
+    if (is_reset && !sh_require_admin("wizard reset")) return;
+    if (!is_status && !is_reset && yam_accounts_exist() &&
+        !(g_sh_logged_in && g_sh_admin)) {
+        kprintf_color(C_ERROR, "  wizard: admin login required (run 'login <admin>' first)\n");
+        return;
+    }
+    /* Admin login is the authorization gate. While the wizard writes config
+     * files under /etc/yamos (root-owned), elevate the shell task's DAC creds
+     * so an admin account (uid >= 1000) is not denied by the VFS; restored on
+     * return. Read-only `wizard status` does not elevate. */
+    task_t *cur = sched_current();
+    u32 old_uid = cur ? cur->uid : 0;
+    u32 old_gid = cur ? cur->gid : 0;
+    bool elevate = !is_status && cur && (old_uid != 0 || old_gid != 0);
+    if (elevate) {
+        cur->uid = 0;
+        cur->gid = 0;
+    }
+    cmd_wizard_impl(args);
+    if (elevate) {
+        cur->uid = old_uid;
+        cur->gid = old_gid;
+    }
+}
+
+static void cmd_wizard_impl(char *args) {
+    static yam_onboarding_t s;
+    yam_onboarding_load(&s);
+
+    if (args && strcmp(args, "status") == 0) {
+        sh_wiz_status(&s);
+        return;
+    }
+    if (args && strcmp(args, "reset") == 0) {
+        if (!sh_require_admin("wizard reset")) return;
+        s.wizard_completed = false;
+        s.wizard_skipped = false;
+        s.wizard_step = 0;
+        (void)yam_onboarding_save(&s);
+        kprintf_color(C_OK, "  wizard: reset to step 1/5 (checklist flags kept)\n");
+        return;
+    }
+    if (yam_accounts_exist() && !(g_sh_logged_in && g_sh_admin)) {
+        kprintf_color(C_ERROR, "  wizard: admin login required (run 'login <admin>' first)\n");
+        return;
+    }
+    if (s.wizard_completed && !(args && strcmp(args, "restart") == 0)) {
+        kprintf_color(C_OK, "  [WIZARD] already complete - use 'wizard status' or 'wizard reset'\n");
+        sh_wiz_status(&s);
+        return;
+    }
+    if (args && strcmp(args, "restart") == 0) {
+        s.wizard_completed = false;
+        s.wizard_skipped = false;
+        s.wizard_step = 0;
+    }
+
+    char admin_user[40];
+    if (g_sh_logged_in && g_sh_admin) {
+        usize ul = strlen(g_sh_user);
+        if (ul >= sizeof(admin_user)) ul = sizeof(admin_user) - 1;
+        memcpy(admin_user, g_sh_user, ul);
+        admin_user[ul] = 0;
+    } else {
+        strcpy(admin_user, "admin");
+    }
+
+    int step = s.wizard_step;
+    if (step < 0 || step >= YAM_WIZARD_STEPS) step = 0;
+    kprintf_color(C_HEADER, "\n  [WIZARD] YamOS first-run wizard (resumable)\n");
+    kprintf_color(C_DIM, "  Enter accepts the default, 'skip' skips a step, 'q' saves & exits.\n\n");
+    if (step > 0)
+        kprintf_color(C_WARN, "  [WIZARD] Resuming at step %d/%d\n", step + 1, YAM_WIZARD_STEPS);
+
+    while (step < YAM_WIZARD_STEPS) {
+        char line[128];
+
+        if (step == 0) {
+            /* ---- 1/5 Hostname ---- */
+            char cur[64];
+            if (!yam_hostname_get(cur, sizeof(cur))) strcpy(cur, "yamos");
+            kprintf_color(C_TITLE, "  [WIZARD] 1/5 Hostname\n");
+            kprintf_color(C_DIM, "    current: %s\n", cur);
+            for (;;) {
+                kprintf_color(C_TEXT, "    hostname [%s]: ", cur);
+                console_read_line(line, sizeof(line), false);
+                sh_wiz_trim(line);
+                if (strcmp(line, "q") == 0 || strcmp(line, "quit") == 0) {
+                    s.wizard_step = step;
+                    (void)yam_onboarding_save(&s);
+                    kprintf_color(C_OK, "    [WIZARD] saved at step %d/%d - run 'wizard' to resume\n",
+                                  step + 1, YAM_WIZARD_STEPS);
+                    return;
+                }
+                if (strcmp(line, "skip") == 0) {
+                    kprintf_color(C_WARN, "    hostname skipped\n");
+                    break;
+                }
+                if (!line[0]) {
+                    usize cl = strlen(cur);
+                    if (cl >= sizeof(line)) cl = sizeof(line) - 1;
+                    memcpy(line, cur, cl);
+                    line[cl] = 0;
+                }
+                if (!sh_wiz_hostname_valid(line)) {
+                    kprintf_color(C_ERROR, "    ! invalid hostname: letters, digits, '-' or '.' (max 32)\n");
+                    continue;
+                }
+                if (!yam_hostname_set(line)) {
+                    kprintf_color(C_ERROR, "    ! cannot write %s\n", YAM_CFG_HOSTNAME);
+                    continue;
+                }
+                sh_apply_hostname();
+                s.hostname_done = true;
+                kprintf_color(C_OK, "    hostname set to %s\n", line);
+                break;
+            }
+            step++;
+            s.wizard_step = step;
+            (void)yam_onboarding_save(&s);
+        } else if (step == 1) {
+            /* ---- 2/5 Admin password ---- */
+            kprintf_color(C_TITLE, "  [WIZARD] 2/5 Admin password (user %s)\n", admin_user);
+            for (;;) {
+                kprintf_color(C_TEXT, "    new password (min 8, empty=skip): ");
+                console_read_line(line, sizeof(line), true);
+                if (strcmp(line, "q") == 0) {
+                    sh_zero(line, sizeof(line));
+                    s.wizard_step = step;
+                    (void)yam_onboarding_save(&s);
+                    kprintf_color(C_OK, "    [WIZARD] saved at step %d/%d - run 'wizard' to resume\n",
+                                  step + 1, YAM_WIZARD_STEPS);
+                    return;
+                }
+                if (!line[0]) {
+                    kprintf_color(C_WARN, "    password unchanged\n");
+                    break;
+                }
+                if (strlen(line) < 8) {
+                    sh_zero(line, sizeof(line));
+                    kprintf_color(C_ERROR, "    ! password must be at least 8 characters\n");
+                    continue;
+                }
+                char again[128];
+                kprintf_color(C_TEXT, "    confirm password: ");
+                console_read_line(again, sizeof(again), true);
+                if (strcmp(line, again) != 0) {
+                    sh_zero(line, sizeof(line));
+                    sh_zero(again, sizeof(again));
+                    kprintf_color(C_ERROR, "    ! passwords do not match - try again\n");
+                    continue;
+                }
+                if (!yam_account_set_ex(admin_user, line, true, false)) {
+                    sh_zero(line, sizeof(line));
+                    sh_zero(again, sizeof(again));
+                    kprintf_color(C_ERROR, "    ! failed to update password (authd unavailable?)\n");
+                    continue;
+                }
+                sh_zero(line, sizeof(line));
+                sh_zero(again, sizeof(again));
+                s.password_done = true;
+                kprintf_color(C_OK, "    admin password updated for %s\n", admin_user);
+                break;
+            }
+            step++;
+            s.wizard_step = step;
+            (void)yam_onboarding_save(&s);
+        } else if (step == 2) {
+            /* ---- 3/5 TOTP enrollment ---- */
+            kprintf_color(C_TITLE, "  [WIZARD] 3/5 TOTP enrollment (two-factor for admin login)\n");
+            kprintf_color(C_TEXT, "    enroll TOTP now? [y/N] ('q'=save & quit): ");
+            console_read_line(line, sizeof(line), false);
+            sh_wiz_trim(line);
+            if (strcmp(line, "q") == 0) {
+                s.wizard_step = step;
+                (void)yam_onboarding_save(&s);
+                kprintf_color(C_OK, "    [WIZARD] saved at step %d/%d - run 'wizard' to resume\n",
+                              step + 1, YAM_WIZARD_STEPS);
+                return;
+            }
+            if (line[0] == 'y' || line[0] == 'Y') {
+                char sec[41], b32[64], uri[192], code[16];
+                yam_onboarding_random_hex(sec, 20);
+                yam_onboarding_base32_from_hex(sec, b32, sizeof(b32));
+                ksnprintf(uri, sizeof(uri),
+                          "otpauth://totp/YamOS:%s?secret=%s&issuer=YamOS&algorithm=SHA1&digits=6&period=30",
+                          admin_user, b32);
+                kprintf_color(C_DIM, "    secret (hex): %s\n", sec);
+                kprintf_color(C_DIM, "    otpauth: %s\n", uri);
+                kprintf_color(C_TEXT, "    enter 6-digit code from your app (empty=skip): ");
+                console_read_line(code, sizeof(code), false);
+                sh_wiz_trim(code);
+                if (strlen(code) == 6 &&
+                    yam_account_totp_verify(admin_user, sec, code) &&
+                    yam_account_set_totp(admin_user, sec)) {
+                    s.totp_done = true;
+                    kprintf_color(C_OK, "    TOTP enrolled for %s\n", admin_user);
+                } else if (code[0]) {
+                    kprintf_color(C_ERROR, "    ! code not verified - TOTP not enrolled (retry later)\n");
+                } else {
+                    kprintf_color(C_WARN, "    TOTP skipped\n");
+                }
+                sh_zero(sec, sizeof(sec));
+                sh_zero(code, sizeof(code));
+            } else {
+                kprintf_color(C_WARN, "    TOTP skipped\n");
+            }
+            step++;
+            s.wizard_step = step;
+            (void)yam_onboarding_save(&s);
+        } else if (step == 3) {
+            /* ---- 4/5 Timezone ---- */
+            kprintf_color(C_TITLE, "  [WIZARD] 4/5 Timezone\n");
+            kprintf_color(C_DIM, "    choices: UTC, Europe/London, Europe/Berlin, America/New_York,\n");
+            kprintf_color(C_DIM, "             America/Los_Angeles, Asia/Dhaka, Asia/Kolkata, Asia/Tokyo,\n");
+            kprintf_color(C_DIM, "             Australia/Sydney\n");
+            for (;;) {
+                kprintf_color(C_TEXT, "    timezone [%s] (Enter=keep, 'skip', 'q'): ", s.timezone);
+                console_read_line(line, sizeof(line), false);
+                sh_wiz_trim(line);
+                if (strcmp(line, "q") == 0) {
+                    s.wizard_step = step;
+                    (void)yam_onboarding_save(&s);
+                    kprintf_color(C_OK, "    [WIZARD] saved at step %d/%d - run 'wizard' to resume\n",
+                                  step + 1, YAM_WIZARD_STEPS);
+                    return;
+                }
+                if (strcmp(line, "skip") == 0) {
+                    kprintf_color(C_WARN, "    timezone skipped\n");
+                    break;
+                }
+                if (!line[0]) {
+                    usize tl = strlen(s.timezone);
+                    if (tl >= sizeof(line)) tl = sizeof(line) - 1;
+                    memcpy(line, s.timezone, tl);
+                    line[tl] = 0;
+                }
+                const char *canon = yam_onboarding_tz_name(line, NULL);
+                if (!canon) {
+                    kprintf_color(C_ERROR, "    ! unknown timezone - pick one from the list\n");
+                    continue;
+                }
+                if (!yam_onboarding_write_timezone(canon)) {
+                    kprintf_color(C_ERROR, "    ! cannot write %s\n", YAM_ONBOARD_TZ_FILE);
+                    continue;
+                }
+                usize cl = strlen(canon);
+                if (cl >= sizeof(s.timezone)) cl = sizeof(s.timezone) - 1;
+                memcpy(s.timezone, canon, cl);
+                s.timezone[cl] = 0;
+                s.timezone_done = true;
+                kprintf_color(C_OK, "    timezone set to %s\n", s.timezone);
+                break;
+            }
+            step++;
+            s.wizard_step = step;
+            (void)yam_onboarding_save(&s);
+        } else {
+            /* ---- 5/5 Spid3rWeb + remote tunnel opt-ins ---- */
+            kprintf_color(C_TITLE, "  [WIZARD] 5/5 Spid3rWeb and remote tunnel\n");
+            kprintf_color(C_TEXT, "    set up Spid3rWeb now? [Y/n] ('q'=save & quit): ");
+            console_read_line(line, sizeof(line), false);
+            sh_wiz_trim(line);
+            if (strcmp(line, "q") == 0) {
+                s.wizard_step = step;
+                (void)yam_onboarding_save(&s);
+                kprintf_color(C_OK, "    [WIZARD] saved at step %d/%d - run 'wizard' to resume\n",
+                              step + 1, YAM_WIZARD_STEPS);
+                return;
+            }
+            int want_s3w = !(line[0] == 'n' || line[0] == 'N');
+            if (yam_onboarding_spid3rweb_set(want_s3w != 0)) {
+                s.spid3rweb_done = want_s3w != 0;
+                kprintf_color(want_s3w ? C_OK : C_WARN,
+                              "    Spid3rWeb: %s (no listener until the admin enables it)\n",
+                              want_s3w ? "configured" : "skipped");
+            }
+            kprintf_color(C_TEXT, "    enable remote tunnel opt-in? [y/N] (default off): ");
+            console_read_line(line, sizeof(line), false);
+            sh_wiz_trim(line);
+            int want_tun = (line[0] == 'y' || line[0] == 'Y');
+            if (yam_onboarding_tunnel_set(want_tun != 0)) {
+                s.tunnel_enabled = want_tun != 0;
+                kprintf_color(want_tun ? C_WARN : C_OK,
+                              "    Remote tunnel: %s (no listener in this build)\n",
+                              want_tun ? "opted in (config only)" : "off (default)");
+            }
+            s.wizard_completed = true;
+            s.wizard_skipped = false;
+            s.wizard_step = YAM_WIZARD_STEPS - 1;
+            (void)yam_onboarding_save(&s);
+            kprintf_color(C_OK, "  [WIZARD] complete - saved to %s\n", YAM_ONBOARD_CONF);
+            kprintf_color(C_DIM, "  Continue anytime in /admin > Getting Started, or run 'wizard status'.\n");
+            step++;
+        }
+    }
+}
+
 /* useradd <name> [password] */
 static void cmd_useradd(char *args) {
     if (!sh_require_admin("useradd")) return;
@@ -2381,6 +2735,10 @@ static void parse_command_inner(char *cmd) {
         cmd_logout();
     } else if (strncmp(cmd, "setup ", 6) == 0) {
         cmd_setup(cmd + 6);
+    } else if (strcmp(cmd, "wizard") == 0) {
+        cmd_wizard(NULL);
+    } else if (strncmp(cmd, "wizard ", 7) == 0) {
+        cmd_wizard(cmd + 7);
     /* ---- Server console: VFS (ported from the GUI terminal) ---- */
     } else if (strcmp(cmd, "ls") == 0) {
         cmd_ls(".");
@@ -2502,6 +2860,9 @@ void shell_start(void) {
     kprintf_color(C_TEXT,    " — or ");
     kprintf_color(C_OK,      "login");
     kprintf_color(C_TEXT,    "\n");
+    kprintf_color(C_TEXT,    "  Guided first-run: ");
+    kprintf_color(C_OK,      "wizard");
+    kprintf_color(C_DIM,     " (skippable, resumable; also available in /admin)\n");
     kprintf_color(C_DIM,     "  --------------------------------------------------\n\n");
 
     for (;;) {

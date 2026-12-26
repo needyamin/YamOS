@@ -43,6 +43,21 @@ jobs:
       - name: Verify boot log & service manifest (QEMU)
         run: make verify-log
 
+      - name: Verify security foundation static gate
+        run: make verify-phase0
+
+      - name: Verify VMware guest integration & boot gate (QEMU)
+        run: make verify-vmware
+
+      - name: Verify Spid3rWeb signed update pipeline (QEMU)
+        run: make verify-spid3rweb
+
+      - name: Verify YamTunnel WireGuard & gateway red-team gate (QEMU)
+        run: make verify-tunnel
+
+      - name: Verify Docker Engine & Local YamPods gate (QEMU)
+        run: make verify-docker
+
       - name: Verify Web Admin Dashboard, YamDB Studio & Spid3rWeb Apps (QEMU)
         run: make verify-admin
 

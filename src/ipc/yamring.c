@@ -268,6 +268,28 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
         case YAMRING_OP_READ: {
             if (buf_len > 0 && !buf_addr) { *res_out = -14; return true; }
             u8 tmp[4096];
+            if (sqe->flags & YAMRING_SQE_OFFSET) {
+                usize total = 0;
+                u64 off = sqe->addr2;
+                while (total < buf_len) {
+                    usize chunk = buf_len - total;
+                    if (chunk > sizeof(tmp)) chunk = sizeof(tmp);
+                    isize r = sys_pread64(sqe->fd, tmp, chunk, off + total);
+                    if (r < 0) {
+                        *res_out = (total > 0) ? (i32)total : (i32)r;
+                        return true;
+                    }
+                    if (r == 0) break;
+                    if (yr_copy_to_user(buf_addr + total, tmp, (usize)r) != 0) {
+                        *res_out = (total > 0) ? (i32)total : -14;
+                        return true;
+                    }
+                    total += (usize)r;
+                    if ((usize)r < chunk) break;
+                }
+                *res_out = (i32)total;
+                return true;
+            }
             usize want = buf_len > sizeof(tmp) ? sizeof(tmp) : buf_len;
             isize r = sys_read(sqe->fd, tmp, want);
             if (r == -EAGAIN) return false;
@@ -283,6 +305,28 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
 
         case YAMRING_OP_WRITE: {
             u8 kbuf[4096];
+            if (sqe->flags & YAMRING_SQE_OFFSET) {
+                if (buf_len > 0 && !buf_addr) { *res_out = -14; return true; }
+                usize total = 0;
+                u64 off = sqe->addr2;
+                while (total < buf_len) {
+                    usize chunk = buf_len - total;
+                    if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+                    if (yr_copy_from_user(kbuf, buf_addr + total, chunk) != 0) {
+                        *res_out = (total > 0) ? (i32)total : -14;
+                        return true;
+                    }
+                    isize w = sys_pwrite64(sqe->fd, kbuf, chunk, off + total);
+                    if (w <= 0) {
+                        *res_out = (total > 0) ? (i32)total : (i32)w;
+                        return true;
+                    }
+                    total += (usize)w;
+                    if ((usize)w < chunk) break;
+                }
+                *res_out = (i32)total;
+                return true;
+            }
             usize want = buf_len > sizeof(kbuf) ? sizeof(kbuf) : buf_len;
             if (want > 0) {
                 if (!buf_addr) { *res_out = -14; return true; }
@@ -291,6 +335,10 @@ static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *r
             *res_out = (i32)sys_write(sqe->fd, kbuf, want);
             return true;
         }
+
+        case YAMRING_OP_FSYNC:
+            *res_out = (i32)sys_fdatasync(sqe->fd);
+            return true;
 
         case YAMRING_OP_SENDFILE: {
             int in_fd = (int)sqe->addr;

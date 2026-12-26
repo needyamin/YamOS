@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YamOS v1.0.0-LTS — Developer Guide, Capabilities &amp; Boundaries</title>
+<title>YamOS v1.1.0 — Developer Guide, Capabilities &amp; Boundaries</title>
 <link rel="icon" type="image/png" href="../assets/yamos-app-icon-64.png">
 <link rel="icon" href="../assets/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="../assets/yamos-app-icon-256.png">
@@ -380,7 +380,7 @@
   <aside class="sidebar">
     <div class="brand">
       <span class="brand-title"><img src="../assets/yamos-app-icon-64.png" alt="YamOS" width="26" height="26" style="border-radius:6px;display:block;flex-shrink:0">YamOS Docs</span>
-      <span class="brand-ver">1.0.0-LTS</span>
+      <span class="brand-ver">1.1.0</span>
     </div>
     <button class="theme-btn" id="themeBtn" type="button">Toggle Light / Dark Theme</button>
     <input class="search-input" id="docSearch" type="search" placeholder="Filter cards &amp; rows (e.g. NVMe, IPv6, futex)...">
@@ -408,16 +408,16 @@
       <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:10px">
         <img src="../assets/yamos-logo-256.png" alt="YamOS Logo" width="76" height="76" style="display:block;flex-shrink:0;filter:drop-shadow(0 8px 18px rgba(15,23,42,.18))">
         <div style="min-width:220px;flex:1">
-          <div class="eyebrow">YamOS v1.0.0-LTS &middot; x86_64 Cloud Server OS &middot; AArch64 / RISC-V 64 Bootstrap Ports &middot; Developer Reference</div>
+          <div class="eyebrow">YamOS v1.1.0 &middot; x86_64 Cloud Server OS &middot; AArch64 / RISC-V 64 Bootstrap Ports &middot; Developer Reference</div>
           <h1 style="margin-bottom:0">YamOS Capabilities, Architecture &amp; Explicit Boundaries</h1>
         </div>
       </div>
       <p class="lead">
-        A developer-focused guide grounded in the live source tree and verification gates: what <strong>YamOS</strong> implements and proves today, what runtime contracts it exposes to C/C++ and <strong>Spid3r</strong> userland programs, and what is intentionally absent, stub-free, or deferred beyond <code>1.0.0-LTS</code>.
+        A developer-focused guide grounded in the live source tree and verification gates: what <strong>YamOS</strong> implements and proves today, what runtime contracts it exposes to C/C++ and <strong>Spid3r</strong> userland programs, and what is intentionally absent, stub-free, or deferred beyond <code>1.1.0</code>.
       </p>
       <div class="stat-row">
         <div class="stat"><div class="k">Architecture</div><div class="v">x86_64 (SMP &le; 256) + AArch64 / RISC-V 64 bootstrap</div></div>
-        <div class="stat"><div class="k">Syscall ABI</div><div class="v">0 &ndash; 168 (SYS_MAX=169)</div></div>
+        <div class="stat"><div class="k">Syscall ABI</div><div class="v">0 &ndash; 169 (SYS_MAX=170)</div></div>
         <div class="stat"><div class="k">Physical RAM</div><div class="v">64 GiB+ (4T vmemmap)</div></div>
         <div class="stat"><div class="k">Primary App Langs</div><div class="v">Spid3r + C11/C++17 ELF</div></div>
         <div class="stat"><div class="k">Cloud Image Targets</div><div class="v">EC2 &middot; GCE &middot; Proxmox &middot; KVM</div></div>
@@ -464,9 +464,9 @@
 
       <div id="sec-diagram" style="margin-top:26px">
         <h3>System Architecture Diagram</h3>
-        <p>The end-to-end hardware, Ring-0 HAL/kernel, <code>SYS_MAX=169</code> capability boundary, and Ring-3 Spid3r/service stack in <a href="../assets/svg/architecture.svg" style="color:inherit"><code>docs/assets/svg/architecture.svg</code></a>:</p>
+        <p>The end-to-end hardware, Ring-0 HAL/kernel, <code>SYS_MAX=170</code> capability boundary, and Ring-3 Spid3r/service stack in <a href="../assets/svg/architecture.svg" style="color:inherit"><code>docs/assets/svg/architecture.svg</code></a>:</p>
         <figure style="margin:14px 0 4px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--surface);overflow-x:auto">
-          <img src="../assets/svg/architecture.svg" alt="YamOS 1.0.0-LTS System Architecture Diagram" style="display:block;width:100%;max-width:1120px;height:auto;margin:0 auto;border-radius:8px">
+          <img src="../assets/svg/architecture.svg" alt="YamOS 1.1.0 System Architecture Diagram" style="display:block;width:100%;max-width:1120px;height:auto;margin:0 auto;border-radius:8px">
         </figure>
       </div>
     </section>
@@ -627,7 +627,7 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Area</th><th>Status</th><th>What Is Not Supported in 1.0.0-LTS</th></tr>
+            <tr><th>Area</th><th>Status</th><th>What Is Not Supported in 1.1.0</th></tr>
           </thead>
           <tbody>
             <tr class="filterable" data-tags="gui desktop wayland">

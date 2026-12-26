@@ -20,6 +20,7 @@ with `bound=0`.
 | Driver | Family | PCI vendor:device IDs | Link speed | Queues | Support | Live-verified |
 | --- | --- | --- | --- | --- | --- | --- |
 | `virtio-net` | VirtIO 1.x (modern + transitional) | `1af4:1000`, `1af4:1041` | 10 Gb/s | 8 | datapath | QEMU (`verify-net`, `verify-net-scale`, matrix) |
+| `vmxnet3` | VMware Paravirtualized Ethernet v3 | `15ad:07b0` | 10 Gb/s | 1 | datapath | QEMU `-device vmxnet3` (`verify-vmware`: bind + link + DHCP); real ESXi not exercised in CI |
 | `ena` | AWS Elastic Network Adapter (Nitro) | `1d0f:ec20`, `1d0f:ec21` | 25 Gb/s | 8 | datapath | Cloud image smoke (`verify-lts`) |
 | `gvnic` | Google VirtIO NIC (gVNIC) | `1ae0:0042` | 10 Gb/s | 8 | datapath | Cloud image smoke (`verify-lts`) |
 | `e1000` | Intel 82540EM/82545EM/82574-compatible | `8086:100e`, `8086:100f`, `8086:1004` | 1 Gb/s | 1 | datapath | QEMU (`verify-log`, `verify-matrix`, `verify-hcl`) |
@@ -29,6 +30,11 @@ with `bound=0`.
 
 ### Notes and known limitations
 
+- `vmxnet3` binds ahead of `e1000` (after `virtio-net`) via the same
+  `net_interface_t` seam (`poll`/`stats`/`status_word`), PCI ID `15ad:07b0`.
+  It is polled (all 25 interrupt lines masked) with one TX/RX queue pair and
+  64-entry rings. Live-verified under QEMU `-device vmxnet3` (link up + DHCP);
+  real ESXi/Workstation traffic is not part of CI (see `docs/vmware.md`).
 - `igb`, `ixgbe`, `ice` share the NAPI/RSS seam in `src/net/net.c`
   (`net_if_t` `send`/`poll`/`link_up`/`stats`/`status_word`) and report queue
   capabilities through `igb_queue_pairs()`, `ixgbe_queue_pairs()` and
@@ -72,7 +78,7 @@ runs `scripts/hcl_probe.py`, which:
 1. Boots with `-device igb,netdev=net0` and asserts the kernel logs
    `[NET] nic bound: igb` and `/bin/hcl-probe` reports `HCL_PROBE PASS` with
    `igb` bound, `link=1`, `speed=1000`, `support=0`, a non-zero MAC, and the
-   full 7-entry catalog (including `ixgbe` 10000/64 and `ice` 100000/256
+   full 8-entry catalog (including `ixgbe` 10000/64 and `ice` 100000/256
    identify-only).
 2. Re-boots with `-device e1000,netdev=net0` as a regression check that the
    legacy driver still binds and the catalog reports `e1000` bound.

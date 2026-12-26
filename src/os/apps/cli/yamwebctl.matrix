@@ -13,9 +13,43 @@ import "db";
 
 const SITES_DIR   = "/etc/yamos/sites";
 const RELOAD_FLAG = "/etc/yamos/yamweb.reload";
+const SECRETS_DIR = "/etc/yamos/secrets/sites";
+const UNITS_DIR   = "/etc/yamos/services";
+
+extern fn yam_pal_p10_chmod(path: string, mode: int) -> int;
+extern fn yam_pal_p10_unlink(path: string) -> int;
 
 fn ensure_dir(p: string) {
     let _r = dir_create(p);
+}
+
+fn site_id_for(host: string) -> string {
+    let out = "";
+    let i = 0;
+    while i < host.len() {
+        let ch = host.slice(i, i + 1);
+        if ch == "." { out = out + "_"; }
+        else { out = out + ch.lower(); }
+        i = i + 1;
+    }
+    if out == "" { out = "site"; }
+    return out;
+}
+
+fn db_name_for(host: string) -> string {
+    return site_id_for(host);
+}
+
+fn ident_ok(s: string) -> bool {
+    if s == "" { return false; }
+    let i = 0;
+    while i < s.len() {
+        let c = ord(s.slice(i, i + 1));
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45 || c == 46;
+        if not ok { return false; }
+        i = i + 1;
+    }
+    return true;
 }
 
 fn flag_val(argv: list, name: string, dflt: string) -> string {
@@ -59,15 +93,61 @@ fn cmd_site_add(argv: list) -> int {
     let waf      = flag_val(argv, "--waf", "on");
     let rl       = flag_val(argv, "--rate-limit", "1000");
 
+    let site_id = site_id_for(host);
+    let db_name = db_name_for(host);
+    if not ident_ok(site_id) {
+        eprint("yamwebctl: invalid hostname\n");
+        return 2;
+    }
+    let storage_class = "rootfs";
+    if list_dir("/mnt/yamfs").is_ok() {
+        storage_class = "yamfs";
+    }
+
     ensure_dir("/etc");
     ensure_dir("/etc/yamos");
     ensure_dir(SITES_DIR);
+    ensure_dir("/etc/yamos/secrets");
+    ensure_dir(SECRETS_DIR);
+    let _cs = yam_pal_p10_chmod("/etc/yamos/secrets", 448); /* 0700 */
+    let _cs2 = yam_pal_p10_chmod(SECRETS_DIR, 448);
     ensure_dir("/var");
     ensure_dir("/var/www");
     ensure_dir("/var/www/" + host);
+    ensure_dir("/var/www/" + host + "/public");
     ensure_dir("/etc/yamos/certs");
+    ensure_dir(UNITS_DIR);
+
+    /* Phase N1: secrets live outside doc_root (0600) and each site gets a
+     * dedicated logical DB (<site_id>) on pg16/mysql or a dedicated SQLite file. */
+    let app_key = yamos_crypto_random_hex(16);
+    let db_pass = yamos_crypto_random_hex(16);
+    let db_user = "u_" + site_id;
+    let pw_file = "/tmp/.yamwebctl_pw_" + site_id;
+    let _pwr = write_file(pw_file, db_pass + "\n");
+    let _pwc = yam_pal_p10_chmod(pw_file, 384); /* 0600 */
 
     let dsn = db_dsn_for(db_kind);
+    let db_path = "";
+    if db_kind == "sqlite" {
+        db_path = "/var/lib/sqlite/" + db_name + ".db";
+        dsn = "sqlite://" + db_path;
+        let _mk = yamos_exec_as("/bin/yamdbctl db create " + db_name + " --engine sqlite --db " + db_path, 0, 0, 0);
+        let _in = yamos_exec_as("/bin/yamdbctl init --engine sqlite --db " + db_path + " --seed spid3rweb", 0, 0, 0);
+    } elif db_kind == "pg16" || db_kind == "postgres" {
+        db_kind = "pg16";
+        let _dc = yamos_exec_as("/bin/yamdbctl db create " + db_name + " --engine pg16 --label " + host, 0, 0, 0);
+        let _rc = yamos_exec_as("/bin/yamdbctl role create " + db_user + " --engine pg16 --password-file " + pw_file, 0, 0, 0);
+        dsn = "postgres://" + db_user + ":" + db_pass + "@127.0.0.1:5432/" + db_name + "?sslmode=disable";
+    } elif db_kind == "mysql" || db_kind == "mariadb" {
+        db_kind = "mysql";
+        let _dc = yamos_exec_as("/bin/yamdbctl db create " + db_name + " --engine mysql --label " + host, 0, 0, 0);
+        let _rc = yamos_exec_as("/bin/yamdbctl role create " + db_user + " --engine mysql --password-file " + pw_file, 0, 0, 0);
+        dsn = "mysql://" + db_user + ":" + db_pass + "@127.0.0.1:3306/" + db_name + "?ssl=disable";
+    } else {
+        let _dc = yamos_exec_as("/bin/yamdbctl db create " + db_name + " --engine " + db_kind + " --label " + host, 0, 0, 0);
+    }
+    let _pwrm = yam_pal_p10_unlink(pw_file);
 
     // Provision per-site cgroup slice & verify capability profile
     let cg = yamos_cgroup_create("site-" + host, 0);
@@ -75,7 +155,7 @@ fn cmd_site_add(argv: list) -> int {
         let _lim = yamos_cgroup_set_limits(cg, 67108864, 134217728, 80000, 100000, 64, 0);
     }
 
-    let doc_root = "/var/www/" + host;
+    let doc_root = "/var/www/" + host + "/public";
     let idx_r = write_file(doc_root + "/index.html",
                            "<html><body><h1>YamWeb Host: " + host + "</h1></body></html>\n");
     if idx_r.is_err() {
@@ -83,15 +163,37 @@ fn cmd_site_add(argv: list) -> int {
         return 1;
     }
 
+    let secret_path = SECRETS_DIR + "/" + site_id + ".env";
+    let env_body =
+        "APP_NAME=" + host + "\n" +
+        "APP_ENV=production\n" +
+        "APP_KEY=" + app_key + "\n" +
+        "SPID3R_DB_DRIVER=" + db_kind + "\n" +
+        "SPID3R_DB_NAME=" + db_name + "\n" +
+        "SPID3R_DB_PATH=" + db_path + "\n" +
+        "DATABASE_URL=" + dsn + "\n" +
+        "SPID3R_SESSION_COOKIE=spid3r_session\n";
+    let ew = write_file(secret_path, env_body);
+    if ew.is_err() {
+        eprint("yamwebctl: failed writing " + secret_path + "\n");
+        return 1;
+    }
+    let _efs = yamos_fsync_file(secret_path);
+    let _ech = yam_pal_p10_chmod(secret_path, 384); /* 0600 */
+
     let toml_path = SITES_DIR + "/" + host + ".toml";
     let toml_body =
         "[site]\n" +
         "host = \"" + host + "\"\n" +
+        "site_id = \"" + site_id + "\"\n" +
         "app = \"" + app + "\"\n" +
         "doc_root = \"" + doc_root + "\"\n" +
         "upstream = \"" + upstream + "\"\n" +
         "db_driver = \"" + db_kind + "\"\n" +
+        "db_name = \"" + db_name + "\"\n" +
         "db_dsn = \"" + dsn + "\"\n" +
+        "secrets_file = \"" + secret_path + "\"\n" +
+        "storage_class = \"" + storage_class + "\"\n" +
         "tls = \"" + tls_mode + "\"\n" +
         "waf = \"" + waf + "\"\n" +
         "rate_limit_rps = " + rl + "\n" +
@@ -110,10 +212,14 @@ fn cmd_site_add(argv: list) -> int {
         println(json_stringify(map(
             "ok", true,
             "host", host,
+            "site_id", site_id,
             "toml", toml_path,
             "app", app,
             "db", db_kind,
+            "db_name", db_name,
             "dsn", dsn,
+            "secrets_file", secret_path,
+            "storage_class", storage_class,
             "tls", tls_mode,
             "upstream", upstream,
             "cgroup_id", cg
@@ -121,7 +227,62 @@ fn cmd_site_add(argv: list) -> int {
         return 0;
     }
 
-    println("YAMWEBCTL PASS site=" + host + " toml=" + toml_path + " db=" + db_kind + " tls=" + tls_mode + " cgroup=" + string(cg));
+    println("YAMWEBCTL PASS site=" + host + " toml=" + toml_path + " db=" + db_kind + " db_name=" + db_name + " tls=" + tls_mode + " cgroup=" + string(cg));
+    return 0;
+}
+
+fn cmd_site_plan_remove(argv: list) -> int {
+    if argv.len() < 3 {
+        eprint("usage: yamwebctl site plan-remove <host>\n");
+        return 2;
+    }
+    let host = argv[2];
+    let site_id = site_id_for(host);
+    let toml_path = SITES_DIR + "/" + host + ".toml";
+    let secret_path = SECRETS_DIR + "/" + site_id + ".env";
+    let unit_path = UNITS_DIR + "/site-" + site_id + ".service";
+    println(json_stringify(map(
+        "ok", true,
+        "host", host,
+        "site_id", site_id,
+        "plan", map(
+            "remove_config", toml_path,
+            "remove_secrets", secret_path,
+            "remove_unit", unit_path,
+            "remove_doc_root", "/var/www/" + host,
+            "drop_database", site_id
+        ),
+        "requires_confirmation", true
+    )));
+    return 0;
+}
+
+fn cmd_site_remove(argv: list) -> int {
+    if argv.len() < 3 {
+        eprint("usage: yamwebctl site remove <host>\n");
+        return 2;
+    }
+    let host = argv[2];
+    let site_id = site_id_for(host);
+    let toml_path = SITES_DIR + "/" + host + ".toml";
+    let secret_path = SECRETS_DIR + "/" + site_id + ".env";
+    let unit_path = UNITS_DIR + "/site-" + site_id + ".service";
+    let _u = yam_pal_p10_unlink(toml_path);
+    let _s = yam_pal_p10_unlink(secret_path);
+    let _n = yam_pal_p10_unlink(unit_path);
+    let _r = yamos_exec_as("/sbin/yamd reload", 0, 0, 0);
+    /* best-effort DB drop (quiesce first so active handles close cleanly) */
+    let _d1 = yamos_exec_as("/bin/yamdbctl db drop " + site_id + " --engine sqlite --quiesce", 0, 0, 0);
+    let _d2 = yamos_exec_as("/bin/yamdbctl db drop " + site_id + " --engine pg16 --quiesce", 0, 0, 0);
+    let _d3 = yamos_exec_as("/bin/yamdbctl db drop " + site_id + " --engine mysql --quiesce", 0, 0, 0);
+    let _al = yamos_audit_log("YAMWEBCTL", "site remove " + host);
+    let _fl = yamos_audit_flush();
+    let _flg = write_file(RELOAD_FLAG, string(yamos_unix_time()) + "\n");
+    if has_flag(argv, "--json") {
+        println(json_stringify(map("ok", true, "removed", host, "site_id", site_id)));
+    } else {
+        println("YAMWEBCTL PASS removed=" + host + " site_id=" + site_id);
+    }
     return 0;
 }
 
@@ -214,6 +375,16 @@ fn cmd_db_snap(argv: list, is_rollback: bool) -> int {
     }
     let name = argv[2];
     let vol  = if argv.len() >= 4 { argv[3] } else { "/mnt/yamfs" };
+    /* Phase N1: strict allowlist before building the exec command string. */
+    let i = 0;
+    if name.len() == 0 || name.len() > 48 { eprint("yamwebctl: invalid snapshot name\n"); return 2; }
+    while i < name.len() {
+        let c = ord(name.slice(i, i + 1));
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45;
+        if not ok { eprint("yamwebctl: invalid snapshot name (use [A-Za-z0-9_-])\n"); return 2; }
+        i = i + 1;
+    }
+    if not (vol == "/mnt/yamfs" || vol == "/") { eprint("yamwebctl: invalid volume\n"); return 2; }
     let op   = if is_rollback { "rollback" } else { "snapshot" };
     let out  = yamos_exec_as("/bin/yamfsctl " + op + " " + vol + " " + name, 0, 0, 0);
     println(out);
@@ -221,16 +392,47 @@ fn cmd_db_snap(argv: list, is_rollback: bool) -> int {
     return 1;
 }
 
+/* Phase 4: spid3rweb always-current pipeline control plane. */
+fn cmd_spid3rweb(argv: list) -> int {
+    if argv.len() < 2 {
+        println("yamwebctl spid3rweb status|check|update|rollback|enable|disable|secret");
+        return 2;
+    }
+    let op = argv[1];
+    let allowed = false;
+    if op == "status" || op == "check" || op == "update" || op == "rollback" ||
+       op == "enable" || op == "disable" || op == "secret" {
+        allowed = true;
+    }
+    if not allowed {
+        eprint("yamwebctl spid3rweb: unknown action\n");
+        return 2;
+    }
+    let cmd = "/bin/spid3rwebd " + op;
+    let out = yamos_exec_as(cmd, 0, 0, 0);
+    println(out);
+    if out.starts_with("-1") { return 1; }
+    if op == "check" && out.contains("REJECT") { return 2; }
+    if op == "update" && out.contains("REJECT") { return 2; }
+    if op == "rollback" && out.contains("ROLLBACK") {
+        let _al = yamos_audit_log("YAMWEBCTL", "spid3rweb rollback requested");
+        let _fl = yamos_audit_flush();
+    }
+    return 0;
+}
+
 fn main() -> int {
     let argv = args();
     if argv.len() == 0 {
-        println("yamwebctl usage: site add|list | reload | db status|snapshot|rollback");
+        println("yamwebctl usage: site add|list | reload | db status|snapshot|rollback | spid3rweb status|check|update|rollback|enable|disable|secret");
         return 0;
     }
     let c0 = argv[0];
     if c0 == "site" && argv.len() >= 2 {
         if argv[1] == "add"  { return cmd_site_add(argv); }
         if argv[1] == "list" { return cmd_site_list(argv); }
+        if argv[1] == "plan-remove" { return cmd_site_plan_remove(argv); }
+        if argv[1] == "remove" { return cmd_site_remove(argv); }
     }
     if c0 == "reload" { return cmd_reload(); }
     if c0 == "db" && argv.len() >= 2 {
@@ -238,6 +440,7 @@ fn main() -> int {
         if argv[1] == "snapshot" { return cmd_db_snap(argv, false); }
         if argv[1] == "rollback" { return cmd_db_snap(argv, true); }
     }
+    if c0 == "spid3rweb" { return cmd_spid3rweb(argv); }
     eprint("yamwebctl: unknown command\n");
     return 2;
 }

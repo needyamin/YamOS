@@ -863,7 +863,7 @@ def main() -> int:
                next((l for l in boot_log.splitlines() if "[KEYRING]" in l), "missing"))
         record("seccomp_sandbox_enforced_with_audit",
                "[SECCOMP] seccomp-lite policy/seal self-test: PASS" in boot_log and
-               "profiles=authd,yamssh,yamweb,mtls-admin" in boot_log and
+               "profiles=authd,yamssh,yamweb,mtls-admin,guest,updater,tunnel" in boot_log and
                "[SECCOMP] DENY pid=" in boot_log and
                "[SECCOMP] KILL pid=" in boot_log and
                "[SECCOMP] profile applied: authd" in boot_log and

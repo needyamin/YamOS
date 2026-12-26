@@ -314,6 +314,207 @@ static int tcp_send_all(int fd, const u8 *buf, usize len) {
     return sent == len ? 0 : -1;
 }
 
+/* ============================================================================
+ * Phase N1 — engine AF_UNIX control socket client + role/DB helpers
+ * ============================================================================ */
+#define AF_UNIX_U 1
+static char g_passbuf[160];
+
+static const char *engine_ctl_path(const char *engine) {
+    if (strcmp(engine, "pg16") == 0) return "/run/yamos/pg16d.ctl";
+    if (strcmp(engine, "mysql") == 0) return "/run/yamos/mysqld.ctl";
+    return "";
+}
+
+static int unix_ctl_request(const char *path, const char *cmd, char *resp, usize cap) {
+    if (!path || !path[0]) return -1;
+    int fd = (int)syscall3(SYS_SOCKET, AF_UNIX_U, SOCK_STREAM_U, 0);
+    if (fd < 0) return -1;
+    struct { u16 family; char path[108]; } sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.family = 1;
+    snprintf(sa.path, sizeof(sa.path), "%s", path);
+    if ((i64)syscall3(SYS_CONNECT, (u64)fd, (u64)(uintptr_t)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -2;
+    }
+    if (tcp_send_all(fd, (const u8 *)cmd, strlen(cmd)) != 0) { close(fd); return -3; }
+    usize tot = 0;
+    int tries = 0;
+    while (tot + 1 < cap && tries < 400) {
+        i64 r = (i64)syscall6(SYS_RECVFROM, (u64)fd, (u64)(uintptr_t)(resp + tot),
+                              (u64)(cap - 1 - tot), 0, 0, 0);
+        if (r > 0) {
+            tot += (usize)r;
+            resp[tot] = 0;
+            if (strchr(resp, '\n')) break;
+            tries = 0;
+            continue;
+        }
+        if (r == 0) break;
+        if (r == -11 || r == -115) {
+            if (++tries > 400) break;
+            syscall1(SYS_SLEEPMS, 5);
+            continue;
+        }
+        break;
+    }
+    close(fd);
+    if (tot == 0) return -4;
+    while (tot > 0 && (resp[tot - 1] == '\n' || resp[tot - 1] == '\r')) resp[--tot] = 0;
+    return 0;
+}
+
+static int read_password_file(const char *path) {
+    g_passbuf[0] = 0;
+    if (!path || !path[0]) return 0;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    usize tot = 0;
+    while (tot + 1 < sizeof(g_passbuf)) {
+        isize n = read(fd, g_passbuf + tot, sizeof(g_passbuf) - 1 - tot);
+        if (n <= 0) break;
+        tot += (usize)n;
+    }
+    close(fd);
+    while (tot > 0 && (g_passbuf[tot - 1] == '\n' || g_passbuf[tot - 1] == '\r' ||
+                       g_passbuf[tot - 1] == ' ' || g_passbuf[tot - 1] == '\t')) tot--;
+    g_passbuf[tot] = 0;
+    return tot > 0 ? 0 : -1;
+}
+
+/* Self-contained SHA-256 (FIPS 180-4) for role password hashing. */
+typedef struct { u32 h[8]; u64 len; u8 buf[64]; usize idx; } sha256_ctx_t;
+static const u32 sha256_k[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+};
+static u32 sha256_rotr(u32 x, int n) { return (x >> n) | (x << (32 - n)); }
+static void sha256_block(sha256_ctx_t *c, const u8 *p) {
+    u32 w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((u32)p[i*4] << 24) | ((u32)p[i*4+1] << 16) | ((u32)p[i*4+2] << 8) | (u32)p[i*4+3];
+    }
+    for (int i = 16; i < 64; i++) {
+        u32 s0 = sha256_rotr(w[i-15],7) ^ sha256_rotr(w[i-15],18) ^ (w[i-15] >> 3);
+        u32 s1 = sha256_rotr(w[i-2],17) ^ sha256_rotr(w[i-2],19) ^ (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    u32 a=c->h[0], b=c->h[1], cc=c->h[2], d=c->h[3], e=c->h[4], f=c->h[5], g=c->h[6], h=c->h[7];
+    for (int i = 0; i < 64; i++) {
+        u32 S1 = sha256_rotr(e,6) ^ sha256_rotr(e,11) ^ sha256_rotr(e,25);
+        u32 ch = (e & f) ^ ((~e) & g);
+        u32 t1 = h + S1 + ch + sha256_k[i] + w[i];
+        u32 S0 = sha256_rotr(a,2) ^ sha256_rotr(a,13) ^ sha256_rotr(a,22);
+        u32 maj = (a & b) ^ (a & cc) ^ (b & cc);
+        u32 t2 = S0 + maj;
+        h=g; g=f; f=e; e=d+t1; d=cc; cc=b; b=a; a=t1+t2;
+    }
+    c->h[0]+=a; c->h[1]+=b; c->h[2]+=cc; c->h[3]+=d;
+    c->h[4]+=e; c->h[5]+=f; c->h[6]+=g; c->h[7]+=h;
+}
+static void sha256_init(sha256_ctx_t *c) {
+    c->h[0]=0x6a09e667u; c->h[1]=0xbb67ae85u; c->h[2]=0x3c6ef372u; c->h[3]=0xa54ff53au;
+    c->h[4]=0x510e527fu; c->h[5]=0x9b05688cu; c->h[6]=0x1f83d9abu; c->h[7]=0x5be0cd19u;
+    c->len = 0; c->idx = 0;
+}
+static void sha256_update(sha256_ctx_t *c, const u8 *p, usize n) {
+    c->len += (u64)n * 8ULL;
+    while (n > 0) {
+        usize take = 64 - c->idx;
+        if (take > n) take = n;
+        memcpy(c->buf + c->idx, p, take);
+        c->idx += take; p += take; n -= take;
+        if (c->idx == 64) { sha256_block(c, c->buf); c->idx = 0; }
+    }
+}
+static void sha256_final(sha256_ctx_t *c, u8 out[32]) {
+    u64 bits = c->len;
+    u8 pad[72];
+    usize pl = 0;
+    pad[pl++] = 0x80;
+    while (((c->idx + pl) % 64) != 56) pad[pl++] = 0;
+    for (int i = 7; i >= 0; i--) pad[pl++] = (u8)((bits >> (i * 8)) & 0xFF);
+    sha256_update(c, pad, pl);
+    for (int i = 0; i < 8; i++) {
+        out[i*4] = (u8)((c->h[i] >> 24) & 0xFF);
+        out[i*4+1] = (u8)((c->h[i] >> 16) & 0xFF);
+        out[i*4+2] = (u8)((c->h[i] >> 8) & 0xFF);
+        out[i*4+3] = (u8)(c->h[i] & 0xFF);
+    }
+}
+static int sha256_hex_str(const char *s, char out[65]) {
+    sha256_ctx_t ctx;
+    u8 h[32];
+    sha256_init(&ctx);
+    sha256_update(&ctx, (const u8 *)s, strlen(s));
+    sha256_final(&ctx, h);
+    static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[i * 2] = hx[(h[i] >> 4) & 15];
+        out[i * 2 + 1] = hx[h[i] & 15];
+    }
+    out[64] = 0;
+    return 0;
+}
+
+static const char *engine_data_dir(const char *engine) {
+    if (strcmp(engine, "pg16") == 0) {
+        return access("/mnt/yamfs", 0) == 0 ? "/mnt/yamfs/pg16" : "/var/lib/pg16";
+    }
+    if (strcmp(engine, "mysql") == 0) {
+        return access("/mnt/yamfs", 0) == 0 ? "/mnt/yamfs/mysql" : "/var/lib/mysql";
+    }
+    return "/var/lib/sqlite";
+}
+
+static void engine_db_file(const char *engine, const char *name, const char *db_override,
+                           char *out, usize cap) {
+    if (db_override && db_override[0]) { snprintf(out, cap, "%s", db_override); return; }
+    if (strcmp(engine, "sqlite") == 0) {
+        snprintf(out, cap, "/var/lib/sqlite/%s.db", name);
+        return;
+    }
+    const char *dd = engine_data_dir(engine);
+    if (strcmp(name, "yamos") == 0) snprintf(out, cap, "%s/yamos.db", dd);
+    else snprintf(out, cap, "%s/dbs/%s.db", dd, name);
+}
+
+static int sqlite_backup_file(const char *src_path, const char *dst_path) {
+    sqlite3 *sdb = NULL, *ddb = NULL;
+    if (sqlite3_open_v2(src_path, &sdb, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        if (sdb) { sqlite3_close(sdb); sdb = NULL; }
+        /* WAL-mode databases without a live -wal/-shm pair cannot be opened
+           read-only; fall back to read-write open (data is never modified). */
+        if (sqlite3_open_v2(src_path, &sdb, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+            if (sdb) sqlite3_close(sdb);
+            return -1;
+        }
+    }
+    if (sqlite3_open_v2(dst_path, &ddb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+        sqlite3_close(sdb);
+        if (ddb) sqlite3_close(ddb);
+        return -2;
+    }
+    (void)sqlite3_busy_timeout(ddb, 3000);
+    sqlite3_backup *bk = sqlite3_backup_init(ddb, "main", sdb, "main");
+    int rc = -3;
+    if (bk) {
+        int step = sqlite3_backup_step(bk, -1);
+        int fin = sqlite3_backup_finish(bk);
+        rc = (step == SQLITE_DONE && fin == SQLITE_OK) ? 0 : -4;
+    }
+    sqlite3_close(ddb);
+    sqlite3_close(sdb);
+    return rc;
+}
+
 static void rx_reset(void) { g_rx_len = 0; g_rx_pos = 0; }
 
 static int rx_ensure(int fd, usize need, int timeout_ms) {
@@ -766,17 +967,27 @@ static int my_read_pkt(int fd, const u8 **pay, usize *plen) {
     return 0;
 }
 
-static int my_connect(const char *host, u16 port, const char *user) {
+static void copy_mysql_err(char *dst, usize cap, const u8 *pay, usize plen) {
+    if (!dst || cap == 0) return;
+    dst[0] = 0;
+    if (!pay || plen <= 9) return;
+    usize n = plen - 9;
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, pay + 9, n);
+    dst[n] = 0;
+}
+
+static int my_connect(const char *host, u16 port, const char *user, const char *db, const char *pass) {
     int fd = tcp_connect_nb(host, port);
     if (fd < 0) { snprintf(g_err, sizeof(g_err), "connect %s:%u failed", host, (unsigned)port); return -1; }
     rx_reset();
     const u8 *pay = NULL; usize plen = 0;
     if (my_read_pkt(fd, &pay, &plen) != 0 || plen < 1) { close(fd); return -1; }
 
-    u8 resp[128];
+    u8 resp[512];
     memset(resp, 0, sizeof(resp));
     usize p = 4;
-    u32 caps = 0x000AA205u;
+    u32 caps = 0x000AA20Du; /* includes CLIENT_CONNECT_WITH_DB (bit 3) */
     resp[p++] = (u8)(caps & 0xFF); resp[p++] = (u8)((caps >> 8) & 0xFF);
     resp[p++] = (u8)((caps >> 16) & 0xFF); resp[p++] = (u8)((caps >> 24) & 0xFF);
     resp[p++] = 0; resp[p++] = 0; resp[p++] = 0; resp[p++] = 1; /* max pkt 16M */
@@ -785,13 +996,27 @@ static int my_connect(const char *host, u16 port, const char *user) {
     usize ul = strlen(user) + 1;
     if (ul > 48) ul = 48;
     memcpy(resp + p, user, ul); p += ul;
-    resp[p++] = 0; /* empty auth response */
+    /* auth response: lenenc clear password (empty when no password) */
+    usize pl = (pass && pass[0]) ? strlen(pass) : 0;
+    if (pl > 250) pl = 250;
+    if (pl < 251) {
+        resp[p++] = (u8)pl;
+    } else {
+        resp[p++] = 0xFC; resp[p++] = (u8)(pl & 0xFF); resp[p++] = (u8)((pl >> 8) & 0xFF);
+    }
+    if (pl > 0) { memcpy(resp + p, pass, pl); p += pl; }
+    if (db && db[0]) {
+        usize dl = strlen(db) + 1;
+        if (dl > 64) dl = 64;
+        memcpy(resp + p, db, dl);
+        p += dl;
+    }
     usize body = p - 4;
     resp[0] = (u8)(body & 0xFF); resp[1] = (u8)((body >> 8) & 0xFF); resp[2] = (u8)((body >> 16) & 0xFF);
     resp[3] = 1;
     if (tcp_send_all(fd, resp, p) != 0) { close(fd); return -1; }
     if (my_read_pkt(fd, &pay, &plen) != 0 || plen < 1 || pay[0] == 0xFF) {
-        if (pay && plen > 9) snprintf(g_err, sizeof(g_err), "%.*s", (int)(plen - 9), (const char *)(pay + 9));
+        if (pay && plen > 9) copy_mysql_err(g_err, sizeof(g_err), pay, plen);
         close(fd);
         return -1;
     }
@@ -804,9 +1029,10 @@ static void my_close(int fd) {
     close(fd);
 }
 
-static int my_exec_ctx(const char *host, u16 port, const char *user, const char *sql, res_ctx_t *rc) {
+static int my_exec_ctx(const char *host, u16 port, const char *user, const char *db,
+                       const char *pass, const char *sql, res_ctx_t *rc) {
     g_err[0] = '\0';
-    int fd = my_connect(host, port, user);
+    int fd = my_connect(host, port, user, db, pass);
     if (fd < 0) return -1;
 
     usize sl = strlen(sql);
@@ -836,7 +1062,7 @@ static int my_exec_ctx(const char *host, u16 port, const char *user, const char 
         return 0;
     }
     if (pay[0] == 0xFF) {
-        if (plen > 9) snprintf(g_err, sizeof(g_err), "%.*s", (int)(plen - 9), (const char *)(pay + 9));
+        if (plen > 9) copy_mysql_err(g_err, sizeof(g_err), pay, plen);
         else snprintf(g_err, sizeof(g_err), "mysql error");
         my_close(fd);
         return -1;
@@ -871,7 +1097,7 @@ static int my_exec_ctx(const char *host, u16 port, const char *user, const char 
         if (my_read_pkt(fd, &pay, &plen) != 0) break;
         if (plen >= 1 && pay[0] == 0xFE && plen < 9) break;
         if (plen >= 1 && pay[0] == 0xFF) {
-            if (plen > 9) snprintf(g_err, sizeof(g_err), "%.*s", (int)(plen - 9), (const char *)(pay + 9));
+            if (plen > 9) copy_mysql_err(g_err, sizeof(g_err), pay, plen);
             my_close(fd);
             return -1;
         }
@@ -926,13 +1152,13 @@ static int run_sql_on_engine(const conn_cfg_t *cfg, const char *sql, res_ctx_t *
         return sqlite_exec_ctx(cfg->db_path, sql, rc);
     }
     if (strcmp(cfg->engine, "pg16") == 0) {
-        return pg_exec_ctx("127.0.0.1", 5432, "postgres", "yamos", "", sql, rc);
+        return pg_exec_ctx(cfg->host, cfg->port, cfg->user, cfg->database, cfg->password, sql, rc);
     }
     if (strcmp(cfg->engine, "ysbase") == 0) {
         return pg_exec_ctx(cfg->host, cfg->port, cfg->user, cfg->database, cfg->password, sql, rc);
     }
     if (strcmp(cfg->engine, "mysql") == 0) {
-        return my_exec_ctx("127.0.0.1", 3306, "root", sql, rc);
+        return my_exec_ctx(cfg->host, cfg->port, cfg->user, cfg->database, cfg->password, sql, rc);
     }
     snprintf(g_err, sizeof(g_err), "unknown engine");
     return -1;
@@ -1014,11 +1240,11 @@ static int cmd_status(int argc, char **argv) {
     char my_shm[160] = "";
     if (!skip_my) {
         rctx_init(&g_rctx, 0);
-        if (my_exec_ctx("127.0.0.1", 3306, "root", "SELECT VERSION()", &g_rctx) == 0) {
+        if (my_exec_ctx("127.0.0.1", 3306, "root", "yamos", "", "SELECT VERSION()", &g_rctx) == 0) {
             my_up = 1;
             snprintf(my_ver, sizeof(my_ver), "%s", g_rctx.single_val);
             rctx_init(&g_rctx, 0);
-            if (my_exec_ctx("127.0.0.1", 3306, "root", "SELECT yam_shm_stats()", &g_rctx) == 0) {
+            if (my_exec_ctx("127.0.0.1", 3306, "root", "yamos", "", "SELECT yam_shm_stats()", &g_rctx) == 0) {
                 snprintf(my_shm, sizeof(my_shm), "%s", g_rctx.single_val);
             }
         }
@@ -1357,22 +1583,424 @@ static int cmd_query(const conn_cfg_t *cfg, int argc, char **argv) {
     return 0;
 }
 
+static int out_raw(const char *s) {
+    g_out_len = 0;
+    jb_raw(s);
+    flush_out();
+    return 0;
+}
+
+static int cmd_db_list(int argc, char **argv) {
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    if (strcmp(engine, "pg16") == 0 || strcmp(engine, "mysql") == 0) {
+        static char resp[2048];
+        if (unix_ctl_request(engine_ctl_path(engine), "LIST_DB\n", resp, sizeof(resp)) != 0)
+            return out_error("engine control socket unavailable");
+        return out_raw(resp);
+    }
+    if (strcmp(engine, "sqlite") != 0) return out_error("engine must be sqlite, pg16 or mysql");
+    g_out_len = 0;
+    jb_raw("{\"ok\":true,\"engine\":\"sqlite\",\"databases\":[");
+    int emitted = 0;
+    yam_dirent_t de;
+    for (u32 i = 0; i < 128; i++) {
+        memset(&de, 0, sizeof(de));
+        if ((i64)syscall3(SYS_READDIR, (u64)(uintptr_t)"/var/lib/sqlite", (u64)i, (u64)(uintptr_t)&de) != 0) break;
+        if (de.is_dir || !de.name[0]) continue;
+        if (!ends_with_ci(de.name, ".db")) continue;
+        if (emitted > 0) jb_ch(',');
+        jb_raw("{\"name\":"); jb_esc_len(de.name, strlen(de.name) - 3);
+        jb_raw(",\"file\":\"/var/lib/sqlite/"); jb_raw(de.name);
+        jb_raw("\",\"size_bytes\":"); jb_u64((u64)de.size);
+        jb_ch('}');
+        emitted++;
+    }
+    jb_raw("]}");
+    flush_out();
+    return 0;
+}
+
+static int cmd_db_create(int argc, char **argv) {
+    if (argc < 4) return out_error("usage: yamdbctl db create <name> --engine E [--label L]");
+    const char *name = argv[3];
+    if (!ident_valid(name)) return out_error("invalid database name");
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    const char *label = flag_val(argc, argv, "--label", name);
+    if (strcmp(engine, "sqlite") == 0) {
+        const char *dbp = flag_val(argc, argv, "--db", "");
+        char path[224];
+        engine_db_file("sqlite", name, dbp, path, sizeof(path));
+        sqlite3 *db = NULL;
+        if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+            if (db) sqlite3_close(db);
+            return out_error("cannot create sqlite database");
+        }
+        (void)sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;", NULL, NULL, NULL);
+        sqlite3_close(db);
+        g_out_len = 0;
+        jb_raw("{\"ok\":true,\"engine\":\"sqlite\",\"name\":"); jb_esc(name);
+        jb_raw(",\"file\":"); jb_esc(path);
+        jb_raw("}");
+        flush_out();
+        return 0;
+    }
+    if (strcmp(engine, "pg16") != 0 && strcmp(engine, "mysql") != 0) return out_error("engine must be sqlite, pg16 or mysql");
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "CREATE_DB %s %s\n", name, label);
+    static char resp[2048];
+    if (unix_ctl_request(engine_ctl_path(engine), cmd, resp, sizeof(resp)) != 0)
+        return out_error("engine control socket unavailable");
+    return out_raw(resp);
+}
+
+static int cmd_db_drop(int argc, char **argv) {
+    if (argc < 4) return out_error("usage: yamdbctl db drop <name> --engine E [--quiesce]");
+    const char *name = argv[3];
+    if (!ident_valid(name) || strcmp(name, "yamos") == 0) return out_error("invalid or protected database name");
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    if (strcmp(engine, "sqlite") == 0) {
+        const char *dbp = flag_val(argc, argv, "--db", "");
+        char path[224], side[240];
+        engine_db_file("sqlite", name, dbp, path, sizeof(path));
+        if (access(path, 0) != 0) return out_error("database not found");
+        unlink(path);
+        snprintf(side, sizeof(side), "%s-wal", path); unlink(side);
+        snprintf(side, sizeof(side), "%s-shm", path); unlink(side);
+        g_out_len = 0;
+        jb_raw("{\"ok\":true,\"dropped\":"); jb_esc(name);
+        jb_raw(",\"engine\":\"sqlite\"}");
+        flush_out();
+        return 0;
+    }
+    if (strcmp(engine, "pg16") != 0 && strcmp(engine, "mysql") != 0) return out_error("engine must be sqlite, pg16 or mysql");
+    static char resp[2048];
+    const char *ctl = engine_ctl_path(engine);
+    if (has_flag(argc, argv, "--quiesce")) {
+        char q[160];
+        snprintf(q, sizeof(q), "QUIESCE_DB %s\n", name);
+        if (unix_ctl_request(ctl, q, resp, sizeof(resp)) != 0) return out_error("engine control socket unavailable");
+    }
+    char cmd[160];
+    snprintf(cmd, sizeof(cmd), "DROP_DB %s\n", name);
+    if (unix_ctl_request(ctl, cmd, resp, sizeof(resp)) != 0) return out_error("engine control socket unavailable");
+    return out_raw(resp);
+}
+
+static int cmd_db_checkpoint(int argc, char **argv) {
+    if (argc < 4) return out_error("usage: yamdbctl db checkpoint <name> --engine E");
+    const char *name = argv[3];
+    if (!ident_valid(name)) return out_error("invalid database name");
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    if (strcmp(engine, "sqlite") == 0) {
+        const char *dbp = flag_val(argc, argv, "--db", "");
+        char path[224];
+        engine_db_file("sqlite", name, dbp, path, sizeof(path));
+        sqlite3 *db = NULL;
+        if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+            if (db) sqlite3_close(db);
+            return out_error("database not found");
+        }
+        (void)sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", NULL, NULL, NULL);
+        sqlite3_close(db);
+        g_out_len = 0;
+        jb_raw("{\"ok\":true,\"checkpointed\":"); jb_esc(name); jb_raw("}");
+        flush_out();
+        return 0;
+    }
+    if (strcmp(engine, "pg16") != 0 && strcmp(engine, "mysql") != 0) return out_error("engine must be sqlite, pg16 or mysql");
+    char cmd[160];
+    snprintf(cmd, sizeof(cmd), "CHECKPOINT %s\n", name);
+    static char resp[2048];
+    if (unix_ctl_request(engine_ctl_path(engine), cmd, resp, sizeof(resp)) != 0)
+        return out_error("engine control socket unavailable");
+    return out_raw(resp);
+}
+
+static i64 ydb_file_size(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    i64 sz = (i64)syscall3(SYS_LSEEK, (u64)fd, 0, 2);
+    close(fd);
+    return sz;
+}
+
+/* PRAGMA integrity_check on a standalone SQLite file (backup/sandbox verify). */
+static int sqlite_integrity_file(const char *path, char *msg, usize cap) {
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        snprintf(msg, cap, "cannot open database");
+        return -1;
+    }
+    sqlite3_stmt *st = NULL;
+    int rc = 0;
+    snprintf(msg, cap, "unknown");
+    if (sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char *t = sqlite3_column_text(st, 0);
+            snprintf(msg, cap, "%s", t ? (const char *)t : "unknown");
+            if (strcmp(msg, "ok") != 0) rc = -2;
+        } else {
+            snprintf(msg, cap, "integrity step failed");
+            rc = -3;
+        }
+        sqlite3_finalize(st);
+    } else {
+        snprintf(msg, cap, "integrity prepare failed");
+        rc = -4;
+    }
+    sqlite3_close(db);
+    return rc;
+}
+
+static int cmd_db_verify(int argc, char **argv) {
+    const char *f = flag_val(argc, argv, "--file", "");
+    if (!f[0] && argc >= 4 && argv[3][0] != '-') f = argv[3];
+    if (!f[0]) return out_error("--file required");
+    if (access(f, 0) != 0) return out_error("file not found");
+    char msg[128];
+    int rc = sqlite_integrity_file(f, msg, sizeof(msg));
+    g_out_len = 0;
+    jb_raw("{\"ok\":"); jb_bool(rc == 0);
+    jb_raw(",\"file\":"); jb_esc(f);
+    jb_raw(",\"integrity\":"); jb_esc(msg);
+    jb_raw(",\"size_bytes\":"); jb_i64(ydb_file_size(f));
+    jb_raw("}");
+    flush_out();
+    return rc == 0 ? 0 : 1;
+}
+
+static int cmd_db_backup(int argc, char **argv) {
+    if (argc < 4) return out_error("usage: yamdbctl db backup <name> --out <file> [--engine E]");
+    const char *name = argv[3];
+    if (!ident_valid(name)) return out_error("invalid database name");
+    const char *outf = flag_val(argc, argv, "--out", "");
+    if (!outf[0]) return out_error("--out required");
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    const char *dbp = flag_val(argc, argv, "--db", "");
+    char src[224];
+    engine_db_file(engine, name, dbp, src, sizeof(src));
+    if (strcmp(engine, "sqlite") != 0) {
+        static char resp[2048];
+        char q[160];
+        snprintf(q, sizeof(q), "QUIESCE_DB %s\n", name);
+        (void)unix_ctl_request(engine_ctl_path(engine), q, resp, sizeof(resp));
+    }
+    int rc = sqlite_backup_file(src, outf);
+    if (rc != 0) return out_error("online backup failed");
+    g_out_len = 0;
+    jb_raw("{\"ok\":true,\"engine\":"); jb_esc(engine);
+    jb_raw(",\"name\":"); jb_esc(name);
+    jb_raw(",\"src\":"); jb_esc(src);
+    jb_raw(",\"out\":"); jb_esc(outf);
+    char imsg[96];
+    int irc = sqlite_integrity_file(outf, imsg, sizeof(imsg));
+    jb_raw(",\"integrity\":"); jb_esc(imsg);
+    jb_raw(",\"integrity_ok\":"); jb_bool(irc == 0);
+    jb_raw(",\"size_bytes\":"); jb_i64(ydb_file_size(outf));
+    jb_raw("}");
+    flush_out();
+    return 0;
+}
+
+static int cmd_db_restore(int argc, char **argv) {
+    if (argc < 4) return out_error("usage: yamdbctl db restore <name> --in <file> [--engine E]");
+    const char *name = argv[3];
+    if (!ident_valid(name)) return out_error("invalid database name");
+    const char *inf = flag_val(argc, argv, "--in", "");
+    if (!inf[0]) return out_error("--in required");
+    if (access(inf, 0) != 0) return out_error("backup file not found");
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    const char *dbp = flag_val(argc, argv, "--db", "");
+    char dst[224];
+    engine_db_file(engine, name, dbp, dst, sizeof(dst));
+    if (strcmp(engine, "sqlite") != 0) {
+        static char resp[2048];
+        char q[160];
+        snprintf(q, sizeof(q), "QUIESCE_DB %s\n", name);
+        (void)unix_ctl_request(engine_ctl_path(engine), q, resp, sizeof(resp));
+    }
+    int rc = sqlite_backup_file(inf, dst);
+    if (rc != 0) return out_error("restore failed");
+    g_out_len = 0;
+    jb_raw("{\"ok\":true,\"engine\":"); jb_esc(engine);
+    jb_raw(",\"name\":"); jb_esc(name);
+    jb_raw(",\"in\":"); jb_esc(inf);
+    jb_raw(",\"dst\":"); jb_esc(dst);
+    char rmsg[96];
+    int rrc = sqlite_integrity_file(dst, rmsg, sizeof(rmsg));
+    jb_raw(",\"integrity\":"); jb_esc(rmsg);
+    jb_raw(",\"integrity_ok\":"); jb_bool(rrc == 0);
+    jb_raw(",\"size_bytes\":"); jb_i64(ydb_file_size(dst));
+    jb_raw("}");
+    flush_out();
+    return rrc == 0 ? 0 : 1;
+}
+
+static int cmd_role(int argc, char **argv) {
+    if (argc < 3) return out_error("usage: yamdbctl role create|drop|rotate <user> --engine pg16|mysql [--password-file F]");
+    const char *sub = argv[2];
+    const char *user = flag_val(argc, argv, "--user", "");
+    if (!user[0] && argc >= 4 && argv[3][0] != '-') user = argv[3];
+    if (!ident_valid(user)) return out_error("valid role user required");
+    const char *engine = flag_val(argc, argv, "--engine", "pg16");
+    if (strcmp(engine, "pg16") != 0 && strcmp(engine, "mysql") != 0) return out_error("role engine must be pg16 or mysql");
+    const char *ctl = engine_ctl_path(engine);
+    static char resp[2048];
+    if (strcmp(sub, "drop") == 0) {
+        char cmd[160];
+        snprintf(cmd, sizeof(cmd), "DROP_ROLE %s\n", user);
+        if (unix_ctl_request(ctl, cmd, resp, sizeof(resp)) != 0) return out_error("engine control socket unavailable");
+        return out_raw(resp);
+    }
+    if (strcmp(sub, "create") != 0 && strcmp(sub, "rotate") != 0) return out_error("role action must be create, drop or rotate");
+    const char *pwf = flag_val(argc, argv, "--password-file", "");
+    if (!pwf[0]) return out_error("--password-file required (raw --password is not accepted)");
+    if (read_password_file(pwf) != 0) return out_error("cannot read password file");
+    char hash[65];
+    if (sha256_hex_str(g_passbuf, hash) != 0) return out_error("sha256 failed");
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "CREATE_ROLE %s %s\n", user, hash);
+    if (unix_ctl_request(ctl, cmd, resp, sizeof(resp)) != 0) return out_error("engine control socket unavailable");
+    return out_raw(resp);
+}
+
+static int cmd_migrate(int argc, char **argv) {
+    const char *engine = flag_val(argc, argv, "--engine", "sqlite");
+    if (strcmp(engine, "sqlite") != 0) return out_error("migrate supports sqlite --db-file");
+    const char *dbf = flag_val(argc, argv, "--db-file", flag_val(argc, argv, "--db", ""));
+    if (!dbf[0]) return out_error("--db-file required");
+    const char *dir = flag_val(argc, argv, "--dir", "/etc/yamos/migrations");
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbf, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return out_error("cannot open sqlite database");
+    }
+    (void)sqlite3_busy_timeout(db, 3000);
+    (void)sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS _yam_migrations (name TEXT PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP);", NULL, NULL, NULL);
+
+    static char names[64][64];
+    int nnames = 0;
+    yam_dirent_t de;
+    for (u32 i = 0; i < 256 && nnames < 64; i++) {
+        memset(&de, 0, sizeof(de));
+        if ((i64)syscall3(SYS_READDIR, (u64)(uintptr_t)dir, (u64)i, (u64)(uintptr_t)&de) != 0) break;
+        if (de.is_dir || !de.name[0]) continue;
+        if (!ends_with_ci(de.name, ".sql")) continue;
+        snprintf(names[nnames], sizeof(names[0]), "%s", de.name);
+        nnames++;
+    }
+    for (int i = 0; i < nnames; i++) {
+        for (int j = i + 1; j < nnames; j++) {
+            if (strcmp(names[j], names[i]) < 0) {
+                char tmp[64];
+                snprintf(tmp, sizeof(tmp), "%s", names[i]);
+                snprintf(names[i], sizeof(names[i]), "%s", names[j]);
+                snprintf(names[j], sizeof(names[j]), "%s", tmp);
+            }
+        }
+    }
+    static char migbuf[65536];
+    int applied = 0, skipped = 0;
+    for (int i = 0; i < nnames; i++) {
+        sqlite3_stmt *st = NULL;
+        int exists = 0;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM _yam_migrations WHERE name = ?1;", -1, &st, NULL) == SQLITE_OK && st) {
+            sqlite3_bind_text(st, 1, names[i], -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) exists = 1;
+            sqlite3_finalize(st);
+        }
+        if (exists) { skipped++; continue; }
+        char fpath[320];
+        snprintf(fpath, sizeof(fpath), "%s/%s", dir, names[i]);
+        int fd = open(fpath, O_RDONLY);
+        if (fd < 0) { sqlite3_close(db); return out_error("cannot read migration file"); }
+        usize tot = 0;
+        while (tot + 1 < sizeof(migbuf)) {
+            isize n = read(fd, migbuf + tot, sizeof(migbuf) - 1 - tot);
+            if (n <= 0) break;
+            tot += (usize)n;
+        }
+        close(fd);
+        migbuf[tot] = 0;
+        if (sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL) != SQLITE_OK) { sqlite3_close(db); return out_error("begin failed"); }
+        char *em = NULL;
+        if (sqlite3_exec(db, migbuf, NULL, NULL, &em) != SQLITE_OK) {
+            snprintf(g_err, sizeof(g_err), "%s", em ? em : "migration sql failed");
+            if (em) sqlite3_free(em);
+            (void)sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            sqlite3_close(db);
+            return out_error(g_err);
+        }
+        if (sqlite3_prepare_v2(db, "INSERT INTO _yam_migrations(name) VALUES (?1);", -1, &st, NULL) != SQLITE_OK || !st) {
+            (void)sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            sqlite3_close(db);
+            return out_error("migration record insert failed");
+        }
+        sqlite3_bind_text(st, 1, names[i], -1, SQLITE_TRANSIENT);
+        int rc = sqlite3_step(st);
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) {
+            (void)sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            sqlite3_close(db);
+            return out_error("migration record step failed");
+        }
+        if (sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+            (void)sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+            sqlite3_close(db);
+            return out_error("commit failed");
+        }
+        applied++;
+    }
+    sqlite3_close(db);
+    g_out_len = 0;
+    jb_raw("{\"ok\":true,\"engine\":\"sqlite\",\"db\":"); jb_esc(dbf);
+    jb_raw(",\"applied\":"); jb_i64(applied);
+    jb_raw(",\"skipped\":"); jb_i64(skipped);
+    jb_raw("}");
+    flush_out();
+    return 0;
+}
+
 int main(int argc, char **argv) {
     (void)g_cell_buf;
-    if (argc < 2) return out_error("usage: yamdbctl status|init|tables|browse|query ...");
+    if (argc < 2) return out_error("usage: yamdbctl status|init|tables|browse|query|db|role|migrate ...");
 
     const char *cmd = argv[1];
     if (strcmp(cmd, "status") == 0) return cmd_status(argc, argv);
     if (strcmp(cmd, "init") == 0)   return cmd_init(argc, argv);
+    if (strcmp(cmd, "db") == 0 && argc >= 3) {
+        const char *sub = argv[2];
+        if (strcmp(sub, "list") == 0)       return cmd_db_list(argc, argv);
+        if (strcmp(sub, "create") == 0)     return cmd_db_create(argc, argv);
+        if (strcmp(sub, "drop") == 0)       return cmd_db_drop(argc, argv);
+        if (strcmp(sub, "checkpoint") == 0) return cmd_db_checkpoint(argc, argv);
+        if (strcmp(sub, "backup") == 0)     return cmd_db_backup(argc, argv);
+        if (strcmp(sub, "restore") == 0)    return cmd_db_restore(argc, argv);
+        if (strcmp(sub, "verify") == 0)      return cmd_db_verify(argc, argv);
+        return out_error("unknown db subcommand");
+    }
+    if (strcmp(cmd, "role") == 0)    return cmd_role(argc, argv);
+    if (strcmp(cmd, "migrate") == 0) return cmd_migrate(argc, argv);
 
     conn_cfg_t cfg;
     cfg.engine   = flag_val(argc, argv, "--engine", "sqlite");
     cfg.db_path  = flag_val(argc, argv, "--db", "/var/lib/sqlite/yamos.db");
     cfg.host     = flag_val(argc, argv, "--host", "127.0.0.1");
-    cfg.port     = (u16)parse_int_arg(flag_val(argc, argv, "--port", "5433"), 5433);
-    cfg.user     = flag_val(argc, argv, "--user", strcmp(cfg.engine, "ysbase") == 0 ? "ysbase" : "postgres");
+    const char *def_port = strcmp(cfg.engine, "mysql") == 0 ? "3306" :
+                           (strcmp(cfg.engine, "pg16") == 0 ? "5432" : "5433");
+    cfg.port     = (u16)parse_int_arg(flag_val(argc, argv, "--port", def_port), parse_int_arg(def_port, 5433));
+    const char *def_user = strcmp(cfg.engine, "ysbase") == 0 ? "ysbase" :
+                           (strcmp(cfg.engine, "mysql") == 0 ? "root" : "postgres");
+    cfg.user     = flag_val(argc, argv, "--user", def_user);
     cfg.database = flag_val(argc, argv, "--database", strcmp(cfg.engine, "ysbase") == 0 ? "ysbase" : "yamos");
-    cfg.password = flag_val(argc, argv, "--password", "");
+    const char *pwf = flag_val(argc, argv, "--password-file", "");
+    if (pwf[0]) {
+        if (read_password_file(pwf) != 0) return out_error("cannot read password file");
+        cfg.password = g_passbuf;
+    } else {
+        cfg.password = flag_val(argc, argv, "--password", "");
+    }
 
     if (strcmp(cmd, "tables") == 0) return cmd_tables(&cfg);
     if (strcmp(cmd, "browse") == 0) return cmd_browse(&cfg, argc, argv);

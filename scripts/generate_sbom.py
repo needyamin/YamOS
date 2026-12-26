@@ -26,8 +26,8 @@ def sha256_file(path: str) -> str:
 
 
 COMPONENTS = [
-    ("YamOS", "1.0.0-LTS", "MIT", "YamOS Cloud Server Operating System (x86_64)"),
-    ("YamKernel", "1.0.0-LTS", "MIT", "Graph-based x86_64 Ring-0 kernel with YamGraph, YamFS, YamFilter, and NO_HZ/kvm-clock"),
+    ("YamOS", "1.1.0", "MIT", "YamOS Cloud Server Operating System (x86_64)"),
+    ("YamKernel", "1.1.0", "MIT", "Graph-based x86_64 Ring-0 kernel with YamGraph, YamFS, YamFilter, and NO_HZ/kvm-clock"),
     ("Spid3r-Toolchain", "0.1.0", "MIT", "Spid3r native compiler/VM runtime (x86_64-unknown-yamos) with YamGC 3.0 & JIT"),
     ("Limine", "8.x", "BSD-2-Clause", "x86_64 BIOS/UEFI bootloader"),
     ("mbedTLS", "3.6.2", "Apache-2.0", "TLS 1.3 & X.509 cryptographic library"),
@@ -35,11 +35,11 @@ COMPONENTS = [
     ("SQLite", "3.46.1", "blessing", "Embedded SQL database engine with WAL mode"),
     ("pg16d", "16.4-YamOS", "PostgreSQL", "PostgreSQL 16 wire-compatible database server service"),
     ("mysqld", "8.4.3-YamOS", "GPL-2.0", "MySQL 8.4 wire-compatible database server service"),
-    ("YamWeb", "1.0.0-LTS", "MIT", "Spid3r HTTP/1.1 + HTTP/2 + TLS 1.3 + ACMEv2 + FastCGI + WS/SSE web server"),
-    ("yamd", "1.0.0-LTS", "MIT", "Declarative DAG Ring-3 service supervisor"),
-    ("ypkg3", "1.0.0-LTS", "MIT", "SAT solver package manager with Ed25519 + atomic YamFS A/B rollback"),
-    ("yamctl", "1.0.0-LTS", "MIT", "Daemonless YamPods container runtime"),
-    ("cloud-init", "1.0.0-LTS", "MIT", "EC2 IMDSv2 / GCE / Proxmox/KVM NoCloud provisioning agent"),
+    ("YamWeb", "1.1.0", "MIT", "Spid3r HTTP/1.1 + HTTP/2 + TLS 1.3 + ACMEv2 + FastCGI + WS/SSE web server"),
+    ("yamd", "1.1.0", "MIT", "Declarative DAG Ring-3 service supervisor"),
+    ("ypkg3", "1.1.0", "MIT", "SAT solver package manager with Ed25519 + atomic YamFS A/B rollback"),
+    ("yamctl", "1.1.0", "MIT", "Daemonless YamPods container runtime"),
+    ("cloud-init", "1.1.0", "MIT", "EC2 IMDSv2 / GCE / KVM NoCloud provisioning agent"),
 ]
 
 
@@ -49,7 +49,7 @@ def main() -> int:
     ap.add_argument("--seed-file", default=None,
                     help="Ed25519 seed file (default: build/keys/ via ensure_signing_keys.py)")
     ap.add_argument("--epoch", type=int, default=int(os.environ.get("SOURCE_DATE_EPOCH", "1766400000")))
-    ap.add_argument("--version", default="1.0.0-LTS")
+    ap.add_argument("--version", default="1.1.0")
     args = ap.parse_args()
 
     # Phase 5: vendor trees must match the checked-in SHA-256 lockfile before
@@ -126,7 +126,7 @@ def main() -> int:
         "documentNamespace": f"https://yamos.local/spdx/yamos-{args.version}-{args.epoch}",
         "creationInfo": {
             "created": created,
-            "creators": ["Tool: yamos-generate-sbom-1.0.0-LTS"],
+            "creators": ["Tool: yamos-generate-sbom-1.1.0"],
         },
         "packages": spdx_pkgs,
         "files": spdx_files,
@@ -174,8 +174,8 @@ def main() -> int:
         "components": cdx_components,
     }
 
-    spdx_path = os.path.join(args.out_dir, "yamos-1.0.0-lts.spdx.json")
-    cdx_path = os.path.join(args.out_dir, "yamos-1.0.0-lts.cdx.json")
+    spdx_path = os.path.join(args.out_dir, "yamos-1.1.0.spdx.json")
+    cdx_path = os.path.join(args.out_dir, "yamos-1.1.0.cdx.json")
 
     if not args.seed_file:
         from ensure_signing_keys import ensure_ed25519

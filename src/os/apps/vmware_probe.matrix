@@ -1,0 +1,147 @@
+// ============================================================================
+// YamOS 1.1 Phase 2 — /bin/vmware-probe: test harness helper for verify-vmware
+//
+// Runs unconfined from the root console (YAM_PROFILE_USER) so it can drive the
+// kernel's verify-only mock host through SYS_GUEST_CTL. yamguestd itself runs
+// under YAM_PROFILE_GUEST and cannot enable the mock.
+//
+//   vmware-probe probe
+//   vmware-probe mock on|off|reset
+//   vmware-probe mock set <guestinfo.key> <value>
+//   vmware-probe mock time <epoch-seconds>
+//   vmware-probe mock dump
+//   vmware-probe info <guestinfo.key>
+// ============================================================================
+import "yamos";
+
+extern fn yam_pal_guest_probe() -> int;
+extern fn yam_pal_guest_info_get(key: string) -> string;
+extern fn yam_pal_guest_mock_enable(on: int) -> int;
+extern fn yam_pal_guest_mock_reset() -> int;
+extern fn yam_pal_guest_mock_set_info(key: string, value: string) -> int;
+extern fn yam_pal_guest_mock_set_time(epoch: int) -> int;
+extern fn yam_pal_guest_mock_dump() -> string;
+
+fn hex_digit(n: int) -> string {
+    let xd = "0123456789abcdef";
+    let i = n & 15;
+    return xd.slice(i, i + 1);
+}
+
+fn hex32(v: int) -> string {
+    let out = "";
+    let shift = 28;
+    while shift >= 0 {
+        out = out + hex_digit(v >> shift);
+        shift = shift - 4;
+    }
+    return out;
+}
+
+fn parse_int(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 or c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("usage: vmware-probe <probe|mock|info> ...");
+        return 2;
+    }
+    let cmd = argv[0];
+
+    if cmd == "probe" {
+        let v = yam_pal_guest_probe();
+        if v < 0 {
+            println("VMWARE_PROBE backdoor=absent rc=" + string(v));
+            return 1;
+        }
+        println("VMWARE_PROBE backdoor=0x" + hex32(v) + " version=" + string(v));
+        return 0;
+    }
+
+    if cmd == "time" {
+        println("VMWARE_PROBE guest_time=" + string(yamos_unix_time()));
+        return 0;
+    }
+
+    if cmd == "info" {
+        if argv.len() < 2 {
+            println("VMWARE_PROBE error=missing_key");
+            return 2;
+        }
+        let v = yam_pal_guest_info_get(argv[1]);
+        println("VMWARE_PROBE info " + argv[1] + "=" + v);
+        return 0;
+    }
+
+    if cmd == "mock" {
+        if argv.len() < 2 {
+            println("VMWARE_PROBE error=missing_mock_op");
+            return 2;
+        }
+        let op = argv[1];
+        if op == "on" {
+            let rc = yam_pal_guest_mock_enable(1);
+            println("VMWARE_PROBE mock=on rc=" + string(rc));
+            return if rc == 0 { 0 } else { 1 };
+        }
+        if op == "off" {
+            let rc = yam_pal_guest_mock_enable(0);
+            println("VMWARE_PROBE mock=off rc=" + string(rc));
+            return if rc == 0 { 0 } else { 1 };
+        }
+        if op == "reset" {
+            let rc = yam_pal_guest_mock_reset();
+            println("VMWARE_PROBE mock=reset rc=" + string(rc));
+            return if rc == 0 { 0 } else { 1 };
+        }
+        if op == "set" {
+            if argv.len() < 4 {
+                println("VMWARE_PROBE error=missing_kv");
+                return 2;
+            }
+            let rc = yam_pal_guest_mock_set_info(argv[2], argv[3]);
+            println("VMWARE_PROBE mock_set " + argv[2] + " rc=" + string(rc));
+            return if rc == 0 { 0 } else { 1 };
+        }
+        if op == "time" {
+            if argv.len() < 3 {
+                println("VMWARE_PROBE error=missing_time");
+                return 2;
+            }
+            let ep = parse_int(argv[2], 0);
+            let rc = yam_pal_guest_mock_set_time(ep);
+            println("VMWARE_PROBE mock_time " + string(ep) + " rc=" + string(rc));
+            return if rc == 0 { 0 } else { 1 };
+        }
+        if op == "dump" {
+            let d = yam_pal_guest_mock_dump();
+            let n = 0;
+            for ln in d.split("\n") {
+                let s = ln.trim();
+                if s != "" {
+                    println("GUEST_MOCK_INFO " + s);
+                    n = n + 1;
+                }
+            }
+            println("VMWARE_PROBE mock_dump count=" + string(n));
+            return 0;
+        }
+        println("VMWARE_PROBE error=unknown_mock_op");
+        return 2;
+    }
+
+    println("VMWARE_PROBE error=unknown_command");
+    return 2;
+}
