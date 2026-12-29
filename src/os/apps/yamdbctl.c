@@ -1023,6 +1023,15 @@ static int cmd_db_backup(const conn_cfg_t *cfg, int argc, char **argv) {
     }
     int tcount = g_rctx.row_count > MAX_TABLES ? MAX_TABLES : g_rctx.row_count;
 
+    /* Emit DROP TABLE statements so backups restore cleanly over live state */
+    for (int i = 0; i < tcount; i++) {
+        if (!ident_valid(g_tbl_names[i])) continue;
+        if (strncmp(g_tbl_names[i], "ys_", 3) == 0) continue;
+        char dbuf[192];
+        usize dn = (usize)snprintf(dbuf, sizeof(dbuf), "DROP TABLE IF EXISTS \"%s\";\n", g_tbl_names[i]);
+        (void)write_all_fd(fd, dbuf, dn);
+    }
+
     /* Dump DDL statements recorded in ys_ddl directly to fd (no 64-byte truncation) */
     static res_ctx_t ddl_rc;
     rctx_init(&ddl_rc, 0);
@@ -1065,6 +1074,25 @@ static int cmd_db_restore(const conn_cfg_t *cfg, int argc, char **argv) {
     if (pg_exec_ctx(cfg->host, cfg->port, cfg->user, "ysbase", cfg->password, csql, &g_rctx) != 0) {
         return out_error(g_err[0] ? g_err : "create target database failed");
     }
+
+    /* Drop existing user tables so rows/tables added after the snapshot do not survive */
+    memset(g_tbl_names, 0, sizeof(g_tbl_names));
+    rctx_init(&g_rctx, 0);
+    g_rctx.collect_tables = 1;
+    if (pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password,
+                    "SELECT tablename, mode, live_rows, pk_column, index_count FROM ys_tables ORDER BY tablename",
+                    &g_rctx) == 0) {
+        int tcount = g_rctx.row_count > MAX_TABLES ? MAX_TABLES : g_rctx.row_count;
+        for (int i = 0; i < tcount; i++) {
+            if (!ident_valid(g_tbl_names[i])) continue;
+            if (strncmp(g_tbl_names[i], "ys_", 3) == 0) continue;
+            char dsql[192];
+            snprintf(dsql, sizeof(dsql), "DROP TABLE IF EXISTS \"%s\"", g_tbl_names[i]);
+            rctx_init(&g_rctx, 0);
+            (void)pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password, dsql, &g_rctx);
+        }
+    }
+
     const char *p = g_sql;
     int applied = 0;
     while ((p = next_sql_stmt(p, g_one_stmt, sizeof(g_one_stmt))) != NULL) {

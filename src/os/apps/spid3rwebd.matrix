@@ -581,6 +581,7 @@ fn short_str(s: string, n: int) -> string {
 }
 
 fn fmt_mode(m: int) -> string {
+    if m < 0 { return "-"; }
     let d0 = (m / 64) % 8;
     let d1 = (m / 8) % 8;
     let d2 = m % 8;

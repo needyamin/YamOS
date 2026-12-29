@@ -1658,27 +1658,100 @@ i64 elf_spawn_path_argv_envp(const char *path, int argc,
     return elf_spawn_path_argv_envp_ex(path, argc, argv, envp, NULL);
 }
 
+typedef struct {
+    const char *alias;
+    const char *target;
+    const char *subcmd;
+} elf_cli_alias_t;
+
+static const elf_cli_alias_t k_cli_aliases[] = {
+    { "git",        "/bin/yamgit",    NULL       },
+    { "ssh",        "/bin/yamssh-cli", NULL      },
+    { "ssh-keygen", "/bin/yamssh-cli", "keygen"  },
+    { "sftp",       "/bin/yamssh-cli", "sftp"    },
+    { "scp",        "/bin/yamssh-cli", "scp"     },
+    { "curl",       "/bin/yamcurl",   NULL       },
+    { "tar",        "/bin/yamtar",    "tar"      },
+    { "gzip",       "/bin/yamtar",    "gzip"     },
+    { "gunzip",     "/bin/yamtar",    "gunzip"   },
+    { "edit",       "/bin/yamedit",   NULL       },
+    { "nano",       "/bin/yamedit",   NULL       },
+    { "grep",       "/bin/yamutils",  "grep"     },
+    { "find",       "/bin/yamutils",  "find"     },
+    { "diff",       "/bin/yamutils",  "diff"     },
+    { "head",       "/bin/yamutils",  "head"     },
+    { "tail",       "/bin/yamutils",  "tail"     },
+    { "wc",         "/bin/yamutils",  "wc"       },
+    { "sort",       "/bin/yamutils",  "sort"     },
+    { "uniq",       "/bin/yamutils",  "uniq"     },
+    { "dig",        "/bin/yamutils",  "dig"      },
+    { "nslookup",   "/bin/yamutils",  "nslookup" },
+    { "sha256sum",  "/bin/yamutils",  "sha256sum"},
+    { "sha1sum",    "/bin/yamutils",  "sha1sum"  },
+    { "cp",         "/bin/yamutils",  "cp"       },
+    { "mv",         "/bin/yamutils",  "mv"       },
+    { "rm",         "/bin/yamutils",  "rm"       },
+    { "mkdir",      "/bin/yamutils",  "mkdir"    },
+    { "chmod",      "/bin/yamutils",  "chmod"    },
+    { "env",        "/bin/yamutils",  "env"      },
+    { NULL,         NULL,             NULL       },
+};
+
+static bool elf_resolve_with_alias(const char *name, int argc,
+                                   const char *const argv[],
+                                   char *resolved, usize resolved_cap,
+                                   const char *out_argv[BINFMT_MAX_ARGS + 1],
+                                   int *out_argc) {
+    if (!name || !*name || !resolved || resolved_cap == 0 || !out_argv || !out_argc)
+        return false;
+
+    const char *subcmd = NULL;
+    if (!elf_resolve_executable(name, resolved, resolved_cap)) {
+        const char *base = NULL;
+        if (!path_has_slash(name)) {
+            base = name;
+        } else if (strncmp(name, "/bin/", 5) == 0 && !path_has_slash(name + 5)) {
+            base = name + 5;
+        }
+        if (!base || !*base) return false;
+
+        const elf_cli_alias_t *hit = NULL;
+        for (usize i = 0; k_cli_aliases[i].alias != NULL; i++) {
+            if (strcmp(base, k_cli_aliases[i].alias) == 0) {
+                hit = &k_cli_aliases[i];
+                break;
+            }
+        }
+        if (!hit) return false;
+        if (!elf_resolve_executable(hit->target, resolved, resolved_cap)) return false;
+        subcmd = hit->subcmd;
+    }
+
+    int n = 0;
+    out_argv[n++] = resolved;
+    if (subcmd && n < BINFMT_MAX_ARGS) out_argv[n++] = subcmd;
+    if (argc > 1 && argv) {
+        for (int i = 1; i < argc && n < BINFMT_MAX_ARGS; i++) {
+            out_argv[n++] = argv[i];
+        }
+    }
+    out_argv[n] = NULL;
+    *out_argc = n;
+    return true;
+}
+
 i64 elf_spawn_resolved_capture(const char *name, int argc,
                                const char *const argv[],
                                const char *out_path) {
     char resolved[256];
-    if (!elf_resolve_executable(name, resolved, sizeof(resolved))) {
+    const char *fallback[BINFMT_MAX_ARGS + 1];
+    int out_argc = 0;
+    if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
+                                fallback, &out_argc)) {
         kprintf("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
         return -1;
     }
-
-    const char *fallback[33];
-    if (argc <= 0 || !argv) {
-        fallback[0] = resolved;
-        fallback[1] = NULL;
-        return elf_spawn_path_argv_envp_ex(resolved, 1, fallback, NULL, out_path);
-    }
-
-    fallback[0] = resolved;
-    int capped = argc > 32 ? 32 : argc;
-    for (int i = 1; i < capped; i++) fallback[i] = argv[i];
-    fallback[capped] = NULL;
-    return elf_spawn_path_argv_envp_ex(resolved, capped, fallback, NULL, out_path);
+    return elf_spawn_path_argv_envp_ex(resolved, out_argc, fallback, NULL, out_path);
 }
 
 i64 elf_spawn_resolved_capture_envp(const char *name, int argc,
@@ -1686,54 +1759,42 @@ i64 elf_spawn_resolved_capture_envp(const char *name, int argc,
                                    const char *const envp[],
                                    const char *out_path) {
     char resolved[256];
-    if (!elf_resolve_executable(name, resolved, sizeof(resolved))) {
+    const char *fallback[BINFMT_MAX_ARGS + 1];
+    int out_argc = 0;
+    if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
+                                fallback, &out_argc)) {
         return -1;
     }
-    const char *fallback[33];
-    if (argc <= 0 || !argv) {
-        fallback[0] = resolved;
-        fallback[1] = NULL;
-        return elf_spawn_path_argv_envp_ex(resolved, 1, fallback, envp, out_path);
-    }
-    fallback[0] = resolved;
-    int capped = argc > 32 ? 32 : argc;
-    for (int i = 1; i < capped; i++) fallback[i] = argv[i];
-    fallback[capped] = NULL;
-    return elf_spawn_path_argv_envp_ex(resolved, capped, fallback, envp, out_path);
+    return elf_spawn_path_argv_envp_ex(resolved, out_argc, fallback, envp, out_path);
 }
 
 i64 elf_spawn_resolved_argv_envp(const char *name, int argc,
                                  const char *const argv[],
                                  const char *const envp[]) {
     char resolved[256];
-    if (!elf_resolve_executable(name, resolved, sizeof(resolved))) {
+    const char *fallback[BINFMT_MAX_ARGS + 1];
+    int out_argc = 0;
+    if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
+                                fallback, &out_argc)) {
         kprintf("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
         return -1;
     }
-
-    const char *fallback[33];
-    if (argc <= 0 || !argv) {
-        fallback[0] = resolved;
-        fallback[1] = NULL;
-        return elf_spawn_path_argv_envp(resolved, 1, fallback, envp);
-    }
-
-    fallback[0] = resolved;
-    int capped = argc > 32 ? 32 : argc;
-    for (int i = 1; i < capped; i++) fallback[i] = argv[i];
-    fallback[capped] = NULL;
-    return elf_spawn_path_argv_envp(resolved, capped, fallback, envp);
+    return elf_spawn_path_argv_envp(resolved, out_argc, fallback, envp);
 }
 
 i64 elf_exec_resolved_argv_envp(const char *name, int argc,
                                 const char *const argv[],
                                 const char *const envp[]) {
     char resolved[256];
-    if (!elf_resolve_executable(name, resolved, sizeof(resolved))) {
+    const char *exec_argv[BINFMT_MAX_ARGS + 1];
+    int exec_argc = 0;
+    if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
+                                exec_argv, &exec_argc)) {
         kprintf("[ELF] exec resolve executable '%s' failed\n",
                 name ? name : "(null)");
         return -1;
     }
+    argc = exec_argc;
     int xrc = sys_exec_check(resolved);
     if (xrc < 0) {
         kprintf("[ELF] exec denied '%s' rc=%ld\n", resolved, (long)xrc);
@@ -1743,19 +1804,6 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     if (!feature_policy_check_elf_path(resolved, fp_cur ? fp_cur->id : 0, fp_cur ? fp_cur->uid : 0)) {
         kprintf("[POLICY] exec blocked '%s' (enable in /admin/features)\n", resolved);
         return -13; /* -EACCES */
-    }
-
-    const char *exec_argv[BINFMT_MAX_ARGS + 1];
-    if (argc <= 0 || !argv) {
-        exec_argv[0] = resolved;
-        exec_argv[1] = NULL;
-        argc = 1;
-    } else {
-        int capped = argc > BINFMT_MAX_ARGS ? BINFMT_MAX_ARGS : argc;
-        exec_argv[0] = resolved;
-        for (int i = 1; i < capped; i++) exec_argv[i] = argv[i];
-        exec_argv[capped] = NULL;
-        argc = capped;
     }
 
     usize size = 0;

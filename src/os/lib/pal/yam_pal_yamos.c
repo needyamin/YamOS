@@ -578,9 +578,9 @@ const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t s
     outbuf[0] = '\0';
     if (!cmd || !cmd[0]) return "-1:empty command";
 
-    /* Split whitespace-separated arguments cleanly in-place */
+    /* Split whitespace-separated arguments (supporting '...' and "...") cleanly in-place */
     static char argstore[1024];
-    char *argv[16];
+    char *argv[24];
     int argc = 0;
     size_t i = 0;
     while (cmd[i] && i + 1 < sizeof(argstore)) {
@@ -589,16 +589,23 @@ const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t s
     }
     argstore[i] = '\0';
     size_t pos = 0;
-    while (pos < i && argc < 15) {
+    while (pos < i && argc < 23) {
         while (pos < i && (argstore[pos] == ' ' || argstore[pos] == '\t' ||
                            argstore[pos] == '\n' || argstore[pos] == '\r')) {
             argstore[pos++] = '\0';
         }
         if (pos >= i) break;
-        argv[argc++] = &argstore[pos];
-        while (pos < i && argstore[pos] != ' ' && argstore[pos] != '\t' &&
-               argstore[pos] != '\n' && argstore[pos] != '\r') {
-            pos++;
+        if (argstore[pos] == '"' || argstore[pos] == '\'') {
+            char q = argstore[pos++];
+            argv[argc++] = &argstore[pos];
+            while (pos < i && argstore[pos] != q) pos++;
+            if (pos < i) argstore[pos++] = '\0';
+        } else {
+            argv[argc++] = &argstore[pos];
+            while (pos < i && argstore[pos] != ' ' && argstore[pos] != '\t' &&
+                   argstore[pos] != '\n' && argstore[pos] != '\r') {
+                pos++;
+            }
         }
     }
     if (argc == 0) return "-1:empty argv";
@@ -642,8 +649,14 @@ const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t s
             syscall4(SYS_CAP_CTL, YAM_CAP_OP_DROP, 5 /* YAM_CAP_MMIO */, 0xFF, 0);
         }
         const char *envp[2] = { "PATH=/bin:/usr/local/bin", NULL };
-        syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)argv[0], (uint64_t)(uintptr_t)argv,
-                 (uint64_t)(uintptr_t)envp);
+        int64_t erc = (int64_t)syscall3(SYS_EXECVE, (uint64_t)(uintptr_t)argv[0],
+                                        (uint64_t)(uintptr_t)argv,
+                                        (uint64_t)(uintptr_t)envp);
+        if (erc == -13) {
+            static const char msg[] = "blocked by feature policy (enable in /admin/features)\n";
+            syscall3(SYS_WRITE_FD, 2, (uint64_t)(uintptr_t)msg, (uint64_t)(sizeof(msg) - 1));
+            syscall1(SYS_EXIT, 126);
+        }
         syscall1(SYS_EXIT, 127);
     }
 

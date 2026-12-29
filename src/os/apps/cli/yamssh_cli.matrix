@@ -132,6 +132,10 @@ fn main() -> int {
         return cmd_known_hosts(argv, 1);
     }
     if first == "sftp" {
+        if argv.len() >= 2 && (argv[1] == "-h" || argv[1] == "--help" || argv[1] == "help") {
+            println("Usage: sftp [-P port] [-i key] [user@]host [ls|get|put|mkdir|rm] [arg1] [arg2]");
+            return 0;
+        }
         let port = 22;
         let key_path = default_home() + "/.ssh/id_ed25519";
         let kh_path = default_home() + "/.ssh/known_hosts";
@@ -170,6 +174,10 @@ fn main() -> int {
         return 0;
     }
     if first == "scp" {
+        if argv.len() >= 2 && (argv[1] == "-h" || argv[1] == "--help" || argv[1] == "help") {
+            println("Usage: scp [-P port] [-i key] <src> <dst>");
+            return 0;
+        }
         let port = 22;
         let key_path = default_home() + "/.ssh/id_ed25519";
         let kh_path = default_home() + "/.ssh/known_hosts";

@@ -724,7 +724,7 @@ fn exec_session_cmd(cmd: string, sess: map) -> list {
         return [0, "YamOS v1.1.0 (YamGraph resource graph x86_64)\n"];
     }
     if c == "help" {
-        return [0, "YamSSH built-ins: help, ver, uname, whoami, id, pwd, cd [dir], ls [dir], cat <file>, echo <text>, exit\nSystem binaries (/bin/*): yps, ytop, ymem, ynet, yconf, yfw, yaudit, yamctl, yamd, yamlog, yamwebctl\n"];
+        return [0, "YamSSH built-ins: help, ver, uname, whoami, id, pwd, cd [dir], ls [dir], cat <file>, echo <text>, exit\nDeveloper tools: git, ssh, sftp, scp, ssh-keygen, curl, tar, gzip, gunzip, edit, nano, grep, find, diff, head, tail, wc, sort, uniq, sha256sum, sha1sum, dig, nslookup, cp, mv, rm, mkdir, chmod, env\nSystem binaries (/bin/*): yps, ytop, ymem, ynet, yconf, yfw, yaudit, yamctl, yamd, yamlog, yamwebctl\n(Outbound tools can be toggled in /admin/features)\n"];
     }
     if c == "echo SSH_AGENT_OK" && sess["agent"] { return [0, "SSH_AGENT_OK\n"]; }
     if c == "echo" { return [0, "\n"]; }

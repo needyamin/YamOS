@@ -417,7 +417,38 @@ a.btn{color:var(--text)}
 
 /* Redesigned YamDB Studio IDE */
 .db-eng-bar{display:flex;align-items:stretch;gap:10px;margin-bottom:14px;flex-wrap:wrap}
-.db-eng-strip{flex:1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0}
+.db-eng-strip{flex:1;display:grid;grid-template-columns:1fr;gap:8px;min-width:0}
+
+/* Minimal Laravel-style Page Primitives */
+.lv-head{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:0 0 14px;margin-bottom:16px;border-bottom:1px solid var(--border)}
+.lv-head-l{min-width:0}
+.lv-head h2{margin:0;font-size:20px;font-weight:750;letter-spacing:-.02em;color:var(--text);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lv-head p{margin:4px 0 0;font-size:13px;color:var(--muted)}
+.lv-head-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lv-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.lv-stat{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.lv-stat-k{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.lv-stat-v{font-size:20px;font-weight:750;letter-spacing:-.02em;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lv-stat-s{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lv-stat-link{cursor:pointer;transition:border-color .15s,background .15s;text-decoration:none;color:inherit;text-align:left}
+.lv-stat-link:hover{border-color:var(--border2);background:var(--panel2)}
+.lv-section{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;margin-bottom:16px}
+.lv-section-h{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--panel)}
+.lv-section-h h3{margin:0;font-size:14px;font-weight:650;color:var(--text);display:flex;align-items:center;gap:8px}
+.lv-section-b{padding:16px}
+.lv-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.lv-details{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);padding:0;overflow:hidden;margin-bottom:16px}
+.lv-details>summary{padding:12px 16px;cursor:pointer;font-weight:650;font-size:13.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;user-select:none}
+.lv-details>summary::-webkit-details-marker{display:none}
+.lv-details[open]>summary{border-bottom:1px solid var(--border);background:var(--panel2)}
+.lv-details-b{padding:16px}
+.lv-empty{padding:28px 18px;text-align:center;color:var(--muted);font-size:13px}
+.lv-empty b{display:block;font-size:14.5px;color:var(--text);margin-bottom:4px}
+.lv-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lv-url{color:var(--sky);text-decoration:none;font-family:var(--mono);font-size:12px}
+.lv-url:hover{text-decoration:underline}
+@media(max-width:1180px){.lv-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){.lv-stats{grid-template-columns:1fr}.lv-head{align-items:flex-start}}
 .db-eng-pill{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s;min-width:0}
 .db-eng-pill:hover{border-color:var(--border2);background:var(--panel2)}
 .db-eng-pill.active{border-color:var(--accent);background:var(--panel2);box-shadow:0 0 0 1px var(--accent) inset}
@@ -3193,7 +3224,7 @@ async function loadLogs(silent){
 function loadConsole(){
   S.renderedTab='console';
   var ctx=S.conCtx||'';
-  var chips=['help','ls /','ps','services','net','df','mem','mounts','spid3r-hello','pwd','yamstackctl graph status','yamstackctl graph orphans','yamstackctl plan site.delete example.local'];
+  var chips=['help','ls /','ps','services','net','df','mem','mounts','git --help','ssh --help','curl --help','env','spid3r-hello','pwd','yamstackctl graph status','yamstackctl graph orphans','yamstackctl plan site.delete example.local'];
   $('viewRoot').innerHTML =
     '<div class="card"><div class="card-h"><h3>YamOS Command Console</h3>'+
       '<div class="row"><select id="termCtx" aria-label="Console context" title="Command context"><option value="">Loading contexts…</option></select>'+
@@ -3215,7 +3246,9 @@ function loadConsole(){
     if(!b) return;
     var cur=S.conCtx||'';
     b.innerHTML = cur ? ('<span class="badge b-warn">Site context</span> Working directory and environment loaded from site <b class="mono">'+esc(cur)+'</b> (secrets are passed to child processes, never printed).')
-                      : '<span class="badge b-info">System context</span> Commands run with the persisted per-session working directory.';
+                      : '<span class="badge b-info">System context</span> Commands run with the persisted per-session working directory. Standard aliases (<span class="mono">git</span>, <span class="mono">ssh</span>, <span class="mono">sftp</span>, <span class="mono">scp</span>, <span class="mono">curl</span>, <span class="mono">tar</span>, <span class="mono">grep</span>, <span class="mono">env</span>…) are supported; outbound tools can be toggled in <a href="/admin/features" data-nav="features">Features &amp; Policy</a>.';
+    var navLnk = b.querySelector('a[data-nav="features"]');
+    if(navLnk) navLnk.onclick = function(ev){ ev.preventDefault(); navigate('features', {}); };
   }
   updCtxBanner();
   api('/api/admin/apps').then(function(d){
@@ -3300,7 +3333,7 @@ function loadConsole(){
       }
       /* Automatic post-command reconciler for mutating-looking commands. */
       var mutating=/\b(delete|rm|remove|create|start|stop|restart|enable|disable|drop|restore|rollback|upgrade|install|pin|unpin|link|unlink|publish|unpublish|apply|flush|set|kill|signal)\b/i.test(cmd);
-      var readonlyCmd=/^\s*(yamstackctl\s+(plan|graph\s+(status|orphans)|job\s+(list|status)|recovery\s+list|ping)|help|ver|uname|uptime|hostname|whoami|mem|ps|services|net|df|mounts|pwd|ls|cat)\b/i.test(cmd);
+      var readonlyCmd=/^\s*(yamstackctl\s+(plan|graph\s+(status|orphans)|job\s+(list|status)|recovery\s+list|ping)|git\s+((-C\s+\S+\s+)?(status|log|diff|branch|tag|version|--help|-h|help))|(ssh|sftp|scp|curl)\s+(--help|-h|help)|grep|find|diff|head|tail|wc|sort|uniq|dig|nslookup|sha256sum|sha1sum|env|help|ver|uname|uptime|hostname|whoami|mem|ps|services|net|df|mounts|pwd|ls|cat)\b/i.test(cmd);
       if(mutating && !readonlyCmd && !ro){
         try{
           var rec=await api('/api/admin/reconcile',{method:'POST',body:{}});
@@ -3326,9 +3359,10 @@ async function waitForWebStack(){
   }
 }
 
-function appsWebBase(){ return (window.location.protocol||'http:') + '//' + (window.location.hostname||'127.0.0.1') + ':8080'; }
+function appsWebPort(){ return (window.location.port==='8080') ? '8081' : '8080'; }
+function appsWebBase(){ return (window.location.protocol||'http:') + '//' + (window.location.hostname||'127.0.0.1') + ':' + appsWebPort(); }
 function siteOpenUrl(host){ return appsWebBase() + '/site/' + encodeURIComponent(host) + '/'; }
-function siteLocalUrl(host){ if(/\.localhost$/i.test(host)) return 'http://' + host + ':8080/'; return siteOpenUrl(host); }
+function siteLocalUrl(host){ if(/\.localhost$/i.test(host)) return (window.location.protocol||'http:') + '//' + host + ':' + appsWebPort() + '/'; return siteOpenUrl(host); }
 function stateBadge(st){
   var cls = st==='active'?'b-ok':(st==='maintenance'?'b-warn':(st==='degraded'?'b-err':(st==='stopped'?'b-info':'b-warn')));
   var label = st ? String(st).charAt(0).toUpperCase()+String(st).slice(1) : 'Unknown';
@@ -3338,7 +3372,7 @@ function ownPill(o){
   var x = String(o||'standalone');
   var cls = x==='owned'?'b-ok':(x==='shared'?'b-info':(x==='external'?'b-warn':'b-info'));
   var label = x==='owned'?'Owned':(x==='shared'?'Shared':(x==='external'?'External':(x==='none'?'None':'Standalone')));
-  return '<span class="ds-pill">'+esc(label)+'</span><span class="badge '+cls+'" style="margin-left:4px">'+esc(x)+'</span>';
+  return '<span class="badge '+cls+'">'+esc(label)+'</span>';
 }
 function dbTargetParams(){
   if(S.db.dbUrn) return {db_urn:S.db.dbUrn};
@@ -3393,123 +3427,119 @@ async function loadApps(silent){
   var s3w = null; try{ s3w = await api('/api/admin/apps/spid3rweb/status'); }catch(e){}
   var st = d.stack || {};
   var proxyUp = !!(st.yamweb && st.yamweb.running);
+  var ysUp = !!(st.ysbased && st.ysbased.running);
   var sum = d.summary || {};
   var sites = d.sites || [];
   var tinfo = (tun && tun.result && tun.result.state) ? tun.result : ((tun&&tun.state)?tun:{});
   var tunOn = !!(tinfo.enabled);
   var s3winfo = (s3w && s3w.daemon) ? s3w.daemon : {};
-  var binOpts = (d.binaries||['/bin/yamweb-app']).map(function(b){ return '<option value="'+esc(b)+'">'+esc(b)+'</option>'; }).join('');
-
-  var summaryStrip =
-    '<div class="card" id="appsSummary" style="margin-bottom:14px"><div class="card-h"><h3>Spid3rWeb Apps</h3>' +
-      '<div class="row"><button id="appReload" class="sm" type="button">Reload Proxy</button>' +
-      '<button id="appStartStack" class="primary sm" type="button"'+(proxyUp?' style="display:none"':'')+'>Start YamWeb</button>' +
-      '<button id="newSiteBtn" class="primary sm" type="button">+ New website</button></div></div>' +
-      '<div class="row" style="gap:14px;flex-wrap:wrap;align-items:center">' +
-        '<div><span class="dim">YamWeb proxy:</span> '+(proxyUp?'<span class="badge b-ok">RUNNING</span>':'<span class="badge b-err">STOPPED</span>')+' <span class="mono dim">:8080/:443</span></div>' +
-        '<div><span class="dim">Sites:</span> <b>'+esc(String(sum.total||sites.length))+'</b> <span class="dim">('+esc(String(sum.active||0))+' active, '+esc(String(sum.maintenance||0))+' maintenance, '+esc(String(sum.degraded||0))+' degraded, '+esc(String(sum.stopped||0))+' stopped)</span></div>' +
-        '<div><span class="dim">YamFS:</span> <span class="badge b-info">rootfs</span></div>' +
-        '<button class="chip" type="button" id="chipUpdates">Update Center: '+esc(s3winfo.channel||'stable')+' &middot; '+esc(s3winfo.version||'not installed')+' &rarr;</button>' +
-        '<button class="chip" type="button" id="chipTunnel">YamTunnel: '+(tunOn?'connected':'off')+' &middot; '+esc(String(sum.published||0))+' published &rarr;</button>' +
-      '</div></div>';
-
-  var stoppedBanner = proxyUp ? '' : '<div class="alert" role="alert" style="margin-bottom:12px">YamWeb front proxy is stopped &mdash; '+esc(String(sites.length))+' site(s) unreachable publicly. <button class="sm" type="button" id="appStartStack2">Start YamWeb</button></div>';
-  var legacySites = sites.filter(function(sx){ return !!sx.needs_isolation; });
-  var legacyBanner = legacySites.length ? ('<div class="alert" role="status" style="margin-bottom:12px;font-size:12.5px"><b>Legacy sites need isolation ('+legacySites.length+')</b> &mdash; these migrated sites still share a legacy database or shared worker. '+
-      legacySites.map(function(sx){ return '<button type="button" class="sm primary" data-isolate="'+esc(sx.host)+'" title="'+esc(sx.isolation_reason||'')+'">Isolate '+esc(sx.host)+'</button>'; }).join(' ')+'</div>') : '';
   var appTotal = (d.total!==undefined) ? Number(d.total) : sites.length;
-  var pager = '<div class="row" id="appsPager" style="justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap">'+
-    '<span class="dim" style="font-size:12px">Showing '+esc(String(sites.length))+' of '+esc(String(appTotal))+' site(s) &middot; page '+esc(String(S.apps.page+1))+' (page size '+esc(String(S.apps.limit))+')</span>'+
-    '<span class="row" style="gap:4px"><button class="sm" id="appPrev" type="button"'+(S.apps.page<=0?' disabled':'')+'>Previous</button><button class="sm" id="appNext" type="button'+'"'+(!d.has_more?' disabled':'')+'>Next</button></span></div>';
+
+  var pageHead =
+    '<div class="lv-head" id="appsSummary">' +
+      '<div class="lv-head-l"><h2>Spid3rWeb Apps</h2><p>Manage deployed websites, YamWeb reverse proxy, and isolated YSBASE databases.</p></div>' +
+      '<div class="lv-head-r">' +
+        '<button id="appReload" class="sm" type="button">Reload Proxy</button>' +
+        (!proxyUp ? '<button id="appStartStack" class="sm" type="button">Start YamWeb</button>' : '') +
+        '<button id="newSiteBtn" class="primary sm" type="button">+ New Website</button>' +
+      '</div>' +
+    '</div>';
+
+  var statStrip =
+    '<div class="lv-stats">' +
+      '<div class="lv-stat"><div class="lv-stat-k">YamWeb Proxy '+(proxyUp?'<span class="badge b-ok">Running</span>':'<span class="badge b-err">Stopped</span>')+'</div><div class="lv-stat-v mono">:'+esc(appsWebPort())+'</div><div class="lv-stat-s">Local proxy &middot; guest :8080/:443</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Websites</div><div class="lv-stat-v num">'+esc(String(sum.total||sites.length))+'</div><div class="lv-stat-s">'+esc(String(sum.active||0))+' active &middot; '+esc(String(sum.stopped||0))+' stopped</div></div>' +
+      '<button type="button" class="lv-stat lv-stat-link" id="chipDb"><div class="lv-stat-k">YSBASE Engine '+(ysUp?'<span class="badge b-ok">Online</span>':'<span class="badge b-warn">Stopped</span>')+'</div><div class="lv-stat-v mono">:5432</div><div class="lv-stat-s">SQL + RESP cache (:6379) &rarr;</div></button>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Platform</div><div class="lv-stat-v" style="font-size:15px">'+esc(s3winfo.version||'v1.1.0')+'</div><div class="lv-stat-s"><button class="chip" type="button" id="chipUpdates" style="margin:0">Updates: '+esc(s3winfo.channel||'stable')+' &rarr;</button><button class="chip" type="button" id="chipTunnel" style="margin:0">Tunnel: '+(tunOn?'on':'off')+' &rarr;</button></div></div>' +
+    '</div>';
+
+  var stoppedBanner = proxyUp ? '' : '<div class="alert" role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span><b>YamWeb front proxy is stopped</b> &mdash; sites are unreachable until started.</span><button class="sm primary" type="button" id="appStartStack2">Start YamWeb</button></div>';
+  var legacySites = sites.filter(function(sx){ return !!sx.needs_isolation; });
+  var legacyBanner = legacySites.length ? ('<div class="alert" role="status" style="font-size:12.5px"><b>Legacy sites need isolation ('+legacySites.length+')</b> &mdash; '+
+      legacySites.map(function(sx){ return '<button type="button" class="sm primary" data-isolate="'+esc(sx.host)+'" title="'+esc(sx.isolation_reason||'')+'">Isolate '+esc(sx.host)+'</button>'; }).join(' ')+'</div>') : '';
+
+  var pager = '<div class="row" id="appsPager" style="justify-content:space-between;align-items:center;padding:12px 16px;border-top:1px solid var(--border);gap:8px;flex-wrap:wrap">'+
+    '<span class="dim" style="font-size:12px">Showing '+esc(String(sites.length))+' of '+esc(String(appTotal))+' site(s) &middot; page '+esc(String(S.apps.page+1))+'</span>'+
+    '<span class="row" style="gap:6px"><button class="sm" id="appPrev" type="button"'+(S.apps.page<=0?' disabled':'')+'>Previous</button><button class="sm" id="appNext" type="button"'+(!d.has_more?' disabled':'')+'>Next</button></span></div>';
 
   function rowHtml(s){
     var drift = s.drift||[];
     var badges = stateBadge(s.state);
     if(s.maintenance) badges += ' <span class="badge b-warn">Maintenance</span>';
-    if(drift.indexOf('legacy_shared_db')!==-1) badges += ' <span class="badge b-warn" title="Uses the shared legacy yamos database">Legacy shared DB</span>';
+    if(drift.indexOf('legacy_shared_db')!==-1) badges += ' <span class="badge b-warn" title="Uses the shared legacy yamos database">Legacy DB</span>';
     if(drift.length && drift.indexOf('legacy_shared_db')===-1) badges += ' <span class="badge b-err" title="'+esc(drift.join(', '))+'">Drift</span>';
-    var runtime = '<span class="live-dot'+(s.worker_pid>0?' pulse':'')+'" style="display:inline-block;margin-right:5px;background:'+(s.worker_pid>0?'var(--ok)':'var(--warn)')+'"></span><span class="mono">127.0.0.1:'+esc(String(s.port||0))+'</span><div class="dim" style="font-size:11px">'+esc(s.worker_unit||'')+' &middot; '+esc(s.worker_state||'unknown')+'</div>';
+    var runtime = '<div class="row" style="gap:6px"><span class="live-dot'+(s.worker_pid>0?' pulse':'')+'" style="background:'+(s.worker_pid>0?'var(--ok)':'var(--warn)')+'"></span><span class="mono">127.0.0.1:'+esc(String(s.port||0))+'</span></div><div class="dim" style="font-size:11px;margin-top:2px">'+esc(s.worker_state||'stopped')+(s.worker_pid>0?(' &middot; pid '+esc(String(s.worker_pid))):'')+'</div>';
     var dbcell = '';
     if(s.db_driver && s.db_driver!=='none'){
-      dbcell = '<span class="badge b-info">'+esc(s.db_driver)+'</span> <span class="mono">'+esc(s.db_name||'')+'</span> '+ownPill(s.db_ownership) +
-        ' <button class="sm" type="button" data-opendb-urn="'+esc(s.db_urn||'')+'" title="Open exact database in YamDB Studio">Open in Studio</button>' +
-        (s.db_linked_count>1?'<div class="dim" style="font-size:11px">Shared by '+esc(String(s.db_linked_count))+' sites</div>':'');
-    } else { dbcell = '<span class="dim">No database</span>'; }
-    var access = '<span class="badge '+(s.tls==='acme'?'b-ok':'b-info')+'">TLS '+esc(s.tls||'local')+'</span> <span class="badge '+(s.waf==='on'?'b-ok':'b-warn')+'">WAF '+esc(s.waf||'on')+'</span> ' +
-      (s.published?'<span class="badge b-ok">Published via YamTunnel</span>':'<span class="badge b-info">Local only</span>');
-    var act = '<div class="row" style="gap:4px;flex-wrap:wrap">' +
-      '<button class="sm primary" type="button" data-ws="'+esc(s.host)+'">Workspace</button>' +
+      dbcell = '<div class="row" style="gap:6px"><span class="mono" style="font-weight:600">'+esc(s.db_name||'')+'</span> '+ownPill(s.db_ownership)+'</div>' +
+        '<div style="margin-top:4px"><button class="xs" type="button" data-opendb-urn="'+esc(s.db_urn||'')+'" data-opendb-name="'+esc(s.db_name||'')+'" title="Open in YamDB Studio">Open in Studio &rarr;</button>' +
+        (s.db_linked_count>1?' <span class="dim" style="font-size:11px">('+esc(String(s.db_linked_count))+' sites)</span>':'')+'</div>';
+    } else { dbcell = '<span class="dim">Static (no DB)</span>'; }
+    var access = '<div class="row" style="gap:5px"><span class="badge '+(s.tls==='acme'?'b-ok':'b-info')+'">TLS '+esc(s.tls||'local')+'</span><span class="badge '+(s.waf==='on'?'b-ok':'b-warn')+'">WAF '+esc(s.waf||'on')+'</span></div>' +
+      '<div class="dim" style="font-size:11px;margin-top:3px">'+(s.published?'Published via YamTunnel':'Local only')+'</div>';
+    var act = '<div class="lv-actions">' +
+      '<button class="sm primary" type="button" data-ws="'+esc(s.host)+'">Manage</button>' +
       '<a class="btn sm" href="'+esc(siteLocalUrl(s.host))+'" target="_blank" rel="noopener noreferrer">Open &#8599;</a>' +
-      '<button class="sm" type="button" data-site-act="'+(s.worker_pid>0?'stop':'start')+'" data-host="'+esc(s.host)+'">'+(s.worker_pid>0?'Stop worker':'Start')+'</button>' +
-      '<button class="sm" type="button" data-site-act="'+(s.maintenance?'maintenance_off':'maintenance_on')+'" data-host="'+esc(s.host)+'">'+(s.maintenance?'End maintenance':'Maintenance')+'</button>' +
+      '<button class="sm" type="button" data-site-act="'+(s.worker_pid>0?'stop':'start')+'" data-host="'+esc(s.host)+'">'+(s.worker_pid>0?'Stop':'Start')+'</button>' +
       '<button class="sm" type="button" data-site-act="restart" data-host="'+esc(s.host)+'">Restart</button>' +
-      '<button class="sm danger" type="button" data-delapp="'+esc(s.host)+'">Delete&hellip;</button></div>';
+      '<button class="sm danger" type="button" data-delapp="'+esc(s.host)+'">Delete</button></div>';
     return '<tr data-site-row="'+esc(s.host)+'">' +
-      '<td><a href="#" data-ws="'+esc(s.host)+'" style="color:var(--accent2);font-weight:700;text-decoration:none" class="mono">'+esc(s.host)+'</a> <span class="dim">('+esc(String((s.aliases||[]).length))+' aliases)</span><div>'+badges+'</div></td>' +
+      '<td><a href="#" data-ws="'+esc(s.host)+'" style="color:var(--accent2);font-weight:700;text-decoration:none" class="mono">'+esc(s.host)+'</a><div style="margin-top:4px">'+badges+'</div></td>' +
       '<td>'+runtime+'</td><td>'+dbcell+'</td><td>'+access+'</td><td>'+act+'</td></tr>';
   }
   var filtered = appFilteredSites(sites);
-  var siteRows = filtered.map(rowHtml).join('') || '<tr><td colspan="5" class="muted">No websites match the current filters.</td></tr>';
+  var siteRows = filtered.map(rowHtml).join('') || '<tr><td colspan="5" class="lv-empty">'+(sites.length?'No websites match your filter.':'<b>No websites yet</b>Deploy your first Spid3rWeb site with an isolated YSBASE database.<div style="margin-top:12px"><button class="primary sm" type="button" id="firstSiteBtn">+ Create Your First Website</button></div>')+'</td></tr>';
   var recRows = (S.apps.recovery||[]).map(function(r){
     var contents = [];
-    if(r.has_db_backup) contents.push('DB '+esc(r.db_name||'')+' snapshot ('+esc(r.integrity||'ok')+')');
-    contents.push('site manifest');
-    contents.push('doc_root archive');
-    contents.push('0600 secrets.env');
-    if(r.has_env_public) contents.push('env.public');
-    var ready = (r.ready!==false) ? '<span class="badge b-ok">verified ready</span>' : '<span class="badge b-err">not ready</span>';
+    if(r.has_db_backup) contents.push('DB '+esc(r.db_name||'')+' ('+esc(r.integrity||'ok')+')');
+    contents.push('manifest', 'doc_root', '0600 secrets');
+    var ready = (r.ready!==false) ? '<span class="badge b-ok">ready</span>' : '<span class="badge b-err">not ready</span>';
     return '<tr><td class="mono">'+esc(r.host)+' '+ready+'</td><td>'+fmtAge(r.created_ms)+' ago</td><td class="dim">'+contents.join(' &middot; ')+'</td>' +
-      '<td class="dim mono">'+esc(String(r.expires_ms||''))+'</td>' +
-      '<td><div class="row" style="gap:4px"><button class="sm primary" type="button" data-rec-restore="'+esc(r.urn)+'">Restore</button>' +
-      '<button class="sm" type="button" data-rec-restore-rotate="'+esc(r.urn)+'" title="Restore and mint a new APP_KEY">Restore + rotate APP_KEY</button>' +
-      '<button class="sm danger" type="button" data-rec-purge="'+esc(r.urn)+'">Purge now</button></div></td></tr>';
+      '<td><div class="lv-actions"><button class="sm primary" type="button" data-rec-restore="'+esc(r.urn)+'">Restore</button>' +
+      '<button class="sm" type="button" data-rec-restore-rotate="'+esc(r.urn)+'" title="Restore and mint a new APP_KEY">Restore + Rotate Key</button>' +
+      '<button class="sm danger" type="button" data-rec-purge="'+esc(r.urn)+'">Purge</button></div></td></tr>';
   }).join('');
   var recoveryStrip =
-    '<details class="card" id="recoveryStrip" style="margin-top:14px"'+(S.apps.showRecovery?' open':'')+'><summary style="cursor:pointer;font-weight:700">Recently deleted (7-day recovery) ('+(S.apps.recovery||[]).length+')</summary>' +
-      ((S.apps.recovery||[]).length ? '<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Site</th><th>Deleted</th><th>Snapshot contents</th><th>Expires (ms)</th><th>Actions</th></tr></thead><tbody>'+recRows+'</tbody></table></div>'
-        : '<div class="muted" style="padding:8px 0;font-size:12.5px">No deleted sites in the recovery bin.</div>') + '</details>';
+    '<details class="lv-details" id="recoveryStrip"'+(S.apps.showRecovery?' open':'')+'><summary><span>Recently deleted (7-day recovery)</span><span class="badge b-info">'+String((S.apps.recovery||[]).length)+'</span></summary>' +
+      '<div class="lv-details-b">' +
+      ((S.apps.recovery||[]).length ? '<div class="table-wrap" style="border-radius:8px"><table><thead><tr><th>Site</th><th>Deleted</th><th>Snapshot contents</th><th>Actions</th></tr></thead><tbody>'+recRows+'</tbody></table></div>'
+        : '<div class="muted" style="font-size:12.5px">No deleted sites in the recovery bin.</div>') + '</div></details>';
 
-  var emptyHero = sites.length ? '' :
-    '<div class="ds-empty" style="padding:26px;text-align:center"><h3 style="margin:0 0 6px">No websites yet</h3>' +
-    '<p class="muted" style="margin:0 0 12px">Domain &rarr; isolated Database &rarr; Live site with automatic backup.</p>' +
-    '<button class="primary" type="button" id="firstSiteBtn">Create your first website</button></div>';
-
-  $('viewRoot').innerHTML = summaryStrip + stoppedBanner + legacyBanner +
-    '<div class="card"><div class="card-h"><h3>Websites ('+filtered.length+'/'+sites.length+')</h3>' +
-      '<div class="row">' +
-        '<input id="appsQ" placeholder="Search host&hellip;" value="'+esc(S.apps.q||'')+'" style="width:170px">' +
-        '<select id="appsFStatus"><option value="">All states</option>'+['active','maintenance','degraded','stopped'].map(function(x){ return '<option value="'+x+'"'+(S.apps.fStatus===x?' selected':'')+'>'+x+'</option>'; }).join('')+'</select>' +
-        '<select id="appsFEngine"><option value="">All engines</option>'+['ysbase','none'].map(function(x){ return '<option value="'+x+'"'+(S.apps.fEngine===x?' selected':'')+'>'+x+'</option>'; }).join('')+'</select>' +
-        '<select id="appsFOwn"><option value="">All ownership</option>'+['owned','shared','external'].map(function(x){ return '<option value="'+x+'"'+(S.apps.fOwn===x?' selected':'')+'>'+x+'</option>'; }).join('')+'</select>' +
-        '<select id="appsFExp"><option value="">Any exposure</option><option value="local"'+(S.apps.fExp==='local'?' selected':'')+'>Local only</option><option value="published"'+(S.apps.fExp==='published'?' selected':'')+'>YamTunnel published</option></select>' +
-      '</div></div>' + emptyHero +
-      '<div class="table-wrap"><table><thead><tr><th>Site</th><th>Runtime</th><th>Database</th><th>Access &amp; TLS</th><th>Actions</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>'+pager+'</div>' +
+  $('viewRoot').innerHTML = pageHead + statStrip + stoppedBanner + legacyBanner +
+    '<div class="lv-section"><div class="lv-section-h"><h3>Websites <span class="badge b-info">'+filtered.length+'</span></h3>' +
+      '<div class="lv-toolbar">' +
+        '<input id="appsQ" placeholder="Search domain&hellip;" value="'+esc(S.apps.q||'')+'" style="width:180px;padding:6px 10px;font-size:12.5px">' +
+        '<select id="appsFStatus" style="padding:6px 8px;font-size:12px"><option value="">All states</option>'+['active','maintenance','degraded','stopped'].map(function(x){ return '<option value="'+x+'"'+(S.apps.fStatus===x?' selected':'')+'>'+x+'</option>'; }).join('')+'</select>' +
+        '<select id="appsFOwn" style="padding:6px 8px;font-size:12px"><option value="">All ownership</option>'+['owned','shared','external'].map(function(x){ return '<option value="'+x+'"'+(S.apps.fOwn===x?' selected':'')+'>'+x+'</option>'; }).join('')+'</select>' +
+        '<select id="appsFExp" style="padding:6px 8px;font-size:12px"><option value="">Any exposure</option><option value="local"'+(S.apps.fExp==='local'?' selected':'')+'>Local only</option><option value="published"'+(S.apps.fExp==='published'?' selected':'')+'>Published</option></select>' +
+      '</div></div>' +
+      '<div class="table-wrap" style="border:0;border-radius:0"><table><thead><tr><th>Site</th><th>Runtime</th><th>Database</th><th>Access</th><th>Actions</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>'+pager+'</div>' +
     recoveryStrip;
 
   function refreshList(){ loadApps(); }
   if($('appStartStack')) $('appStartStack').onclick=async function(){
-    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'Stack started'); await waitForWebStack(); refreshList(); }catch(e){ toast(e.message,true); }
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'YamWeb started'); await waitForWebStack(); refreshList(); }catch(e){ toast(e.message,true); }
   };
   if($('appStartStack2')) $('appStartStack2').onclick=async function(){
-    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'Stack started'); await waitForWebStack(); refreshList(); }catch(e){ toast(e.message,true); }
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'start_stack'}}); toast(r.message||'YamWeb started'); await waitForWebStack(); refreshList(); }catch(e){ toast(e.message,true); }
   };
   $('appReload').onclick=async function(){
-    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'reload'}}); toast(r.message||'Reload queued'); }catch(e){ toast(e.message,true); }
+    try{ var r=await api('/api/admin/apps/action',{method:'POST',body:{action:'reload'}}); toast(r.message||'Proxy reloaded'); }catch(e){ toast(e.message,true); }
   };
   $('newSiteBtn').onclick=function(){ navigate('apps',{new:'1'}); };
   if($('firstSiteBtn')) $('firstSiteBtn').onclick=function(){ navigate('apps',{new:'1'}); };
+  if($('chipDb')) $('chipDb').onclick=function(){ navigate('databases',{engine:'ysbase'}); };
   if($('chipUpdates')) $('chipUpdates').onclick=function(){ navigate('updates',{}); };
   if($('chipTunnel')) $('chipTunnel').onclick=function(){ navigate('remote',{}); };
   $('appsQ').oninput=function(){ S.apps.q=this.value; var pos=this.selectionStart; refreshList(); setTimeout(function(){ var el=$('appsQ'); if(el){ el.focus(); try{ el.setSelectionRange(pos,pos); }catch(e){} } },0); };
   $('appsFStatus').onchange=function(){ S.apps.fStatus=this.value; refreshList(); };
-  $('appsFEngine').onchange=function(){ S.apps.fEngine=this.value; refreshList(); };
   $('appsFOwn').onchange=function(){ S.apps.fOwn=this.value; refreshList(); };
   $('appsFExp').onchange=function(){ S.apps.fExp=this.value; refreshList(); };
   $('viewRoot').querySelectorAll('[data-ws]').forEach(function(a){
-    a.onclick=function(ev){ ev.preventDefault(); var h=a.dataset.ws; navigate('apps',{host:h, view:'overview'}); };
+    a.onclick=function(ev){ ev.preventDefault(); navigate('apps',{host:a.dataset.ws, view:'overview'}); };
   });
   $('viewRoot').querySelectorAll('[data-opendb-urn]').forEach(function(b){
-    b.onclick=function(){ var u=b.dataset.opendbUrn; if(!u) return; navigate('databases',{db_urn:u}); };
+    b.onclick=function(){ var u=b.dataset.opendbUrn, nm=b.dataset.opendbName||''; if(!u) return; navigate('databases',{engine:'ysbase', db_urn:u, database:nm}); };
   });
   $('viewRoot').querySelectorAll('[data-site-act]').forEach(function(b){
     b.onclick=async function(){
@@ -3560,12 +3590,12 @@ async function loadApps(silent){
 function renderWorkspaceMissing(host, err){
   S.renderedTab='apps';
   $('viewRoot').innerHTML =
-    '<div class="card"><div class="card-h"><h3>Site workspace: <span class="mono">'+esc(host)+'</span></h3>' +
-      '<div class="row"><button class="sm" type="button" id="wsBack">Back to Websites</button><button class="sm primary" type="button" id="wsBack2">Back to Websites</button></div></div>' +
-      '<div class="alert" role="alert"><b>This site was deleted or no longer exists.</b> '+(S.apps.wsDeleted?('Detected '+fmtAge(S.apps.wsDeleted.at)+' ago.'):'')+' Action buttons are disabled for this read-only view. '+esc(err||'')+'</div>' +
-      '<p class="muted" style="font-size:12.5px">If it was deleted recently, you can restore it from <b>Recently deleted (7-day recovery)</b> on the Websites page.</p></div>';
+    '<div class="lv-head"><div class="lv-head-l"><h2 class="mono">'+esc(host)+'</h2><p>This site was deleted or no longer exists.</p></div>' +
+      '<div class="lv-head-r"><button class="sm primary" type="button" id="wsBack">&larr; Back to Websites</button></div></div>' +
+    '<div class="lv-section"><div class="lv-section-b">' +
+      '<div class="alert" role="alert"><b>Site unavailable.</b> '+(S.apps.wsDeleted?('Detected '+fmtAge(S.apps.wsDeleted.at)+' ago.'):'')+' '+esc(err||'')+'</div>' +
+      '<p class="muted" style="font-size:13px;margin:0">If it was deleted recently, restore it from <b>Recently deleted (7-day recovery)</b> on the Websites page.</p></div></div>';
   if($('wsBack')) $('wsBack').onclick=function(){ S.apps.wsHost=''; S.apps.wsDeleted=null; navigate('apps',{}); };
-  if($('wsBack2')) $('wsBack2').onclick=function(){ S.apps.wsHost=''; S.apps.wsDeleted=null; navigate('apps',{}); };
 }
 
 async function loadSiteWorkspace(host, view, quiet){
@@ -3876,8 +3906,8 @@ async function renderSiteWizard(){
       '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="sm" type="button" id="wizCancel">Cancel</button><button class="sm primary" type="button" id="wizNext">Next: Database &rarr;</button></div>';
   } else if(w.step===2){
     var staticTpl=(w.template==='static');
-    var ownedOpts='<option value="owned"'+(w.dbChoice==='owned'?' checked':'')+'>Create a dedicated new database (recommended &mdash; deleted together with this site)</option>';
-    var dbList=(dbs.databases||[]).map(function(x){ return '<option value="'+esc(x.db_urn||('urn:yamos:db:'+x.name))+'"'+(w.existingDb===('urn:yamos:db:'+x.name)?' selected':'')+'>'+esc(x.name)+' ('+esc(x.engine)+', '+esc(x.ownership)+')</option>'; }).join('');
+    var dbList=(dbs.databases||[]).map(function(x){ var u=x.db_urn||('urn:yamos:db:'+x.name); return '<option value="'+esc(u)+'"'+(w.existingDb===u?' selected':'')+'>'+esc(x.name)+' ('+esc(x.ownership||'standalone')+')</option>'; }).join('');
+    if(!w.existingDb && dbs.databases && dbs.databases.length) w.existingDb = dbs.databases[0].db_urn || ('urn:yamos:db:'+dbs.databases[0].name);
     body=(staticTpl?'<div class="alert" style="margin-bottom:10px">Static HTML template needs no database.</div>':'')+
       '<label class="policy-card'+(w.dbChoice==='owned'?' sel':'')+'"><input type="radio" name="wizDb" value="owned"'+(w.dbChoice==='owned'?' checked':'')+'><span><b>Create a dedicated new database (Owned)</b><div class="dim" style="font-size:11.5px">Deleted automatically if this website is deleted.</div>'+
         '<div class="row" style="gap:8px;margin-top:6px"><select id="wizEngine"><option value="ysbase" selected>YSBASE (SQL :5432 + RESP Cache :6379)</option></select>'+
@@ -4002,111 +4032,6 @@ async function wizardPollJob(w){
   setTimeout(tick, 400);
 }
 
-
-/* ---- Phase 4: Spid3rWeb Update Center ---- */
-async function loadSpid3rwebCard(){
-  var el=$('s3wCard');
-  if(!el) return;
-  try{
-    var d=await api('/api/admin/apps/spid3rweb/status');
-    var info=d.daemon||{};
-    var ch=info.channel||'stable';
-    var state=info.state||'idle';
-    var ver=info.version||'not installed';
-    var commit=String(info.commit||'').slice(0,7);
-    var err=info.last_error||'';
-    el.innerHTML='<div class="card-h"><h3>Spid3rWeb Update Center</h3>'+
-      '<span class="badge '+(info.enabled?'b-ok':'b-warn')+'">'+(info.enabled?'enabled':'config only')+'</span></div>'+
-      '<div class="row" style="gap:16px;flex-wrap:wrap;font-size:12.5px">'+
-        '<div><span class="dim">State:</span> <span class="mono">'+esc(state)+'</span></div>'+
-        '<div><span class="dim">Version:</span> <span class="mono">'+esc(ver)+'</span></div>'+
-        '<div><span class="dim">Commit:</span> <span class="mono">'+esc(commit||'-')+'</span></div>'+
-        '<div><span class="dim">Upstream:</span> <span class="mono">'+esc(info.upstream||'-')+'</span></div>'+
-        '<div><span class="dim">APP_KEY:</span> <span class="mono">'+esc(d.app_key||'***')+'</span></div>'+
-      '</div>'+
-      (err?'<div class="alert" style="margin-top:10px">Last error: '+esc(err)+'</div>':'')+
-      '<div class="row" style="margin-top:12px;flex-wrap:wrap">'+
-        '<div class="field"><label>Channel</label><select id="s3wChannel">'+
-          '<option value="stable"'+(ch==='stable'?' selected':'')+'>stable (pinned)</option>'+
-          '<option value="security"'+(ch==='security'?' selected':'')+'>security (fast lane)</option>'+
-        '</select></div>'+
-        '<button id="s3wConfig" class="sm" type="button">Save Channel</button>'+
-        '<button id="s3wCheck" class="sm" type="button">Check Updates</button>'+
-        '<button id="s3wUpdate" class="primary sm" type="button">Install / Update</button>'+
-        '<button id="s3wRollback" class="sm danger" type="button">Rollback</button>'+
-      '</div>'+
-      '<div id="s3wOutput" class="dim mono" style="margin-top:8px;font-size:11.5px">Signed manifest + SHA-256 verified; YamFS snapshot before stage; zero-downtime SCM_RIGHTS reload.</div>';
-    async function act(path, label){
-      var out=$('s3wOutput');
-      out.textContent=label+'...';
-      try{
-        var body = path==='config' ? {channel:$('s3wChannel').value} : {};
-        var r=await api('/api/admin/apps/spid3rweb/'+path,{method:'POST',body:body});
-        out.textContent=(r.output||JSON.stringify(r)).trim();
-        toast(r.rejected?'Update refused (signed verification failed)':(r.rolled_back?'Rolled back':label+' done'), !!r.rejected);
-      }catch(e){ out.textContent=e.message; toast(e.message,true); }
-      await loadSpid3rwebCard();
-    }
-    $('s3wConfig').onclick=function(){ act('config','Saving channel'); };
-    $('s3wCheck').onclick=function(){ act('check','Checking signed manifest'); };
-    $('s3wUpdate').onclick=function(){ act('update','Installing verified revision'); };
-    $('s3wRollback').onclick=function(){ act('rollback','Rolling back'); };
-  }catch(e){ el.innerHTML='<div class="card-h"><h3>Spid3rWeb Update Center</h3></div><div class="dim mono">'+esc(e.message)+'</div>'; }
-}
-
-
-/* ---- Phase 5: YamTunnel Remote Access & Host Onboarding ---- */
-async function loadYamtunnelCard(){
-  var el=$('ytCard');
-  if(!el) return;
-  try{
-    var d=await api('/api/admin/tunnel/status');
-    var t=(d.result&&d.result.state)?d.result:{};
-    var st=t.state||'disabled';
-    var en=!!t.enabled;
-    var ks=!!t.killswitch;
-    el.innerHTML='<div class="card-h"><h3>YamTunnel Remote Access</h3>'+
-      '<span class="badge '+(en?'b-ok':'b-warn')+'">'+(en?'enabled':'default off · no listener')+'</span></div>'+
-      '<div class="row" style="gap:16px;flex-wrap:wrap;font-size:12.5px">'+
-        '<div><span class="dim">State:</span> <span class="mono">'+esc(st)+'</span></div>'+
-        '<div><span class="dim">Mode:</span> <span class="mono">'+esc(t.mode||'outbound')+'</span></div>'+
-        '<div><span class="dim">Gateway (wg0 only):</span> <span class="mono">'+esc((t.gateway_ip||'10.99.100.1')+':'+(t.gateway_port||8443))+'</span></div>'+
-        '<div><span class="dim">Kill-switch:</span> <span class="mono">'+(ks?'armed':'off')+'</span></div>'+
-      '</div>'+
-      '<div class="row" style="margin-top:12px;flex-wrap:wrap">'+
-        '<button id="ytEnable" class="primary sm" type="button">Enable Tunnel</button>'+
-        '<button id="ytDisable" class="sm" type="button">Disable</button>'+
-        '<button id="ytKs" class="sm" type="button">'+(ks?'Disarm Kill-Switch':'Arm Kill-Switch')+'</button>'+
-        '<button id="ytRecover" class="sm danger" type="button">Console Recovery</button>'+
-      '</div>'+
-      '<div style="margin-top:14px">'+
-        '<form id="ytDockerForm" class="card" style="background:var(--bg2)"><div class="card-h"><h3>Add Docker host</h3></div>'+
-          '<div class="field"><label>Host name</label><input id="ytDkName" value="local-docker" required></div>'+
-          '<div class="field"><label>Endpoint (https://, tcp://, or unix socket)</label><input id="ytDkSock" value="tcp://10.0.2.2:2375" required></div>'+
-          '<label class="dim" style="font-size:12px"><input type="checkbox" id="ytDkCtrl"> Allow start/stop (opt-in)</label>'+
-          '<div style="margin-top:8px"><button class="sm primary" type="submit">Test &amp; Save (encrypted 0600)</button></div></form>'+
-      '</div>'+
-      '<div id="ytOutput" class="dim mono" style="margin-top:10px;font-size:11.5px">Secrets are never shown again; stored AES-256-GCM encrypted at 0600. Gateway listens on wg0 only, TLS 1.3 + admin session + CSRF.</div>';
-    async function ytAct(path, body, label){
-      var out=$('ytOutput'); if(out) out.textContent=label+'...';
-      try{
-        var r=await api('/api/admin/tunnel/'+path,{method:'POST',body:body||{}});
-        var msg=typeof r.result==='string'?r.result:JSON.stringify(r.result);
-        if(out) out.textContent=(msg||label).slice(0,400);
-        toast(label+(r.ok?' done':' failed/refused'), !r.ok);
-      }catch(e){ if(out) out.textContent=e.message; toast(e.message,true); }
-      await loadYamtunnelCard();
-    }
-    $('ytEnable').onclick=function(){ ytAct('enable',{},'Enabling YamTunnel'); };
-    $('ytDisable').onclick=function(){ ytAct('disable',{},'Disabling YamTunnel'); };
-    $('ytRecover').onclick=function(){ ytAct('recover',{},'Running console recovery'); };
-    $('ytKs').onclick=function(){ ytAct(ks?'killswitch_off':'killswitch_on',{},(ks?'Disarming':'Arming')+' kill-switch'); };
-    $('ytDockerForm').onsubmit=function(ev){
-      ev.preventDefault();
-      ytAct('hosts',{kind:'docker',name:$('ytDkName').value,endpoint:$('ytDkSock').value,views:'containers,logs,stats,inspect,images,control',allow_control:$('ytDkCtrl').checked},'Testing Docker host');
-    };
-  }catch(e){ el.innerHTML='<div class="card-h"><h3>YamTunnel Remote Access</h3></div><div class="dim mono">'+esc(e.message)+'</div>'; }
-}
 
 /* ---- Built-in YamDB Studio (/admin/databases) ---- */
 function csvEscape(v){
@@ -4309,7 +4234,6 @@ async function loadDatabases(silent, forceStatus){
   var ctx = await fetchDbCatalogAndStatus(forceStatus);
   if(S.tab!=='databases') return;
   var st=ctx.st, probe=ctx.probe, cat=ctx.cat, entries=ctx.entries;
-  var engs = cat.engines || {};
   var yp = st.ysbase_profile || {host:'127.0.0.1', port:5432, resp_port:6379, user:'ysbase', database:'ysbase'};
   var ys = probe.ysbase||{};
   var ysSvc = (st.services&&st.services.ysbased)||{};
@@ -4324,139 +4248,115 @@ async function loadDatabases(silent, forceStatus){
   } else { S.db.sel = null; }
   S.renderedTab='databases';
 
-  var ysCnt = entries.length;
-
-  var engBar =
-    '<div class="db-eng-bar">' +
-      '<div class="db-eng-strip">' +
-        '<div class="db-eng-pill active" style="flex:1">' +
-          '<div class="db-eng-info" style="cursor:default">' +
-            '<span class="db-eng-title"><span class="db-eng-dot '+(ys.up?'up':'down')+'"></span>YSBASE Engine &mdash; SQL + Cache</span>' +
-            '<span class="db-eng-sub">SQL :'+(ys.port||yp.port||5432)+' '+(ys.up?'ONLINE':'STOPPED')+' &middot; RESP Cache :'+(ys.resp_port||6379)+' '+(ys.resp_up?'ONLINE':'STOPPED')+' &middot; '+esc(String(ysCnt))+' DB(s)'+(ys.version?' &middot; '+esc(String(ys.version).slice(0,36)):'')+'</span>' +
-          '</div>' +
-          '<div class="db-eng-act" style="gap:6px">' +
-            '<button class="xs" type="button" data-dbsvc="ysbased" data-dbact="'+(ysSvc.running?'engine_stop':'engine_start')+'">'+(ysSvc.running?'Stop':'Start')+'</button>' +
-            '<button id="ysCfgBtn" class="xs" type="button">Profile</button>' +
-          '</div>' +
-        '</div>' +
+  var pmaHomeUrl = sel ? buildPmaUrl(sel, S.db.table||'', 'browse') : '/admin/db-studio';
+  var ysVer = ys.version ? String(ys.version).replace(/^PostgreSQL\s+\S+\s*/i,'').replace(/[()]/g,'').trim() : 'YSBASE 0.1.0';
+  var pageHead =
+    '<div class="lv-head">' +
+      '<div class="lv-head-l"><h2>Databases</h2><p>YSBASE native SQL (<span class="mono">:'+(ys.port||yp.port||5432)+'</span>) and RESP cache (<span class="mono">:'+(ys.resp_port||6379)+'</span>).</p></div>' +
+      '<div class="lv-head-r">' +
+        '<button id="ysCfgBtn" class="sm" type="button">Connection Profile</button>' +
+        '<a class="btn sm" href="'+esc(pmaHomeUrl)+'" target="_blank" rel="noopener">Open phpMyAdmin &#8599;</a>' +
+        '<button id="newDbBtn" class="primary sm" type="button">+ New Database</button>' +
       '</div>' +
-      '<button id="newDbBtn" class="primary sm" type="button" style="align-self:stretch;padding:0 16px;white-space:nowrap">+ New Database</button>' +
+    '</div>';
+
+  var statStrip =
+    '<div class="lv-stats">' +
+      '<div class="lv-stat"><div class="lv-stat-k">SQL Engine '+(ys.up?'<span class="badge b-ok">Online</span>':'<span class="badge b-warn">Stopped</span>')+'</div><div class="lv-stat-v mono">'+esc(yp.host)+':'+esc(String(ys.port||yp.port||5432))+'</div><div class="lv-stat-s"><button class="xs" type="button" data-dbsvc="ysbased" data-dbact="'+(ysSvc.running?'engine_stop':'engine_start')+'">'+(ysSvc.running?'Stop Engine':'Start Engine')+'</button><span>pgwire v3</span></div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">RESP Cache '+(ys.resp_up?'<span class="badge b-ok">PONG</span>':'<span class="badge b-warn">Offline</span>')+'</div><div class="lv-stat-v mono">:'+esc(String(ys.resp_port||6379))+'</div><div class="lv-stat-s">Built-in key-value cache</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Databases</div><div class="lv-stat-v num">'+esc(String(entries.length))+'</div><div class="lv-stat-s">Isolated per-database WAL</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Engine</div><div class="lv-stat-v" style="font-size:15px">'+esc(ysVer)+'</div><div class="lv-stat-s">Loopback-only by default</div></div>' +
     '</div>';
 
   var ysCfgBox='';
   if(S.db.showYsCfg){
-    ysCfgBox = '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>YSBASE Connection Profile (<span class="mono">/etc/yamos/ysbase.conf</span>)</h3><button id="ysCfgClose" class="sm" type="button">Close</button></div>' +
-      '<form id="ysCfgForm" class="row">' +
-        '<input id="ysHost" placeholder="127.0.0.1" value="'+esc(yp.host)+'" style="width:160px">' +
-        '<input id="ysPort" type="number" min="1" max="65535" value="'+yp.port+'" style="width:96px">' +
-        '<input id="ysUser" placeholder="ysbase" value="'+esc(yp.user)+'" style="width:130px">' +
-        '<input id="ysDb" placeholder="ysbase" value="'+esc(yp.database)+'" style="width:130px">' +
-        '<input id="ysPass" type="password" placeholder="password (stored in secrets dir)" style="width:170px">' +
+    ysCfgBox = '<div class="lv-section"><div class="lv-section-h"><h3>YSBASE Connection Profile <span class="dim mono" style="font-size:11.5px;font-weight:400">/etc/yamos/ysbase.conf</span></h3><button id="ysCfgClose" class="sm" type="button">Close</button></div>' +
+      '<div class="lv-section-b"><form id="ysCfgForm" class="ds-toolbar">' +
+        '<div class="field" style="margin:0;width:155px"><label for="ysHost">Host</label><input id="ysHost" value="'+esc(yp.host)+'"></div>' +
+        '<div class="field" style="margin:0;width:96px"><label for="ysPort">Port</label><input id="ysPort" type="number" min="1" max="65535" value="'+esc(String(yp.port))+'"></div>' +
+        '<div class="field" style="margin:0;width:130px"><label for="ysUser">User</label><input id="ysUser" value="'+esc(yp.user)+'"></div>' +
+        '<div class="field" style="margin:0;width:130px"><label for="ysDb">Default DB</label><input id="ysDb" value="'+esc(yp.database)+'"></div>' +
+        '<div class="field" style="margin:0;width:185px"><label for="ysPass">Password (optional)</label><input id="ysPass" type="password" placeholder="stored at 0600"></div>' +
         '<button class="primary sm" type="submit">Save Profile</button>' +
-      '</form></div>';
+      '</form></div></div>';
   }
-
-  var pmaHomeUrl = sel ? buildPmaUrl(sel, S.db.table||'', 'browse') : '/admin/db-studio';
-  var banner = entries.length
-    ? '<div class="dbh-banner">' +
-        '<div class="dbh-banner-l">' +
-          '<div class="dbh-banner-ic"><svg class="ic" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></div>' +
-          '<div><b>'+entries.length+' database(s) found &mdash; open in a dedicated phpMyAdmin tab</b>' +
-          '<span>Click <b>Open phpMyAdmin &nearr;</b> on any database below to browse tables, run SQL, search, insert/edit rows, import, and export in a full-screen tab.</span></div>' +
-        '</div>' +
-        '<a class="btn primary sm" href="'+esc(pmaHomeUrl)+'" target="_blank" rel="noopener">Open phpMyAdmin (New Tab) &nearr;</a>' +
-      '</div>'
-    : '<div class="dbh-banner"><div class="dbh-banner-l"><div><b>No YSBASE databases yet</b><span>Create your first YSBASE database to manage tables, SQL, and cache in phpMyAdmin.</span></div></div><button id="emptyNewDb" class="primary sm" type="button">+ Create Database</button></div>';
 
   var selCard = '';
   if(sel){
     var linked = sel.sites || [];
     var openUrl = buildPmaUrl(sel, S.db.table||'', 'browse');
-    var pLabel = 'Endpoint:';
-    var pVal = sel.engine==='ysbase'?(yp.host+':'+yp.port+'/'+yp.database):(sel.path||'');
+    var pVal = yp.host + ':' + (ys.port||yp.port||5432) + '/' + sel.name;
     selCard =
-      '<div class="dbh-sel-card">' +
-        '<div class="dbh-sel-top">' +
-          '<div class="row" style="gap:8px">' +
-            '<span class="dim" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">Selected DB</span>' +
-            '<b class="mono" style="font-size:17px">'+esc(sel.name)+'</b>' +
-            '<span class="badge b-info">'+esc(sel.engine)+'</span>' +
-            ownPill(sel.ownership) +
-            (S.db.table?'<span class="ds-pill">table: '+esc(S.db.table)+'</span>':'') +
-          '</div>' +
-          '<div class="row" style="gap:6px;flex-wrap:wrap">' +
-            '<a class="btn primary sm" href="'+esc(openUrl)+'" target="_blank" rel="noopener">Open in phpMyAdmin (New Tab) &nearr;</a>' +
-            (linked.length?'<button class="sm" type="button" id="dbOpenOwner">Open site &nearr;</button>':'') +
+      '<div class="lv-section" style="border-color:rgba(225,29,72,.38)">' +
+        '<div class="lv-section-h">' +
+          '<h3><span class="dim" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em">Selected</span> <span class="mono">'+esc(sel.name)+'</span> '+ownPill(sel.ownership)+(S.db.table?' <span class="ds-pill">table: '+esc(S.db.table)+'</span>':'')+'</h3>' +
+          '<div class="lv-actions">' +
+            '<a class="btn primary sm" href="'+esc(openUrl)+'" target="_blank" rel="noopener">Open in phpMyAdmin &#8599;</a>' +
+            (linked.length?'<button class="sm" type="button" id="dbOpenOwner">Open site</button>':'') +
+            '<button class="sm" type="button" id="dbBackupNow">Backup</button>' +
             '<button class="sm" type="button" id="dbLinkSite">Link site</button>' +
-            '<button class="sm" type="button" id="dbBackupNow">Backup now</button>' +
-            '<button class="sm danger" type="button" id="dbDeleteBtn">Delete&hellip;</button>' +
+            '<button class="sm danger" type="button" id="dbDeleteBtn">Delete</button>' +
           '</div>' +
         '</div>' +
-        '<div class="db-meta-strip" style="margin-top:10px">' +
-          '<span class="db-meta-item"><span class="k">'+pLabel+'</span><button type="button" class="db-copy" data-copy="'+esc(pVal)+'" title="Click to copy">'+esc(pVal)+'</button></span>' +
-          '<span class="db-meta-item"><span class="k">Size:</span><span class="mono">'+fmtBytes(sel.size_bytes||0)+'</span></span>' +
-          '<span class="db-meta-item"><span class="k">Engine:</span>'+(sel.engine_up?'<span class="badge b-ok">online</span>':'<span class="badge b-warn">stopped</span>')+'</span>' +
-          (linked.length?'<span class="db-meta-item"><span class="k">Sites:</span>'+linked.map(function(s){ return '<button class="chip" type="button" data-opensite="'+esc(s.host)+'" style="margin:0">'+esc(s.host)+'</button>'; }).join(' ')+'</span>':'<span class="dim" style="font-size:11.5px">Not linked to any website</span>') +
+        '<div class="lv-section-b" style="padding:12px 16px">' +
+          '<div class="row" style="gap:14px 20px;flex-wrap:wrap;font-size:12.5px">' +
+            '<span class="db-meta-item"><span class="k">Endpoint:</span><button type="button" class="db-copy" data-copy="'+esc(pVal)+'" title="Click to copy">'+esc(pVal)+'</button></span>' +
+            '<span class="db-meta-item"><span class="k">Size:</span><span class="mono">'+fmtBytes(sel.size_bytes||0)+'</span></span>' +
+            '<span class="db-meta-item"><span class="k">Linked sites:</span>'+(linked.length?linked.map(function(s){ return '<button class="chip" type="button" data-opensite="'+esc(s.host)+'" style="margin:0">'+esc(s.host)+'</button>'; }).join(' '):'<span class="dim">None</span>')+'</span>' +
+          '</div>' +
+          (sel.missing?'<div class="alert" style="margin:10px 0 0" role="alert">Missing backing file on disk. <button class="sm" type="button" id="dbRemoveStale">Remove stale record</button></div>':'') +
         '</div>' +
-        (sel.missing?'<div class="alert" style="margin:10px 0 0" role="alert">Missing backing file on disk. <button class="sm" type="button" id="dbRemoveStale">Remove stale record</button></div>':'') +
       '</div>';
   }
 
   var q = (S.db.q||'').trim().toLowerCase();
   var fOwn = S.db.fOwn || '';
-  var fEng = S.db.fEng || '';
   var managed = entries.filter(function(x){
     if(fOwn && x.ownership!==fOwn) return false;
     return true;
   });
-  var umHtml = '';
 
   var dbRows = managed.map(function(x){
     var isSel = sel && sel.db_urn===x.db_urn;
     var url = buildPmaUrl(x, '', 'browse');
     var sites = x.sites || [];
     var sh = sites.map(function(s){ return s.host||''; }).join(' ');
-    var hay = (String(x.name||'')+' '+String(x.engine||'')+' '+String(x.path||'')+' '+sh).toLowerCase();
+    var ep = yp.host + ':' + (ys.port||yp.port||5432) + '/' + x.name;
+    var hay = (String(x.name||'')+' '+ep+' '+sh).toLowerCase();
     var vis = (!q || hay.indexOf(q)>=0)?'':' style="display:none"';
-    var dotColor = x.engine_up ? 'var(--ok)' : 'var(--warn)';
     return '<tr class="'+(isSel?'dbh-row-sel':'')+'" data-dbhay="'+esc(hay)+'"'+vis+'>' +
-      '<td><a class="mono" style="font-weight:700;color:var(--text);text-decoration:none" href="'+esc(url)+'" target="_blank" rel="noopener">'+esc(x.name)+'</a>'+(x.missing?' <span class="badge b-err">missing</span>':'')+'<div class="dim mono" style="font-size:11px">'+esc(x.path||'')+'</div></td>' +
-      '<td><span class="dbh-eng-tag"><i style="background:'+dotColor+'"></i>'+esc(x.engine)+'</span></td>' +
+      '<td><a class="mono" style="font-weight:700;color:var(--text);text-decoration:none" href="#" data-sel-db="'+esc(x.db_urn)+'" data-sel-name="'+esc(x.name)+'">'+esc(x.name)+'</a>'+(x.missing?' <span class="badge b-err">missing</span>':'')+'<div class="dim mono" style="font-size:11px">'+esc(ep)+'</div></td>' +
       '<td>'+ownPill(x.ownership)+'</td>' +
       '<td>'+(sites.length?sites.map(function(s){ return '<button class="chip" type="button" data-opensite="'+esc(s.host)+'" style="margin:0 3px 0 0">'+esc(s.host)+'</button>'; }).join(''):'<span class="dim">&mdash;</span>')+'</td>' +
       '<td class="mono">'+fmtBytes(x.size_bytes||0)+'</td>' +
-      '<td><div class="row" style="gap:6px;flex-wrap:nowrap">' +
-        '<a class="btn primary sm" href="'+esc(url)+'" target="_blank" rel="noopener">Open phpMyAdmin &nearr;</a>' +
+      '<td>'+(x.engine_up?'<span class="badge b-ok">Online</span>':'<span class="badge b-warn">Stopped</span>')+'</td>' +
+      '<td><div class="lv-actions" style="flex-wrap:nowrap">' +
+        '<a class="btn primary sm" href="'+esc(url)+'" target="_blank" rel="noopener">phpMyAdmin &#8599;</a>' +
         '<button class="sm" type="button" data-hub-backup="'+esc(x.db_urn)+'">Backup</button>' +
         '<button class="sm" type="button" data-hub-link="'+esc(x.db_urn)+'">Link</button>' +
-        '<button class="sm danger" type="button" data-hub-del="'+esc(x.db_urn)+'">Del</button>' +
+        '<button class="sm danger" type="button" data-hub-del="'+esc(x.db_urn)+'">Delete</button>' +
       '</div></td></tr>';
-  }).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">No databases match this filter.</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="lv-empty">'+(entries.length?'No databases match your filter.':'<b>No YSBASE databases yet</b>Create your first database to manage tables, SQL, and cache.<div style="margin-top:12px"><button id="emptyNewDb" class="primary sm" type="button">+ Create Database</button></div>')+'</td></tr>';
 
-  var engFilterPills = '';
-
-  $('viewRoot').innerHTML = engBar + ysCfgBox + banner + selCard +
-    '<div class="card">' +
-      '<div class="dbh-filter-bar">' +
-        '<div class="row" style="gap:6px"><h3 style="margin:0;font-size:14.5px">All Databases ('+managed.length+')</h3>'+engFilterPills+'</div>' +
-        '<div class="row" style="gap:6px">' +
-          '<input id="dbSearch" placeholder="Search DB or site&hellip;" value="'+esc(S.db.q||'')+'" style="width:190px;padding:6px 9px;font-size:12.5px">' +
+  $('viewRoot').innerHTML = pageHead + statStrip + ysCfgBox + selCard +
+    '<div class="lv-section">' +
+      '<div class="lv-section-h">' +
+        '<h3>All Databases <span class="badge b-info">'+managed.length+'</span></h3>' +
+        '<div class="lv-toolbar">' +
+          '<input id="dbSearch" placeholder="Search database or site&hellip;" value="'+esc(S.db.q||'')+'" style="width:190px;padding:6px 10px;font-size:12.5px">' +
           '<select id="dbFOwn" style="padding:6px 8px;font-size:12px"><option value="">All ownership</option>'+['owned','shared','standalone','external'].map(function(o){ return '<option value="'+o+'"'+(fOwn===o?' selected':'')+'>'+o+'</option>'; }).join('')+'</select>' +
           '<button id="dbRefBtn" class="sm" type="button">Refresh</button>' +
         '</div>' +
       '</div>' +
-      '<div class="dbh-tbl-wrap"><table><thead><tr><th>Database</th><th>Engine</th><th>Ownership</th><th>Linked Sites</th><th>Size</th><th>Actions</th></tr></thead><tbody id="dbhBody">'+dbRows+'</tbody></table></div>' +
-    '</div>' + umHtml +
-    '<div class="row" style="margin-top:12px;justify-content:flex-end"><button class="sm" type="button" id="goVolSnaps">Volume Snapshots (YamFS) &rarr;</button></div>';
+      '<div class="table-wrap" style="border:0;border-radius:0"><table><thead><tr><th>Database</th><th>Ownership</th><th>Linked Sites</th><th>Size</th><th>Status</th><th>Actions</th></tr></thead><tbody id="dbhBody">'+dbRows+'</tbody></table></div>' +
+    '</div>' +
+    '<div class="row" style="justify-content:flex-end"><button class="sm" type="button" id="goVolSnaps">Volume Snapshots (YamFS) &rarr;</button></div>';
 
   /* bindings */
   bindDbEngineControls(cat, function(fs){ loadDatabases(false, fs); });
-  $('viewRoot').querySelectorAll('[data-copy]').forEach(function(el){ el.onclick=function(){ copyText(el.dataset.copy, 'path'); }; });
-  $('viewRoot').querySelectorAll('[data-eng]').forEach(function(b){
-    b.onclick=function(){ S.db.fEng = (S.db.fEng===b.dataset.eng)?'':b.dataset.eng; loadDatabases(false, false); };
-  });
-  $('viewRoot').querySelectorAll('[data-feng]').forEach(function(b){
-    b.onclick=function(){ S.db.fEng = b.dataset.feng; loadDatabases(false, false); };
+  $('viewRoot').querySelectorAll('[data-copy]').forEach(function(el){ el.onclick=function(){ copyText(el.dataset.copy, 'endpoint'); }; });
+  $('viewRoot').querySelectorAll('[data-sel-db]').forEach(function(a){
+    a.onclick=function(ev){ ev.preventDefault(); S.db.dbUrn=a.dataset.selDb; S.db.database=a.dataset.selName; S.db.dbName=a.dataset.selName; S.db.table=''; syncUrl('databases',false); loadDatabases(false, false); };
   });
   if($('dbRefBtn')) $('dbRefBtn').onclick=function(){ loadDatabases(false, true); };
   if($('dbSearch')) $('dbSearch').oninput=function(){
@@ -4738,7 +4638,7 @@ async function loadDbStudio(silent, forceStatus){
           '</div>'+
         '</div>'+
         '<div class="chips" style="margin:0 0 12px">'+
-          '<button type="button" class="chip" data-sql="SELECT * FROM &quot;'+esc(tblRef)+'&quot; WHERE 1 LIMIT 50;">SELECT *</button>'+
+          '<button type="button" class="chip" data-sql="SELECT * FROM &quot;'+esc(tblRef)+'&quot; LIMIT 50;">SELECT *</button>'+
           '<button type="button" class="chip" data-sql="SELECT COUNT(*) AS total FROM &quot;'+esc(tblRef)+'&quot;;">COUNT(*)</button>'+
           '<button type="button" class="chip" data-sql="INSERT INTO &quot;'+esc(tblRef)+'&quot; () VALUES ();">INSERT</button>'+
           '<button type="button" class="chip" data-sql="UPDATE &quot;'+esc(tblRef)+'&quot; SET col=\'val\' WHERE id=1;">UPDATE</button>'+
@@ -4813,9 +4713,21 @@ async function loadDbStudio(silent, forceStatus){
     } else if(sub==='backups'){
       bodyHtml = renderBackupsSection();
     } else if(sub==='access'){
-      var ru = (sel.sites&&sel.sites.length===1)?('u_'+sel.sites[0].site_id):('u_db_'+sel.name);
-      bodyHtml = '<div class="card"><div class="card-h"><h3>Privileges &amp; Access</h3></div>'+
-        '<div class="ds-empty">Connected as YSBASE loopback user <span class="mono">'+esc(yp.user||'ysbase')+'</span> at <span class="mono">'+esc(yp.host||'127.0.0.1')+':'+esc(String(yp.port||5432))+'</span>.</div></div>';
+      var dsn = 'postgres://' + (yp.user||'ysbase') + '@' + (yp.host||'127.0.0.1') + ':' + (ys.port||yp.port||5432) + '/' + sel.name;
+      var envSnip = 'SPID3R_DB_DRIVER=ysbase\nSPID3R_DB_HOST='+(yp.host||'127.0.0.1')+'\nSPID3R_DB_PORT='+(ys.port||yp.port||5432)+'\nSPID3R_DB_NAME='+sel.name+'\nSPID3R_DB_USER='+(yp.user||'ysbase')+'\nSPID3R_REDIS_PORT='+(ys.resp_port||6379);
+      var lks = (sel.sites||[]);
+      bodyHtml = '<div class="card"><div class="card-h"><h3>Privileges &amp; Connection Details</h3>' +
+        '<button type="button" class="sm" id="dbRotatePw">Rotate DB Password</button></div>'+
+        '<div class="ds-kv" style="margin-bottom:12px">' +
+          '<div><b>Database</b><span class="mono">'+esc(sel.name)+'</span></div>' +
+          '<div><b>User</b><span class="mono">'+esc(yp.user||'ysbase')+'</span></div>' +
+          '<div><b>pgwire DSN</b><button type="button" class="db-copy" data-copy="'+esc(dsn)+'">'+esc(dsn)+'</button></div>' +
+          '<div><b>RESP Cache</b><span class="mono">'+esc((yp.host||'127.0.0.1')+':'+(ys.resp_port||6379))+'</span></div>' +
+          '<div><b>Linked Sites</b><span>'+(lks.length?lks.map(function(s){ return esc(s.host); }).join(', '):'None')+'</span></div>' +
+        '</div>' +
+        '<div class="row" style="justify-content:space-between;margin-bottom:6px"><b style="font-size:12px;color:var(--muted)">Spid3rWeb .env Snippet</b><button type="button" class="xs" data-copy="'+esc(envSnip)+'">Copy .env</button></div>' +
+        '<pre class="code-box">'+esc(envSnip)+'</pre>' +
+        '<div class="dim" style="font-size:11.5px;margin-top:8px">Bound to loopback only for security. Password rotation requires re-authentication and updates every linked site.</div></div>';
     } else if(sub==='connections'){
       var es = engs[(sel.engine||'')+'_stats'] || {};
       bodyHtml = '<div class="card"><div class="card-h"><h3>Connections &amp; Engine Status</h3></div><div class="db-stats-grid">'+
@@ -4894,7 +4806,7 @@ async function loadDbStudio(silent, forceStatus){
         '<div class="card" style="margin-top:14px"><div class="card-h"><h3>Add column</h3></div>'+
           '<form id="pmaAddColForm" class="row" style="gap:8px;align-items:flex-end">'+
             '<div class="field" style="margin:0;flex:1;min-width:140px"><label>Name</label><input id="acName" class="mono" placeholder="status" required style="padding:6px 8px"></div>'+
-            '<div class="field" style="margin:0;width:140px"><label>Type</label><select id="acType" style="padding:6px 8px"><option>TEXT</option><option>INTEGER</option><option>REAL</option><option>BLOB</option><option>VARCHAR(255)</option><option>TIMESTAMP</option></select></div>'+
+            '<div class="field" style="margin:0;width:160px"><label>Type</label><select id="acType" style="padding:6px 8px"><option>TEXT</option><option>INT8</option><option>BIGSERIAL</option><option>VARCHAR(255)</option><option>NUMERIC</option><option>BOOL</option><option>JSONB</option><option>UUID</option><option>BYTEA</option><option>TIMESTAMP</option><option>VECTOR(3)</option><option>TSVECTOR</option></select></div>'+
             '<div class="field" style="margin:0;width:140px"><label>Default (optional)</label><input id="acDef" class="mono" placeholder="active" style="padding:6px 8px"></div>'+
             '<label class="dim" style="font-size:12px;display:flex;gap:5px;align-items:center;margin-bottom:8px"><input type="checkbox" id="acNN" style="width:auto"> NOT NULL</label>'+
             '<button type="submit" class="primary sm" style="margin-bottom:2px">Go</button>'+
@@ -5504,7 +5416,7 @@ function histBadge(ev){
   return 'b-warn';
 }
 
-/* ---- Phase 6: Update Center page ---- */
+/* ---- Update Center page (/admin/updates) ---- */
 async function loadUpdates(silent){
   if(silent) return;
   var d = await api('/api/admin/updates/status');
@@ -5519,16 +5431,19 @@ async function loadUpdates(silent){
   var hasLatest = !!lv;
   var sites = (info.sites && info.sites.length) ? info.sites : [];
   var fwCount = sites.filter(function(x){ return x.applicability === 'framework'; }).length;
+  var keyMode = (info.app_key_mode && String(info.app_key_mode).indexOf('-')===-1) ? ('mode '+info.app_key_mode) : '';
+  var keyStatus = d.app_key_present ? ('present'+(keyMode?' · '+keyMode:'')) : 'not set';
+
   var histRows = hist.slice().reverse().map(function(h){
     return '<tr><td class="mono">'+esc(fmtTs(h.ts))+' <span class="dim">('+esc(fmtAge(h.ts))+')</span></td>'+
       '<td><span class="badge '+histBadge(h.event)+'">'+esc(h.event||'')+'</span></td>'+
       '<td class="mono">'+esc(h.detail||'')+'</td></tr>';
-  }).join('') || '<tr><td colspan="3" class="muted">No update history yet.</td></tr>';
+  }).join('') || '<tr><td colspan="3" class="muted" style="text-align:center;padding:16px">No update history yet.</td></tr>';
   var healthRows = hist.filter(function(h){ return /health|rollback|switch|fail/.test(String(h.event||'')); }).slice().reverse().map(function(h){
     return '<tr><td class="mono">'+esc(fmtTs(h.ts))+' <span class="dim">('+esc(fmtAge(h.ts))+')</span></td>'+
       '<td><span class="badge '+histBadge(h.event)+'">'+esc(h.event||'')+'</span></td>'+
       '<td class="mono">'+esc(h.detail||'')+'</td></tr>';
-  }).join('') || '<tr><td colspan="3" class="muted">No health events recorded yet.</td></tr>';
+  }).join('') || '<tr><td colspan="3" class="muted" style="text-align:center;padding:16px">No health events recorded yet.</td></tr>';
   var state = String(info.state || 'idle');
   var stateCls = (state === 'installed' || state === 'rolled_back') ? 'b-ok' : (/fail|error/.test(state) ? 'b-err' : 'b-info');
   var latestHtml = hasLatest ?
@@ -5536,91 +5451,92 @@ async function loadUpdates(silent){
       '<div><b>Latest version</b><span class="mono">'+esc(lv)+'</span></div>'+
       '<div><b>Latest commit</b><span class="mono" title="'+esc(lc)+'">'+esc(lc.slice(0,12)||'-')+'</span></div>'+
       '<div><b>Published</b><span class="mono">'+esc(fmtTs(info.latest_published_at))+'</span></div>'+
-      '<div><b>Checked</b><span class="mono">'+esc(fmtTs(info.latest_checked_at))+' ('+esc(fmtAge(info.latest_checked_at))+')</span></div>'+
+      '<div><b>Checked</b><span class="mono">'+esc(fmtTs(info.latest_checked_at))+'</span></div>'+
     '</div>'+
-    '<div style="margin-top:10px;font-size:12.5px"><span class="dim">Migration hint:</span> <span class="mono">'+esc(info.latest_migration||'(none)')+'</span></div>'+
-    '<div style="margin-top:6px;font-size:12.5px"><span class="dim">Changelog:</span> signed manifest version '+esc(lv)+' at commit <span class="mono">'+esc(lc.slice(0,7))+'</span> — '+
-      (String(info.commit||'') === String(lc||'') && lc ? 'already installed.' : 'available to stage after health verification.')+'</div>'
-    : '<div class="ds-empty">No manifest checked yet. Use <b>Check now</b> to fetch and verify the signed manifest.</div>';
+    '<div style="margin-top:10px;font-size:12.5px"><span class="dim">Changelog:</span> signed manifest '+esc(lv)+' (<span class="mono">'+esc(lc.slice(0,7))+'</span>) &mdash; '+
+      (String(info.commit||'') === String(lc||'') && lc ? 'already installed.' : 'ready to stage after health check.')+'</div>'
+    : '<div class="ds-empty">No manifest checked yet. Click <b>Check now</b> to fetch and verify the signed release manifest.</div>';
   var dbBks = (info.db_backups && info.db_backups.length) ? info.db_backups : [];
   var siteRows = sites.map(function(sx){
     var ap = String(sx.applicability||'framework');
     var acls = ap==='framework'?'b-ok':(ap==='pinned'?'b-warn':'b-info');
-    return '<tr><td class="mono" style="font-weight:600">'+esc(sx.host||'')+'<div class="dim" style="font-size:11px">'+esc(sx.site_id||'')+'</div></td>'+
-      '<td class="mono" style="white-space:normal;word-break:break-all">'+esc(sx.app||'')+'</td>'+
+    return '<tr><td class="mono" style="font-weight:600">'+esc(sx.host||'')+'</td>'+
+      '<td class="mono dim">'+esc(sx.app||'')+'</td>'+
       '<td><span class="badge '+acls+'">'+esc(ap)+'</span></td>'+
-      '<td class="mono">'+esc(sx.release_policy||'-')+'</td>'+
-      '<td class="mono dim" style="white-space:normal">'+esc(String(sx.release_pin||'').slice(0,12)||'-')+'</td>'+
-      '<td class="mono dim">'+esc(sx.db_driver||'-')+' / '+esc(sx.db_name||'-')+'</td>'+
-      '<td><button type="button" class="xs" data-pinpol="framework" data-pinhost="'+esc(sx.host)+'">Framework</button> '+
-      '<button type="button" class="xs" data-pinpol="custom" data-pinhost="'+esc(sx.host)+'">Custom</button> '+
-      '<button type="button" class="xs" data-pinpol="pinned" data-pinhost="'+esc(sx.host)+'">Pin</button></td></tr>';
-  }).join('') || '<tr><td colspan="7" class="muted">No Spid3rWeb sites yet.</td></tr>';
+      '<td class="mono dim">'+esc(String(sx.release_pin||'').slice(0,12)||'&mdash;')+'</td>'+
+      '<td class="mono dim">'+esc(sx.db_name||'&mdash;')+'</td>'+
+      '<td><div class="lv-actions"><button type="button" class="xs" data-pinpol="framework" data-pinhost="'+esc(sx.host)+'">Framework</button>'+
+      '<button type="button" class="xs" data-pinpol="custom" data-pinhost="'+esc(sx.host)+'">Custom</button>'+
+      '<button type="button" class="xs" data-pinpol="pinned" data-pinhost="'+esc(sx.host)+'">Pin</button></div></td></tr>';
+  }).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:16px">No Spid3rWeb sites yet.</td></tr>';
   var dbBkRows = dbBks.map(function(b){
-    return '<tr><td class="mono">'+esc(b.name||'')+'</td><td class="mono">'+esc(b.engine||'')+'</td><td class="mono dim" style="white-space:normal">'+esc(b.backup_path||'')+'</td></tr>';
-  }).join('') || '<tr><td colspan="3" class="muted">No pre-update per-DB migration snapshots recorded yet.</td></tr>';
+    return '<tr><td class="mono">'+esc(b.name||'')+'</td><td class="mono dim">'+esc(b.backup_path||'')+'</td></tr>';
+  }).join('') || '<tr><td colspan="2" class="muted" style="text-align:center;padding:14px">No pre-update DB snapshots yet.</td></tr>';
 
   $('viewRoot').innerHTML =
-    '<div class="ds-card">'+
-      '<div class="ds-card-h"><h3>Spid3rWeb Update Center <span class="badge '+stateCls+'">'+esc(state)+'</span> <span class="badge '+(en?'b-ok':'b-warn')+'">'+(en?'auto-update on':'auto-update off')+'</span></h3>'+
-        '<div class="row"><a class="btn sm" href="/admin/apps" data-goto="apps">Spid3rWeb Apps</a></div></div>'+
-      '<div class="ds-kv">'+
-        '<div><b>Installed version</b><span class="mono">'+esc(info.version||'not installed')+'</span></div>'+
-        '<div><b>Installed commit</b><span class="mono" title="'+esc(commit)+'">'+esc(commit.slice(0,12)||'-')+'</span></div>'+
-        '<div><b>Channel</b><span class="mono">'+esc(ch)+'</span></div>'+
-        '<div><b>Upstream</b><span class="mono">'+esc(info.upstream||'-')+'</span></div>'+
-        '<div><b>Last check</b><span class="mono">'+esc(fmtTs(info.last_check))+' ('+esc(fmtAge(info.last_check))+')</span></div>'+
-        '<div><b>Last verified</b><span class="mono">'+esc(String(info.channel_last_verified||'').slice(0,12)||'-')+'</span></div>'+
-        '<div><b>Pinned commit</b><span class="mono">'+esc(String(info.pinned_commit||'').slice(0,12)||'-')+'</span></div>'+
-        '<div><b>APP_KEY</b><span class="mono">'+esc(d.app_key||'***')+'</span> <span class="dim">('+esc(info.app_key_status||'present')+', mode '+esc(info.app_key_mode||'0600')+')</span></div>'+
-        '<div><b>Updates / rollbacks</b><span class="mono">'+esc(String(info.updates||0))+' / '+esc(String(info.rollbacks||0))+'</span></div>'+
-        '<div><b>Update targets</b><span class="mono">'+esc(String(fwCount))+' framework site(s)</span> <span class="dim">custom/pinned never repointed</span></div>'+
-        '<div><b>Last rollback mode</b><span class="mono">'+esc(info.rollback_mode||'code_only')+'</span></div>'+
-      '</div>'+
-      (info.last_error === 'upstream_no_release_published'
-        ? '<div class="alert" style="margin-top:10px"><b>No upstream release manifest published yet</b> (<span class="mono">upstream_no_release_published</span>). Configure a custom signed mirror URL below or use <b>Offline Signed Bundle Upload</b> with an Ed25519-signed <span class="mono">manifest.json</span> + <span class="mono">.tar.gz</span> bundle.</div>'
-        : (info.last_error ? '<div class="alert" style="margin-top:10px">Last error: '+esc(info.last_error)+'</div>' : ''))+
-      '<hr class="ds-sep">'+
-      '<div class="ds-toolbar">'+
-        '<div class="field" style="margin-bottom:0;min-width:170px"><label for="updChannel">Channel</label><select id="updChannel">'+
-          '<option value="stable"'+(ch==='stable'?' selected':'')+'>stable (pinned)</option>'+
-          '<option value="security"'+(ch==='security'?' selected':'')+'>security (fast lane)</option>'+
-        '</select></div>'+
-        '<div class="field" style="margin-bottom:0;min-width:300px;flex:1"><label for="updMirrorUrl">Manifest URL (signed mirror)</label><input id="updMirrorUrl" type="text" placeholder="https://.../spid3rweb-manifest.json" value="'+esc(info.manifest_url||'')+'"></div>'+
-        '<button id="updSaveChannel" class="sm" type="button">Save config</button>'+
-        '<button id="updAuto" class="sm '+(en?'danger':'primary')+'" type="button">'+(en?'Disable auto-update':'Enable auto-update')+'</button>'+
-        '<button id="updCheck" class="sm" type="button">Check now</button>'+
-        '<button id="updUpdate" class="primary sm" type="button">Update</button>'+
-        '<button id="updRollback" class="sm danger" type="button">Rollback code only</button>'+
-        '<button id="updRollbackDb" class="sm danger" type="button">Rollback code + DB</button>'+
-      '</div>'+
-      '<div class="dim" style="font-size:11.5px;margin-top:8px">Signed Ed25519 manifest + SHA-256 tarball verification; YamFS snapshot before stage; per-DB pre-migration snapshots; health gate before switch; zero-downtime SCM_RIGHTS reload. Updates repoint only <b>framework</b> sites; <b>custom</b> and <b>pinned</b> sites keep their binaries and upstream. Code + DB rollback requires Impact Modal confirmation + elevation.</div>'+
-      '<pre id="updOut" class="ds-log hidden" style="margin-top:10px"></pre>'+
-    '</div>'+
-    '<div class="ds-card"><div class="ds-card-h"><h3>Offline Signed Bundle Upload</h3><span class="badge b-info">Ed25519 + SHA-256 verified</span></div>'+
-      '<div class="dim" style="font-size:12px;margin-bottom:8px">Upload a signed <span class="mono">manifest.json</span> and <span class="mono">.tar.gz</span> / <span class="mono">.tar</span> bundle when operating air-gapped or before an upstream release is published. Verified against the exact same pinned Ed25519 trust store.</div>'+
-      '<div class="field"><label for="updManFile">Signed manifest JSON</label><textarea id="updManJson" rows="4" class="mono" placeholder=\'{"version":"1.2.0","commit":"...","tarball_sha256":"...","sig":"..."}\'></textarea></div>'+
-      '<div class="ds-toolbar">'+
-        '<div class="field" style="margin-bottom:0;flex:1;min-width:220px"><label for="updTarFile">Release tarball (.tar.gz / .tar)</label><input id="updTarFile" type="file" accept=".gz,.tar,.tgz"></div>'+
-        '<div class="field" style="margin-bottom:0;min-width:180px"><label for="updUpPw">Admin password (re-auth)</label><input id="updUpPw" type="password" autocomplete="current-password"></div>'+
-        '<button id="updUploadBtn" class="primary sm" type="button">Verify &amp; Apply Bundle</button>'+
-      '</div>'+
-      '<pre id="updUpOut" class="ds-log hidden" style="margin-top:8px"></pre>'+
-    '</div>'+
-    '<div class="ds-card"><div class="ds-card-h"><h3>Per-site release bindings</h3><span class="badge b-info">'+esc(String(sites.length))+' site(s) · '+esc(String(fwCount))+' framework</span></div>'+
-      '<div class="table-wrap" style="max-height:260px"><table class="ds-table"><thead><tr><th>Site</th><th>Worker binary</th><th>Applicability</th><th>Policy</th><th>Pin</th><th>DB</th><th>Release policy</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>'+
-      '<div class="dim" style="font-size:11.5px;margin-top:8px">Framework sites follow Spid3rWeb releases (binary + upstream repointed on switch). Custom sites use their own binary and are never touched. Pinned sites hold a fixed release.</div>'+
-    '</div>'+
-    '<div class="ds-grid">'+
-      '<div class="ds-card"><div class="ds-card-h"><h3>Changelog &amp; latest manifest</h3><span class="badge '+(hasLatest?'b-info':'b-warn')+'">'+(hasLatest?'signed manifest':'no check yet')+'</span></div>'+latestHtml+
-        '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Update trail</div>'+
-        '<div class="table-wrap" style="max-height:260px"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+histRows+'</tbody></table></div>'+
-      '</div>'+
-      '<div class="ds-card"><div class="ds-card-h"><h3>Health history</h3><span class="badge b-info">health / rollback / switch</span></div>'+
-        '<div class="table-wrap" style="max-height:330px"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+healthRows+'</tbody></table></div>'+
-        '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Pre-update DB migration snapshots (code+DB rollback)</div>'+
-        '<div class="table-wrap" style="max-height:140px"><table class="ds-table"><thead><tr><th>Database</th><th>Engine</th><th>Snapshot</th></tr></thead><tbody>'+dbBkRows+'</tbody></table></div>'+
-      '</div>'+
+    '<div class="lv-head">' +
+      '<div class="lv-head-l"><h2>Update Center <span class="badge '+stateCls+'">'+esc(state)+'</span></h2><p>Signed Ed25519 releases, automatic health verification, and atomic rollbacks.</p></div>' +
+      '<div class="lv-head-r">' +
+        '<a class="btn sm" href="/admin/apps" data-goto="apps">Spid3rWeb Apps</a>' +
+        '<button id="updCheck" class="sm" type="button">Check now</button>' +
+        '<button id="updUpdate" class="primary sm" type="button">Install Update</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="lv-stats">' +
+      '<div class="lv-stat"><div class="lv-stat-k">Installed Version</div><div class="lv-stat-v mono" style="font-size:16px">'+esc(info.version||'Not installed')+'</div><div class="lv-stat-s mono">'+(commit?esc(commit.slice(0,12)):'No commit pinned')+'</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Channel <span class="badge '+(en?'b-ok':'b-warn')+'">'+(en?'auto on':'auto off')+'</span></div><div class="lv-stat-v" style="font-size:16px">'+esc(ch)+'</div><div class="lv-stat-s">Last check: '+esc(info.last_check?fmtAge(info.last_check)+' ago':'never')+'</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Framework Sites</div><div class="lv-stat-v num">'+esc(String(fwCount))+'</div><div class="lv-stat-s">Custom &amp; pinned never repointed</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">APP_KEY</div><div class="lv-stat-v mono" style="font-size:16px">'+esc(d.app_key||'***')+'</div><div class="lv-stat-s">'+esc(keyStatus)+'</div></div>' +
+    '</div>' +
+    (info.last_error === 'upstream_no_release_published'
+      ? '<div class="alert"><b>No upstream release manifest published yet.</b> Configure a custom signed mirror URL below or upload an offline signed bundle.</div>'
+      : (info.last_error ? '<div class="alert">Last error: <span class="mono">'+esc(info.last_error)+'</span></div>' : '')) +
+    '<div class="ds-grid">' +
+      '<div class="ds-card"><div class="ds-card-h"><h3>Release Channel &amp; Mirror</h3></div>' +
+        '<div class="ds-form">' +
+          '<div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">' +
+            '<div class="field" style="flex:0 0 165px;margin-bottom:0"><label for="updChannel">Channel</label><select id="updChannel"><option value="stable"'+(ch==='stable'?' selected':'')+'>stable (pinned)</option><option value="security"'+(ch==='security'?' selected':'')+'>security (fast lane)</option></select></div>' +
+            '<div class="field" style="flex:1;min-width:200px;margin-bottom:0"><label for="updMirrorUrl">Manifest URL</label><input id="updMirrorUrl" type="text" placeholder="https://.../spid3rweb-manifest.json" value="'+esc(info.manifest_url||'')+'"></div>' +
+          '</div>' +
+          '<div class="lv-actions" style="margin-top:12px">' +
+            '<button id="updSaveChannel" class="sm primary" type="button">Save config</button>' +
+            '<button id="updAuto" class="sm '+(en?'danger':'')+'" type="button">'+(en?'Disable auto-update':'Enable auto-update')+'</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ds-card"><div class="ds-card-h"><h3>Rollback Controls</h3><span class="dim mono" style="font-size:11.5px">'+esc(String(info.updates||0))+' updates / '+esc(String(info.rollbacks||0))+' rollbacks</span></div>' +
+        '<p class="muted" style="font-size:12.5px;margin:0 0 12px">Last rollback mode: <span class="mono">'+esc(info.rollback_mode||'code_only')+'</span>. Code + DB rollback restores pre-migration snapshots and requires confirmation.</p>' +
+        '<div class="lv-actions">' +
+          '<button id="updRollback" class="sm danger" type="button">Rollback code only</button>' +
+          '<button id="updRollbackDb" class="sm danger" type="button">Rollback code + DB</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<pre id="updOut" class="ds-log hidden" style="margin-bottom:14px"></pre>' +
+    '<details class="lv-details"><summary><span>Offline Signed Bundle Upload</span><span class="badge b-info">Ed25519 + SHA-256</span></summary>' +
+      '<div class="lv-details-b ds-form">' +
+        '<div class="field"><label for="updManJson">Signed manifest JSON</label><textarea id="updManJson" rows="3" class="mono" placeholder=\'{"version":"1.2.0","commit":"...","tarball_sha256":"...","sig":"..."}\'></textarea></div>' +
+        '<div class="ds-toolbar">' +
+          '<div class="field" style="margin-bottom:0;flex:1;min-width:220px"><label for="updTarFile">Release tarball (.tar.gz / .tar)</label><input id="updTarFile" type="file" accept=".gz,.tar,.tgz"></div>' +
+          '<div class="field" style="margin-bottom:0;min-width:180px"><label for="updUpPw">Admin password (re-auth)</label><input id="updUpPw" type="password" autocomplete="current-password"></div>' +
+          '<button id="updUploadBtn" class="primary sm" type="button">Verify &amp; Apply Bundle</button>' +
+        '</div>' +
+        '<pre id="updUpOut" class="ds-log hidden" style="margin-top:8px"></pre>' +
+      '</div>' +
+    '</details>' +
+    '<div class="ds-card"><div class="ds-card-h"><h3>Per-site Release Bindings</h3><span class="badge b-info">'+esc(String(sites.length))+' site(s)</span></div>' +
+      '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>Site</th><th>Binary</th><th>Policy</th><th>Pin</th><th>DB</th><th>Change</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>' +
+    '</div>' +
+    '<div class="ds-grid">' +
+      '<div class="ds-card"><div class="ds-card-h"><h3>Changelog &amp; latest manifest</h3><span class="badge '+(hasLatest?'b-info':'b-warn')+'">'+(hasLatest?'signed manifest':'not checked')+'</span></div>'+latestHtml+
+        '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Update trail</div>' +
+        '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+histRows+'</tbody></table></div>' +
+      '</div>' +
+      '<div class="ds-card"><div class="ds-card-h"><h3>Health history</h3><span class="badge b-info">health / rollback / switch</span></div>' +
+        '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+healthRows+'</tbody></table></div>' +
+        '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Pre-update DB snapshots (code+DB rollback)</div>' +
+        '<div class="table-wrap" style="max-height:140px;border:0"><table class="ds-table"><thead><tr><th>Database</th><th>Snapshot</th></tr></thead><tbody>'+dbBkRows+'</tbody></table></div>' +
+      '</div>' +
     '</div>';
 
   bindGoto($('viewRoot'));
@@ -5730,13 +5646,14 @@ async function loadRemote(silent){
       '<td>'+(p.revoked?'<span class="badge b-err">revoked</span>':'<button class="sm danger" type="button" data-ytrevoke="'+esc(p.name)+'">Revoke</button>')+'</td></tr>';
   }).join('') || '<tr><td colspan="6" class="muted">No enrolled peers yet. Issue a one-time enrollment token below.</td></tr>';
   var hostRows = hosts.map(function(h){
-    return '<tr><td class="mono">'+esc(h.name||'')+'<div class="dim" style="font-size:11px">'+esc(h.id||'')+'</div></td>'+
-      '<td><span class="badge b-ok">'+esc(h.kind||'')+'</span></td>'+
-      '<td class="mono" style="white-space:normal;word-break:break-all">'+esc(h.endpoint||'')+'</td>'+
-      '<td class="mono dim" style="white-space:normal">'+esc(h.views||'')+'</td>'+
-      '<td>'+(h.allow_control?'<span class="badge b-warn">control</span> ':'')+'<span class="badge b-ok">secret '+esc(h.secret||'***')+'</span></td>'+
-      '<td><button class="sm" type="button" data-yttest="'+esc(h.id)+'">Test connection</button> <span class="dim mono" data-ytres="'+esc(h.id)+'" style="font-size:11.5px"></span></td></tr>';
-  }).join('') || '<tr><td colspan="6" class="muted">No Docker connectors onboarded.</td></tr>';
+    return '<tr><td class="mono"><b>'+esc(h.name||'')+'</b><div class="dim" style="font-size:11px">'+esc(h.id||'')+'</div></td>'+
+      '<td class="mono">'+esc(h.endpoint||'')+'</td>'+
+      '<td>'+(h.allow_control?'<span class="badge b-warn">control on</span>':'<span class="badge b-info">read-only</span>')+'</td>'+
+      '<td><div class="lv-actions"><button class="sm" type="button" data-yttest="'+esc(h.id)+'">Test</button>'+
+      '<button class="sm" type="button" data-ytdkopen="'+esc(h.id)+'">Open &rarr;</button>'+
+      '<button class="sm danger" type="button" data-ythostrm="'+esc(h.id)+'" data-ythostnm="'+esc(h.name||h.id)+'">Remove</button>'+
+      '<span class="dim mono" data-ytres="'+esc(h.id)+'" style="font-size:11.5px"></span></div></td></tr>';
+  }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">No Docker connectors added yet.</td></tr>';
   var feedText = feed.length ? feed.join('\n') : 'No tunnel or connector audit events yet.';
   /* Phase N6: Website Exposure table (published tunnel routes per site). */
   var ex = res[4] || {};
@@ -5745,67 +5662,62 @@ async function loadRemote(silent){
   var exRows = exSites.map(function(sx){
     var h = sx.host || '';
     var pub = !!sx.published;
-    var routeId = (sx.route && (sx.route.site_id || sx.route.host)) || sx.site_id || 'tunnel';
-    var badge = pub ? ('<span class="badge b-ok">Published</span> <span class="mono dim" style="font-size:11px">route '+esc(routeId)+'</span>')
-                    : ('<span class="badge b-warn">Offline</span> <span class="dim" style="font-size:11px">'+(en?'tunnel enabled · not published':'tunnel disabled')+'</span>');
+    var badge = pub ? '<span class="badge b-ok">Published</span>'
+                    : '<span class="badge b-warn">'+(en?'Local only':'Tunnel off')+'</span>';
     var act = pub ? ('<button type="button" class="sm danger" data-expunpub="'+esc(h)+'">Unpublish</button>')
                   : ('<button type="button" class="sm primary" data-expub="'+esc(h)+'">Publish via tunnel</button>');
     return '<tr><td class="mono" style="font-weight:600">'+esc(h)+'</td>'+
-      '<td class="mono" style="white-space:normal;word-break:break-all"><a href="'+esc(siteLocalUrl(h))+'" target="_blank" rel="noopener" style="color:var(--accent2)">'+esc(siteLocalUrl(h))+'</a></td>'+
+      '<td><a class="lv-url" href="'+esc(siteLocalUrl(h))+'" target="_blank" rel="noopener">'+esc(siteLocalUrl(h))+' &#8599;</a></td>'+
       '<td>'+badge+'</td><td>'+act+'</td></tr>';
-  }).join('') || '<tr><td colspan="4" class="muted">No Spid3rWeb sites yet.</td></tr>';
-  var exposureCard = '<div class="ds-card" id="remoteExposure"><div class="ds-card-h"><h3>Website Exposure <span class="badge b-info">'+esc(String(exSites.length))+' site(s) · '+esc(String(pubCount))+' published</span></h3>'+
-      '<span class="dim" style="font-size:11.5px">Unpublishing never stops the local server or deletes its database</span></div>'+
-      '<div class="table-wrap" style="max-height:240px"><table class="ds-table"><thead><tr><th>Site</th><th>Local URL</th><th>Exposure</th><th>Action</th></tr></thead><tbody>'+exRows+'</tbody></table></div></div>';
+  }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">No Spid3rWeb sites deployed yet.</td></tr>';
 
   $('viewRoot').innerHTML =
-    exposureCard +
-    '<div class="ds-card">'+
-      '<div class="ds-card-h"><h3>YamTunnel Remote Access <span class="badge '+stCls+'">'+esc(st)+'</span> <span class="badge '+(en?'b-ok':'b-warn')+'">'+(en?'enabled':'default off · no listener')+'</span>'+
-        (ks?' <span class="badge b-err">kill-switch armed</span>':'')+'</h3>'+
-        '<div class="row"><button id="ytEnable" class="primary sm" type="button">Enable tunnel</button>'+
-        '<button id="ytDisable" class="sm" type="button">Disable</button>'+
-        '<button id="ytInit" class="sm" type="button">Init keys</button>'+
-        '<button id="ytKs" class="sm '+(ks?'danger':'')+'" type="button">'+(ks?'Disarm kill-switch':'Arm kill-switch')+'</button>'+
-        '<button id="ytRecover" class="sm danger" type="button">Console recovery</button></div></div>'+
-      '<div class="ds-kv">'+
-        '<div><b>State</b><span class="mono">'+esc(st)+'</span></div>'+
-        '<div><b>Reason</b><span class="mono">'+esc(t.state_reason||'-')+'</span></div>'+
-        '<div><b>Mode</b><span class="mono">'+esc(t.mode||'outbound')+'</span> <span class="dim">(outbound-only)</span></div>'+
-        '<div><b>Gateway (wg0 only)</b><span class="mono">'+esc((t.gateway_ip||'10.99.100.1')+':'+(t.gateway_port||8443))+'</span></div>'+
-        '<div><b>Peers</b><span class="mono">'+esc(String(t.peers||peers.length))+'</span></div>'+
-        '<div><b>Kill-switch</b><span class="mono">'+(ks?'armed':'off')+'</span></div>'+
-        '<div><b>Physical NIC listener</b><span class="mono">'+esc(String(!!t.physical_nic_listener))+'</span></div>'+
-      '</div>'+
-      '<pre id="ytOutput" class="ds-log hidden" style="margin-top:10px"></pre>'+
-    '</div>'+
+    '<div class="lv-head">' +
+      '<div class="lv-head-l"><h2>Remote Access <span class="badge '+stCls+'">'+esc(st)+'</span>'+(ks?' <span class="badge b-err">kill-switch armed</span>':'')+'</h2><p>Outbound-only YamTunnel WireGuard gateway and encrypted Docker host connectors.</p></div>' +
+      '<div class="lv-head-r">' +
+        '<button id="ytEnable" class="primary sm" type="button">Enable tunnel</button>' +
+        '<button id="ytDisable" class="sm" type="button">Disable</button>' +
+        '<button id="ytInit" class="sm" type="button">Init keys</button>' +
+        '<button id="ytKs" class="sm '+(ks?'danger':'')+'" type="button">'+(ks?'Disarm kill-switch':'Arm kill-switch')+'</button>' +
+        '<button id="ytRecover" class="sm danger" type="button">Recovery</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="lv-stats">' +
+      '<div class="lv-stat"><div class="lv-stat-k">Tunnel State</div><div class="lv-stat-v" style="font-size:16px">'+esc(st)+'</div><div class="lv-stat-s mono">'+esc(t.state_reason||'default_off')+'</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Gateway (wg0)</div><div class="lv-stat-v mono" style="font-size:15px">'+esc((t.gateway_ip||'10.99.100.1')+':'+(t.gateway_port||8443))+'</div><div class="lv-stat-s">'+esc(t.mode||'outbound')+'-only mode</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Enrolled Peers</div><div class="lv-stat-v num">'+esc(String(t.peers||peers.length))+'</div><div class="lv-stat-s">'+esc(String(pubCount))+' published site(s)</div></div>' +
+      '<div class="lv-stat"><div class="lv-stat-k">Physical NIC Listener</div><div class="lv-stat-v" style="font-size:16px">'+(t.physical_nic_listener?'Active':'None')+'</div><div class="lv-stat-s">'+(t.physical_nic_listener?'Exposed':'Zero inbound ports')+'</div></div>' +
+    '</div>' +
+    '<pre id="ytOutput" class="ds-log hidden" style="margin-bottom:14px"></pre>' +
+    '<div class="ds-card" id="remoteExposure"><div class="ds-card-h"><h3>Website Exposure <span class="badge b-info">'+esc(String(pubCount))+'/'+esc(String(exSites.length))+' published</span></h3>'+
+      '<span class="dim" style="font-size:12px">Unpublishing keeps the local site running</span></div>'+
+      '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>Site</th><th>Local URL</th><th>Exposure</th><th>Action</th></tr></thead><tbody>'+exRows+'</tbody></table></div></div>'+
     '<div class="ds-grid">'+
-      '<div class="ds-card"><div class="ds-card-h"><h3>Peers</h3><span class="badge b-info">'+esc(String(peers.length))+' enrolled</span></div>'+
-        '<div class="table-wrap" style="max-height:240px"><table class="ds-table"><thead><tr><th>Device</th><th>Allowed IP</th><th>Key</th><th>Handshake</th><th>Last handshake</th><th></th></tr></thead><tbody>'+peerRows+'</tbody></table></div>'+
+      '<div class="ds-card"><div class="ds-card-h"><h3>Enrolled Peers</h3><span class="badge b-info">'+esc(String(peers.length))+'</span></div>'+
+        '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>Device</th><th>IP</th><th>Key</th><th>Status</th><th>Handshake</th><th>Action</th></tr></thead><tbody>'+peerRows+'</tbody></table></div>'+
       '</div>'+
-      '<div class="ds-card"><div class="ds-card-h"><h3>Enrollment token + QR</h3><span class="badge b-info">one-time · single-use</span></div>'+
+      '<div class="ds-card"><div class="ds-card-h"><h3>Enroll Device (Token + QR)</h3><span class="badge b-info">single-use</span></div>'+
         '<form id="ytEnrollForm" class="ds-form ds-toolbar">'+
           '<div class="field" style="flex:1;min-width:140px;margin-bottom:0"><label for="ytEnrollName">Device name</label><input id="ytEnrollName" value="laptop" maxlength="48" required></div>'+
-          '<div class="field" style="width:110px;margin-bottom:0"><label for="ytEnrollTtl">TTL (s)</label><input id="ytEnrollTtl" type="number" min="1" max="600" value="300"></div>'+
+          '<div class="field" style="width:100px;margin-bottom:0"><label for="ytEnrollTtl">TTL (s)</label><input id="ytEnrollTtl" type="number" min="1" max="600" value="300"></div>'+
           '<button class="primary sm" type="submit">Issue token</button>'+
         '</form>'+
         '<div id="ytEnrollBox" style="margin-top:12px"></div>'+
-        '<div class="dim" style="font-size:11.5px;margin-top:8px">Token is shown once, bound to the device name, expires at TTL (max 600s), single-use, and stored only as SHA-256 in <span class="mono">/etc/yamos/tunnel/enroll.db</span> (0600).</div>'+
+        '<div class="dim" style="font-size:11.5px;margin-top:8px">Shown once, device-bound, stored as SHA-256 in <span class="mono">/etc/yamos/tunnel/enroll.db</span> (0600).</div>'+
       '</div>'+
     '</div>'+
-    '<div class="ds-card"><div class="ds-card-h"><h3>Connectors — Docker</h3><span class="badge b-info">credentials encrypted · 0600</span></div>'+
-      '<div class="table-wrap" style="max-height:240px"><table class="ds-table"><thead><tr><th>Host</th><th>Kind</th><th>Endpoint</th><th>Views</th><th>Opt-ins / secret</th><th>Action</th></tr></thead><tbody>'+hostRows+'</tbody></table></div>'+
-      '<div style="margin-top:14px">'+
-        '<form id="ytDockerForm" class="ds-card ds-form" style="background:var(--bg2);margin-bottom:0"><div class="ds-card-h"><h3>Add Docker host</h3></div>'+
-          '<div class="field"><label for="ytDkName">Host name</label><input id="ytDkName" value="local-docker" required></div>'+
-          '<div class="field"><label for="ytDkSock">Endpoint (https://, tcp://, or unix socket)</label><input id="ytDkSock" value="tcp://10.0.2.2:2375" required></div>'+
-          '<label class="ds-switch"><input type="checkbox" id="ytDkCtrl" style="width:auto"> Allow start/stop/restart/deploy (opt-in)</label>'+
-          '<div style="margin-top:10px"><button class="sm primary" type="submit">Test &amp; save</button></div></form>'+
-      '</div>'+
+    '<div class="ds-card"><div class="ds-card-h"><h3>Docker Connectors</h3><span class="badge b-info">'+esc(String(hosts.length))+' host(s)</span></div>'+
+      '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>Host</th><th>Endpoint</th><th>Policy</th><th>Actions</th></tr></thead><tbody>'+hostRows+'</tbody></table></div>'+
+      '<hr class="ds-sep">'+
+      '<form id="ytDockerForm" class="ds-form ds-toolbar">'+
+        '<div class="field" style="margin-bottom:0;width:160px"><label for="ytDkName">Host name</label><input id="ytDkName" value="local-docker" required></div>'+
+        '<div class="field" style="margin-bottom:0;flex:1;min-width:220px"><label for="ytDkSock">Endpoint (https://, tcp://, or unix socket)</label><input id="ytDkSock" value="tcp://10.0.2.2:2375" required></div>'+
+        '<label class="ds-switch" style="margin-bottom:8px"><input type="checkbox" id="ytDkCtrl" style="width:auto"> Allow control</label>'+
+        '<button class="sm primary" type="submit">Test &amp; save</button>'+
+      '</form>'+
     '</div>'+
-    '<div class="ds-card"><div class="ds-card-h"><h3>Audit feed</h3><span class="badge b-info">TUNNEL / CONNECTOR / REAUTH</span></div>'+
-      '<pre class="ds-log">'+esc(feedText)+'</pre></div>';
-
+    '<details class="lv-details"><summary><span>Audit Feed</span><span class="badge b-info">'+esc(String(feed.length))+' events</span></summary>' +
+      '<div class="lv-details-b"><pre class="ds-log">'+esc(feedText)+'</pre></div></details>';
   bindGoto($('viewRoot'));
   if(S.remoteSection==='enroll' && $('ytEnrollForm')) $('ytEnrollForm').scrollIntoView({block:'center'});
   else if(S.remoteSection==='connectors' && $('ytDockerForm')) $('ytDockerForm').scrollIntoView({block:'start'});
@@ -5857,7 +5769,17 @@ async function loadRemote(silent){
       else confirmBox('Revoke peer', 'Revoke '+nm+'? The kernel peer is removed and its enrollment is marked revoked.', function(){ ytAct('revoke', {name:nm}, 'Revoking '+nm); });
     };
   });
-  $('viewRoot').querySelectorAll('[data-yttest]').forEach(function(b){
+  $('viewRoot').querySelectorAll('[data-ytdkopen]').forEach(function(b){
+    b.onclick = function(){ navigate('docker', {host: b.dataset.ytdkopen}); };
+  });
+  $('viewRoot').querySelectorAll('[data-ythostrm]').forEach(function(b){
+    b.onclick = function(){
+      var id = b.dataset.ythostrm, nm = b.dataset.ythostnm || id;
+      confirmBox('Remove Docker connector', 'Remove Docker connector "'+nm+'" ('+id+')?', function(){
+        ytAct('hosts/remove', {id: id}, 'Removing '+nm);
+      });
+    };
+  });  $('viewRoot').querySelectorAll('[data-yttest]').forEach(function(b){
     b.onclick = async function(){
       var id = b.dataset.yttest;
       var el = $('viewRoot').querySelector('[data-ytres="'+id+'"]');

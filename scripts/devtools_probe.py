@@ -274,6 +274,24 @@ def main() -> int:
                        feats.get("dev_http_client", {}).get("denied", 0) > 0,
                        f"preset={fdata.get('preset')} count={len(feats)} curl_denied={feats.get('dev_http_client',{}).get('denied')}")
 
+                # 2b. Verify /admin/console (/api/admin/exec) real aliases & policy errors in lockdown
+                _, _, ex_git_blk = http_req(admin_port, "POST", "/api/admin/exec",
+                                            {"cmd": "git version"}, cookie=cookie, csrf=csrf)
+                _, _, ex_ssh_blk = http_req(admin_port, "POST", "/api/admin/exec",
+                                            {"cmd": "ssh --help", "async": True}, cookie=cookie, csrf=csrf)
+                _, _, ex_grep = http_req(admin_port, "POST", "/api/admin/exec",
+                                         {"cmd": "grep -in ^beta /tmp/dt.txt", "read_only": True}, cookie=cookie, csrf=csrf)
+                _, _, ex_sha = http_req(admin_port, "POST", "/api/admin/exec",
+                                        {"cmd": "sha256sum /tmp/dt.txt", "read_only": True}, cookie=cookie, csrf=csrf)
+                jgb, jsb = json.loads(ex_git_blk), json.loads(ex_ssh_blk)
+                jgr, jsh = json.loads(ex_grep), json.loads(ex_sha)
+                record("console_lockdown_aliases",
+                       jgb.get("exit_code") == 126 and "feature policy" in jgb.get("output", "").lower() and
+                       jsb.get("exit_code") == 126 and "feature policy" in jsb.get("output", "").lower() and
+                       jgr.get("exit_code") == 0 and "BETA 20" in jgr.get("output", "") and
+                       jsh.get("exit_code") == 0 and len(re.findall(r"[0-9a-f]{64}", jsh.get("output", ""))) >= 1,
+                       f"git_ec={jgb.get('exit_code')} ssh_ec={jsb.get('exit_code')} grep_ec={jgr.get('exit_code')} sha_ec={jsh.get('exit_code')}")
+
                 # 3. Individual ON/OFF toggle for dev_http_client
                 st_on, _, _ = http_req(admin_port, "POST", "/api/admin/features",
                                        {"feature": "dev_http_client", "enabled": True}, cookie=cookie, csrf=csrf)
@@ -372,6 +390,30 @@ def main() -> int:
                        "-hello v1" in o_gd and "+hello v2" in o_gd and
                        "hello v1" in o_grst and "v1.0" in o_gt,
                        ".gitignore/diff/restore/tag ok live")
+
+                # 4b. Verify real aliases work directly inside /admin/console (/api/admin/exec) & ysh
+                console_checks = {}
+                for cname, ccmd, expect in (
+                    ("git_help", "git --help", "YamGit"),
+                    ("ssh_help", "ssh --help", "YamSSH Client"),
+                    ("sftp_help", "sftp --help", "sftp"),
+                    ("scp_help", "scp --help", "scp"),
+                    ("curl_help", "curl --help", "YamCurl"),
+                    ("git_status", "git -C /tmp/grepo status", "branch"),
+                    ("git_log", "git -C /tmp/grepo log -n 1", "init"),
+                ):
+                    st_c, _, body_c = http_req(admin_port, "POST", "/api/admin/exec",
+                                               {"cmd": ccmd, "read_only": True}, cookie=cookie, csrf=csrf)
+                    jc = json.loads(body_c) if st_c == 200 else {}
+                    console_checks[cname] = (
+                        st_c == 200 and jc.get("exit_code") == 0 and
+                        expect.lower() in jc.get("output", "").lower()
+                    )
+                o_ysh_git = vm.run_cmd('ysh -c "git --help"', timeout_s=15.0)
+                console_checks["ysh_git_alias"] = "YamGit" in o_ysh_git
+                record("console_dev_aliases",
+                       all(console_checks.values()),
+                       " ".join(f"{k}={'OK' if v else 'FAIL'}" for k, v in console_checks.items()))
 
                 # 5. Persistence & audit trail
                 o_fconf = vm.run_cmd("cat /etc/yamos/features.conf", timeout_s=15.0)

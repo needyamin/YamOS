@@ -3608,6 +3608,33 @@ static bool exec_readonly_ok(const char *cmd) {
     if (strcmp(a0, "yamwebctl") == 0) return argc >= 3 && strcmp(argv[1], "site") == 0 && strcmp(argv[2], "list") == 0;
     if (strcmp(a0, "yamdbctl") == 0) return argc >= 2 && (strcmp(argv[1], "db") == 0 || strcmp(argv[1], "tables") == 0 || strcmp(argv[1], "browse") == 0);
     if (strcmp(a0, "yamctl") == 0) return argc >= 2 && (strcmp(argv[1], "ps") == 0 || strcmp(argv[1], "logs") == 0);
+    /* Read-only developer tool aliases */
+    static const char *ro_utils[] = { "grep", "find", "diff", "head", "tail", "wc",
+        "sort", "uniq", "dig", "nslookup", "sha256sum", "sha1sum", "env", NULL };
+    for (int i = 0; ro_utils[i]; i++) {
+        if (strcmp(a0, ro_utils[i]) == 0) return true;
+    }
+    if (strcmp(a0, "git") == 0 || strcmp(a0, "yamgit") == 0) {
+        int gi = 1;
+        if (gi + 2 < argc && strcmp(argv[gi], "-C") == 0) gi += 2;
+        if (gi >= argc) return true;
+        const char *sc = argv[gi];
+        return strcmp(sc, "status") == 0 || strcmp(sc, "log") == 0 ||
+               strcmp(sc, "diff") == 0 || strcmp(sc, "branch") == 0 ||
+               strcmp(sc, "tag") == 0 || strcmp(sc, "version") == 0 ||
+               strcmp(sc, "--help") == 0 || strcmp(sc, "-h") == 0 ||
+               strcmp(sc, "help") == 0;
+    }
+    if (strcmp(a0, "ssh") == 0 || strcmp(a0, "sftp") == 0 || strcmp(a0, "scp") == 0 ||
+        strcmp(a0, "curl") == 0 || strcmp(a0, "yamssh-cli") == 0 || strcmp(a0, "yamcurl") == 0) {
+        if (argc < 2) return true;
+        return strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0 ||
+               strcmp(argv[1], "help") == 0;
+    }
+    if (strcmp(a0, "tar") == 0) {
+        return argc >= 2 && (strcmp(argv[1], "-tf") == 0 || strcmp(argv[1], "-tzf") == 0 ||
+                             strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0);
+    }
     return false;
 }
 
@@ -3681,8 +3708,19 @@ static i64 admin_spawn_with_ctx(const char *prog, int argc, const char *argv[], 
         }
     }
     i64 pid;
-    if (g_exec_use_env) pid = elf_spawn_resolved_capture_envp(prog, argc, argv, g_exec_envp, out_path);
-    else pid = elf_spawn_resolved_capture(prog, argc, argv, out_path);
+    if (g_exec_use_env) {
+        pid = elf_spawn_resolved_capture_envp(prog, argc, argv, g_exec_envp, out_path);
+    } else {
+        char pwd_env[288];
+        ksnprintf(pwd_env, sizeof(pwd_env), "PWD=%s", (cwd && cwd[0]) ? cwd : "/");
+        const char *def_envp[] = {
+            "PATH=/bin:/usr/local/bin:/sbin",
+            "HOME=/home/root",
+            pwd_env,
+            NULL
+        };
+        pid = elf_spawn_resolved_capture_envp(prog, argc, argv, def_envp, out_path);
+    }
     if (cur) {
         strncpy(cur->cwd, saved, sizeof(cur->cwd) - 1);
         cur->cwd[sizeof(cur->cwd) - 1] = 0;
@@ -3826,6 +3864,10 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
                   "  pwd | cd <path>   Show / change working directory\n"
                   "  sleep <secs>      Sleep (async:true runs as a background job)\n"
                   "  mounts            Show VFS mount table\n"
+                  "Developer tools (standard aliases):\n"
+                  "  git, ssh, ssh-keygen, sftp, scp, curl   (toggle in /admin/features)\n"
+                  "  tar, gzip, gunzip, grep, find, diff, head, tail, wc, sort, uniq,\n"
+                  "  dig, nslookup, sha256sum, sha1sum, cp, mv, rm, mkdir, chmod, env\n"
                   "Or run any /bin/* binary (e.g. spid3r-hello, yaudit --verify, yamwebctl site list).\n");
     } else if (strcmp(cmd, "ver") == 0) {
         ksnprintf(g_exec_buf, sizeof(g_exec_buf), "YamOS v%s (%s, %s)\n",
@@ -4051,18 +4093,25 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
             }
         }
     } else {
-        /* Tokenize argv[0..15] in-place into g_s2 */
+        /* Tokenize argv[0..23] in-place into g_s2 (supports '...' and "...") */
         strncpy(g_s2, cmd, sizeof(g_s2) - 1);
         g_s2[sizeof(g_s2) - 1] = 0;
-        const char *argv[17];
+        const char *argv[25];
         int argc = 0;
         char *p = g_s2;
-        while (*p && argc < 16) {
+        while (*p && argc < 24) {
             while (*p == ' ' || *p == '\t') p++;
             if (!*p) break;
-            argv[argc++] = p;
-            while (*p && *p != ' ' && *p != '\t') p++;
-            if (*p) *p++ = 0;
+            if (*p == '"' || *p == '\'') {
+                char q = *p++;
+                argv[argc++] = p;
+                while (*p && *p != q) p++;
+                if (*p == q) *p++ = 0;
+            } else {
+                argv[argc++] = p;
+                while (*p && *p != ' ' && *p != '\t') p++;
+                if (*p) *p++ = 0;
+            }
         }
         argv[argc] = NULL;
         if (argc == 0 || !prog_name_safe(argv[0])) {
@@ -4081,10 +4130,19 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
             i64 pid = admin_spawn_with_ctx(argv[0], argc, argv, j->out_path, sess->cwd);
             if (pid < 0) {
                 j->used = false;
-                ksnprintf(g_exec_buf, sizeof(g_exec_buf), "command not found or failed: %s\n", argv[0]);
+                i64 ec = (pid == -13) ? 126 : 127;
+                if (pid == -13) {
+                    ksnprintf(g_exec_buf, sizeof(g_exec_buf),
+                              "command '%s' is blocked by feature policy — enable it in /admin/features (Features & Policy)\n",
+                              argv[0]);
+                } else {
+                    ksnprintf(g_exec_buf, sizeof(g_exec_buf), "command not found or failed: %s\n", argv[0]);
+                }
                 jbuf_t jb0;
                 jb_init(&jb0, g_json, sizeof(g_json));
-                jb_raw(&jb0, "{\"ok\":false,\"async\":true,\"exit_code\":127,\"timed_out\":false,\"output\":");
+                jb_raw(&jb0, "{\"ok\":false,\"async\":true,\"exit_code\":");
+                jb_i64(&jb0, ec);
+                jb_raw(&jb0, ",\"timed_out\":false,\"output\":");
                 jb_esc(&jb0, g_exec_buf);
                 jb_raw(&jb0, "}\n");
                 httpd_reply_json(fd, "200 OK", "", jb0.buf, jb0.len);
@@ -4103,8 +4161,15 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
         (void)sys_unlink(ADMIN_EXEC_PATH);
         i64 pid = admin_spawn_with_ctx(argv[0], argc, argv, ADMIN_EXEC_PATH, sess->cwd);
         if (pid < 0) {
-            ksnprintf(g_exec_buf, sizeof(g_exec_buf), "command not found or failed: %s\n", argv[0]);
-            exit_code = 127;
+            if (pid == -13) {
+                ksnprintf(g_exec_buf, sizeof(g_exec_buf),
+                          "command '%s' is blocked by feature policy — enable it in /admin/features (Features & Policy)\n",
+                          argv[0]);
+                exit_code = 126;
+            } else {
+                ksnprintf(g_exec_buf, sizeof(g_exec_buf), "command not found or failed: %s\n", argv[0]);
+                exit_code = 127;
+            }
         } else {
             i32 status = 0;
             u64 deadline = pit_uptime_ms() + 5000ULL;

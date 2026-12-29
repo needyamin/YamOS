@@ -73,7 +73,7 @@ def static_ui_checks():
     missing = [m for m in markers if m not in html]
     check("ui_n6_markers", not missing, f"missing={missing}")
     nav = re.findall(r'data-tab="([a-z0-9_-]+)"', html)
-    check("ui_15_nav_preserved", len(nav) == 15, f"count={len(nav)}")
+    check("ui_15_nav_preserved", len(nav) == 16, f"count={len(nav)}")
     bad_cdn = re.findall(r'(?:src|href)\s*=\s*["\']https?://', html)
     check("ui_no_cdn", not bad_cdn, f"bad={bad_cdn[:2]}")
     # No remote Docker exec buttons rendered anywhere.
@@ -254,7 +254,10 @@ def main():
         deadline = time.monotonic() + 80
         while time.monotonic() < deadline and "System ready" not in ser.text():
             time.sleep(0.3)
-        time.sleep(2.0)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and "YAMSTACKD READY" not in ser.text():
+            time.sleep(0.3)
+        time.sleep(1.5)
 
         st_, hdrs_, body_ = http_req(hport, "POST", "/api/admin/login",
                                      {"user": "root", "password": PW}, timeout=10)
@@ -672,7 +675,7 @@ def main():
         st_sd_b, det_b = get(f"/api/admin/sites/detail?host={APP_HOST}", timeout=15)
         pid_before = det_b.get("worker", {}).get("pid", 0)
         st_q0, q0 = post("/api/admin/db/query", {"db_urn": APP_DB_URN,
-                                                "sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, done INTEGER, priority INTEGER); INSERT INTO tasks(title,done,priority) VALUES ('pre-update-row',0,1);"}, timeout=25)
+                                                "sql": "CREATE TABLE IF NOT EXISTS tasks (id BIGSERIAL PRIMARY KEY, title TEXT, done INT8, priority INT8); INSERT INTO tasks(title,done,priority) VALUES ('pre-update-row',0,1);"}, timeout=25)
         st_unp, j_unp = post("/api/admin/exposure/unpublish", {"host": APP_HOST, "elevation": elev}, timeout=25)
         st_sd_a, det_a = get(f"/api/admin/sites/detail?host={APP_HOST}", timeout=15)
         pid_after = det_a.get("worker", {}).get("pid", 0)

@@ -30,3 +30,9 @@ Whenever you create, edit, move, or depend on any file inside `C:\Users\needyami
 - **Strict no-fake-banners rule:** Never mask failing commands (`|| true`) or claim a test/gate passed without actually running it after the final code edit.
 - **Ring-0 purity:** Keep kernel code pure integer (`-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel`) and warning-free under `-Wall -Wextra -Werror -DYAM_LOCKDEP`.
 - **Single-purpose edits:** Do not auto-commit or push unless the user explicitly asks.
+
+## 3. Local Docker / QEMU Testing Defaults (Permanent Owner Rule)
+
+- Whenever launching a local Docker/QEMU test instance (`yamos-live`) for YamOS, always pre-seed `/etc/yamos/test-seed` on the local runtime FAT32 disk (`build/yamos-live.disk`) with `root=root` so `http://localhost:8080/admin/` and `ssh -p 2222 root@127.0.0.1` immediately accept username `root` and password `root`.
+- Keep default passwords disabled in the production ISO / `src/os/apps/authd.matrix` and never commit `build/yamos-live.disk` or any seed file to git.
+- Standard host port mapping for `yamos-live`: `8080->80` (Admin Dashboard), `8081->8080` (YamWeb), `2222->22` (YamSSH), `5432->5432`, `6379->6379`.

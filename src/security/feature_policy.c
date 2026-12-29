@@ -9,15 +9,15 @@
 #include "../lib/string.h"
 
 static const yam_feature_info_t g_features[YAM_FEAT_COUNT] = {
-    { YAM_FEAT_DEV_GIT,         "dev_git",         "Native Git Client (YamGit)",          "Network / VCS",  "/bin/yamgit (git)",                              false, true  },
-    { YAM_FEAT_DEV_SSH_CLIENT,  "dev_ssh_client",  "Outbound SSH Client (YamSSH)",        "Remote Access",  "/bin/yamssh-cli (ssh, ssh-keygen)",              false, true  },
-    { YAM_FEAT_DEV_SFTP_SCP,    "dev_sftp_scp",    "Outbound SFTP & SCP Transfer",        "File Transfer",  "sftp, scp",                                      false, true  },
-    { YAM_FEAT_DEV_HTTP_CLIENT, "dev_http_client", "Native HTTP/HTTPS Client (YamCurl)",  "Network / API",  "/bin/yamcurl (curl)",                            false, true  },
-    { YAM_FEAT_DEV_ARCHIVE,     "dev_archive",     "Archive & Compression (tar/gzip)",    "Local Utilities","/bin/yamtar (tar, gzip, gunzip)",                true,  false },
-    { YAM_FEAT_DEV_EDITOR,      "dev_editor",      "Terminal Text Editor (YamEdit)",      "Local Utilities","/bin/yamedit (edit, nano)",                      true,  false },
-    { YAM_FEAT_DEV_COREUTILS,   "dev_coreutils",   "Core Developer Utilities",            "Local Utilities","/bin/yamutils (grep, find, diff, sha256sum...)", true,  false },
-    { YAM_FEAT_DEV_DNS_LOOKUP,  "dev_dns_lookup",  "Outbound DNS Resolution",             "Network / DNS",  "dig, nslookup, YAM_NET_CTL_DNS_RESOLVE",         true,  true  },
-    { YAM_FEAT_DEV_SSH_PTY,     "dev_ssh_pty",     "Interactive Outbound SSH PTY Shell",  "Remote Access",  "ssh (interactive PTY)",                          false, true  },
+    { YAM_FEAT_DEV_GIT,         "dev_git",         "Native Git Client (YamGit)",          "Network / VCS",  "git (/bin/yamgit)",                                                            false, true  },
+    { YAM_FEAT_DEV_SSH_CLIENT,  "dev_ssh_client",  "Outbound SSH Client (YamSSH)",        "Remote Access",  "ssh, ssh-keygen (/bin/yamssh-cli)",                                            false, true  },
+    { YAM_FEAT_DEV_SFTP_SCP,    "dev_sftp_scp",    "Outbound SFTP & SCP Transfer",        "File Transfer",  "sftp, scp (/bin/yamssh-cli)",                                                  false, true  },
+    { YAM_FEAT_DEV_HTTP_CLIENT, "dev_http_client", "Native HTTP/HTTPS Client (YamCurl)",  "Network / API",  "curl (/bin/yamcurl)",                                                          false, true  },
+    { YAM_FEAT_DEV_ARCHIVE,     "dev_archive",     "Archive & Compression (tar/gzip)",    "Local Utilities","tar, gzip, gunzip (/bin/yamtar)",                                              true,  false },
+    { YAM_FEAT_DEV_EDITOR,      "dev_editor",      "Terminal Text Editor (YamEdit)",      "Local Utilities","edit, nano (/bin/yamedit)",                                                    true,  false },
+    { YAM_FEAT_DEV_COREUTILS,   "dev_coreutils",   "Core Developer Utilities",            "Local Utilities","grep, find, diff, head, tail, wc, sort, uniq, sha256sum, sha1sum, cp, mv, rm, mkdir, chmod, env (/bin/yamutils)", true,  false },
+    { YAM_FEAT_DEV_DNS_LOOKUP,  "dev_dns_lookup",  "Outbound DNS Resolution",             "Network / DNS",  "dig, nslookup (/bin/yamutils)",                                                true,  true  },
+    { YAM_FEAT_DEV_SSH_PTY,     "dev_ssh_pty",     "Interactive Outbound SSH PTY Shell",  "Remote Access",  "ssh (interactive PTY)",                                                        false, true  },
 };
 
 #define YAM_FEAT_LOCKDOWN_MASK \
