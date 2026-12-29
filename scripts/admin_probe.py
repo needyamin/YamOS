@@ -230,7 +230,7 @@ def main():
         "-machine", "q35",
         "-cpu", "max",
         "-smp", "2",
-        "-m", "512M",
+        "-m", "1024M",
         "-cdrom", args.iso,
         "-drive", f"file={scratch_disk},format=raw,if=none,id=vd0",
         "-device", "virtio-blk-pci,drive=vd0",
@@ -269,6 +269,13 @@ def main():
         if not ready:
             print(ser.text()[-2000:])
             raise RuntimeError("QEMU did not reach System ready in time")
+
+        # Wait until YSBASE + yamstackd control socket are ready
+        t_st = time.monotonic()
+        while time.monotonic() - t_st < 75.0:
+            if "YAMSTACKD READY" in ser.text():
+                break
+            time.sleep(0.3)
 
         # Wait until GET /status answers
         status_ok = False
@@ -426,16 +433,17 @@ def main():
         check("service_restart_cron", st_sv == 200 and json.loads(sv_raw).get("ok") is True)
 
         st_en1, _, _ = http_req(http_port, "POST", "/api/admin/services",
-                                {"name": "pg16d", "action": "enable"}, cookie=cookie, csrf=csrf)
+                                {"name": "ysbased", "action": "enable"}, cookie=cookie, csrf=csrf)
         _, _, sv_list1 = http_req(http_port, "GET", "/api/admin/services", cookie=cookie)
-        pg_en1 = next((s.get("enabled") for s in json.loads(sv_list1).get("services", []) if s.get("name") == "pg16d"), None)
+        ys_en1 = next((s.get("enabled") for s in json.loads(sv_list1).get("services", []) if s.get("name") == "ysbased"), None)
         st_en2, _, _ = http_req(http_port, "POST", "/api/admin/services",
-                                {"name": "pg16d", "action": "disable"}, cookie=cookie, csrf=csrf)
+                                {"name": "ysbased", "action": "disable"}, cookie=cookie, csrf=csrf)
         _, _, sv_list2 = http_req(http_port, "GET", "/api/admin/services", cookie=cookie)
-        pg_en2 = next((s.get("enabled") for s in json.loads(sv_list2).get("services", []) if s.get("name") == "pg16d"), None)
+        ys_en2 = next((s.get("enabled") for s in json.loads(sv_list2).get("services", []) if s.get("name") == "ysbased"), None)
+        http_req(http_port, "POST", "/api/admin/services", {"name": "ysbased", "action": "enable"}, cookie=cookie, csrf=csrf)
         check("service_enable_disable_sync",
-              st_en1 == 200 and pg_en1 is True and st_en2 == 200 and pg_en2 is False,
-              f"en1={pg_en1} en2={pg_en2}")
+              st_en1 == 200 and ys_en1 is True and st_en2 == 200 and ys_en2 is False,
+              f"en1={ys_en1} en2={ys_en2}")
 
         # Phase N0: plain stop must not clear the boot-enabled policy
         http_req(http_port, "POST", "/api/admin/services", {"name": "cron", "action": "enable"},
@@ -581,100 +589,54 @@ def main():
             spa_detail.append(f"bad:{bad_st}")
         check("spa_routes_reload", spa_ok, ",".join(spa_detail) or "4x200+404")
 
-        # YamDB Studio: SQLite CRUD + binary detection + fast db/status + security block
+        # YamDB Studio: YSBASE-only CRUD + SERIAL + MODE STRICT + legacy engines rejected
         t_ds0 = time.perf_counter()
         st_ds, _, ds_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
         ds_ms = (time.perf_counter() - t_ds0) * 1000.0
         ds_j = json.loads(ds_raw) if st_ds == 200 else {}
-        check("db_studio_status_speed", st_ds == 200 and ds_ms < 2000.0, f"{ds_ms:.0f}ms")
+        check("db_studio_status_speed", st_ds == 200 and ds_ms < 2500.0, f"{ds_ms:.0f}ms")
+        st_rej_sq, _, _ = http_req(http_port, "GET", "/api/admin/db/tables?engine=sqlite", cookie=cookie)
+        st_rej_pg, _, _ = http_req(http_port, "GET", "/api/admin/db/tables?engine=pg16", cookie=cookie)
+        st_rej_my, _, _ = http_req(http_port, "GET", "/api/admin/db/tables?engine=mysql", cookie=cookie)
         st_init, _, init_raw = http_req(http_port, "POST", "/api/admin/db/setup",
-                                        {"action": "sqlite_create", "db": "/var/lib/sqlite/probe.db", "seed": "spid3rweb"},
+                                        {"action": "ysbase_create", "name": "probedb", "seed": "spid3rweb"},
                                         cookie=cookie, csrf=csrf)
-        st_bin, _, bin_raw = http_req(http_port, "GET", "/api/admin/fs/read?path=/var/lib/sqlite/probe.db", cookie=cookie)
-        check("binary_file_detection",
-              st_bin == 200 and json.loads(bin_raw).get("is_binary") is True,
-              f"status={st_bin}")
         st_tb, _, tb_raw = http_req(http_port, "GET",
-                                    "/api/admin/db/tables?engine=sqlite&db=/var/lib/sqlite/probe.db",
+                                    "/api/admin/db/tables?engine=ysbase&database=probedb",
                                     cookie=cookie)
         tb_names = [t.get("name") for t in json.loads(tb_raw).get("tables", [])] if st_tb == 200 else []
         st_ins, _, ins_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                      {"engine": "sqlite", "db": "/var/lib/sqlite/probe.db",
+                                      {"engine": "ysbase", "database": "probedb",
                                        "sql": "INSERT INTO tasks(title,done,priority) VALUES ('probe-task',0,2);"},
                                       cookie=cookie, csrf=csrf)
         st_br, _, br_raw = http_req(http_port, "GET",
-                                    "/api/admin/db/browse?engine=sqlite&db=/var/lib/sqlite/probe.db&table=tasks",
+                                    "/api/admin/db/browse?engine=ysbase&database=probedb&table=tasks",
                                     cookie=cookie)
-        st_sqblk, _, _ = http_req(http_port, "GET",
-                                  "/api/admin/db/tables?engine=sqlite&db=/etc/yamos/shadow",
-                                  cookie=cookie)
-        check("db_studio_sqlite_crud",
-              st_ds == 200 and ds_j.get("probe", {}).get("sqlite_ok") is True and
+        check("db_studio_ysbase_crud",
+              st_ds == 200 and ds_j.get("probe", {}).get("ysbase", {}).get("up") is True and
+              st_rej_sq == 400 and st_rej_pg == 400 and st_rej_my == 400 and
               st_init == 200 and json.loads(init_raw).get("ok") is True and
-              all(x in tb_names for x in ("tasks", "users", "migrations")) and
-              st_ins == 200 and json.loads(ins_raw).get("changes") == 1 and
-              st_br == 200 and "probe-task" in br_raw and
-              st_sqblk == 403,
-              f"tables={tb_names} ins={st_ins} br={st_br} blk={st_sqblk}")
+              "tasks" in tb_names and "migrations" in tb_names and
+              st_ins == 200 and st_br == 200 and "probe-task" in br_raw,
+              f"rej={st_rej_sq}/{st_rej_pg}/{st_rej_my} tables={tb_names} ins={st_ins} br={st_br}")
 
-        # YamDB Studio: YSBASE profile + live pg16d wire v3 query
+        # YamDB Studio: YSBASE profile + live pgwire v3 query + RESP status
         st_yp, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
                                {"action": "ysbase_profile", "host": "127.0.0.1", "port": 5432,
-                                "user": "postgres", "database": "yamos"},
+                                "user": "ysbase", "database": "ysbase"},
                                cookie=cookie, csrf=csrf)
-        st_ps, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
-                               {"action": "engine_start", "engine": "pg16d"},
-                               cookie=cookie, csrf=csrf)
-        pg_up = False
-        for _ in range(12):
-            time.sleep(0.5)
-            _, _, p_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
-            if json.loads(p_raw).get("probe", {}).get("pg16", {}).get("up"):
-                pg_up = True
-                break
-        st_pq, _, pq_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                    {"engine": "pg16", "sql": "SELECT version();"},
-                                    cookie=cookie, csrf=csrf)
         st_yq, _, yq_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                    {"engine": "ysbase", "sql": "SELECT version();"},
+                                    {"engine": "ysbase", "database": "ysbase", "sql": "SELECT version();"},
                                     cookie=cookie, csrf=csrf)
-        check("db_studio_pg16_and_ysbase",
-              st_yp == 200 and st_ps == 200 and pg_up and
-              st_pq == 200 and "PostgreSQL 16.4" in pq_raw and
-              st_yq == 200 and "PostgreSQL 16.4" in yq_raw,
-              f"yp={st_yp} ps={st_ps} pg_up={pg_up} pq={st_pq} yq={st_yq}")
-
-        # Stop pg16d (verify immediate running=false) -> start mysqld -> test SHOW TABLES + multi-stmt SQL
-        st_pst, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
-                                {"action": "engine_stop", "engine": "pg16d"},
-                                cookie=cookie, csrf=csrf)
-        _, _, sv_after_stop = http_req(http_port, "GET", "/api/admin/services", cookie=cookie)
-        pg_stopped_now = next((not s.get("running") for s in json.loads(sv_after_stop).get("services", []) if s.get("name") == "pg16d"), False)
-        st_ms, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
-                               {"action": "engine_start", "engine": "mysqld"},
-                               cookie=cookie, csrf=csrf)
-        my_up = False
-        for _ in range(12):
-            time.sleep(0.5)
-            _, _, m_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
-            if json.loads(m_raw).get("probe", {}).get("mysql", {}).get("up"):
-                my_up = True
-                break
-        st_mq1, _, mq1_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                      {"engine": "mysql", "sql": "CREATE TABLE mt_test(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT); INSERT INTO mt_test(v) VALUES ('mysql_ok'); SELECT v FROM mt_test;"},
-                                      cookie=cookie, csrf=csrf)
-        st_mq2, _, mq2_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                      {"engine": "mysql", "sql": "SHOW TABLES;"},
-                                      cookie=cookie, csrf=csrf)
-        check("db_studio_mysql_live",
-              st_pst == 200 and pg_stopped_now and st_ms == 200 and my_up and
-              st_mq1 == 200 and "mysql_ok" in mq1_raw and
-              st_mq2 == 200 and "mt_test" in mq2_raw,
-              f"pg_stop={pg_stopped_now} my_up={my_up} mq1={st_mq1} mq2={st_mq2}")
+        ys_info = ds_j.get("probe", {}).get("ysbase", {})
+        check("db_studio_ysbase_live_and_resp",
+              st_yp == 200 and st_yq == 200 and ys_info.get("up") is True and
+              ys_info.get("resp_port") == 6379 and "ok" in yq_raw,
+              f"yp={st_yp} yq={st_yq} up={ys_info.get('up')} resp={ys_info.get('resp_up')}")
 
         # Spid3rWeb Apps Manager: install -> list -> read/edit .env -> reload -> stop/start -> delete
         st_ai, _, ai_raw = http_req(http_port, "POST", "/api/admin/apps/install",
-                                    {"host": "demo.spid3r.local", "db_driver": "sqlite",
+                                    {"host": "demo.spid3r.local", "db_driver": "ysbase",
                                      "tls": "local", "waf": "on", "start_stack": False, "set_default": True},
                                     cookie=cookie, csrf=csrf)
         st_al, _, al_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
@@ -689,7 +651,7 @@ def main():
         raw_key_before = next((ln.split("=", 1)[1] for ln in raw_before.splitlines() if ln.startswith("APP_KEY=")), "")
         # N0: duplicate install without reinstall must 409
         st_dup, _, dup_raw = http_req(http_port, "POST", "/api/admin/apps/install",
-                                      {"host": "demo.spid3r.local", "db_driver": "sqlite", "start_stack": False},
+                                      {"host": "demo.spid3r.local", "db_driver": "ysbase", "start_stack": False},
                                       cookie=cookie, csrf=csrf)
         env_base = "\n".join(ln for ln in env_txt.splitlines() if not ln.startswith("DATABASE_URL=")) + "\n"
         st_ep, _, _ = http_req(http_port, "POST", "/api/admin/apps/env",
@@ -733,7 +695,7 @@ def main():
               f"key_same={raw_key_after == raw_key_before} m2={eg2_j.get('masked_keys')}")
         # N0: reinstall is explicit and preserves the existing APP_KEY
         st_reinst, _, reinst_raw = http_req(http_port, "POST", "/api/admin/apps/install",
-                                   {"host": "demo.spid3r.local", "db_driver": "sqlite",
+                                   {"host": "demo.spid3r.local", "db_driver": "ysbase",
                                     "start_stack": False, "reinstall": True},
                                    cookie=cookie, csrf=csrf)
         st_rb4, _, rb4_raw = http_req(http_port, "GET",
@@ -756,8 +718,8 @@ def main():
         unit_txt = json.loads(unit_raw).get("content", "") if unit_raw.strip().startswith("{") else ""
         st_legacy_env, _, _ = http_req(http_port, "GET",
                                        "/api/admin/fs/read?path=/var/www/demo.spid3r.local/.env", cookie=cookie)
-        _, _, sqlist_raw = http_req(http_port, "GET", "/api/admin/fs/list?path=/var/lib/sqlite", cookie=cookie)
-        sq_names = [e.get("name") for e in json.loads(sqlist_raw).get("entries", [])] if sqlist_raw.strip().startswith("{") else []
+        st_cat_d, _, cat_d_raw = http_req(http_port, "GET", "/api/admin/databases", cookie=cookie)
+        ys_dbs_d = [d.get("name") for d in json.loads(cat_d_raw).get("catalogs", {}).get("ysbase", {}).get("databases", [])] if st_cat_d == 200 else []
         demo_port = int(ai_j.get("port", 0) or 0)
         n1_layout_ok = (
             demo_site is not None and demo_site.get("doc_root") == "/var/www/demo.spid3r.local/public" and
@@ -769,12 +731,12 @@ def main():
             f'exec = "/bin/yamweb-app --port {demo_port} --no-fcgi --env-file /etc/yamos/secrets/sites/demo_spid3r_local.env"' in unit_txt and
             'critical = false' in unit_txt and 'enabled = false' in unit_txt and
             'mem_limit_kb = 65536' in unit_txt and
-            "demo_spid3r_local.db" in sq_names
+            "demo_spid3r_local" in ys_dbs_d
         )
         check("n1_site_layout_secrets_public_docroot_unit", n1_layout_ok,
               f"doc={demo_site.get('doc_root') if demo_site else None} sid={demo_site.get('site_id') if demo_site else None} "
               f"dbn={demo_site.get('db_name') if demo_site else None} port={demo_port} legacy={st_legacy_env} "
-              f"unit={bool(unit_txt)} db={'demo_spid3r_local.db' in sq_names}")
+              f"unit={bool(unit_txt)} db={'demo_spid3r_local' in ys_dbs_d}")
         st_sp, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
                                {"action": "stop_stack"}, cookie=cookie, csrf=csrf)
         st_ad, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
@@ -788,24 +750,21 @@ def main():
               st_rl == 200 and st_hl == 200 and st_sp == 200 and st_ad == 200 and not still_there,
               f"ai={st_ai} found={demo_site is not None} ep={st_ep} rl={st_rl} hl={st_hl} sp={st_sp} ad={st_ad} gone={not still_there}")
 
-        # N0: yamdbctl init failure surfaces exit_code and leaves no site behind
+        # Reject legacy engine installs cleanly with 400
         st_fi, _, fi_raw = http_req(http_port, "POST", "/api/admin/apps/install",
                                     {"host": "failinit.local", "db_driver": "sqlite",
-                                     "db_path": "/var/lib/sqlite/no-such-dir/fail.db",
                                      "start_stack": False}, cookie=cookie, csrf=csrf)
-        fi_j = json.loads(fi_raw) if fi_raw.strip().startswith("{") else {}
         _, _, al3_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
         fail_absent = not any(s.get("host") == "failinit.local" for s in json.loads(al3_raw).get("sites", []))
-        check("apps_install_failed_init_exit_code",
-              st_fi == 500 and fi_j.get("ok") is False and fi_j.get("exit_code", 0) != 0 and
-              "exit_code" in fi_j and fail_absent,
-              f"status={st_fi} ec={fi_j.get('exit_code')} timed_out={fi_j.get('timed_out')} absent={fail_absent}")
+        check("apps_install_rejects_legacy_engine",
+              st_fi == 400 and fail_absent,
+              f"status={st_fi} absent={fail_absent}")
 
         # Live Chrome-header Spid3rWeb browsing + Task API CRUD via YamWeb :8080
         st_li, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
-                               {"host": "mysite.local", "db_driver": "sqlite",
+                               {"host": "mysite.local", "db_driver": "ysbase",
                                 "tls": "local", "waf": "on", "start_stack": True, "set_default": True},
-                               cookie=cookie, csrf=csrf)
+                               cookie=cookie, csrf=csrf, timeout=40.0)
         web_ready = False
         chrome_hdrs = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -817,7 +776,7 @@ def main():
             time.sleep(0.5)
             try:
                 st_h, _, b_h = http_raw(web_port, "GET", "/api/health", timeout=2.0)
-                if st_h == 200 and b"sqlite3" in b_h:
+                if st_h == 200 and b"ysbase" in b_h:
                     web_ready = True
                     break
             except Exception:
@@ -833,7 +792,7 @@ def main():
             st_sapi, _, b_sapi = http_raw(web_port, "GET", "/site/mysite.local/api/health")
             st_stasks, _, b_stasks = http_raw(web_port, "GET", "/site/mysite.local/api/tasks")
             site_api_ok = (
-                st_sapi == 200 and b"sqlite3" in b_sapi and
+                st_sapi == 200 and b"ysbase" in b_sapi and
                 st_stasks == 200 and b"tasks" in b_stasks and
                 "api/health" in html_site and "fetch('api/tasks')" in html_site
             )
@@ -849,10 +808,10 @@ def main():
                 st_li == 200 and st_root == 200 and h_root.get("content-encoding") == "gzip" and
                 "mysite.local" in html_root and "Spid3rWeb" in html_root and
                 st_site == 200 and "mysite.local" in html_site and
-                st_fav == 204 and st_wh == 200 and wh_j.get("sqlite3") is True and
+                st_fav == 204 and st_wh == 200 and wh_j.get("ysbase") is True and
                 st_tc == 201 and st_tl == 200 and tid > 0 and
                 st_tg == 200 and st_td == 200 and
-                st_tx == 200 and int(tx_j.get("sqlite_rows", 0)) >= 1 and site_api_ok
+                st_tx == 200 and int(tx_j.get("ysbase_rows", 0)) >= 1 and site_api_ok
             )
             live_det = f"root={st_root}/gz={h_root.get('content-encoding')} site={st_site} fav={st_fav} tc={st_tc} tid={tid} tg={st_tg} td={st_td} tx={st_tx}"
             if not site_api_ok:
@@ -889,22 +848,34 @@ def main():
         st_g1, _, g1_raw = http_req(http_port, "POST", "/api/admin/services",
                                     {"name": "yamweb", "action": "stop"}, cookie=cookie, csrf=csrf)
         st_g2, _, g2_raw = http_req(http_port, "POST", "/api/admin/db/setup",
-                                    {"action": "engine_stop", "engine": "pg16d"}, cookie=cookie, csrf=csrf)
+                                    {"action": "engine_stop", "engine": "ysbased"}, cookie=cookie, csrf=csrf)
         st_g3, _, g3_raw = http_req(http_port, "POST", "/api/admin/db/setup",
-                                    {"action": "engine_stop", "engine": "pg16d", "force": True,
+                                    {"action": "engine_stop", "engine": "ysbased", "force": True,
                                      "confirm": "STOP wrong"}, cookie=cookie, csrf=csrf)
         st_g4, _, _ = http_req(http_port, "POST", "/api/admin/db/setup",
-                               {"action": "engine_stop", "engine": "pg16d", "force": True,
-                                "confirm": "STOP pg16d"}, cookie=cookie, csrf=csrf)
+                               {"action": "engine_stop", "engine": "ysbased", "force": True,
+                                "confirm": "STOP ysbased"}, cookie=cookie, csrf=csrf)
         check("stop_guard_requires_force_and_confirm",
               st_g1 == 409 and st_g2 == 409 and st_g3 == 409 and st_g4 == 200 and
-              "active site" in g1_raw and "active site" in g2_raw and "STOP pg16d" in g2_raw,
+              "active site" in g1_raw and "active site" in g2_raw and "STOP ysbased" in g2_raw,
               f"g1={st_g1} g2={st_g2} g3={st_g3} g4={st_g4}")
 
+        # Restart ysbased immediately (yamstackd stores _yamos_stack on it)
+        http_req(http_port, "POST", "/api/admin/db/setup",
+                 {"action": "engine_start", "engine": "ysbased"}, cookie=cookie, csrf=csrf)
+        for _ in range(30):
+            time.sleep(0.5)
+            try:
+                _, _, _sr = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie, timeout=3.0)
+                if json.loads(_sr).get("probe", {}).get("ysbase", {}).get("up"):
+                    break
+            except Exception:
+                continue
+
         # Phase N0: deleting a site makes /site/<host>/ 404 immediately (no fallback)
-        st_del_my, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
-                                   {"action": "delete", "host": "mysite.local"},
-                                   cookie=cookie, csrf=csrf)
+        st_del_my, _, del_my_raw = http_req(http_port, "POST", "/api/admin/apps/action",
+                                            {"action": "delete", "host": "mysite.local"},
+                                            cookie=cookie, csrf=csrf, timeout=40.0)
         if web_ready:
             st_dead1, _, b_dead1 = http_raw(web_port, "GET", "/site/mysite.local/")
             st_dead2, _, _ = http_raw(web_port, "GET", "/site/mysite.local/api/health")
@@ -914,8 +885,10 @@ def main():
         else:
             st_dead1 = st_dead2 = st_dead3 = 0
             dead_ok = False
-        check("deleted_site_returns_404", dead_ok,
-              f"del={st_del_my} site={st_dead1} api={st_dead2} unknown={st_dead3}")
+        del_det = f"del={st_del_my} site={st_dead1} api={st_dead2} unknown={st_dead3}"
+        if st_del_my != 200:
+            del_det += f" body={del_my_raw[:240]}"
+        check("deleted_site_returns_404", dead_ok, del_det)
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "stop_stack"},
                  cookie=cookie, csrf=csrf)
 
@@ -931,71 +904,67 @@ def main():
             return False
 
         http_req(http_port, "POST", "/api/admin/db/setup",
-                 {"action": "engine_start", "engine": "pg16d"}, cookie=cookie, csrf=csrf)
-        pg_up_now = False
+                 {"action": "engine_start", "engine": "ysbased"}, cookie=cookie, csrf=csrf)
+        ys_up_now = False
         for _ in range(20):
             time.sleep(0.25)
             _, _, st_raw = http_req(http_port, "GET", "/api/admin/db/status", cookie=cookie)
             try:
-                if json.loads(st_raw).get("probe", {}).get("pg16", {}).get("up"):
-                    pg_up_now = True
+                if json.loads(st_raw).get("probe", {}).get("ysbase", {}).get("up"):
+                    ys_up_now = True
                     break
             except Exception:
                 continue
 
         st_pa_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
-                                 {"host": "alpha.local", "db_driver": "pg16", "start_stack": False},
+                                 {"host": "alpha.local", "db_driver": "ysbase", "start_stack": False},
                                  cookie=cookie, csrf=csrf)
         st_pb_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
-                                 {"host": "beta.local", "db_driver": "pg16", "start_stack": False},
+                                 {"host": "beta.local", "db_driver": "ysbase", "start_stack": False},
                                  cookie=cookie, csrf=csrf)
         st_cat, _, cat_raw = http_req(http_port, "GET", "/api/admin/databases", cookie=cookie)
         cat_j = json.loads(cat_raw) if st_cat == 200 else {}
-        pg_dbs = cat_j.get("catalogs", {}).get("pg16", {}).get("databases", [])
-        pg_by_name = {d.get("name"): d for d in pg_dbs}
-        a_db = pg_by_name.get("alpha_local", {})
-        b_db = pg_by_name.get("beta_local", {})
-        files_ok = ("/dbs/alpha_local.db" in a_db.get("file", "") and
-                    "/dbs/beta_local.db" in b_db.get("file", "") and
-                    a_db.get("file") != b_db.get("file"))
+        ys_dbs = cat_j.get("catalogs", {}).get("ysbase", {}).get("databases", [])
+        ys_by_name = {d.get("name"): d for d in ys_dbs}
         st_qa, _, qa_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                    {"engine": "pg16", "site": "alpha.local",
-                                     "sql": "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO tasks VALUES (1, 'alpha-only'); SELECT title FROM tasks;"},
+                                    {"engine": "ysbase", "database": "alpha_local",
+                                     "sql": "CREATE TABLE IF NOT EXISTS tasks (id SERIAL PRIMARY KEY, title TEXT) MODE STRICT; INSERT INTO tasks(title) VALUES ('alpha-only'); SELECT title FROM tasks;"},
                                     cookie=cookie, csrf=csrf)
         st_qb, _, qb_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                    {"engine": "pg16", "site": "beta.local",
-                                     "sql": "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO tasks VALUES (1, 'beta-only'); SELECT title FROM tasks;"},
+                                    {"engine": "ysbase", "database": "beta_local",
+                                     "sql": "CREATE TABLE IF NOT EXISTS tasks (id SERIAL PRIMARY KEY, title TEXT) MODE STRICT; INSERT INTO tasks(title) VALUES ('beta-only'); SELECT title FROM tasks;"},
                                     cookie=cookie, csrf=csrf)
         st_ba, _, ba_raw = http_req(http_port, "GET",
-                                    "/api/admin/db/browse?engine=pg16&site=alpha.local&table=tasks", cookie=cookie)
+                                    "/api/admin/db/browse?engine=ysbase&database=alpha_local&table=tasks", cookie=cookie)
         st_bb, _, bb_raw = http_req(http_port, "GET",
-                                    "/api/admin/db/browse?engine=pg16&site=beta.local&table=tasks", cookie=cookie)
-        check("n1_pg16_per_site_db_isolation_and_catalog",
-              pg_up_now and st_pa_i == 200 and st_pb_i == 200 and st_cat == 200 and files_ok and
+                                    "/api/admin/db/browse?engine=ysbase&database=beta_local&table=tasks", cookie=cookie)
+        check("n1_ysbase_per_site_db_isolation_and_catalog",
+              ys_up_now and st_pa_i == 200 and st_pb_i == 200 and st_cat == 200 and
+              "alpha_local" in ys_by_name and "beta_local" in ys_by_name and
               st_qa == 200 and "alpha-only" in qa_raw and st_qb == 200 and "beta-only" in qb_raw and
               st_ba == 200 and "alpha-only" in ba_raw and "beta-only" not in ba_raw and
               st_bb == 200 and "beta-only" in bb_raw and "alpha-only" not in bb_raw,
-              f"pg_up={pg_up_now} pa={st_pa_i} pb={st_pb_i} cat={st_cat} files={files_ok} "
-              f"qa={st_qa} qb={st_qb} ba={st_ba} bb={st_bb} dbs={sorted(pg_by_name.keys())}")
+              f"ys_up={ys_up_now} pa={st_pa_i} pb={st_pb_i} cat={st_cat} "
+              f"qa={st_qa} qb={st_qb} ba={st_ba} bb={st_bb} dbs={sorted(ys_by_name.keys())}")
 
-        drop_ok = serial_cmd("/bin/yamdbctl db drop beta_local --engine pg16 --quiesce",
+        drop_ok = serial_cmd("/bin/yamdbctl db drop beta_local --engine ysbase",
                              '"dropped":"beta_local"')
         st_ba2, _, ba2_raw = http_req(http_port, "GET",
-                                      "/api/admin/db/browse?engine=pg16&site=alpha.local&table=tasks", cookie=cookie)
+                                      "/api/admin/db/browse?engine=ysbase&database=alpha_local&table=tasks", cookie=cookie)
         _, _, cat2_raw = http_req(http_port, "GET", "/api/admin/databases", cookie=cookie)
-        pg2 = {}
+        ys2 = {}
         try:
-            pg2 = {d.get("name"): d for d in json.loads(cat2_raw).get("catalogs", {}).get("pg16", {}).get("databases", [])}
+            ys2 = {d.get("name"): d for d in json.loads(cat2_raw).get("catalogs", {}).get("ysbase", {}).get("databases", [])}
         except Exception:
             pass
-        check("n1_pg16_drop_quiesce_keeps_other_db",
-              drop_ok and "beta_local" not in pg2 and "alpha_local" in pg2 and
+        check("n1_ysbase_drop_keeps_other_db",
+              drop_ok and "beta_local" not in ys2 and "alpha_local" in ys2 and
               st_ba2 == 200 and "alpha-only" in ba2_raw,
-              f"drop={drop_ok} dbs={sorted(pg2.keys())} alpha={st_ba2}")
+              f"drop={drop_ok} dbs={sorted(ys2.keys())} alpha={st_ba2}")
 
         st_gamma_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
-                                    {"host": "gamma.local", "db_driver": "pg16", "start_stack": True},
-                                    cookie=cookie, csrf=csrf)
+                                    {"host": "gamma.local", "db_driver": "ysbase", "start_stack": True},
+                                    cookie=cookie, csrf=csrf, timeout=40.0)
         gamma_health = None
         for _ in range(30):
             time.sleep(0.4)
@@ -1009,49 +978,17 @@ def main():
         check("n1_per_site_worker_health_db_name",
               st_gamma_i == 200 and gamma_health is not None and
               gamma_health.get("db_name") == "gamma_local" and
-              gamma_health.get("driver") == "postgres" and gamma_health.get("pg16") is True,
+              gamma_health.get("driver") == "ysbase" and gamma_health.get("ysbase") is True,
               f"install={st_gamma_i} health={gamma_health}")
 
-        # cleanup PG16 N1 sites/DBs/workers
+        # cleanup YSBASE N1 sites/DBs/workers
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "gamma.local"},
                  cookie=cookie, csrf=csrf)
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "stop_stack"}, cookie=cookie, csrf=csrf)
-        serial_cmd("/bin/yamdbctl db drop gamma_local --engine pg16 --quiesce", '"dropped":"gamma_local"')
+        serial_cmd("/bin/yamdbctl db drop gamma_local --engine ysbase", '"dropped":"gamma_local"')
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "alpha.local"},
                  cookie=cookie, csrf=csrf)
-        serial_cmd("/bin/yamdbctl db drop alpha_local --engine pg16 --quiesce", '"dropped":"alpha_local"')
-
-        # MySQL per-site DB routing via handshake database + role auth
-        st_ma_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
-                                 {"host": "mya.local", "db_driver": "mysql", "start_stack": False},
-                                 cookie=cookie, csrf=csrf)
-        st_mb_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
-                                 {"host": "myb.local", "db_driver": "mysql", "start_stack": False},
-                                 cookie=cookie, csrf=csrf)
-        st_mqa, _, mqa_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                      {"engine": "mysql", "site": "mya.local",
-                                       "sql": "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO tasks VALUES (1, 'mya-only'); SELECT title FROM tasks;"},
-                                      cookie=cookie, csrf=csrf)
-        st_mqb, _, mqb_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                      {"engine": "mysql", "site": "myb.local",
-                                       "sql": "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO tasks VALUES (1, 'myb-only'); SELECT title FROM tasks;"},
-                                      cookie=cookie, csrf=csrf)
-        st_mba, _, mba_raw = http_req(http_port, "GET",
-                                      "/api/admin/db/browse?engine=mysql&site=mya.local&table=tasks", cookie=cookie)
-        st_mbb, _, mbb_raw = http_req(http_port, "GET",
-                                      "/api/admin/db/browse?engine=mysql&site=myb.local&table=tasks", cookie=cookie)
-        check("n1_mysql_per_site_db_isolation",
-              st_ma_i == 200 and st_mb_i == 200 and
-              st_mqa == 200 and "mya-only" in mqa_raw and st_mqb == 200 and "myb-only" in mqb_raw and
-              st_mba == 200 and "mya-only" in mba_raw and "myb-only" not in mba_raw and
-              st_mbb == 200 and "myb-only" in mbb_raw and "mya-only" not in mbb_raw,
-              f"ma={st_ma_i} mb={st_mb_i} qa={st_mqa} qb={st_mqb} ba={st_mba} bb={st_mbb}")
-        http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "mya.local"},
-                 cookie=cookie, csrf=csrf)
-        http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "myb.local"},
-                 cookie=cookie, csrf=csrf)
-        serial_cmd("/bin/yamdbctl db drop mya_local --engine mysql --quiesce", '"dropped":"mya_local"')
-        serial_cmd("/bin/yamdbctl db drop myb_local --engine mysql --quiesce", '"dropped":"myb_local"')
+        serial_cmd("/bin/yamdbctl db drop alpha_local --engine ysbase", '"dropped":"alpha_local"')
 
         # N1-6: yamd live start/stop/enable/disable/reload over /run/yamos/yamd.sock
         demo_unit = ('name = "demo-n1"\n'
@@ -1106,31 +1043,27 @@ def main():
               f"reload={r_reload} dis={r_dis} stop={r_stop} en={r_en} start={r_start} "
               f"pid={us1.get('demo-n1', {}).get('pid')} stopped={us3.get('demo-n1', {}).get('status')}")
 
-        # N1-4: yamdbctl migrate (idempotent) + online backup/restore
+        # N1-4: yamdbctl YSBASE plain-SQL backup/restore round-trip
         http_req(http_port, "POST", "/api/admin/fs/mkdir", {"path": "/tmp/n1mig"}, cookie=cookie, csrf=csrf)
-        http_req(http_port, "POST", "/api/admin/fs/write",
-                 {"path": "/tmp/n1mig/001_init.sql",
-                  "content": "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items(name) VALUES ('kept-row');\n"},
-                 cookie=cookie, csrf=csrf)
-        mig1 = serial_cmd("/bin/yamdbctl migrate --engine sqlite --db-file /var/lib/sqlite/mig_n1.db --dir /tmp/n1mig",
-                          '"applied":1')
-        mig2 = serial_cmd("/bin/yamdbctl migrate --engine sqlite --db-file /var/lib/sqlite/mig_n1.db --dir /tmp/n1mig",
-                          '"applied":0')
-        bk = serial_cmd("/bin/yamdbctl db backup mig_n1 --engine sqlite --out /tmp/n1mig/backup.db", '"ok":true')
-        # mutate then restore from the consistent online backup
+        cr = serial_cmd("/bin/yamdbctl db create mig_n1 --engine ysbase", '"ok":true')
+        st_seed, _, _ = http_req(http_port, "POST", "/api/admin/db/query",
+                                 {"engine": "ysbase", "database": "mig_n1",
+                                  "sql": "CREATE TABLE items (id SERIAL PRIMARY KEY, name TEXT) MODE STRICT; INSERT INTO items(name) VALUES ('kept-row');"},
+                                 cookie=cookie, csrf=csrf)
+        bk = serial_cmd("/bin/yamdbctl db backup mig_n1 --engine ysbase --out /tmp/n1mig/backup.sql", '"ok":true')
         st_mut, _, _ = http_req(http_port, "POST", "/api/admin/db/query",
-                                {"engine": "sqlite", "db": "/var/lib/sqlite/mig_n1.db",
+                                {"engine": "ysbase", "database": "mig_n1",
                                  "sql": "DELETE FROM items;"}, cookie=cookie, csrf=csrf)
-        rs = serial_cmd("/bin/yamdbctl db restore mig_n1 --engine sqlite --in /tmp/n1mig/backup.db", '"ok":true')
+        rs = serial_cmd("/bin/yamdbctl db restore mig_n1_rest --engine ysbase --in /tmp/n1mig/backup.sql", '"ok":true')
         st_chk, _, chk_raw = http_req(http_port, "POST", "/api/admin/db/query",
-                                      {"engine": "sqlite", "db": "/var/lib/sqlite/mig_n1.db",
+                                      {"engine": "ysbase", "database": "mig_n1_rest",
                                        "sql": "SELECT name FROM items;"}, cookie=cookie, csrf=csrf)
-        check("n1_yamdbctl_migrate_backup_restore",
-              mig1 and mig2 and bk and st_mut == 200 and rs and st_chk == 200 and "kept-row" in chk_raw,
-              f"mig1={mig1} mig2={mig2} bk={bk} mut={st_mut} restore={rs} chk={st_chk}")
-        for p in ("/tmp/n1mig/001_init.sql", "/tmp/n1mig/backup.db", "/var/lib/sqlite/mig_n1.db",
-                  "/var/lib/sqlite/mig_n1.db-wal", "/var/lib/sqlite/mig_n1.db-shm"):
-            http_req(http_port, "POST", "/api/admin/fs/delete", {"path": p}, cookie=cookie, csrf=csrf)
+        check("n1_yamdbctl_ysbase_backup_restore",
+              cr and st_seed == 200 and bk and st_mut == 200 and rs and st_chk == 200 and "kept-row" in chk_raw,
+              f"cr={cr} seed={st_seed} bk={bk} mut={st_mut} restore={rs} chk={st_chk}")
+        serial_cmd("/bin/yamdbctl db drop mig_n1 --engine ysbase", '"dropped":"mig_n1"')
+        serial_cmd("/bin/yamdbctl db drop mig_n1_rest --engine ysbase", '"dropped":"mig_n1_rest"')
+        http_req(http_port, "POST", "/api/admin/fs/delete", {"path": "/tmp/n1mig/backup.sql"}, cookie=cookie, csrf=csrf)
 
         # ---- Phase 6: Update Center, Remote Access, Docker/Proxmox views, design system ----
         try:

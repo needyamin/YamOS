@@ -5,7 +5,7 @@ YamOS Phase 10 Automated QEMU Verification Gate (`make verify-p10` / P10-GATE)
 Multi-boot cloud ops & isolation verification across NVMe (YamFS CoW),
 VirtIO-blk (FAT32), and VirtIO-net-mq (hostfwd + local mock IMDSv2/GCE/YPKG3):
   1. Boot 1: YamFS NVMe mount, `/bin/spid3r-p10-test` baseline, `/bin/db-posix-test`
-     (dladdr, locales, uname, SysV SHM, preadv/pwritev, MAP_SHARED+msync+fork, SQLite3).
+     (dladdr, locales, uname, SysV SHM, preadv/pwritev, MAP_SHARED+msync+fork).
   2. P10-1 `/sbin/yamd`: DAG unit startup (`net -> db -> tick`), socket activation,
      SIGKILL watchdog auto-restart `< 200ms`, cgroup v2 telemetry, JSON journal & stop-all.
   3. P10-3 `/bin/yamctl`: YamPods namespace container isolation (PID vpid=1, chroot blocking
@@ -362,7 +362,7 @@ def main() -> int:
                 "P10_POSIX PASS shm" in db_host and
                 "P10_POSIX PASS rwv_preadv" in db_host and
                 "P10_POSIX PASS mmap_msync_fork" in db_host and
-                "P10_POSIX PASS sqlite3" in db_host and
+                "P10_POSIX PASS shm" in db_host and
                 "P10_POSIX SUMMARY fail=0" in db_host
             )
             record("musl_db_posix_host", host_db_ok, db_host.strip().splitlines()[-1] if db_host.strip() else "empty")

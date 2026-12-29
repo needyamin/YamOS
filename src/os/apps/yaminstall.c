@@ -648,8 +648,8 @@ static const payload_entry_t g_payload_web[] = {
     { "/bin/yamweb-app", "yamweb-app.elf" },
 };
 static const payload_entry_t g_payload_db[] = {
-    { "/bin/pg16d",         "pg16d.elf" },
-    { "/bin/mysqld",        "mysqld.elf" },
+    { "/bin/ysbased",       "ysbased.elf" },
+    { "/bin/yamdbctl",      "yamdbctl.elf" },
     { "/bin/db-posix-test", "db-posix-test.elf" },
 };
 static const payload_entry_t g_payload_ops[] = {

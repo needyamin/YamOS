@@ -1,0 +1,27 @@
+// YamOS Native HTTP/HTTPS Client — /bin/yamcurl (alias: curl)
+import "yamos";
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 || argv[0] == "-h" || argv[0] == "--help" {
+        println("YamCurl 1.1 (native HTTP/1.1 + TLS 1.3, zero Linux compat)");
+        println("Usage: curl [-X METHOD] [-H 'K: V'] [-d data|@file] [-u user:pass]");
+        println("            [-o file] [-i] [-I] [-L] [-f] [-k] [--cacert pem] <url>");
+        return 0;
+    }
+    let packed = "";
+    let i = 0;
+    while i < argv.len() {
+        if i > 0 { packed = packed + "<<<YAMSEP>>>"; }
+        packed = packed + argv[i];
+        i = i + 1;
+    }
+    let rc = yamos_curl_exec_args(packed);
+    let out_s = yamos_curl_last_output();
+    if out_s.len() > 0 { print(out_s); }
+    if rc != 0 {
+        let err_s = yamos_curl_last_error();
+        if err_s.len() > 0 { println("yamcurl: " + err_s); }
+    }
+    return rc;
+}

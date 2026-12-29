@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 9 PAL Bridges for Spid3r AOT (YamWeb, ACMEv2, SQLite3, SHM, FD-Pass)
+ * YamOS Phase 9 PAL Bridges for Spid3r AOT (YamWeb, ACMEv2, SHM, FD-Pass)
  * ============================================================================ */
 #include <stddef.h>
 #include <stdarg.h>
@@ -27,7 +27,6 @@
 #include "mbedtls/x509.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
-#include "sqlite3.h"
 #include "../netp9/quic_h3.h"
 #include "../netp9/wasm_mini.h"
 
@@ -69,7 +68,7 @@ int fsync(int fd);
 int64_t sendmsg(int sockfd, const void *msg, int flags);
 int64_t recvmsg(int sockfd, void *msg, int flags);
 
-/* Weak POSIX shims for statically linked SQLite3 & mbedTLS in libyam_pal.a */
+/* Weak POSIX shims for statically linked mbedTLS in libyam_pal.a */
 __attribute__((weak)) int errno = 0;
 
 struct pal_libc_stat {
@@ -351,17 +350,139 @@ static size_t p9_b64u_encode(const uint8_t *src, size_t slen, char *dst, size_t 
     return out_len;
 }
 
-static uint32_t p9_parse_ipv4(const char *ip) {
-    if (!ip || !ip[0]) return 0;
+static int p9_parse_ipv4_strict(const char *ip, uint32_t *out_ho) {
+    if (!ip || !ip[0] || !out_ho) return 0;
     uint32_t parts[4] = {0, 0, 0, 0};
     int idx = 0;
-    for (size_t i = 0; ip[i] && idx < 4; i++) {
-        if (ip[i] == '.') idx++;
-        else if (ip[i] >= '0' && ip[i] <= '9') parts[idx] = parts[idx] * 10u + (uint32_t)(ip[i] - '0');
+    uint32_t cur = 0;
+    int has = 0;
+    for (const char *p = ip; ; p++) {
+        if (*p >= '0' && *p <= '9') {
+            cur = cur * 10u + (uint32_t)(*p - '0');
+            if (cur > 255u) return 0;
+            has = 1;
+        } else if (*p == '.' || *p == '\0') {
+            if (!has || idx >= 4) return 0;
+            parts[idx++] = cur;
+            cur = 0;
+            has = 0;
+            if (*p == '\0') break;
+        } else {
+            return 0;
+        }
     }
-    if (idx != 3) return 0;
-    return ((parts[0] & 0xFFu) << 24) | ((parts[1] & 0xFFu) << 16) |
-           ((parts[2] & 0xFFu) << 8) | (parts[3] & 0xFFu);
+    if (idx != 4) return 0;
+    *out_ho = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+    return 1;
+}
+
+static uint32_t p9_parse_ipv4(const char *ip) {
+    uint32_t ho = 0;
+    return p9_parse_ipv4_strict(ip, &ho) ? ho : 0;
+}
+
+static int p9_str_ieq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int p9_hosts_lookup(const char *host, uint32_t *out_ho) {
+    int fd = (int)(int64_t)syscall2(SYS_OPEN, (uint64_t)(uintptr_t)"/etc/hosts", 0);
+    if (fd < 0) return -1;
+    char buf[4096];
+    int64_t n = read(fd, buf, sizeof(buf) - 1u);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    char *p = buf;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        if (*p == '#') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        char *ip_tok = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '#') p++;
+        char sep = *p;
+        *p = '\0';
+        uint32_t ip_ho = 0;
+        int valid = p9_parse_ipv4_strict(ip_tok, &ip_ho);
+        if (sep == '\r' || sep == '\n' || sep == '\0') { if (sep) p++; continue; }
+        if (sep == '#') { while (*p && *p != '\n') p++; continue; }
+        p++;
+        while (*p && *p != '\n') {
+            while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+            if (!*p || *p == '\n') break;
+            if (*p == '#') { while (*p && *p != '\n') p++; break; }
+            char *name_tok = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '#') p++;
+            char nsep = *p;
+            *p = '\0';
+            if (valid && p9_str_ieq(name_tok, host)) {
+                *out_ho = ip_ho;
+                return 0;
+            }
+            if (nsep == '#') { while (*p && *p != '\n') p++; break; }
+            if (nsep == '\n' || nsep == '\0') break;
+            p++;
+        }
+    }
+    return -1;
+}
+
+int p9_resolve_ipv4_ho(const char *host, uint32_t *out_ho) {
+    if (!host || !host[0] || !out_ho) return -1;
+    if (p9_parse_ipv4_strict(host, out_ho)) return 0;
+    if (p9_str_ieq(host, "localhost")) {
+        *out_ho = (127u << 24) | 1u;
+        return 0;
+    }
+    if (p9_hosts_lookup(host, out_ho) == 0) return 0;
+    size_t hlen = strlen(host);
+    if (hlen == 0 || hlen > 253u) return -1;
+    yam_net_ctl_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.out1 = (uint64_t)(uintptr_t)host;
+    arg.u1 = (uint32_t)hlen;
+    int64_t rc = (int64_t)syscall2(SYS_NET_CTL, YAM_NET_CTL_DNS_RESOLVE, (uint64_t)(uintptr_t)&arg);
+    if (rc == 0 && arg.out2 != 0) {
+        *out_ho = (uint32_t)arg.out2;
+        return 0;
+    }
+    return -1;
+}
+
+static char g_p9_resolved_ip[32];
+
+const char *yam_pal_net_resolve_ipv4(const char *host) {
+    uint32_t ip_ho = 0;
+    if (p9_resolve_ipv4_ho(host, &ip_ho) != 0) return "";
+    size_t pos = 0;
+    uint32_t oct[4] = { (ip_ho >> 24) & 0xFFu, (ip_ho >> 16) & 0xFFu,
+                        (ip_ho >> 8) & 0xFFu, ip_ho & 0xFFu };
+    for (int i = 0; i < 4; i++) {
+        if (i > 0) g_p9_resolved_ip[pos++] = '.';
+        pos += p9_fmt_i64((int64_t)oct[i], g_p9_resolved_ip + pos);
+    }
+    g_p9_resolved_ip[pos] = '\0';
+    return g_p9_resolved_ip;
+}
+
+int64_t yam_pal_feature_enabled(int64_t feat_id) {
+    if (feat_id < 0 || feat_id >= 64) return 0;
+    yam_net_ctl_arg_t arg;
+    memset(&arg, 0, sizeof(arg));
+    int64_t rc = (int64_t)syscall2(SYS_NET_CTL, YAM_NET_CTL_FEATURE_GET, (uint64_t)(uintptr_t)&arg);
+    if (rc != 0) return 0;
+    return ((arg.out1 >> (uint64_t)feat_id) & 1ULL) != 0ULL ? 1 : 0;
 }
 
 static uint16_t p9_htons(uint16_t x) { return (uint16_t)((x >> 8) | (x << 8)); }
@@ -370,284 +491,7 @@ static uint32_t p9_htonl(uint32_t x) {
 }
 
 /* ============================================================================
- * 1. Native SQLite 3.46.1 PAL Driver
- * ============================================================================ */
-#define P9_SQLITE_MAX 16
-static sqlite3 *g_sq_handles[P9_SQLITE_MAX];
-static char g_sq_err[256];
-
-static void sq_set_err(const char *msg) {
-    if (!msg) msg = "unknown sqlite error";
-    strncpy(g_sq_err, msg, sizeof(g_sq_err) - 1);
-    g_sq_err[sizeof(g_sq_err) - 1] = '\0';
-}
-
-const char *yam_pal_sqlite_last_error(void) {
-    return g_sq_err;
-}
-
-static void p9_ensure_parent_dirs(const char *path) {
-    if (!path || path[0] != '/') return;
-    char tmp[256];
-    size_t len = strlen(path);
-    if (len >= sizeof(tmp)) len = sizeof(tmp) - 1u;
-    memcpy(tmp, path, len);
-    tmp[len] = '\0';
-    for (size_t i = 1; i < len; i++) {
-        if (tmp[i] == '/') {
-            tmp[i] = '\0';
-            syscall2(SYS_MKDIR, (uint64_t)(uintptr_t)tmp, 0755);
-            tmp[i] = '/';
-        }
-    }
-}
-
-int64_t yam_pal_sqlite_open(const char *path) {
-    if (!path || !path[0]) path = ":memory:";
-    if (path[0] == '/') p9_ensure_parent_dirs(path);
-    int slot = -1;
-    for (int i = 0; i < P9_SQLITE_MAX; i++) {
-        if (!g_sq_handles[i]) { slot = i; break; }
-    }
-    if (slot < 0) { sq_set_err("sqlite handle table full"); return -1; }
-    sqlite3 *db = NULL;
-    int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
-    if (rc != SQLITE_OK || !db) {
-        sq_set_err(db ? sqlite3_errmsg(db) : "sqlite3_open_v2 failed");
-        if (db) sqlite3_close_v2(db);
-        return -1;
-    }
-    if (strcmp(path, ":memory:") != 0) {
-        (void)sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;", NULL, NULL, NULL);
-    }
-    g_sq_handles[slot] = db;
-    g_sq_err[0] = '\0';
-    return (int64_t)(slot + 1);
-}
-
-int64_t yam_pal_sqlite_close(int64_t h) {
-    int slot = (int)h - 1;
-    if (slot < 0 || slot >= P9_SQLITE_MAX || !g_sq_handles[slot]) return -1;
-    sqlite3_close_v2(g_sq_handles[slot]);
-    g_sq_handles[slot] = NULL;
-    return 0;
-}
-
-int64_t yam_pal_sqlite_exec(int64_t h, const char *sql) {
-    int slot = (int)h - 1;
-    if (slot < 0 || slot >= P9_SQLITE_MAX || !g_sq_handles[slot] || !sql) {
-        sq_set_err("invalid sqlite handle");
-        return -1;
-    }
-    char *errmsg = NULL;
-    int rc = sqlite3_exec(g_sq_handles[slot], sql, NULL, NULL, &errmsg);
-    if (rc != SQLITE_OK) {
-        sq_set_err(errmsg ? errmsg : sqlite3_errmsg(g_sq_handles[slot]));
-        if (errmsg) sqlite3_free(errmsg);
-        return -1;
-    }
-    return (int64_t)sqlite3_changes(g_sq_handles[slot]);
-}
-
-int64_t yam_pal_sqlite_last_rowid(int64_t h) {
-    int slot = (int)h - 1;
-    if (slot < 0 || slot >= P9_SQLITE_MAX || !g_sq_handles[slot]) return -1;
-    return (int64_t)sqlite3_last_insert_rowid(g_sq_handles[slot]);
-}
-
-/* Growable JSON string builder: never truncates a row or drops a delimiter. */
-typedef struct {
-    char *buf;
-    size_t len;
-    size_t cap;
-    int oom;
-} p9_jb_t;
-
-static int p9_jb_reserve(p9_jb_t *b, size_t extra) {
-    if (b->oom) return -1;
-    if (extra > (size_t)1u << 30) { b->oom = 1; return -1; }
-    if (b->len + extra + 1u <= b->cap) return 0;
-    size_t need = b->len + extra + 1u;
-    size_t nc = b->cap ? b->cap : 256u;
-    while (nc < need) {
-        if (nc > ((size_t)1u << 24)) { nc = need; break; }
-        nc *= 2u;
-    }
-    char *nb = (char *)realloc(b->buf, nc);
-    if (!nb) { b->oom = 1; return -1; }
-    b->buf = nb;
-    b->cap = nc;
-    return 0;
-}
-
-static void p9_jb_putc(p9_jb_t *b, char c) {
-    if (p9_jb_reserve(b, 1) != 0) return;
-    b->buf[b->len++] = c;
-}
-
-static void p9_jb_puts(p9_jb_t *b, const char *s, size_t n) {
-    if (p9_jb_reserve(b, n) != 0) return;
-    memcpy(b->buf + b->len, s, n);
-    b->len += n;
-}
-
-static void p9_jb_escaped(p9_jb_t *b, const char *s) {
-    p9_jb_putc(b, '"');
-    for (size_t i = 0; s && s[i]; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == '"' || c == '\\') { p9_jb_putc(b, '\\'); p9_jb_putc(b, (char)c); }
-        else if (c == '\n') { p9_jb_putc(b, '\\'); p9_jb_putc(b, 'n'); }
-        else if (c == '\r') { p9_jb_putc(b, '\\'); p9_jb_putc(b, 'r'); }
-        else if (c == '\t') { p9_jb_putc(b, '\\'); p9_jb_putc(b, 't'); }
-        else if (c < 32) { p9_jb_putc(b, ' '); }
-        else { p9_jb_putc(b, (char)c); }
-    }
-    p9_jb_putc(b, '"');
-}
-
-/* Serializes all rows of stmt into a JSON array of objects and copies it into
- * the shared PAL return buffer (valid until the next p9_buf_ensure call). */
-static const char *p9_stmt_to_json(sqlite3 *db, sqlite3_stmt *stmt) {
-    p9_jb_t b;
-    b.buf = NULL; b.len = 0; b.cap = 0; b.oom = 0;
-    p9_jb_putc(&b, '[');
-    int ncols = sqlite3_column_count(stmt);
-    int row_idx = 0;
-    int rc = SQLITE_DONE;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        if (row_idx++ > 0) p9_jb_putc(&b, ',');
-        p9_jb_putc(&b, '{');
-        for (int c = 0; c < ncols; c++) {
-            if (c > 0) p9_jb_putc(&b, ',');
-            const char *cname = sqlite3_column_name(stmt, c);
-            p9_jb_escaped(&b, cname ? cname : "col");
-            p9_jb_putc(&b, ':');
-            int ctype = sqlite3_column_type(stmt, c);
-            if (ctype == SQLITE_INTEGER) {
-                char nbuf[32];
-                size_t nl = p9_fmt_i64(sqlite3_column_int64(stmt, c), nbuf);
-                p9_jb_puts(&b, nbuf, nl);
-            } else if (ctype == SQLITE_FLOAT) {
-                const char *ftxt = (const char *)sqlite3_column_text(stmt, c);
-                if (ftxt) p9_jb_puts(&b, ftxt, strlen(ftxt));
-                else p9_jb_putc(&b, '0');
-            } else if (ctype == SQLITE_NULL) {
-                p9_jb_puts(&b, "null", 4);
-            } else {
-                const char *txt = (const char *)sqlite3_column_text(stmt, c);
-                p9_jb_escaped(&b, txt ? txt : "");
-            }
-        }
-        p9_jb_putc(&b, '}');
-    }
-    sqlite3_finalize(stmt);
-    if (!b.oom && rc != SQLITE_DONE && rc != SQLITE_ROW) {
-        free(b.buf);
-        sq_set_err(sqlite3_errmsg(db));
-        char *out = p9_buf_ensure(512);
-        if (!out) return "ERR:oom";
-        memcpy(out, "ERR:", 4);
-        strncpy(out + 4, g_sq_err, 480);
-        out[484] = '\0';
-        return out;
-    }
-    if (!b.oom) p9_jb_putc(&b, ']');
-    if (b.oom || !b.buf) { free(b.buf); return "ERR:oom"; }
-    size_t total = b.len + 1u;
-    char *out = p9_buf_ensure(total);
-    if (!out) { free(b.buf); return "ERR:oom"; }
-    memcpy(out, b.buf, b.len);
-    out[b.len] = '\0';
-    free(b.buf);
-    return out;
-}
-
-const char *yam_pal_sqlite_query_json(int64_t h, const char *sql) {
-    int slot = (int)h - 1;
-    if (slot < 0 || slot >= P9_SQLITE_MAX || !g_sq_handles[slot] || !sql) {
-        return "ERR:invalid sqlite handle";
-    }
-    sqlite3 *db = g_sq_handles[slot];
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK || !stmt) {
-        sq_set_err(sqlite3_errmsg(db));
-        char *out = p9_buf_ensure(512);
-        if (!out) return "ERR:oom";
-        memcpy(out, "ERR:", 4);
-        strncpy(out + 4, g_sq_err, 480);
-        out[484] = '\0';
-        return out;
-    }
-    return p9_stmt_to_json(db, stmt);
-}
-
-/* ============================================================================
- * 1b. Phase N2 — parameter-bound SQLite helpers for the yamstackd graph store.
- * Parameters travel as a single string of \x1F-separated fields (one per ?
- * placeholder, max 32); a field equal to a single \x1E byte binds SQL NULL.
- * Values are ALWAYS bound through sqlite3_bind_text — never interpolated.
- * ============================================================================ */
-static sqlite3 *p9_db_for(int64_t h) {
-    int slot = (int)h - 1;
-    if (slot < 0 || slot >= P9_SQLITE_MAX) return NULL;
-    return g_sq_handles[slot];
-}
-
-static int p9_bind_params(sqlite3_stmt *stmt, const char *params) {
-    if (!stmt || !params || !params[0]) return 0;
-    int idx = 1;
-    const char *p = params;
-    while (idx <= 256) {
-        const char *sep = NULL;
-        for (const char *q = p; *q; q++) { if (*q == '\x1f') { sep = q; break; } }
-        size_t len = sep ? (size_t)(sep - p) : strlen(p);
-        if (len == 1u && p[0] == '\x1e') {
-            sqlite3_bind_null(stmt, idx);
-        } else {
-            sqlite3_bind_text(stmt, idx, p, (int)len, SQLITE_TRANSIENT);
-        }
-        idx++;
-        if (!sep) break;
-        p = sep + 1;
-    }
-    return 0;
-}
-
-int64_t yam_pal_stack_sql_exec(int64_t h, const char *sql, const char *params) {
-    sqlite3 *db = p9_db_for(h);
-    if (!db || !sql) { sq_set_err("invalid sqlite handle"); return -1; }
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK || !stmt) {
-        sq_set_err(sqlite3_errmsg(db));
-        return -1;
-    }
-    p9_bind_params(stmt, params);
-    int rc;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) { /* discard rows */ }
-    sqlite3_finalize(stmt);
-    if (rc != SQLITE_DONE) { sq_set_err(sqlite3_errmsg(db)); return -1; }
-    return (int64_t)sqlite3_changes(db);
-}
-
-const char *yam_pal_stack_sql_json(int64_t h, const char *sql, const char *params) {
-    sqlite3 *db = p9_db_for(h);
-    if (!db || !sql) return "ERR:invalid sqlite handle";
-    sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK || !stmt) {
-        sq_set_err(sqlite3_errmsg(db));
-        char *out = p9_buf_ensure(512);
-        if (!out) return "ERR:oom";
-        memcpy(out, "ERR:", 4);
-        strncpy(out + 4, g_sq_err, 480);
-        out[484] = '\0';
-        return out;
-    }
-    p9_bind_params(stmt, params);
-    return p9_stmt_to_json(db, stmt);
-}
-
-/* ============================================================================
- * 2. Native TCP, SO_REUSEPORT, epoll, AF_UNIX SCM_RIGHTS, SHM & gzip
+ * 1. Native TCP, SO_REUSEPORT, epoll, AF_UNIX SCM_RIGHTS, SHM & gzip
  * ============================================================================ */
 #pragma pack(push, 1)
 typedef struct {
@@ -705,7 +549,8 @@ typedef struct __attribute__((packed)) {
 } p9_pollfd_t;
 
 int64_t yam_pal_tcp_connect_fd(const char *ip_str, int64_t port) {
-    uint32_t ip_ho = p9_parse_ipv4(ip_str);
+    uint32_t ip_ho = 0;
+    if (p9_resolve_ipv4_ho(ip_str, &ip_ho) != 0 || ip_ho == 0) return -1;
     int loopback = ((ip_ho >> 24) == 127u);
     int fd = socket(2, 1 | 0x800 /* SOCK_NONBLOCK */, 6);
     if (fd < 0) return -1;
@@ -1842,14 +1687,22 @@ int64_t yam_pal_tls_cli_connect(const char *ip_str, int64_t port, const char *sn
     }
     mbedtls_ssl_conf_rng(&c->cli_conf, mbedtls_ctr_drbg_random, &c->cli_drbg);
     if (ca_path && ca_path[0]) {
-        unsigned char cpem[8192];
-        int cl = p9_read_file_pem(ca_path, cpem, sizeof(cpem));
-        if (cl > 0 && mbedtls_x509_crt_parse(&c->cli_ca, cpem, (size_t)cl + 1u) == 0) {
-            mbedtls_ssl_conf_ca_chain(&c->cli_conf, &c->cli_ca, NULL);
-            mbedtls_ssl_conf_authmode(&c->cli_conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-        } else {
-            mbedtls_ssl_conf_authmode(&c->cli_conf, MBEDTLS_SSL_VERIFY_NONE);
+        const size_t ca_cap = 262144u;
+        unsigned char *cpem = (unsigned char *)malloc(ca_cap);
+        if (!cpem) {
+            yam_pal_tls_close((int64_t)(slot + 1));
+            return -1;
         }
+        int cl = p9_read_file_pem(ca_path, cpem, ca_cap);
+        int prc = (cl > 0) ? mbedtls_x509_crt_parse(&c->cli_ca, cpem, (size_t)cl + 1u) : -1;
+        free(cpem);
+        /* Fail closed: if caller supplied a CA path it must load and parse cleanly. */
+        if (cl <= 0 || prc < 0 || c->cli_ca.raw.len == 0) {
+            yam_pal_tls_close((int64_t)(slot + 1));
+            return -1;
+        }
+        mbedtls_ssl_conf_ca_chain(&c->cli_conf, &c->cli_ca, NULL);
+        mbedtls_ssl_conf_authmode(&c->cli_conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     } else {
         mbedtls_ssl_conf_authmode(&c->cli_conf, MBEDTLS_SSL_VERIFY_NONE);
     }

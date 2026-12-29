@@ -23,6 +23,7 @@
 #include "../services/config/yamos_config.h"
 #include "../services/config/ab_boot.h"
 #include "../../security/audit.h"
+#include "../../security/feature_policy.h"
 #include "../../drivers/vmware/backdoor.h"
 #include "../../drivers/video/splash.h"
 #include "../../lib/qr.h"
@@ -98,8 +99,7 @@ static void init_net_task(void *arg);
 static void init_telnetd_task(void *arg);
 static void init_yamssh_task(void *arg);
 static void init_mtls_admin_task(void *arg);
-static void init_pg16d_task(void *arg);
-static void init_mysqld_task(void *arg);
+static void init_ysbased_task(void *arg);
 static void init_yamd_task(void *arg);
 static void init_yamstackd_task(void *arg);
 static void init_yamweb_app_task(void *arg);
@@ -166,8 +166,7 @@ static const service_policy_t g_service_policy[] = {
     { "telnetd",     SERVICE_RESTART_ON_FAILURE, false, 2324, false },
     { "yamssh",      SERVICE_RESTART_ALWAYS,     true,  22,   true  },
     { "mtls-admin",  SERVICE_RESTART_ALWAYS,     true,  8443, true  },
-    { "pg16d",       SERVICE_RESTART_ON_FAILURE, false, 5432, true  },
-    { "mysqld",      SERVICE_RESTART_ON_FAILURE, false, 3306, true  },
+    { "ysbased",     SERVICE_RESTART_ALWAYS,     true,  5432, true  },
     { "yamd",        SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamstackd",   SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamweb-app",  SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
@@ -433,6 +432,13 @@ static void service_graceful_stop(usize idx) {
         g_service_task_id[idx] = 0;
     }
     g_services[idx].running = false;
+    /* Let dying sibling threads of multi-threaded daemons close shared fds
+     * and release listening TCP ports before an immediate restart. */
+    for (int w = 0; w < 10; w++) {
+        net_poll();
+        sched_yield();
+        task_sleep_ms(5);
+    }
 }
 
 int yam_service_signal(const char *name, int sig) {
@@ -580,11 +586,11 @@ static u32 init_seccomp_profile_for(const char *path) {
 }
 
 static void init_spawn_daemon_argv(const char *path, const char *const *extra_argv, usize idx) {
-    const char *argv[8];
+    const char *argv[24];
     int n = 0;
     argv[n++] = path;
     if (extra_argv) {
-        for (int i = 0; extra_argv[i] && n < 7; i++) argv[n++] = extra_argv[i];
+        for (int i = 0; extra_argv[i] && n < 23; i++) argv[n++] = extra_argv[i];
     }
     argv[n] = NULL;
     const char *envp[] = { "PATH=/bin:/usr/local/bin:/sbin", NULL };
@@ -646,12 +652,21 @@ static void init_mtls_admin_task(void *arg) {
     init_spawn_daemon("/bin/mtls-admin", (usize)arg);
 }
 
-static void init_pg16d_task(void *arg) {
-    init_spawn_daemon("/bin/pg16d", (usize)arg);
-}
-
-static void init_mysqld_task(void *arg) {
-    init_spawn_daemon("/bin/mysqld", (usize)arg);
+/* Sole native YamOS database engine: YSBASE (pgwire v3 :5432 + RESP :6379). */
+static void init_ysbased_task(void *arg) {
+    (void)sys_mkdir("/var", 0755);
+    (void)sys_mkdir("/var/lib", 0755);
+    (void)sys_mkdir("/var/lib/ysbase", 0755);
+    static const char *const ysbased_argv[] = {
+        "serve",
+        "--listen", "127.0.0.1:5432",
+        "--resp-listen", "127.0.0.1:6379",
+        "--data-dir", "/var/lib/ysbase",
+        "--allow-plaintext-loopback",
+        "--workers", "0",
+        NULL
+    };
+    init_spawn_daemon_argv("/bin/ysbased", ysbased_argv, (usize)arg);
 }
 
 /* Phase N1: persistent Ring-3 unit supervisor (yamd run, foreground so PID-1
@@ -1291,6 +1306,8 @@ extern unsigned char yamos_key_pem[];
 extern unsigned int  yamos_key_pem_len;
 extern unsigned char yamos_admin_ca_pem[];
 extern unsigned int  yamos_admin_ca_pem_len;
+extern unsigned char yamos_ca_bundle_pem[];
+extern unsigned int  yamos_ca_bundle_pem_len;
 
 static void init_seed_tls_credentials(void) {
     if (!init_file_exists("/etc/yamos/server.crt")) {
@@ -1316,6 +1333,27 @@ static void init_seed_tls_credentials(void) {
         else
             kprintf_color(0xFFFF3333, "[ FAIL ] mtls: cannot write /etc/yamos/admin-ca.crt\n");
     }
+
+    (void)sys_mkdir("/etc/yamos/certs", 0755);
+    if (!init_file_exists("/etc/yamos/certs/ca-bundle.pem")) {
+        if (init_write_file("/etc/yamos/certs/ca-bundle.pem", yamos_ca_bundle_pem, yamos_ca_bundle_pem_len))
+            kprintf_color(0xFF00FF88, "[  OK  ] tls: seeded /etc/yamos/certs/ca-bundle.pem (%u bytes)\n",
+                          yamos_ca_bundle_pem_len);
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] tls: cannot write /etc/yamos/certs/ca-bundle.pem\n");
+    }
+
+    (void)sys_mkdir("/etc/yamos/ssh", 0755);
+    if (!init_file_exists("/etc/yamos/ssh/known_hosts")) {
+        static const char gh_known_host[] =
+            "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n";
+        if (init_write_file("/etc/yamos/ssh/known_hosts", gh_known_host, sizeof(gh_known_host) - 1u))
+            kprintf_color(0xFF00FF88, "[  OK  ] ssh: seeded /etc/yamos/ssh/known_hosts (GitHub Ed25519)\n");
+        else
+            kprintf_color(0xFFFF3333, "[ FAIL ] ssh: cannot write /etc/yamos/ssh/known_hosts\n");
+    }
+
+    feature_policy_init();
 }
 
 void init_task(void *arg) {

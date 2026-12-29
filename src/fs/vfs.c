@@ -1153,8 +1153,8 @@ static void vfs_promote_server_tree_to_yamfs(vfs_mount_t *src) {
     (void)vfs_replace_mount_with_yamfs_alias("/usr/local", src, "/usr/local");
     (void)vfs_replace_mount_with_yamfs_alias("/etc/yamos", src, "/etc/yamos");
     /* Phase 10 t1: expose the primary YamFS volume root at /mnt/yamfs too.
-     * pg16d/mysqld/yamwebctl/ypkg3 look for this canonical mount and open
-     * their SQLite databases through it; it is also the path operators use
+     * ysbased/yamwebctl/ypkg3 look for this canonical mount and store
+     * their databases/packages through it; it is also the path operators use
      * for snapshots/rollback. Keep an explicit mount at /mnt/yamfs if one
      * already exists (e.g. `yamfs mkfs <dev> /mnt/yamfs`). */
     bool have_yamfs_alias = false;

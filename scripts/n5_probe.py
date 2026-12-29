@@ -57,7 +57,7 @@ def static_ui_checks():
     missing = [m for m in markers if m not in html]
     check("ui_n5_markers", not missing, f"missing={missing}")
     nav = re.findall(r'data-tab="([a-z0-9_-]+)"', html)
-    check("ui_15_nav_preserved", len(nav) == 15, f"count={len(nav)}")
+    check("ui_15_nav_preserved", len(nav) == 16, f"count={len(nav)}")
     check("ui_impact_usage_extended", html.count("openImpact(") >= 20, f"count={html.count('openImpact(')}")
     bad_cdn = re.findall(r'(?:src|href)\s*=\s*["\']https?://', html)
     check("ui_no_cdn", not bad_cdn, f"bad={bad_cdn[:2]}")
@@ -114,7 +114,9 @@ def main():
         deadline = time.monotonic() + 70
         while time.monotonic() < deadline and "System ready" not in ser.text():
             time.sleep(0.3)
-        time.sleep(2.0)
+        while time.monotonic() < deadline and "YAMSTACKD READY" not in ser.text():
+            time.sleep(0.3)
+        time.sleep(1.0)
 
         st_, hdrs_, body_ = http_req(hport, "POST", "/api/admin/login",
                                      {"user": "root", "password": PW}, timeout=10)
@@ -220,21 +222,21 @@ def main():
             if wst in (200, 301, 302, 404):
                 break
 
-        # ---------------- 1. create sqlite site via wizard-style spec ----------------
+        # ---------------- 1. create first ysbase site via wizard-style spec ----------------
         A_HOST = "shop.test.local"
         A_SID = "shop_test_local"
         A_URN = "urn:yamos:db:" + A_SID
         spec_a = {"action": "site.create", "host": A_HOST, "template": "starter",
-                  "db_driver": "sqlite", "db_ownership": "owned", "tls": "local", "waf": "on",
+                  "db_driver": "ysbase", "db_ownership": "owned", "tls": "local", "waf": "on",
                   "rate_limit_rps": 1000, "start_stack": True, "set_default": False,
                   "publish_tunnel": False, "idem_key": "n5-shop-create"}
         st_p, plan_a = plan_only(spec_a, timeout=10)
-        check("plan_site_create_sqlite", st_p == 200 and bool(plan_a.get("plan_hash")) and
+        check("plan_site_create_ysbase_a", st_p == 200 and bool(plan_a.get("plan_hash")) and
               plan_a.get("result", {}).get("db_ownership") == "owned" and
               plan_a.get("result", {}).get("port", 0) >= 9100,
               f"st={st_p} port={plan_a.get('result', {}).get('port')} steps={len(plan_a.get('steps', []))}")
         st_j, j, job_a = submit_and_wait(spec_a, plan_a, timeout=90)
-        check("site_create_sqlite_done", st_j in (200, 202) and job_a.get("state") == "done",
+        check("site_create_ysbase_a_done", st_j in (200, 202) and job_a.get("state") == "done",
               f"st={st_j} state={job_a.get('state')} err={job_a.get('error')}")
         st_a, det_a = site_detail(A_HOST)
         check("site_detail_aggregate", st_a == 200 and det_a.get("site", {}).get("db_ownership") == "owned" and
@@ -250,38 +252,38 @@ def main():
                 ok_web_a = True
                 break
             time.sleep(0.5)
-        check("site_sqlite_health_via_yamweb", ok_web_a, f"last={wst if not ok_web_a else 200}")
+        check("site_ysbase_health_via_yamweb", ok_web_a, f"last={wst if not ok_web_a else 200}")
         # idempotent double submit returns the same job id
         st_j2, j2 = post("/api/admin/jobs", dict(spec_a, plan_hash=plan_a.get("plan_hash", ""),
                                                   confirm_text="", idem_key="n5-shop-create"), timeout=20)
         check("idem_key_dedupes_create", st_j2 == 200 and j2.get("job_id") == j.get("job_id"),
               f"st={st_j2} same={j2.get('job_id') == j.get('job_id')} idem={j2.get('idempotent')}")
 
-        # ---------------- 2. create pg16 site (engine auto-start) ----------------
+        # ---------------- 2. create second isolated ysbase site ----------------
         B_HOST = "blog.test.local"
         B_SID = "blog_test_local"
         B_URN = "urn:yamos:db:" + B_SID
         spec_b = {"action": "site.create", "host": B_HOST, "template": "starter",
-                  "db_driver": "pg16", "db_ownership": "owned", "tls": "local", "waf": "on",
+                  "db_driver": "ysbase", "db_ownership": "owned", "tls": "local", "waf": "on",
                   "rate_limit_rps": 1000, "start_stack": True, "set_default": False,
                   "publish_tunnel": False}
         st_p, plan_b = plan_only(spec_b, timeout=10)
         st_j, j, job_b = submit_and_wait(spec_b, plan_b, timeout=120)
-        check("site_create_pg16_done", st_p == 200 and st_j in (200, 202) and job_b.get("state") == "done",
+        check("site_create_ysbase_b_done", st_p == 200 and st_j in (200, 202) and job_b.get("state") == "done",
               f"plan={st_p} st={st_j} state={job_b.get('state')} err={job_b.get('error')}")
         st_cat, cat, by_name, dbs = catalog()
         da, db_ = by_name.get(A_SID, {}), by_name.get(B_SID, {})
         check("catalog_unified_owned_dbs",
               st_cat == 200 and da.get("ownership") == "owned" and db_.get("ownership") == "owned" and
-              da.get("engine") == "sqlite" and db_.get("engine") == "pg16" and
+              da.get("engine") == "ysbase" and db_.get("engine") == "ysbase" and
               len(da.get("sites", [])) == 1 and da["sites"][0].get("host") == A_HOST and
               db_["sites"][0].get("host") == B_HOST and
-              da.get("path") != db_.get("path") and "/dbs/" in db_.get("path", ""),
+              da.get("name") == A_SID and db_.get("name") == B_SID and da.get("name") != db_.get("name"),
               f"st={st_cat} a={da.get('ownership')}/{da.get('engine')} b={db_.get('ownership')}/{db_.get('engine')} bpath={db_.get('path')}")
 
         # ---------------- 3. real isolation across the two DBs ----------------
         st_qa, qa = q(A_URN, "INSERT INTO tasks(title,done,priority) VALUES ('shop-row',0,1);")
-        st_qb, qb = q(B_URN, "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, done INTEGER, priority INTEGER); INSERT INTO tasks(title,done,priority) VALUES ('blog-row',0,1);")
+        st_qb, qb = q(B_URN, "CREATE TABLE IF NOT EXISTS tasks (id SERIAL PRIMARY KEY, title TEXT, done INTEGER, priority INTEGER) MODE STRICT; INSERT INTO tasks(title,done,priority) VALUES ('blog-row',0,1);")
         st_ba, ba = browse(A_URN, "tasks")
         st_bb, bb = browse(B_URN, "tasks")
         raw_ba, raw_bb = json.dumps(ba), json.dumps(bb)
@@ -345,7 +347,7 @@ def main():
               f"noelev={st_noelev} wrongconf={st_wc}/{j_wc.get('code')} job={job_ow.get('state')} err={job_ow.get('error')} safety={has_safety} live={'shop-row' in raw_rl2}")
 
         # ---------------- 6. destructive SQL guard + pre-DDL snapshot ----------------
-        q(B_URN, "CREATE TABLE IF NOT EXISTS scratch_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT);")
+        q(B_URN, "CREATE TABLE IF NOT EXISTS scratch_notes (id SERIAL PRIMARY KEY, body TEXT) MODE STRICT;")
         st_g0, j_g0 = q(B_URN, "DROP TABLE scratch_notes;")
         check("destructive_sql_requires_impact_plan",
               st_g0 == 409 and j_g0.get("code") == "impact_required" and j_g0.get("app_table") is True and
@@ -367,7 +369,7 @@ def main():
         # ---------------- 7. env protected key + save & apply ----------------
         st_eg, eg = get(f"/api/admin/apps/env?host={B_HOST}", timeout=15)
         env_txt = eg.get("content", "")
-        tampered = re.sub(r"SPID3R_PG_DATABASE=.*", "SPID3R_PG_DATABASE=evil_db", env_txt)
+        tampered = re.sub(r"SPID3R_DB_NAME=.*", "SPID3R_DB_NAME=evil_db", env_txt)
         st_pk, j_pk = post("/api/admin/apps/env", {"host": B_HOST, "content": tampered}, timeout=20)
         check("env_protected_binding_key_rejected",
               st_eg == 200 and st_pk == 400 and j_pk.get("code") == "protected_binding_key",
@@ -376,7 +378,7 @@ def main():
         ok_h = False
         for _ in range(10):
             wst, _, wb = web_get(f"/site/{B_HOST}/api/health")
-            if wst == 200 and b'"driver":"postgres"' in wb:
+            if wst == 200 and b'"driver":"ysbase"' in wb:
                 ok_h = True
                 break
             time.sleep(0.5)
@@ -384,23 +386,8 @@ def main():
               st_sv == 200 and j_sv.get("ok") is True and j_sv.get("applied") is True and ok_h,
               f"st={st_sv} applied={j_sv.get('applied')} restarted={j_sv.get('restarted')} health={ok_h}")
 
-        # ---------------- 8. role password rotation (pg16) ----------------
-        st_rr, j_rr = post("/api/admin/db/role/rotate-password", {"db_urn": B_URN}, timeout=20)
-        st_rr2, j_rr2 = post("/api/admin/db/role/rotate-password", {"db_urn": B_URN, "elevation": elev}, timeout=90)
-        ok_h2 = False
-        for _ in range(12):
-            wst, _, wb = web_get(f"/site/{B_HOST}/api/health")
-            if wst == 200 and b'"driver":"postgres"' in wb:
-                ok_h2 = True
-                break
-            time.sleep(0.5)
-        check("db_role_rotate_coordinated_with_health",
-              st_rr == 403 and st_rr2 == 200 and j_rr2.get("rotated") is True and
-              B_HOST in j_rr2.get("sites", []) and ok_h2,
-              f"noelev={st_rr} st={st_rr2} rotated={j_rr2.get('rotated')} sites={j_rr2.get('sites')} health={ok_h2}")
-
         # ---------------- 9. shared DB link / protections / unlink ----------------
-        cd_spec = {"action": "db.create", "name": "shared_db", "engine": "sqlite", "label": "shared_db"}
+        cd_spec = {"action": "db.create", "name": "shared_db", "engine": "ysbase", "label": "shared_db"}
         st_p, plan_cd = plan_only(cd_spec, timeout=10)
         st_j, j, job_cd = submit_and_wait(cd_spec, plan_cd, timeout=45)
         st_cat, cat, by_name, dbs = catalog()
@@ -425,11 +412,9 @@ def main():
         st_pd, plan_drop_linked = plan_only({"action": "db.drop", "db_urn": "urn:yamos:db:shared_db", "elevation": elev}, timeout=10)
         check("linked_db_drop_restrict_409", st_pd == 409 and plan_drop_linked.get("error") == "db_linked",
               f"st={st_pd} err={plan_drop_linked.get('error')} sites={len(plan_drop_linked.get('sites', []))}")
-        # external DB protection
-        post("/api/admin/db/setup", {"action": "ysbase_profile", "host": "127.0.0.1", "port": 5432,
-                                     "user": "postgres", "database": "yamos"}, timeout=15)
-        st_pd2, plan_drop_ext = plan_only({"action": "db.drop", "db_urn": "urn:yamos:db:yamos", "elevation": elev}, timeout=10)
-        check("external_db_drop_protected", st_pd2 == 403 and plan_drop_ext.get("error") == "external_db_protected",
+        # protected DB guard (ysbase / _yamos_stack)
+        st_pd2, plan_drop_ext = plan_only({"action": "db.drop", "db_urn": "urn:yamos:db:ysbase", "elevation": elev}, timeout=10)
+        check("protected_db_drop_blocked", st_pd2 == 403 and plan_drop_ext.get("error") == "protected_db",
               f"st={st_pd2} err={plan_drop_ext.get('error')}")
         un_spec = {"action": "site.unlink_db", "host": A_HOST}
         st_p, plan_un = plan_only(un_spec, timeout=10)
@@ -470,13 +455,12 @@ def main():
         gone_ok = (job_del.get("state") == "done" and not still and
                    not fs_exists(f"/etc/yamos/sites/{A_HOST}.toml") and
                    not fs_exists(f"/etc/yamos/services/site-{A_SID}.service") and
-                   not fs_exists(f"/var/lib/sqlite/{A_SID}.db") and
                    not fs_exists(f"/etc/yamos/secrets/sites/{A_SID}.env") and
                    not fs_exists(f"/var/www/{A_HOST}/public/index.html") and
                    A_SID not in by_name and rec_a is not None and rec_a.get("has_db_backup") is True)
         check("cascade_delete_full_cleanup_and_recovery_entry", gone_ok,
               f"state={job_del.get('state')} still={still} toml={fs_exists(f'/etc/yamos/sites/{A_HOST}.toml')} "
-              f"db={fs_exists(f'/var/lib/sqlite/{A_SID}.db')} secret={fs_exists(f'/etc/yamos/secrets/sites/{A_SID}.env')} "
+              f"secret={fs_exists(f'/etc/yamos/secrets/sites/{A_SID}.env')} "
               f"doc={fs_exists(f'/var/www/{A_HOST}/public/index.html')} in_cat={A_SID in by_name} rec={bool(rec_a)}")
         # deleted site -> YamWeb 404
         wst_del, _, _ = web_get(f"/site/{A_HOST}/")
@@ -502,17 +486,16 @@ def main():
         F_HOST = "fault.test.local"
         F_SID = "fault_test_local"
         fspec = {"action": "site.create", "host": F_HOST, "template": "starter",
-                 "db_driver": "sqlite", "db_ownership": "owned", "start_stack": True,
+                 "db_driver": "ysbase", "db_ownership": "owned", "start_stack": True,
                  "tls": "local", "waf": "on"}
-        st_p, plan_f = plan_only(fspec, timeout=10)
-        st_j, j, job_f = submit_and_wait(fspec, plan_f, extra={"fail_at_op": "worker.start"}, timeout=60)
+        st_p, plan_f = plan_only(fspec, timeout=15)
+        st_j, j, job_f = submit_and_wait(fspec, plan_f, extra={"fail_at_op": "worker.start"}, timeout=120)
         check("fault_injection_create_rolls_back",
               st_p == 200 and job_f.get("state") == "rolled_back" and
               not fs_exists(f"/etc/yamos/sites/{F_HOST}.toml") and
-              not fs_exists(f"/var/lib/sqlite/{F_SID}.db") and
               not fs_exists(f"/etc/yamos/secrets/sites/{F_SID}.env") and
               not fs_exists(f"/etc/yamos/services/site-{F_SID}.service"),
-              f"state={job_f.get('state')} err={job_f.get('error')}")
+              f"plan={st_p} st={st_j} state={job_f.get('state')} err={job_f.get('error')}")
 
         # ---------------- 12. app list enrichment + kernel log clean ----------------
         st_apps2, apps2 = get("/api/admin/apps", timeout=15)

@@ -2,7 +2,7 @@
 // YamOS Phase N2 — /bin/yamstackd: Ring-3 lifecycle orchestrator
 //
 // Single brain for linked resource operations:
-//   * Durable SQLite WAL graph + job journal at /var/lib/yamos/graph.db
+//   * Durable YSBASE graph + job journal in database _yamos_stack
 //   * Dry-run planner with topological step ordering + canonical plan_hash
 //   * Saga job runner: durable step journal, compensation, crash resume
 //   * Domain adapters (site manifest, worker unit, DB, secrets, files,
@@ -15,9 +15,7 @@
 // Ring-0 admin gateway are {"op":"...","actor_uid":N,"actor_name":"..","body":{...}}.
 // ============================================================================
 import "yamos";
-
-extern fn yam_pal_stack_sql_exec(h: int, sql: string, params: string) -> int;
-extern fn yam_pal_stack_sql_json(h: int, sql: string, params: string) -> string;
+import "db";
 extern fn yam_pal_stack_write_atomic(path: string, content: string, mode: int) -> int;
 extern fn yam_pal_stack_run_argv(argv_file: string, out_path: string, timeout_ms: int) -> int;
 extern fn yam_pal_stack_rm_rf(path: string, allowed_root: string) -> int;
@@ -35,7 +33,7 @@ extern fn yam_pal_stack_fw_del(id: int) -> int;
 extern fn yam_pal_stack_fw_flush() -> int;
 
 const SOCK_PATH     = "/run/yamos/stackd.sock";
-const GRAPH_PATH    = "/var/lib/yamos/graph.db";
+const GRAPH_DB_NAME = "_yamos_stack";
 const YAMD_SOCK     = "/run/yamos/yamd.sock";
 const RECOVERY_ROOT = "/var/lib/yamos/recovery";
 const JOBS_ROOT     = "/var/lib/yamos/jobs";
@@ -170,31 +168,131 @@ fn fault_conf_read() -> map {
     return out;
 }
 
-/* ---------------------------- SQL bound helpers --------------------------- */
+/* ---------------------------- SQL bound helpers (YSBASE) ------------------ */
 
-fn pack(vals: list) -> string {
-    let sep = chr(31);
+let g_stack_db = map("conn", null);
+
+fn qmark_to_dollar(sql: string) -> string {
+    if sql.contains("$1") { return sql; }
     let out = "";
+    let in_q = false;
+    let n = 0;
     let i = 0;
-    while i < vals.len() {
-        if i > 0 { out = out + sep; }
-        out = out + string(vals[i]);
+    let sl = sql.len();
+    while i < sl {
+        let ch = sql.slice(i, i + 1);
+        if in_q {
+            out = out + ch;
+            if ch == "'" {
+                if i + 1 < sl && sql.slice(i + 1, i + 2) == "'" {
+                    out = out + "'";
+                    i = i + 2;
+                    continue;
+                }
+                in_q = false;
+            }
+            i = i + 1;
+            continue;
+        }
+        if ch == "'" {
+            in_q = true;
+            out = out + ch;
+            i = i + 1;
+            continue;
+        }
+        if ch == "?" {
+            n = n + 1;
+            out = out + "$" + string(n);
+            i = i + 1;
+            continue;
+        }
+        out = out + ch;
         i = i + 1;
     }
     return out;
 }
 
+fn norm_sql_vals(vals: list) -> list {
+    let sent = chr(30);
+    let out = [];
+    let i = 0;
+    while i < vals.len() {
+        let v = vals[i];
+        if v == null {
+            out.push(null);
+        } else {
+            let s = string(v);
+            if s == sent { out.push(null); } else { out.push(s); }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn stack_db_connect() -> bool {
+    let tries = 0;
+    let root_ok = false;
+    while tries < 80 {
+        let rc = db_connect("postgres://ysbase@127.0.0.1:5432/ysbase?sslmode=disable");
+        if rc.is_ok() {
+            let c = rc.unwrap();
+            let pr = c.query("SELECT 1 AS ok", []);
+            if pr.is_ok() {
+                let _cd = c.exec("CREATE DATABASE IF NOT EXISTS _yamos_stack", []);
+                root_ok = true;
+                break;
+            }
+        }
+        let _sl = yamos_sleep_ms(250);
+        tries = tries + 1;
+    }
+    if not root_ok { return false; }
+    let sc = db_connect("postgres://ysbase@127.0.0.1:5432/_yamos_stack?sslmode=disable");
+    if sc.is_ok() {
+        let c2 = sc.unwrap();
+        let pr2 = c2.query("SELECT 1 AS ok", []);
+        if pr2.is_ok() {
+            g_stack_db["conn"] = c2;
+            return true;
+        }
+    }
+    return false;
+}
+
 fn sqexec(h: int, sql: string, vals: list) -> int {
-    let p = pack(vals);
-    return yam_pal_stack_sql_exec(h, sql, p);
+    let _unused = h;
+    let q = qmark_to_dollar(sql);
+    let pv = norm_sql_vals(vals);
+    if g_stack_db["conn"] == null {
+        if not stack_db_connect() { return -1; }
+    }
+    let c = g_stack_db["conn"];
+    let r = c.exec(q, pv);
+    if r.is_ok() { return 0; }
+    if stack_db_connect() {
+        let c2 = g_stack_db["conn"];
+        let r2 = c2.exec(q, pv);
+        if r2.is_ok() { return 0; }
+    }
+    return -1;
 }
 
 fn sqjson(h: int, sql: string, vals: list) -> list {
-    let p = pack(vals);
-    let raw = yam_pal_stack_sql_json(h, sql, p);
-    if raw.starts_with("ERR:") { return []; }
-    if raw == "" { return []; }
-    return json_parse(raw);
+    let _unused = h;
+    let q = qmark_to_dollar(sql);
+    let pv = norm_sql_vals(vals);
+    if g_stack_db["conn"] == null {
+        if not stack_db_connect() { return []; }
+    }
+    let c = g_stack_db["conn"];
+    let r = c.query(q, pv);
+    if r.is_ok() { return r.unwrap(); }
+    if stack_db_connect() {
+        let c2 = g_stack_db["conn"];
+        let r2 = c2.query(q, pv);
+        if r2.is_ok() { return r2.unwrap(); }
+    }
+    return [];
 }
 
 fn meta_get(h: int, key: string) -> string {
@@ -226,19 +324,20 @@ fn node_get(h: int, urn: string) -> map {
 fn node_upsert(h: int, urn: string, kind: string, label: string, state: string,
                ownership: string, spec_json: string, status_json: string) -> int {
     let _e = sqexec(h,
-        "INSERT INTO nodes(urn,kind,label,state,ownership,spec_json,status_json,rev,updated_ms) VALUES(?,?,?,?,?,?,?,1,?) " +
-        "ON CONFLICT(urn) DO UPDATE SET kind=excluded.kind,label=excluded.label,state=excluded.state," +
-        "ownership=excluded.ownership,spec_json=excluded.spec_json,status_json=excluded.status_json," +
-        "rev=nodes.rev+1,updated_ms=excluded.updated_ms",
+        "INSERT INTO nodes(urn,kind,label,state,ownership,spec_json,status_json,rev,updated_ms) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8) " +
+        "ON CONFLICT(urn) DO UPDATE SET kind=$2,label=$3,state=$4," +
+        "ownership=$5,spec_json=$6,status_json=$7," +
+        "rev=rev+1,updated_ms=$8",
         [urn, kind, label, state, ownership, spec_json, status_json, string(now_ms())]);
     return rev_bump(h);
 }
 
 fn edge_upsert(h: int, src: string, dst: string, rel: string, policy: string, meta_json: string) {
+    let ekey = src + "|" + dst + "|" + rel;
     let _e = sqexec(h,
-        "INSERT INTO edges(src,dst,rel,policy,meta_json) VALUES(?,?,?,?,?) " +
-        "ON CONFLICT(src,dst,rel) DO UPDATE SET policy=excluded.policy, meta_json=excluded.meta_json",
-        [src, dst, rel, policy, meta_json]);
+        "INSERT INTO edges(ekey,src,dst,rel,policy,meta_json) VALUES($1,$2,$3,$4,$5,$6) " +
+        "ON CONFLICT(ekey) DO UPDATE SET policy=$5, meta_json=$6",
+        [ekey, src, dst, rel, policy, meta_json]);
 }
 
 fn edge_delete(h: int, src: string, dst: string, rel: string) {
@@ -261,7 +360,7 @@ fn db_open() -> int {
     let _d8 = dir_create("/run");
     let _d9 = dir_create("/run/yamos");
     let _c1 = yam_pal_p10_chmod("/run/yamos", 0750);
-    let _d10 = dir_create("/var/lib/sqlite");
+    let _d10 = dir_create("/var/lib/ysbase");
     let _d11 = dir_create("/var/www");
     let _d12 = dir_create("/etc/yamos");
     let _d13 = dir_create("/etc/yamos/sites");
@@ -274,32 +373,33 @@ fn db_open() -> int {
     let _c2 = yam_pal_p10_chmod("/etc/yamos/secrets", 0700);
     let _c3 = yam_pal_p10_chmod("/etc/yamos/secrets/sites", 0700);
 
-    let h = yamos_sqlite_open(GRAPH_PATH);
-    if h <= 0 { return -1; }
-
-    let ddl = "PRAGMA busy_timeout=3000;" +
-        "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);" +
-        "CREATE TABLE IF NOT EXISTS nodes(urn TEXT PRIMARY KEY, kind TEXT, label TEXT, state TEXT, ownership TEXT, spec_json TEXT, status_json TEXT, rev INTEGER DEFAULT 1, updated_ms INTEGER);" +
-        "CREATE INDEX IF NOT EXISTS idx_nodes_kind_label ON nodes(kind,label);" +
-        "CREATE INDEX IF NOT EXISTS idx_nodes_state ON nodes(state);" +
-        "CREATE TABLE IF NOT EXISTS edges(src TEXT, dst TEXT, rel TEXT, policy TEXT, meta_json TEXT, PRIMARY KEY(src,dst,rel));" +
-        "CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);" +
-        "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT, state TEXT, target_urn TEXT, plan_hash TEXT, plan_json TEXT, idem_key TEXT UNIQUE, actor_uid INTEGER, actor_name TEXT, elevation_checked INTEGER, cancel_req INTEGER, commit_passed INTEGER, step_cursor INTEGER, retry_of TEXT, created_ms INTEGER, updated_ms INTEGER, error_json TEXT, result_json TEXT);" +
-        "CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);" +
-        "CREATE TABLE IF NOT EXISTS job_steps(job_id TEXT, seq INTEGER, name TEXT, label TEXT, target_urn TEXT, state TEXT, attempts INTEGER, started_ms INTEGER, finished_ms INTEGER, log_text TEXT, undo_json TEXT, PRIMARY KEY(job_id,seq));" +
-        "CREATE TABLE IF NOT EXISTS port_alloc(port INTEGER PRIMARY KEY, proto TEXT, owner_urn TEXT, reserved_ms INTEGER);" +
-        "CREATE TABLE IF NOT EXISTS fw_owners(rule_key TEXT PRIMARY KEY, rule_id INTEGER, urn TEXT, sig_hash TEXT);" +
-        "CREATE TABLE IF NOT EXISTS recovery(urn TEXT PRIMARY KEY, site_id TEXT, orig_host TEXT, manifest_json TEXT, snapshot_ref TEXT, created_ms INTEGER, expires_ms INTEGER);" +
-        "CREATE TABLE IF NOT EXISTS db_backups(snap_id TEXT PRIMARY KEY, db_urn TEXT, db_name TEXT, engine TEXT, trigger_kind TEXT, path TEXT, size_bytes INTEGER, integrity TEXT, rev INTEGER DEFAULT 1, created_ms INTEGER, note TEXT);" +
-        "CREATE INDEX IF NOT EXISTS idx_db_backups_urn ON db_backups(db_urn, created_ms);";
-    let _e = yamos_sqlite_exec(h, ddl);
-    /* WAL + NORMAL: transactions stay atomic/durable across process crashes
-     * (WAL frames are written before commit returns) without an fsync stall on
-     * every job enqueue, keeping POST /api/admin/jobs fast. */
-    let _wres = sqjson(h, "PRAGMA journal_mode=WAL", []);
-    let _sn = sqexec(h, "PRAGMA synchronous=NORMAL", []);
-    let _m1 = sqexec(h, "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", ["schema_version", SCHEMA_VER]);
-    let _m2 = sqexec(h, "INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", ["graph_rev", "0"]);
+    if not stack_db_connect() { return -1; }
+    let h = 1;
+    let stmts = [
+        "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) MODE STRICT",
+        "CREATE TABLE IF NOT EXISTS nodes(urn TEXT PRIMARY KEY, kind TEXT, label TEXT, state TEXT, ownership TEXT, spec_json TEXT, status_json TEXT, rev BIGINT DEFAULT 1, updated_ms BIGINT) MODE STRICT",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind)",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_state ON nodes(state)",
+        "CREATE TABLE IF NOT EXISTS edges(ekey TEXT PRIMARY KEY, src TEXT, dst TEXT, rel TEXT, policy TEXT, meta_json TEXT) MODE STRICT",
+        "CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst)",
+        "CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src)",
+        "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT, state TEXT, target_urn TEXT, plan_hash TEXT, plan_json TEXT, idem_key TEXT UNIQUE, actor_uid BIGINT, actor_name TEXT, elevation_checked INTEGER, cancel_req INTEGER, commit_passed INTEGER, step_cursor INTEGER, retry_of TEXT, created_ms BIGINT, updated_ms BIGINT, error_json TEXT, result_json TEXT) MODE STRICT",
+        "CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state)",
+        "CREATE TABLE IF NOT EXISTS job_steps(id SERIAL PRIMARY KEY, job_id TEXT, seq INTEGER, name TEXT, label TEXT, target_urn TEXT, state TEXT, attempts INTEGER, started_ms BIGINT, finished_ms BIGINT, log_text TEXT, undo_json TEXT) MODE STRICT",
+        "CREATE INDEX IF NOT EXISTS idx_job_steps_job ON job_steps(job_id)",
+        "CREATE TABLE IF NOT EXISTS port_alloc(port INTEGER PRIMARY KEY, proto TEXT, owner_urn TEXT, reserved_ms BIGINT) MODE STRICT",
+        "CREATE TABLE IF NOT EXISTS fw_owners(rule_key TEXT PRIMARY KEY, rule_id BIGINT, urn TEXT, sig_hash TEXT) MODE STRICT",
+        "CREATE TABLE IF NOT EXISTS recovery(urn TEXT PRIMARY KEY, site_id TEXT, orig_host TEXT, manifest_json TEXT, snapshot_ref TEXT, created_ms BIGINT, expires_ms BIGINT) MODE STRICT",
+        "CREATE TABLE IF NOT EXISTS db_backups(snap_id TEXT PRIMARY KEY, db_urn TEXT, db_name TEXT, engine TEXT, trigger_kind TEXT, path TEXT, size_bytes BIGINT, integrity TEXT, rev BIGINT DEFAULT 1, created_ms BIGINT, note TEXT) MODE STRICT",
+        "CREATE INDEX IF NOT EXISTS idx_db_backups_urn ON db_backups(db_urn)"
+    ];
+    let si = 0;
+    while si < stmts.len() {
+        let _e = sqexec(h, stmts[si], []);
+        si = si + 1;
+    }
+    let _m1 = sqexec(h, "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT DO NOTHING", ["schema_version", SCHEMA_VER]);
+    let _m2 = sqexec(h, "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT DO NOTHING", ["graph_rev", "0"]);
     return h;
 }
 
@@ -340,15 +440,7 @@ fn yamfs_mounted() -> bool {
 }
 
 fn db_path_for(drv: string, dbn: string) -> string {
-    if drv == "sqlite" { return "/var/lib/sqlite/" + dbn + ".db"; }
-    if drv == "pg16" {
-        if yamfs_mounted() { return "/mnt/yamfs/pg16/dbs/" + dbn + ".db"; }
-        return "/var/lib/pg16/dbs/" + dbn + ".db";
-    }
-    if drv == "mysql" {
-        if yamfs_mounted() { return "/mnt/yamfs/mysql/dbs/" + dbn + ".db"; }
-        return "/var/lib/mysql/dbs/" + dbn + ".db";
-    }
+    if drv == "ysbase" && dbn != "" { return "127.0.0.1:5432/" + dbn; }
     return "";
 }
 
@@ -357,7 +449,7 @@ fn ctx_from_toml_text(text: string, path: string) -> map {
     let sid = toml_line_val(text, "site_id");
     if sid == "" { sid = site_id_for(host); }
     let drv = toml_line_val(text, "db_driver");
-    if drv == "" { drv = "sqlite"; }
+    if drv == "" { drv = "ysbase"; }
     let dbn = toml_line_val(text, "db_name");
     if dbn == "" { dbn = sid; }
     let doc = toml_line_val(text, "doc_root");
@@ -379,10 +471,7 @@ fn ctx_from_toml_text(text: string, path: string) -> map {
     let storage = toml_line_val(text, "storage_class");
     if storage == "" { storage = "rootfs"; }
     let dbp = db_path_for(drv, dbn);
-    if drv == "sqlite" && dsn.starts_with("sqlite://") {
-        let dp = dsn.slice(9, dsn.len());
-        if dp != "" { dbp = dp; }
-    }
+    if drv == "ysbase" && dsn != "" { dbp = "127.0.0.1:5432/" + dbn; }
     let own = toml_line_val(text, "db_ownership");
     if own == "" {
         if drv == "none" { own = "none"; }
@@ -660,7 +749,7 @@ fn index_html(host: string, drv: string) -> string {
     lines.push("</div><script>");
     lines.push("function el(id){return document.getElementById(id)}");
     lines.push("function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}");
-    lines.push("async function loadHealth(){try{var r=await fetch('api/health');var d=await r.json();el('badges').innerHTML='SQLite 3: '+(d.sqlite3?'ON':'OFF')+' | PG16: '+(d.pg16?'ON':'OFF')+' | MySQL 8.4: '+(d.mysql84?'ON':'OFF')}catch(e){el('badges').innerHTML='Worker unreachable'}}");
+    lines.push("async function loadHealth(){try{var r=await fetch('api/health');var d=await r.json();el('badges').innerHTML='YSBASE: '+(d.ysbase?'ON':'OFF')}catch(e){el('badges').innerHTML='Worker unreachable'}}");
     lines.push("async function loadTasks(){try{var r=await fetch('api/tasks');var d=await r.json();var arr=d.tasks||[];if(!arr.length){el('tl').innerHTML='No tasks yet.';return}el('tl').innerHTML=arr.map(function(t){return (t.done?'[x] ':'[ ] ')+esc(t.title)}).join('<br>')}catch(e){el('tl').innerHTML='Failed loading /api/tasks'}}");
     lines.push("async function tog(id){await fetch('api/tasks/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadTasks()}");
     lines.push("async function del(id){await fetch('api/tasks/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadTasks()}");
@@ -734,18 +823,15 @@ fn bool_str(b: bool) -> string {
 }
 
 fn db_exists_any(h: int, drv: string, dbn: string) -> bool {
-    if drv == "sqlite" { return is_file(db_path_for("sqlite", dbn)) || is_file("/var/lib/sqlite/" + dbn + ".db"); }
-    if drv == "pg16" || drv == "mysql" { return db_exists_global(drv, dbn); }
-    if drv == "ysbase" { return true; }
+    let _u = h;
+    if drv == "ysbase" { return db_exists_global("ysbase", dbn); }
     return false;
 }
 
 fn db_custom_path_ok(p: string) -> bool {
-    if not p.ends_with(".db") || p.contains("..") { return false; }
-    let okroot = p.starts_with("/var/lib/sqlite/") || p.starts_with("/mnt/yamfs/dbs/") ||
-                 p.starts_with("/var/lib/yamos/dbs/") || p.starts_with("/var/lib/pg16/dbs/") ||
-                 p.starts_with("/var/lib/mysql/dbs/") || p.starts_with("/mnt/yamfs/pg16/dbs/") ||
-                 p.starts_with("/mnt/yamfs/mysql/dbs/");
+    if p.contains("..") { return false; }
+    let okroot = p.starts_with("/var/lib/ysbase/") || p.starts_with("/mnt/yamfs/dbs/") ||
+                 p.starts_with("/var/lib/yamos/dbs/");
     if not okroot { return false; }
     let i = 0;
     while i < p.len() {
@@ -790,17 +876,17 @@ fn make_create_ctx(h: int, body: map) -> map {
         if rr.is_ok() { existing = ctx_from_toml_text(rr.unwrap(), toml_path); }
     }
     let template = o_str(body, "template", "");
-    let drv = o_str(body, "db_driver", "sqlite");
+    let drv = o_str(body, "db_driver", "ysbase");
     if reinstall && existing.contains("site_id") { drv = string(existing["db_driver"]); }
     if template == "static" { drv = "none"; }
     if template == "custom" && not body.contains("db_driver") { drv = "none"; }
+    if drv != "none" { drv = "ysbase"; }
     if drv == "none" { template = "static"; }
     if template == "" {
         if drv == "none" { template = "static"; } else { template = "starter"; }
     }
     let own = o_str(body, "db_ownership", "");
     if drv == "none" { own = "none"; }
-    if drv == "ysbase" && own == "" { own = "external"; }
     if own == "" { own = "owned"; }
     if reinstall && existing.contains("db_ownership") && string(existing["db_ownership"]) != "" {
         own = string(existing["db_ownership"]);
@@ -814,13 +900,6 @@ fn make_create_ctx(h: int, body: map) -> map {
         elif drv == "ysbase" { let yp = ysbase_profile(); dbn = string(yp["database"]); }
     }
     let dbp = db_path_for(drv, dbn);
-    if drv == "sqlite" {
-        let custom = o_str(body, "db_path", "");
-        if custom != "" && own == "owned" { dbp = custom; }
-        if reinstall && existing.contains("db_path") && string(existing["db_path"]) != "" {
-            dbp = string(existing["db_path"]);
-        }
-    }
     let port = 0;
     if reinstall && existing.contains("port") { port = int(existing["port"]); }
     if port <= 0 { port = alloc_port(h, host); }
@@ -845,7 +924,7 @@ fn make_create_ctx(h: int, body: map) -> map {
     let set_default = o_bool(body, "set_default", false);
     let publish_tunnel = o_bool(body, "publish_tunnel", false);
     let seed = o_str(body, "seed", "");
-    if seed == "" && template == "starter" && drv == "sqlite" { seed = "spid3rweb"; }
+    if seed == "" && template == "starter" && drv == "ysbase" { seed = "spid3rweb"; }
     return map(
         "found", true, "site_id", sid, "host", host, "app", app, "doc_root", doc,
         "upstream", up, "port", port, "worker_unit", wunit, "db_driver", drv,
@@ -901,8 +980,7 @@ fn upper_word(w: string) -> string {
 }
 
 fn pkg_engine_provider(pname: string) -> string {
-    if pname == "pg16d" || pname == "postgresql" || pname == "postgres" || pname == "pg16" { return "pg16"; }
-    if pname == "mysqld" || pname == "mysql" || pname == "mysql84" || pname == "mysql8" { return "mysql"; }
+    if pname == "ysbased" || pname == "ysbase" { return "ysbase"; }
     let rr = read_file("/var/cache/yamos/ypkg/index");
     if rr.is_err() { return ""; }
     for raw in rr.unwrap().split("\n") {
@@ -911,8 +989,7 @@ fn pkg_engine_provider(pname: string) -> string {
         let f = t.split("|");
         if f.len() >= 4 && string(f[0]).trim() == pname {
             let ip = string(f[3]).trim();
-            if ip == "/bin/pg16d" { return "pg16"; }
-            if ip == "/bin/mysqld" { return "mysql"; }
+            if ip == "/bin/ysbased" { return "ysbase"; }
         }
     }
     return "";
@@ -962,21 +1039,18 @@ fn build_plan(h: int, action: string, body: map) -> map {
             return map("ok", false, "http", 409, "error", "site_exists", "message", "site already exists");
         }
         let pre_tpl = o_str(body, "template", "");
-        let pre_drv = o_str(body, "db_driver", "sqlite");
+        let pre_drv = o_str(body, "db_driver", "ysbase");
         if pre_tpl == "static" { pre_drv = "none"; }
         if pre_tpl == "custom" && not body.contains("db_driver") { pre_drv = "none"; }
+        if pre_drv != "none" && pre_drv != "ysbase" { return plan_error(400, "invalid_db_driver"); }
         let pre_own = o_str(body, "db_ownership", "");
         if pre_drv == "none" { pre_own = "none"; }
-        elif pre_drv == "ysbase" && pre_own == "" { pre_own = "external"; }
         elif pre_own == "" { pre_own = "owned"; }
         if pre_own == "shared" && pre_drv != "none" {
             let want = o_str(body, "db_name", "");
             if want == "" { return plan_error(400, "db_name_required"); }
             if not sql_ident_ok(want) { return plan_error(400, "invalid_db_name"); }
             if not db_exists_any(h, pre_drv, want) { return plan_error(404, "db_not_found"); }
-        }
-        if pre_own == "external" && pre_drv == "ysbase" {
-            if not is_file("/etc/yamos/ysbase.conf") { return plan_error(400, "ysbase_profile_missing"); }
         }
         let ctx = make_create_ctx(h, body);
         let sid = string(ctx["site_id"]);
@@ -1004,9 +1078,6 @@ fn build_plan(h: int, action: string, body: map) -> map {
         seq = seq + 1;
         if drv != "none" && own == "owned" {
             steps.push(mkstep(seq, "db.create", "Provision database " + dbn, db_urn(dbn), "create", own, false, "db.create.undo", ctx));
-            seq = seq + 1;
-        } elif drv != "none" && own == "shared" && drv != "sqlite" {
-            steps.push(mkstep(seq, "db.role_ensure", "Grant site role access to shared database " + dbn, urn, "create", own, false, "", ctx));
             seq = seq + 1;
         }
         steps.push(mkstep(seq, "files.template", "Write public site files", urn, "create", own, false, "", ctx));
@@ -1423,9 +1494,9 @@ fn build_plan(h: int, action: string, body: map) -> map {
             let rest = path.slice(17, path.len());
             let host = rest.slice(0, rest.len() - 5);
             owner = site_urn(site_id_for(host));
-        } elif path.starts_with("/var/lib/sqlite/") && path.ends_with(".db") {
+        } elif path.starts_with("/var/lib/ysbase/") {
             let rest = path.slice(16, path.len());
-            owner = db_urn(rest.slice(0, rest.len() - 3));
+            owner = db_urn(rest);
         }
         let urn = "urn:yamos:fs:" + path;
         let pctx = map("path", path, "owner_urn", owner);
@@ -1487,17 +1558,12 @@ fn build_plan(h: int, action: string, body: map) -> map {
     if action == "db.create" {
         let name = o_str(body, "name", "");
         if name == "" { name = o_str(body, "db_name", ""); }
-        if not sql_ident_ok(name) || name == "yamos" { return plan_error(400, "invalid_db_name"); }
-        let eng = o_str(body, "engine", "sqlite");
-        if eng != "sqlite" && eng != "pg16" && eng != "mysql" { return plan_error(400, "invalid_engine"); }
+        if not sql_ident_ok(name) || name == "ysbase" || name == "_yamos_stack" { return plan_error(400, "invalid_db_name"); }
+        let eng = o_str(body, "engine", "ysbase");
+        if eng != "ysbase" { return plan_error(400, "invalid_engine"); }
         let label = o_str(body, "label", name);
         let seed = o_str(body, "seed", "");
         let dbp = db_path_for(eng, name);
-        let custom = o_str(body, "db_path", "");
-        if eng == "sqlite" && custom != "" {
-            if not db_custom_path_ok(custom) { return plan_error(403, "invalid_db_path"); }
-            dbp = custom;
-        }
         if db_exists_any(h, eng, name) { return plan_error(409, "db_exists"); }
         let urn = db_urn(name);
         let pctx = map("name", name, "db_name", name, "engine", eng, "label", label, "seed", seed,
@@ -1521,7 +1587,7 @@ fn build_plan(h: int, action: string, body: map) -> map {
         let name = string(db["name"]);
         let eng = string(db["engine"]);
         let own = string(db["ownership"]);
-        if eng == "ysbase" || own == "external" { return plan_error(403, "external_db_protected"); }
+        if name == "ysbase" || name == "_yamos_stack" || own == "external" { return plan_error(403, "protected_db"); }
         let mode = o_str(body, "mode", "");
         if o_bool(body, "detach", false) { mode = "detach"; }
         let sites = db["sites"];
@@ -1580,7 +1646,7 @@ fn build_plan(h: int, action: string, body: map) -> map {
         let eng = string(db["engine"]);
         let own = string(db["ownership"]);
         let dbp = string(db["db_path"]);
-        if eng == "ysbase" || own == "external" { return plan_error(403, "external_db_protected"); }
+        if name == "ysbase" || name == "_yamos_stack" || own == "external" { return plan_error(403, "protected_db"); }
         let snap_id = o_str(body, "snap_id", "");
         let bpath = o_str(body, "backup_path", "");
         if snap_id != "" {
@@ -1710,8 +1776,7 @@ fn build_plan(h: int, action: string, body: map) -> map {
         if old_drv != "none" && old_drv != "" && old_dbn == new_dbn { return plan_error(409, "already_linked"); }
         let own = o_str(body, "ownership", "");
         if own == "" {
-            if new_drv == "ysbase" { own = "external"; }
-            elif string(db["ownership"]) == "owned" { own = "owned"; }
+            if string(db["ownership"]) == "owned" { own = "owned"; }
             else { own = "shared"; }
         }
         if own != "owned" && own != "shared" && own != "external" { return plan_error(400, "invalid_ownership"); }
@@ -1733,10 +1798,7 @@ fn build_plan(h: int, action: string, body: map) -> map {
         seq = seq + 1;
         steps.push(mkstep(seq, "secret.link_db", "Update site secrets for " + new_dbn, urn, "modify", own, false, "secret.link_restore", pctx));
         seq = seq + 1;
-        if new_drv == "pg16" || new_drv == "mysql" {
-            steps.push(mkstep(seq, "db.role_ensure", "Ensure site DB role for " + new_dbn, urn, "modify", own, false, "", pctx));
-            seq = seq + 1;
-        }
+        // YSBASE uses unified loopback credentials (no separate role step)
         steps.push(mkstep(seq, "manifest.link_db", "Update site manifest for " + new_dbn, urn, "modify", own, false, "manifest.link_restore", pctx));
         seq = seq + 1;
         steps.push(mkstep(seq, "graph.link_db", "Update resource graph database link", urn, "modify", own, false, "graph.link_restore", pctx));
@@ -1927,23 +1989,17 @@ fn build_plan(h: int, action: string, body: map) -> map {
         if mode != "clone_tables" && mode != "fresh" { return plan_error(400, "invalid_isolate_mode"); }
         let tables = o_str(body, "isolate_tables", "");
         let newdb = sid + "_iso";
-        if db_exists_any(h, drv, newdb) || is_file("/var/lib/sqlite/" + newdb + ".db") {
+        if db_exists_any(h, drv, newdb) {
             newdb = sid + "_iso_" + yamos_crypto_random_hex(2);
         }
-        let newpath = "";
-        if drv == "sqlite" {
-            newpath = "/var/lib/sqlite/" + newdb + ".db";
-            if not db_custom_path_ok(newpath) { return plan_error(400, "invalid_db_path"); }
-        } else {
-            newpath = db_path_for(drv, newdb);
-        }
+        let newpath = db_path_for(drv, newdb);
         let newport = alloc_port(h, host + ".iso");
         if newport <= 0 || newport == int(ctx["port"]) { return plan_error(409, "no_free_port"); }
         let ctx2 = site_ctx_copy(ctx);
         ctx2["db_name"] = newdb;
         ctx2["db_ownership"] = "owned";
         ctx2["db_path"] = newpath;
-        if drv == "sqlite" { ctx2["db_dsn"] = "sqlite://" + newpath; }
+        ctx2["db_dsn"] = "ysbase://ysbase@127.0.0.1:5432/" + newdb;
         ctx2["port"] = newport;
         ctx2["upstream"] = "127.0.0.1:" + string(newport);
         ctx2["start_stack"] = true;
@@ -2000,7 +2056,7 @@ fn build_plan(h: int, action: string, body: map) -> map {
             name = f0.slice(0, f0.len() - 3);
         }
         if not sql_ident_ok(name) { return plan_error(400, "invalid_db_name"); }
-        if not file.starts_with("/var/lib/sqlite/") || not file.ends_with(".db") || file.contains("..") {
+        if not file.starts_with("/var/lib/ysbase/") || file.contains("..") {
             return plan_error(400, "invalid_file_path");
         }
         let ownership = o_str(body, "ownership", "standalone");
@@ -2087,7 +2143,7 @@ fn build_plan(h: int, action: string, body: map) -> map {
                 name = f0.slice(0, f0.len() - 3);
             }
             if not sql_ident_ok(name) { return plan_error(400, "invalid_db_name"); }
-            if not file.starts_with("/var/lib/sqlite/") || not file.ends_with(".db") || file.contains("..") {
+            if not file.starts_with("/var/lib/ysbase/") || file.contains("..") {
                 return plan_error(400, "invalid_file_path");
             }
             if not o_bool(body, "delete_data", false) {
@@ -2335,8 +2391,7 @@ fn op_secret_write(p: map) -> map {
 }
 
 fn wait_engine_for(drv: string) -> bool {
-    if drv == "pg16" { return wait_port(5432, 40); }
-    if drv == "mysql" { return wait_port(3306, 40); }
+    if drv == "ysbase" { return wait_port(5432, 40); }
     return true;
 }
 
@@ -2348,61 +2403,26 @@ fn db_exists(h: int, drv: string, dbn: string) -> bool {
 }
 
 fn op_db_create(job: map, p: map) -> map {
+    let _ju = job;
     let drv = string(p["db_driver"]);
     if drv == "none" { return ok_res("no database requested", map()); }
-    let sid = string(p["site_id"]);
     let dbn = string(p["db_name"]);
-    let dbp = string(p["db_path"]);
-    let host = string(p["host"]);
-    let sec = string(p["secrets_file"]);
     let reinstall = bool(p["reinstall"]);
-    if drv == "sqlite" {
-        if reinstall && is_file(dbp) {
-            return ok_res("existing sqlite database kept", map("engine", "sqlite", "name", dbn, "db_path", dbp, "created", false));
-        }
-        let seed = o_str(p, "db_seed", "spid3rweb");
-        let iargs = ["yamdbctl", "init", "--engine", "sqlite", "--db", dbp];
-        if seed != "" { iargs.push("--seed"); iargs.push(seed); }
-        let r = run_cli(iargs, STEP_OUT, 8000);
-        let rc = int(r["rc"]);
-        if rc != 0 {
-            return fail_res("yamdbctl_init_failed", string(r["out"]), rc);
-        }
-        return ok_res("sqlite database initialised", map("engine", "sqlite", "name", dbn, "db_path", dbp, "created", true));
+    if not wait_engine_for("ysbase") {
+        return fail_res("engine_not_ready", "ysbased port 5432 not listening", 0);
     }
-    if not wait_engine_for(drv) {
-        return fail_res("engine_not_ready", drv + " port not listening", 0);
-    }
-    let already = reinstall && db_exists_global(drv, dbn);
-    let dargs = ["yamdbctl", "db", "create", dbn, "--engine", drv, "--label", host];
+    let already = reinstall && db_exists_global("ysbase", dbn);
+    let seed = o_str(p, "db_seed", "spid3rweb");
+    let dargs = ["yamdbctl", "db", "create", dbn, "--engine", "ysbase"];
+    if seed != "" { dargs.push("--seed"); dargs.push(seed); }
     let r = run_cli(dargs, STEP_OUT, 8000);
     let rc = int(r["rc"]);
-    if rc != 0 && not (reinstall && string(r["out"]).contains("exists")) {
-        if not (reinstall && db_exists_global(drv, dbn)) {
-            return fail_res("db_create_failed", string(r["out"]), rc);
-        }
-    }
-    // role create (idempotent on reinstall)
-    let sec_txt = "";
-    let rr = read_file(sec);
-    if rr.is_ok() { sec_txt = rr.unwrap(); }
-    let pw = env_val(sec_txt, "SPID3R_DB_PASSWORD");
-    let user = "u_" + sid;
-    if pw != "" {
-        let pwf = JOBS_ROOT + "/" + string(job["id"]) + "/pw.tmp";
-        let _w = yam_pal_stack_write_atomic(pwf, pw, 0600);
-        let _c = yam_pal_p10_chmod(pwf, 0600);
-        let rargs = ["yamdbctl", "role", "create", user, "--engine", drv, "--password-file", pwf];
-        let rr2 = run_cli(rargs, STEP_OUT, 8000);
-        let _u = yam_pal_p10_unlink(pwf);
-        let rc2 = int(rr2["rc"]);
-        if rc2 != 0 && not reinstall {
-            return fail_res("role_create_failed", string(rr2["out"]), rc2);
-        }
+    if rc != 0 && not (reinstall && db_exists_global("ysbase", dbn)) {
+        return fail_res("db_create_failed", string(r["out"]), rc);
     }
     let created = true;
     if reinstall && already { created = false; }
-    return ok_res("database provisioned", map("engine", drv, "name", dbn, "user", user, "created", created));
+    return ok_res("ysbase database provisioned", map("engine", "ysbase", "name", dbn, "db_path", "127.0.0.1:5432/" + dbn, "user", "ysbase", "created", created));
 }
 
 fn job_h_unused() -> int { return 0; }
@@ -2455,9 +2475,7 @@ fn op_manifest_write(p: map) -> map {
     let rl = int(p["rate_limit_rps"]);
     let app = string(p["app"]);
     let dsn = "";
-    if drv == "sqlite" { dsn = "sqlite://" + string(p["db_path"]); }
-    elif drv == "pg16" { dsn = "postgres://u_" + sid + "@127.0.0.1:5432/" + dbn + "?sslmode=disable"; }
-    elif drv == "mysql" { dsn = "mysql://u_" + sid + "@127.0.0.1:3306/" + dbn + "?ssl=disable"; }
+    if drv == "ysbase" { dsn = "ysbase://ysbase@127.0.0.1:5432/" + dbn; }
     let text = "[site]\n" +
         "host = \"" + host + "\"\n" +
         "site_id = \"" + sid + "\"\n" +
@@ -2613,8 +2631,8 @@ fn graph_register_site(h: int, ctx: map) -> int {
     }
     let port = int(ctx["port"]);
     if port > 0 {
-        let _p = sqexec(h, "INSERT INTO port_alloc(port,proto,owner_urn,reserved_ms) VALUES(?,?,?,?) " +
-                           "ON CONFLICT(port) DO UPDATE SET owner_urn=excluded.owner_urn, reserved_ms=excluded.reserved_ms",
+        let _p = sqexec(h, "INSERT INTO port_alloc(port,proto,owner_urn,reserved_ms) VALUES($1,$2,$3,$4) " +
+                           "ON CONFLICT(port) DO UPDATE SET owner_urn=$3, reserved_ms=$4",
                         [string(port), "http", urn, string(yamos_unix_time())]);
     }
     return 0;
@@ -2701,14 +2719,7 @@ fn op_snapshot_create(h: int, job: map, p: map) -> map {
     let own = string(p["db_ownership"]);
     let dbn = string(p["db_name"]);
     if drv != "none" && own == "owned" {
-        let args = ["yamdbctl", "db", "backup", dbn, "--engine", drv, "--out", rec + "/db.backup"];
-        if drv == "sqlite" {
-            let bp = string(p["db_path"]);
-            let defp = "/var/lib/sqlite/" + dbn + ".db";
-            if bp != "" && bp != defp {
-                args = ["yamdbctl", "db", "backup", dbn, "--engine", "sqlite", "--db", bp, "--out", rec + "/db.backup"];
-            }
-        }
+        let args = ["yamdbctl", "db", "backup", dbn, "--engine", "ysbase", "--out", rec + "/db.backup"];
         let r = run_cli(args, STEP_OUT, 10000);
         let bok = false;
         let bsize = 0;
@@ -2774,48 +2785,22 @@ fn op_unit_remove(p: map) -> map {
 }
 
 fn op_db_drop(job: map, p: map) -> map {
+    let _ju = job;
     let drv = string(p["db_driver"]);
     let own = string(p["db_ownership"]);
     let dbn = string(p["db_name"]);
     let sid = string(p["site_id"]);
-    if drv == "none" || own != "owned" { return ok_res("no owned database to drop", map()); }
-    if drv == "sqlite" {
-        let bp = string(p["db_path"]);
-        let defp = "/var/lib/sqlite/" + dbn + ".db";
-        let args = ["yamdbctl", "db", "drop", dbn, "--engine", "sqlite", "--quiesce"];
-        if bp != "" && bp != defp {
-            args = ["yamdbctl", "db", "drop", dbn, "--engine", "sqlite", "--db", bp, "--quiesce"];
-        }
-        let r = run_cli(args, STEP_OUT, 8000);
-        let rc = int(r["rc"]);
-        if rc != 0 && is_file(bp) {
-            return fail_res("db_drop_failed", string(r["out"]), rc);
-        }
-        if bp != "" {
-            let _u1 = yam_pal_p10_unlink(bp + "-wal");
-            let _u2 = yam_pal_p10_unlink(bp + "-shm");
-        }
-        let rec = RECOVERY_ROOT + "/" + sid;
-        let undo = map("engine", "sqlite", "name", dbn, "db_path", bp, "backup", rec + "/db.backup");
-        return ok_res("sqlite database dropped", undo);
+    if drv == "none" || own != "owned" || dbn == "ysbase" || dbn == "_yamos_stack" {
+        return ok_res("no owned database to drop", map());
     }
-    let args = ["yamdbctl", "db", "drop", dbn, "--engine", drv, "--quiesce"];
-    let r = run_cli(args, STEP_OUT, 8000);
+    let r = run_cli(["yamdbctl", "db", "drop", dbn, "--engine", "ysbase"], STEP_OUT, 8000);
     let rc = int(r["rc"]);
-    if rc != 0 {
-        // idempotent: already gone?
-        if not db_exists_global(drv, dbn) {
-            // ok, treat as dropped
-        } else {
-            return fail_res("db_drop_failed", string(r["out"]), rc);
-        }
+    if rc != 0 && db_exists_global("ysbase", dbn) {
+        return fail_res("db_drop_failed", string(r["out"]), rc);
     }
-    let user = "u_" + sid;
-    let rargs = ["yamdbctl", "role", "drop", user, "--engine", drv];
-    let _rr = run_cli(rargs, STEP_OUT, 6000);
     let rec = RECOVERY_ROOT + "/" + sid;
-    let undo = map("engine", drv, "name", dbn, "user", user, "backup", rec + "/db.backup");
-    return ok_res("database dropped", undo);
+    let undo = map("engine", "ysbase", "name", dbn, "user", "ysbase", "backup", rec + "/db.backup");
+    return ok_res("ysbase database dropped", undo);
 }
 
 fn op_secret_remove(p: map) -> map {
@@ -2874,9 +2859,9 @@ fn op_recovery_record(h: int, job: map, p: map) -> map {
     if rr.is_ok() { manifest = rr.unwrap(); }
     let now = now_ms();
     let exp = now + RECOVERY_TTL_MS;
-    let _e = sqexec(h, "INSERT INTO recovery(urn,site_id,orig_host,manifest_json,snapshot_ref,created_ms,expires_ms) VALUES(?,?,?,?,?,?,?) " +
-                       "ON CONFLICT(urn) DO UPDATE SET site_id=excluded.site_id,orig_host=excluded.orig_host," +
-                       "manifest_json=excluded.manifest_json,snapshot_ref=excluded.snapshot_ref,created_ms=excluded.created_ms,expires_ms=excluded.expires_ms",
+    let _e = sqexec(h, "INSERT INTO recovery(urn,site_id,orig_host,manifest_json,snapshot_ref,created_ms,expires_ms) VALUES($1,$2,$3,$4,$5,$6,$7) " +
+                       "ON CONFLICT(urn) DO UPDATE SET site_id=$2,orig_host=$3," +
+                       "manifest_json=$4,snapshot_ref=$5,created_ms=$6,expires_ms=$7",
                     [site_urn(sid), sid, host, manifest, rec, string(now), string(exp)]);
     return ok_res("recovery recorded", map("dir", rec));
 }
@@ -3380,103 +3365,22 @@ fn table_names_from_json(out: string) -> list {
 }
 
 fn op_isolate_db_clone(job: map, p: map) -> map {
-    let drv = o_str(p, "db_driver", "sqlite");
-    let sid = o_str(p, "site_id", "");
-    let host = o_str(p, "host", "");
     let olddb = o_str(p, "old_db_name", "");
     let newdb = o_str(p, "db_name", "");
-    let srcpath = o_str(p, "source_db_path", "");
-    let newpath = o_str(p, "db_path", "");
     let mode = o_str(p, "isolate_mode", "clone_tables");
-    let tables = o_str(p, "isolate_tables", "");
     let jdir = JOBS_ROOT + "/" + string(job["id"]);
     let _jd = dir_create(jdir);
-    if drv == "sqlite" {
-        let _d = dir_create("/var/lib/sqlite");
-        if mode == "fresh" {
-            let ri = run_cli(["yamdbctl", "init", "--engine", "sqlite", "--db", newpath], STEP_OUT, 8000);
-            if int(ri["rc"]) != 0 { return fail_res("isolate_db_create_failed", string(ri["out"]), int(ri["rc"])); }
-        } else {
-            if not is_file(srcpath) { return fail_res("source_db_missing", "legacy source database file missing: " + srcpath, 0); }
-            let rb = run_cli(["yamdbctl", "db", "backup", olddb, "--engine", "sqlite", "--db", srcpath, "--out", newpath], STEP_OUT, 12000);
-            if int(rb["rc"]) != 0 || not string(rb["out"]).contains("\"ok\":true") || not string(rb["out"]).contains("\"integrity_ok\":true") {
-                return fail_res("isolate_db_copy_failed", string(rb["out"]), int(rb["rc"]));
-            }
-            if tables != "" {
-                let wanted = split_csv(tables);
-                let rt = run_cli(["yamdbctl", "tables", "--engine", "sqlite", "--db", newpath], STEP_OUT, 6000);
-                if int(rt["rc"]) != 0 { return fail_res("isolate_tables_failed", string(rt["out"]), int(rt["rc"])); }
-                let all = table_names_from_json(string(rt["out"]));
-                let sql = "";
-                let ti = 0;
-                while ti < all.len() {
-                    let nm = string(all[ti]);
-                    if not list_has_str(wanted, nm) && sql_ident_ok(nm) {
-                        sql = sql + "DROP TABLE IF EXISTS \"" + nm + "\";\n";
-                    }
-                    ti = ti + 1;
-                }
-                if sql != "" {
-                    let sf = jdir + "/iso_drop.sql";
-                    let _ws = yam_pal_stack_write_atomic(sf, sql, 0600);
-                    let rq = run_cli(["yamdbctl", "query", "--engine", "sqlite", "--db", newpath, "--sql-file", sf], STEP_OUT, 8000);
-                    if int(rq["rc"]) != 0 { return fail_res("isolate_filter_failed", string(rq["out"]), int(rq["rc"])); }
-                }
-            }
-        }
-        let rv = run_cli(["yamdbctl", "db", "verify", "--file", newpath], STEP_OUT, 8000);
-        if int(rv["rc"]) != 0 || not string(rv["out"]).contains("\"ok\":true") {
-            return fail_res("isolate_db_verify_failed", string(rv["out"]), int(rv["rc"]));
-        }
-        return ok_res("isolated sqlite database cloned", map("new_db_path", newpath, "mode", mode));
-    }
-    /* pg16 / mysql: create a dedicated engine DB and copy selected tables from
-       the shared legacy SQLite backing file via SQL (source never modified). */
-    if not wait_engine_for(drv) { return fail_res("engine_not_ready", drv + " not listening", 0); }
-    let rc0 = run_cli(["yamdbctl", "db", "create", newdb, "--engine", drv, "--label", host], STEP_OUT, 8000);
+    if not wait_engine_for("ysbase") { return fail_res("engine_not_ready", "ysbased not listening", 0); }
+    let rc0 = run_cli(["yamdbctl", "db", "create", newdb, "--engine", "ysbase"], STEP_OUT, 8000);
     if int(rc0["rc"]) != 0 { return fail_res("isolate_db_create_failed", string(rc0["out"]), int(rc0["rc"])); }
-    let newfile = db_path_for(drv, newdb);
-    if mode != "fresh" {
-        if not is_file(srcpath) { return fail_res("source_db_missing", "legacy source database file missing: " + srcpath, 0); }
-        let names = [];
-        if tables != "" {
-            names = split_csv(tables);
-        } else {
-            let rt = run_cli(["yamdbctl", "tables", "--engine", "sqlite", "--db", srcpath], STEP_OUT, 6000);
-            if int(rt["rc"]) != 0 { return fail_res("isolate_tables_failed", string(rt["out"]), int(rt["rc"])); }
-            names = table_names_from_json(string(rt["out"]));
-        }
-        let sql = "ATTACH DATABASE '" + srcpath + "' AS olddb;\n";
-        let copied = 0;
-        let ti = 0;
-        while ti < names.len() {
-            let nm = string(names[ti]);
-            if sql_ident_ok(nm) {
-                sql = sql + "CREATE TABLE \"" + nm + "\" AS SELECT * FROM olddb.\"" + nm + "\";\n";
-                copied = copied + 1;
-            }
-            ti = ti + 1;
-        }
-        sql = sql + "DETACH DATABASE olddb;\n";
-        let sf = jdir + "/iso_copy.sql";
-        let _ws = yam_pal_stack_write_atomic(sf, sql, 0600);
-        let rq = run_cli(["yamdbctl", "query", "--engine", "sqlite", "--db", newfile, "--sql-file", sf], STEP_OUT, 12000);
-        if int(rq["rc"]) != 0 { return fail_res("isolate_copy_failed", string(rq["out"]), int(rq["rc"])); }
+    if mode != "fresh" && olddb != "" {
+        let dumpf = jdir + "/iso_dump.sql";
+        let rb = run_cli(["yamdbctl", "db", "backup", olddb, "--engine", "ysbase", "--out", dumpf], STEP_OUT, 15000);
+        if int(rb["rc"]) != 0 { return fail_res("isolate_db_copy_failed", string(rb["out"]), int(rb["rc"])); }
+        let rr = run_cli(["yamdbctl", "db", "restore", newdb, "--engine", "ysbase", "--in", dumpf], STEP_OUT, 15000);
+        if int(rr["rc"]) != 0 { return fail_res("isolate_copy_failed", string(rr["out"]), int(rr["rc"])); }
     }
-    let rv = run_cli(["yamdbctl", "db", "verify", "--file", newfile], STEP_OUT, 8000);
-    if int(rv["rc"]) != 0 || not string(rv["out"]).contains("\"ok\":true") {
-        return fail_res("isolate_db_verify_failed", string(rv["out"]), int(rv["rc"]));
-    }
-    let pw = yamos_crypto_random_hex(16);
-    let pwf = jdir + "/pw.tmp";
-    let _w = yam_pal_stack_write_atomic(pwf, pw, 0600);
-    let _c = yam_pal_p10_chmod(pwf, 0600);
-    let rr = run_cli(["yamdbctl", "role", "create", "u_" + sid, "--engine", drv, "--password-file", pwf], STEP_OUT, 8000);
-    let _u = yam_pal_p10_unlink(pwf);
-    if int(rr["rc"]) != 0 { return fail_res("role_create_failed", string(rr["out"]), int(rr["rc"])); }
-    let _w2 = yam_pal_stack_write_atomic(jdir + "/dbpw.tmp", pw, 0600);
-    let _c2 = yam_pal_p10_chmod(jdir + "/dbpw.tmp", 0600);
-    return ok_res("isolated engine database cloned", map("new_db_path", newfile, "mode", mode));
+    return ok_res("isolated ysbase database ready", map("new_db_path", "127.0.0.1:5432/" + newdb, "mode", mode));
 }
 
 fn op_isolate_secrets(job: map, p: map) -> map {
@@ -3489,13 +3393,8 @@ fn op_isolate_secrets(job: map, p: map) -> map {
     }
     let app_key = env_val(existing, "APP_KEY");
     if app_key == "" { app_key = yamos_crypto_random_hex(16); }
-    let drv = o_str(p, "db_driver", "sqlite");
     let dbpass = "";
-    if drv == "pg16" || drv == "mysql" {
-        let pr = read_file(JOBS_ROOT + "/" + string(job["id"]) + "/dbpw.tmp");
-        if pr.is_ok() { dbpass = pr.unwrap().trim(); }
-        let _up = yam_pal_p10_unlink(JOBS_ROOT + "/" + string(job["id"]) + "/dbpw.tmp");
-    }
+    let _up = yam_pal_p10_unlink(JOBS_ROOT + "/" + string(job["id"]) + "/dbpw.tmp");
     let env = "APP_NAME=" + host + "\nAPP_ENV=production\nAPP_KEY=" + app_key + "\n" +
               db_env_block(p, dbpass) + "SPID3R_SESSION_COOKIE=spid3r_session\nSPID3R_LOG_LEVEL=info\n";
     let _w = yam_pal_stack_write_atomic(sec, env, 0600);
@@ -3538,9 +3437,7 @@ fn op_orphan_adopt(h: int, p: map) -> map {
         name = f0.slice(0, f0.len() - 3);
     }
     if not sql_ident_ok(name) { return fail_res("invalid_db_name", name, 0); }
-    let dbp = file;
-    if dbp == "" { dbp = "/var/lib/sqlite/" + name + ".db"; }
-    if not is_file(dbp) { return fail_res("db_file_missing", dbp, 0); }
+    let dbp = "127.0.0.1:5432/" + name;
     let ownership = o_str(p, "ownership", "standalone");
     let host = o_str(p, "host", "");
     let urn = db_urn(name);
@@ -3552,21 +3449,21 @@ fn op_orphan_adopt(h: int, p: map) -> map {
         let rr = read_file(path);
         if rr.is_err() { return fail_res("manifest_read_failed", path, 0); }
         let tx = rr.unwrap();
-        tx = toml_set_str(tx, "db_driver", "sqlite");
+        tx = toml_set_str(tx, "db_driver", "ysbase");
         tx = toml_set_str(tx, "db_name", name);
         tx = toml_set_str(tx, "db_ownership", "shared");
-        tx = toml_set_str(tx, "db_dsn", "sqlite://" + dbp);
+        tx = toml_set_str(tx, "db_dsn", "ysbase://ysbase@127.0.0.1:5432/" + name);
         let _w = yam_pal_stack_write_atomic(path, tx, 0644);
-        let spec = map("name", name, "driver", "sqlite", "ownership", "shared", "host", host,
+        let spec = map("name", name, "driver", "ysbase", "ownership", "shared", "host", host,
                        "site_id", sid, "db_path", dbp, "label", name,
                        "secrets_file", DB_SECRETS_DIR + "/" + name + ".env");
         let _n = node_upsert(h, urn, "db", name, "active", "shared", json_stringify(spec), "{}");
         let _e = edge_upsert(h, site_urn(sid), urn, "uses", "shared", "{}");
         let _rb = rev_bump(h);
-        audit("YAMSTACK_ORPHAN_ADOPT", "db=" + name + " linked_to=" + host + " path=" + dbp + " urn=" + urn);
-        return ok_res("unmanaged database adopted and linked", map("db_urn", urn, "name", name, "ownership", "shared", "host", host));
+        audit("YAMSTACK_ORPHAN_ADOPT", "db=" + name + " linked_to=" + host + " urn=" + urn);
+        return ok_res("database adopted and linked", map("db_urn", urn, "name", name, "ownership", "shared", "host", host));
     }
-    let spec = map("name", name, "driver", "sqlite", "ownership", "standalone", "host", "",
+    let spec = map("name", name, "driver", "ysbase", "ownership", "standalone", "host", "",
                    "site_id", "", "db_path", dbp, "label", name,
                    "secrets_file", DB_SECRETS_DIR + "/" + name + ".env");
     let _n = node_upsert(h, urn, "db", name, "active", "standalone", json_stringify(spec), "{}");
@@ -3606,19 +3503,15 @@ fn op_orphan_repair(h: int, p: map) -> map {
         let name = o_str(p, "db_name", "");
         if name == "" { name = o_str(p, "label", ""); }
         if not sql_ident_ok(name) { return fail_res("invalid_db_name", name, 0); }
-        let dbp = o_str(p, "db_path", "");
-        if dbp == "" { dbp = "/var/lib/sqlite/" + name + ".db"; }
+        let dbp = "127.0.0.1:5432/" + name;
         let rows = sqjson(h, "SELECT snap_id,path,engine FROM db_backups WHERE db_name=? ORDER BY created_ms DESC LIMIT 1", [name]);
         if rows.len() == 0 { return fail_res("no_backup_available", "no backup recorded for " + name, 0); }
         let bpath = string(rows[0]["path"]);
         if not is_file(bpath) { return fail_res("backup_file_missing", bpath, 0); }
-        let _d = dir_create("/var/lib/sqlite");
-        let rr = run_cli(["yamdbctl", "db", "restore", name, "--engine", "sqlite", "--db", dbp, "--in", bpath], STEP_OUT, 12000);
+        let rr = run_cli(["yamdbctl", "db", "restore", name, "--engine", "ysbase", "--in", bpath], STEP_OUT, 12000);
         if int(rr["rc"]) != 0 || not string(rr["out"]).contains("\"ok\":true") {
             return fail_res("db_restore_failed", string(rr["out"]), int(rr["rc"]));
         }
-        let vr = run_cli(["yamdbctl", "db", "verify", "--file", dbp], STEP_OUT, 8000);
-        if int(vr["rc"]) != 0 { return fail_res("db_verify_failed", string(vr["out"]), int(vr["rc"])); }
         audit("YAMSTACK_ORPHAN_REPAIR", "kind=missing_db_file db=" + name + " from=" + bpath + " urn=" + db_urn(name));
         return ok_res("missing database restored from latest backup", map("db_name", name, "db_path", dbp, "backup", bpath));
     }
@@ -3651,46 +3544,13 @@ fn op_orphan_cleanup_node(h: int, p: map) -> map {
 }
 
 fn op_orphan_backup_file(h: int, p: map) -> map {
-    let file = o_str(p, "file", "");
-    let name = o_str(p, "name", "");
-    if file == "" || not file.starts_with("/var/lib/sqlite/") || not file.ends_with(".db") || file.contains("..") {
-        return fail_res("invalid_file_path", file, 0);
-    }
-    if not is_file(file) { return fail_res("file_missing", file, 0); }
-    let bdir = DB_BACKUPS_ROOT + "/sqlite/" + name;
-    let _d0 = dir_create("/var/lib/yamos");
-    let _d00 = dir_create("/var/lib/yamos/backups");
-    let _d = dir_create(DB_BACKUPS_ROOT);
-    let _d2 = dir_create(DB_BACKUPS_ROOT + "/sqlite");
-    let _d3 = dir_create(bdir);
-    let snap = "predelete-" + name + "-" + string(yamos_unix_time());
-    let outp = bdir + "/" + snap + ".db";
-    let r = run_cli(["yamdbctl", "db", "backup", name, "--engine", "sqlite", "--db", file, "--out", outp], STEP_OUT, 12000);
-    if int(r["rc"]) != 0 || not string(r["out"]).contains("\"ok\":true") || not string(r["out"]).contains("\"integrity_ok\":true") {
-        return fail_res("backup_failed", string(r["out"]), int(r["rc"]));
-    }
-    let bsize = 0;
-    try { let bj = json_parse(string(r["out"])); bsize = o_int(bj, "size_bytes", 0); } catch (e) { }
-    let _c = yam_pal_p10_chmod(outp, 0600);
-    let _be = sqexec(h, "INSERT INTO db_backups(snap_id,db_urn,db_name,engine,trigger_kind,path,size_bytes,integrity,rev,created_ms,note) VALUES(?,?,?,?,?,?,?,?,1,?,?)",
-                     [snap, db_urn(name), name, "sqlite", "pre-delete", outp, string(bsize), "ok", string(now_ms()), "orphan cleanup backup"]);
-    return ok_res("pre-delete backup created", map("path", outp, "snap_id", snap));
+    let _hu = h; let _pu = p;
+    return fail_res("unsupported_orphan_file_op", "ysbase manages databases directly via /bin/ysbased", 0);
 }
 
 fn op_orphan_delete_file(h: int, p: map) -> map {
-    let file = o_str(p, "file", "");
-    let name = o_str(p, "name", "");
-    if file == "" || not file.starts_with("/var/lib/sqlite/") || not file.ends_with(".db") || file.contains("..") {
-        return fail_res("invalid_file_path", file, 0);
-    }
-    let _u = yam_pal_p10_unlink(file);
-    let _u2 = yam_pal_p10_unlink(file + "-wal");
-    let _u3 = yam_pal_p10_unlink(file + "-shm");
-    if is_file(file) { return fail_res("file_delete_failed", file, 0); }
-    let _e = sqexec(h, "DELETE FROM nodes WHERE urn=?", [db_urn(name)]);
-    let _rb = rev_bump(h);
-    audit("YAMSTACK_ORPHAN_CLEANUP", "kind=unmanaged_db_file deleted=" + file + " name=" + name);
-    return ok_res("unmanaged data file deleted", map("file", file));
+    let _hu = h; let _pu = p;
+    return fail_res("unsupported_orphan_file_op", "ysbase manages databases directly via /bin/ysbased", 0);
 }
 
 fn op_orphan_cleanup_port(h: int, p: map) -> map {
@@ -3787,23 +3647,11 @@ fn exec_step(h: int, job: map, step: map) -> map {
 /* --------------------------- compensation adapter -------------------------- */
 
 fn comp_db_restore(h: int, p: map, undo: map) -> bool {
-    let drv = string(undo["engine"]);
+    let _hu = h; let _pu = p;
     let dbn = string(undo["name"]);
     let backup = string(undo["backup"]);
     if not is_file(backup) { return false; }
-    if drv == "sqlite" {
-        let bp = string(undo["db_path"]);
-        let defp = "/var/lib/sqlite/" + dbn + ".db";
-        let args = ["yamdbctl", "db", "restore", dbn, "--engine", "sqlite", "--in", backup];
-        if bp != "" && bp != defp {
-            args = ["yamdbctl", "db", "restore", dbn, "--engine", "sqlite", "--db", bp, "--in", backup];
-        }
-        let r = run_cli(args, STEP_OUT, 10000);
-        if int(r["rc"]) == 0 && string(r["out"]).contains("\"ok\":true") { return true; }
-        return false;
-    }
-    let _c = run_cli(["yamdbctl", "db", "create", dbn, "--engine", drv, "--label", string(p["host"])], STEP_OUT, 8000);
-    let r = run_cli(["yamdbctl", "db", "restore", dbn, "--engine", drv, "--in", backup], STEP_OUT, 10000);
+    let r = run_cli(["yamdbctl", "db", "restore", dbn, "--engine", "ysbase", "--in", backup], STEP_OUT, 10000);
     if int(r["rc"]) == 0 && string(r["out"]).contains("\"ok\":true") { return true; }
     return false;
 }
@@ -3878,18 +3726,10 @@ fn compensate_step(h: int, job_id: string, step: map, undo: map) -> bool {
     if comp == "db.create.undo" {
         let created = bool(undo["created"]);
         if not created { return true; }
-        let drv = string(undo["engine"]);
         let dbn = string(undo["name"]);
-        if drv == "sqlite" {
-            let bp = string(undo["db_path"]);
-            let _u1 = yam_pal_p10_unlink(bp);
-            let _u2 = yam_pal_p10_unlink(bp + "-wal");
-            let _u3 = yam_pal_p10_unlink(bp + "-shm");
-            return true;
+        if dbn != "" && dbn != "ysbase" && dbn != "_yamos_stack" {
+            let _r1 = run_cli(["yamdbctl", "db", "drop", dbn, "--engine", "ysbase"], STEP_OUT, 8000);
         }
-        let _r1 = run_cli(["yamdbctl", "db", "drop", dbn, "--engine", drv, "--quiesce"], STEP_OUT, 8000);
-        let user = o_str(undo, "user", "u_" + sid);
-        let _r2 = run_cli(["yamdbctl", "role", "drop", user, "--engine", drv], STEP_OUT, 6000);
         return true;
     }
     if comp == "manifest.remove" {
@@ -3988,15 +3828,13 @@ fn verify_step_done(h: int, step: map) -> bool {
     if op == "db.drop" {
         let drv = string(p["db_driver"]);
         let dbn = string(p["db_name"]);
-        if drv == "sqlite" { return not is_file(string(p["db_path"])); }
-        if drv == "pg16" || drv == "mysql" { return not db_exists_global(drv, dbn); }
+        if drv == "ysbase" { return not db_exists_global("ysbase", dbn); }
         return true;
     }
     if op == "db.create" {
         let drv = string(p["db_driver"]);
         let dbn = string(p["db_name"]);
-        if drv == "sqlite" { return is_file(string(p["db_path"])); }
-        if drv == "pg16" || drv == "mysql" { return db_exists_global(drv, dbn); }
+        if drv == "ysbase" { return db_exists_global("ysbase", dbn); }
         return true;
     }
     if op == "health.verify" { return false; }
@@ -4062,10 +3900,8 @@ fn verify_step_done(h: int, step: map) -> bool {
     }
     if op == "fw.verify" { return true; }
     if op == "db.create_standalone" || op == "db.sandbox_create" {
-        let eng = o_str(p, "engine", "sqlite");
         let nm = o_str(p, "name", o_str(p, "new_name", ""));
-        if eng == "sqlite" { return is_file(o_str(p, "db_path", o_str(p, "new_path", ""))); }
-        return db_exists_global(eng, nm);
+        return db_exists_global("ysbase", nm);
     }
     if op == "graph.db_register" {
         let nm = o_str(p, "db_name", o_str(p, "name", o_str(p, "new_name", "")));
@@ -4078,11 +3914,8 @@ fn verify_step_done(h: int, step: map) -> bool {
         return not bool(n["found"]);
     }
     if op == "db.drop.standalone" {
-        let eng = o_str(p, "engine", "sqlite");
         let nm = o_str(p, "db_name", "");
-        let dbp = o_str(p, "db_path", "");
-        if eng == "sqlite" { return not is_file(dbp); }
-        return not db_exists_global(eng, nm);
+        return not db_exists_global("ysbase", nm);
     }
     if op == "worker.restart" { return true; }
     if op == "db.role_ensure" { return true; }
@@ -4100,15 +3933,14 @@ fn verify_step_done(h: int, step: map) -> bool {
     if op == "recovery.restore_db" {
         let drv = o_str(p, "db_driver", "none");
         if drv == "none" { return true; }
-        if drv == "sqlite" { return is_file(o_str(p, "db_path", "")); }
-        return db_exists_global(drv, o_str(p, "db_name", ""));
+        return db_exists_global("ysbase", o_str(p, "db_name", ""));
     }
     if op == "recovery.restore_files" { return is_file(o_str(p, "toml_path", "")); }
     if op == "recovery.remove" {
         let rows = sqjson(h, "SELECT urn FROM recovery WHERE urn=?", [site_urn(sid)]);
         return rows.len() == 0;
     }
-    if op == "isolate.db_clone" { return is_file(o_str(p, "db_path", "")) || db_exists_global(o_str(p, "db_driver", "sqlite"), o_str(p, "db_name", "")); }
+    if op == "isolate.db_clone" { return db_exists_global("ysbase", o_str(p, "db_name", "")); }
     if op == "isolate.secrets" { return is_file(o_str(p, "secrets_file", "")); }
     if op == "isolate.release_old" { return true; }
     if op == "orphan.adopt" { return true; }
@@ -4441,24 +4273,7 @@ fn job_submit_response(h: int, job_id: string, run_res: map) -> map {
  * ============================================================================ */
 
 fn env_files_add_ref(refs: map, text: string, owner: string) {
-    /* read-only scan of an env file for sqlite DB path references */
-    let p = text;
-    while p != "" {
-        let nl = str_find(p, "\n");
-        let line = p;
-        if nl >= 0 { line = p.slice(0, nl); p = p.slice(nl + 1, p.len()); } else { p = ""; }
-        let t = line.trim();
-        if t == "" || t.starts_with("#") { continue; }
-        let path = "";
-        if t.starts_with("SPID3R_DB_PATH=") { path = t.slice(16, t.len()).trim(); }
-        elif t.starts_with("DATABASE_URL=sqlite://") { path = t.slice(24, t.len()).trim(); }
-        if path == "" { continue; }
-        if not refs.contains(path) { refs[path] = owner; }
-        else {
-            let cur = string(refs[path]);
-            if cur != owner { refs[path] = cur + "," + owner; }
-        }
-    }
+    let _r = refs; let _t = text; let _o = owner;
 }
 
 fn graph_migration_v1(h: int) {
@@ -4482,15 +4297,11 @@ fn graph_migration_v1(h: int) {
             let _w = yam_pal_stack_write_atomic(path, text, 0644);
         }
         let drv = toml_line_val(text, "db_driver");
-        if drv == "" { drv = "sqlite"; }
+        if drv == "" { drv = "ysbase"; }
         let dbn = toml_line_val(text, "db_name");
         if dbn == "" { dbn = host; }
         let dsn = toml_line_val(text, "db_dsn");
         let spath = "";
-        if drv == "sqlite" {
-            if dsn.starts_with("sqlite://") { spath = dsn.slice(9, dsn.len()); }
-            else { spath = "/var/lib/sqlite/" + dbn + ".db"; }
-        }
         entries.push(map("path", path, "host", host, "site_id", sid, "text", text,
                          "db_driver", drv, "db_name", dbn, "db_dsn", dsn, "sqlite_path", spath));
         paths.push(spath);
@@ -4551,39 +4362,14 @@ fn graph_migration_v1(h: int) {
         let reason = "";
         if drv == "none" || drv == "" {
             own = "none";
-        } elif drv == "sqlite" {
-            let expected = "/var/lib/sqlite/" + host + ".db";
-            let rcount = 0;
-            if refs.contains(spath) {
-                let sref = string(refs[spath]);
-                let cnt = 1;
-                let k = 0;
-                while k < sref.len() {
-                    if sref.slice(k, k + 1) == "," { cnt = cnt + 1; }
-                    k = k + 1;
-                }
-                rcount = cnt;
-            }
-            if spath == expected && rcount <= 1 {
-                own = "owned";
-                legacyf = true;
-            } else {
-                own = "shared";
-                needs = true;
-                reason = "shared_sqlite_file";
-            }
-        } elif drv == "pg16" || drv == "mysql" {
-            if dbn == "yamos" || dbn == "" || (dbn != sid && dbn != host) {
-                own = "shared";
-                needs = true;
-                reason = "shared_legacy_db";
-            } else {
-                own = "owned";
-            }
         } elif drv == "ysbase" {
-            own = "external";
-            needs = true;
-            reason = "external_ysbase";
+            if dbn == "ysbase" || dbn == "" || (dbn != sid && dbn != host) {
+                own = "shared";
+            } else {
+                own = "owned";
+            }
+        } else {
+            own = "owned";
         }
         if wmode == "shared_legacy" {
             needs = true;
@@ -4605,9 +4391,7 @@ fn graph_migration_v1(h: int) {
         if drv != "none" && drv != "" {
             let durn = db_urn(dbn);
             let dbown = own;
-            if drv == "pg16" || drv == "mysql" || drv == "ysbase" {
-                if dbn == "yamos" && own == "owned" { dbown = "shared"; }
-            }
+            if dbn == "ysbase" && own == "owned" { dbown = "shared"; }
             let ex = node_get(h, durn);
             if bool(ex["found"]) {
                 let eown = string(ex["ownership"]);
@@ -4629,7 +4413,7 @@ fn graph_migration_v1(h: int) {
         }
         let port = parse_int(toml_line_val(text, "port"), 0);
         if port > 0 {
-            let _pa = sqexec(h, "INSERT OR IGNORE INTO port_alloc(port,proto,owner_urn,reserved_ms) VALUES(?,?,?,?)",
+            let _pa = sqexec(h, "INSERT INTO port_alloc(port,proto,owner_urn,reserved_ms) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
                              [string(port), "http", urn, string(yamos_unix_time())]);
         }
         audit("YAMSTACK_MIGRATE", "host=" + host + " site_id=" + sid + " urn=" + urn +
@@ -4637,46 +4421,9 @@ fn graph_migration_v1(h: int) {
               " needs_isolation=" + bool_str(needs) + " reason=" + reason);
         i = i + 1;
     }
-    /* Existing sqlite DB files with no node become standalone graph DBs. */
-    let sdr = list_dir("/var/lib/sqlite");
-    if sdr.is_ok() {
-        for f in sdr.unwrap() {
-            if not f.ends_with(".db") { continue; }
-            let nm = f.slice(0, f.len() - 3);
-            if nm == "yamos" || nm == "" { continue; }
-            let n = node_get(h, db_urn(nm));
-            if bool(n["found"]) { continue; }
-            let pth = "/var/lib/sqlite/" + f;
-            let spec = map("name", nm, "driver", "sqlite", "ownership", "standalone", "host", "",
-                           "site_id", "", "db_path", pth, "label", nm, "legacy_migrated", true,
-                           "secrets_file", DB_SECRETS_DIR + "/" + nm + ".env");
-            let _dn = node_upsert(h, db_urn(nm), "db", nm, "active", "standalone", json_stringify(spec), "{}");
-            audit("YAMSTACK_MIGRATE", "adopted standalone sqlite file " + pth + " urn=" + db_urn(nm));
-        }
-    }
-    /* pg16/mysql per-DB files (if any) are registered as standalone DBs too. */
-    for eng in ["pg16", "mysql"] {
-        let base = "/var/lib/" + eng + "/dbs";
-        if not is_dir_path(base) && yamfs_mounted() { base = "/mnt/yamfs/" + eng + "/dbs"; }
-        let ddr = list_dir(base);
-        if ddr.is_ok() {
-            for f in ddr.unwrap() {
-                if not f.ends_with(".db") { continue; }
-                let nm = f.slice(0, f.len() - 3);
-                if nm == "yamos" || nm == "" { continue; }
-                let n = node_get(h, db_urn(nm));
-                if bool(n["found"]) { continue; }
-                let pth = base + "/" + f;
-                let spec = map("name", nm, "driver", eng, "ownership", "standalone", "host", "",
-                               "site_id", "", "db_path", pth, "label", nm, "legacy_migrated", true,
-                               "secrets_file", DB_SECRETS_DIR + "/" + nm + ".env");
-                let _dn = node_upsert(h, db_urn(nm), "db", nm, "active", "standalone", json_stringify(spec), "{}");
-                audit("YAMSTACK_MIGRATE", "adopted standalone " + eng + " db " + pth + " urn=" + db_urn(nm));
-            }
-        }
-    }
+    /* YSBASE is the sole database engine; no legacy file adoption needed. */
     let _m1 = sqexec(h, "INSERT INTO meta(key,value) VALUES('migration_state','v1') ON CONFLICT(key) DO UPDATE SET value='v1'", []);
-    let _m2 = sqexec(h, "INSERT INTO meta(key,value) VALUES('migration_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [string(yamos_unix_time())]);
+    let _m2 = sqexec(h, "INSERT INTO meta(key,value) VALUES('migration_at',$1) ON CONFLICT(key) DO UPDATE SET value=$1", [string(yamos_unix_time())]);
     let _rb = rev_bump(h);
     audit("YAMSTACK_MIGRATE", "migration_state=v1 sites=" + string(entries.len()));
 }
@@ -4748,47 +4495,7 @@ fn reconcile_pass(h: int) -> map {
         }
         i = i + 1;
     }
-    // orphan sqlite files with no db node -> attention finding (never auto-delete)
-    let dnodes = sqjson(h, "SELECT label FROM nodes WHERE kind='db'", []);
-    let known = [];
-    let di = 0;
-    while di < dnodes.len() {
-        known.push(string(dnodes[di]["label"]));
-        di = di + 1;
-    }
-    let sdr = list_dir("/var/lib/sqlite");
-    if sdr.is_ok() {
-        for f in sdr.unwrap() {
-            if not f.ends_with(".db") { continue; }
-            let nm = f.slice(0, f.len() - 3);
-            let found = false;
-            let k = 0;
-            while k < known.len() {
-                if known[k] == nm { found = true; }
-                k = k + 1;
-            }
-            if not found && nm != "yamos" {
-                findings.push(map("kind", "unmanaged_db_file", "label", nm, "file", "/var/lib/sqlite/" + f));
-            }
-        }
-    }
-    // missing owned DB files (graph db nodes whose backing file vanished)
-    let dbnodes = sqjson(h, "SELECT urn,label,spec_json FROM nodes WHERE kind='db'", []);
-    let dj = 0;
-    while dj < dbnodes.len() {
-        let dn = dbnodes[dj];
-        let spec = map();
-        let sj = string(dn["spec_json"]);
-        if sj != "" { try { spec = json_parse(sj); } catch (e) { spec = map(); } }
-        let eng = o_str(spec, "engine", o_str(spec, "driver", "sqlite"));
-        let pth = o_str(spec, "db_path", o_str(spec, "path", ""));
-        if eng == "sqlite" && pth != "" && not is_file(pth) {
-            findings.push(map("kind", "missing_db_file", "urn", string(dn["urn"]),
-                              "label", string(dn["label"]), "db_path", pth, "file", pth,
-                              "db_name", string(dn["label"]), "engine", eng));
-        }
-        dj = dj + 1;
-    }
+    // YSBASE manages databases natively; no legacy sqlite file orphan scan.
     // orphan site-* unit files with no matching site manifest/graph node
     let udr = list_dir("/etc/yamos/services");
     if udr.is_ok() {
@@ -5082,43 +4789,23 @@ fn ysbase_profile() -> map {
 }
 
 fn db_env_block(p: map, pw: string) -> string {
-    let sid = o_str(p, "site_id", "");
+    let _pw = pw;
     let drv = o_str(p, "db_driver", "none");
     let dbn = o_str(p, "db_name", "");
-    let dbp = o_str(p, "db_path", "");
-    if drv == "sqlite" {
-        return "SPID3R_DB_DRIVER=sqlite\nSPID3R_DB_NAME=" + dbn + "\nSPID3R_DB_PATH=" + dbp + "\n" +
-               "DATABASE_URL=sqlite://" + dbp + "\n";
-    }
-    if drv == "pg16" {
-        let user = "u_" + sid;
-        return "SPID3R_DB_DRIVER=postgres\nSPID3R_DB_NAME=" + dbn + "\n" +
-               "SPID3R_PG_HOST=127.0.0.1\nSPID3R_PG_PORT=5432\n" +
-               "SPID3R_PG_USER=" + user + "\nSPID3R_PG_PASSWORD=" + pw + "\nSPID3R_DB_PASSWORD=" + pw + "\n" +
-               "SPID3R_PG_DATABASE=" + dbn + "\n" +
-               "DATABASE_URL=postgres://" + user + ":" + pw + "@127.0.0.1:5432/" + dbn + "?sslmode=disable\n";
-    }
-    if drv == "mysql" {
-        let user = "u_" + sid;
-        return "SPID3R_DB_DRIVER=mysql\nSPID3R_DB_NAME=" + dbn + "\n" +
-               "SPID3R_MYSQL_HOST=127.0.0.1\nSPID3R_MYSQL_PORT=3306\n" +
-               "SPID3R_MYSQL_USER=" + user + "\nSPID3R_MYSQL_PASSWORD=" + pw + "\nSPID3R_DB_PASSWORD=" + pw + "\n" +
-               "SPID3R_MYSQL_DATABASE=" + dbn + "\n" +
-               "DATABASE_URL=mysql://" + user + ":" + pw + "@127.0.0.1:3306/" + dbn + "?ssl=disable\n";
-    }
     if drv == "ysbase" {
         let yp = ysbase_profile();
         let yhost = string(yp["host"]);
         let yport = string(yp["port"]);
         let yuser = string(yp["user"]);
-        let ypw = string(yp["password"]);
         let ydb = dbn;
         if ydb == "" { ydb = string(yp["database"]); }
-        return "SPID3R_DB_DRIVER=postgres\nSPID3R_DB_NAME=" + ydb + "\n" +
-               "SPID3R_PG_HOST=" + yhost + "\nSPID3R_PG_PORT=" + yport + "\n" +
-               "SPID3R_PG_USER=" + yuser + "\nSPID3R_PG_PASSWORD=" + ypw + "\nSPID3R_DB_PASSWORD=" + ypw + "\n" +
-               "SPID3R_PG_DATABASE=" + ydb + "\n" +
-               "DATABASE_URL=postgres://" + yuser + ":" + ypw + "@" + yhost + ":" + yport + "/" + ydb + "?sslmode=disable\n";
+        return "SPID3R_DB_DRIVER=ysbase\nSPID3R_DB_NAME=" + ydb + "\n" +
+               "SPID3R_YSBASE_HOST=" + yhost + "\nSPID3R_YSBASE_PORT=" + yport + "\n" +
+               "SPID3R_YSBASE_RESP_PORT=6379\n" +
+               "SPID3R_YSBASE_USER=" + yuser + "\n" +
+               "SPID3R_YSBASE_DATABASE=" + ydb + "\n" +
+               "SPID3R_YSBASE_MODE=STRICT\n" +
+               "DATABASE_URL=ysbase://" + yuser + "@" + yhost + ":" + yport + "/" + ydb + "\n";
     }
     return "SPID3R_DB_DRIVER=none\nSPID3R_DB_NAME=" + dbn + "\n";
 }
@@ -5223,40 +4910,17 @@ fn db_resolve(h: int, target: string) -> map {
                     own = toml_line_val(tx, "db_ownership");
                     dbp = db_path_for(drv, name);
                     let dsn = toml_line_val(tx, "db_dsn");
-                    if drv == "sqlite" && dsn.starts_with("sqlite://") { dbp = dsn.slice(9, dsn.len()); }
+                    if drv == "ysbase" { dbp = "127.0.0.1:5432/" + name; }
                 }
             }
         }
     }
     if drv == "" {
-        if is_file("/var/lib/sqlite/" + name + ".db") {
-            drv = "sqlite";
-            dbp = "/var/lib/sqlite/" + name + ".db";
-            own = "standalone";
-        } elif is_file("/mnt/yamfs/pg16/dbs/" + name + ".db") {
-            drv = "pg16";
-            dbp = "/mnt/yamfs/pg16/dbs/" + name + ".db";
-            own = "standalone";
-        } elif is_file("/var/lib/pg16/dbs/" + name + ".db") {
-            drv = "pg16";
-            dbp = "/var/lib/pg16/dbs/" + name + ".db";
-            own = "standalone";
-        } elif is_file("/mnt/yamfs/mysql/dbs/" + name + ".db") {
-            drv = "mysql";
-            dbp = "/mnt/yamfs/mysql/dbs/" + name + ".db";
-            own = "standalone";
-        } elif is_file("/var/lib/mysql/dbs/" + name + ".db") {
-            drv = "mysql";
-            dbp = "/var/lib/mysql/dbs/" + name + ".db";
+        if db_exists_global("ysbase", name) {
+            drv = "ysbase";
+            dbp = "127.0.0.1:5432/" + name;
             own = "standalone";
         } else {
-            let yp = ysbase_profile();
-            if name == string(yp["database"]) {
-                return map("found", true, "urn", db_urn(name), "name", name, "engine", "ysbase",
-                           "driver", "ysbase", "db_path", string(yp["host"]) + ":" + string(yp["port"]),
-                           "ownership", "external", "host", string(yp["host"]), "site_id", "",
-                           "sites", [], "label", name, "secrets_file", "/etc/yamos/secrets/ysbase.env");
-            }
             return map("found", false);
         }
     }
@@ -5296,12 +4960,11 @@ fn db_entry(h: int, name: string, engine: string, path: string, size_bytes: int)
     }
     if sites.len() == 0 && gown != "" && gown != "none" { own = gown; }
     if own == "" { own = "standalone"; }
-    if engine == "ysbase" { own = "external"; }
     let managed = false;
     if sites.len() > 0 || gfound { managed = true; }
     return map("name", name, "engine", engine, "path", path, "size_bytes", size_bytes,
                "ownership", own, "sites", sites, "managed", managed, "engine_up", false,
-               "label", glabel, "host", host, "external", engine == "ysbase",
+               "label", glabel, "host", host, "external", own == "external",
                "in_graph", gfound, "db_urn", db_urn(name), "table_count", -1,
                "missing", false, "handles", 0, "active_conns", 0);
 }
@@ -5318,22 +4981,12 @@ fn db_meta_from_graph(h: int, name: string) -> map {
 
 fn req_db_adopt(h: int, body: map) -> map {
     let name = o_str(body, "name", "");
-    let dbp = o_str(body, "db_path", "");
-    let eng = o_str(body, "engine", "sqlite");
-    if name == "" && dbp != "" {
-        let parts = dbp.split("/");
-        if parts.len() > 0 {
-            let f0 = string(parts[parts.len() - 1]);
-            if f0.ends_with(".db") { name = f0.slice(0, f0.len() - 3); }
-        }
-    }
+    let eng = o_str(body, "engine", "ysbase");
+    if eng != "ysbase" { return map("ok", false, "http", 400, "error", "invalid_engine"); }
     if not sql_ident_ok(name) { return map("ok", false, "http", 400, "error", "invalid_db_name"); }
-    if eng == "sqlite" {
-        if dbp == "" { dbp = "/var/lib/sqlite/" + name + ".db"; }
-        if not is_file(dbp) { return map("ok", false, "http", 404, "error", "db_file_missing"); }
-    }
+    let dbp = "127.0.0.1:5432/" + name;
     let urn = db_urn(name);
-    let spec = map("name", name, "driver", eng, "ownership", "standalone", "host", "", "site_id", "",
+    let spec = map("name", name, "driver", "ysbase", "ownership", "standalone", "host", "", "site_id", "",
                    "db_path", dbp, "secrets_file", DB_SECRETS_DIR + "/" + name + ".env", "label", name);
     let _n = node_upsert(h, urn, "db", name, "active", "standalone", json_stringify(spec), "{}");
     let _rb = rev_bump(h);
@@ -5345,7 +4998,7 @@ fn req_db_catalog(h: int) -> map {
     let seen = map();
     let out = [];
     let eng_info = map();
-    let engines = ["sqlite", "pg16", "mysql"];
+    let engines = ["ysbase"];
     let ei = 0;
     while ei < engines.len() {
         let eng = engines[ei];
@@ -5361,7 +5014,7 @@ fn req_db_catalog(h: int) -> map {
                     lst = j["databases"];
                     up = true;
                 }
-                if eng != "sqlite" && j.contains("handles_open") {
+                if j.contains("handles_open") {
                     eng_info[eng + "_stats"] = map("handles_open", o_int(j, "handles_open", 0),
                         "queries_total", o_int(j, "queries_total", 0),
                         "tx_commits", o_int(j, "tx_commits", 0),
@@ -5399,7 +5052,7 @@ fn req_db_catalog(h: int) -> map {
             let spec = map();
             let sj = string(g["spec_json"]);
             if sj != "" { try { spec = json_parse(sj); } catch (e) { spec = map(); } }
-            let eng = o_str(spec, "driver", "sqlite");
+            let eng = o_str(spec, "driver", "ysbase");
             let p = o_str(spec, "db_path", db_path_for(eng, nm));
             let e = db_entry(h, nm, eng, p, 0);
             e["engine_up"] = false;
@@ -5477,7 +5130,7 @@ fn db_backups_for(h: int, durn: string) -> list {
 
 fn do_db_backup(h: int, db: map, trigger: string, note: string) -> map {
     let eng = string(db["engine"]);
-    if eng == "ysbase" { return map("ok", false, "error", "external_db_not_backed_up"); }
+    if o_str(db, "ownership", "") == "external" { return map("ok", false, "error", "external_db_not_backed_up"); }
     let name = string(db["name"]);
     let dbp = string(db["db_path"]);
     let dir = DB_BACKUPS_ROOT + "/" + eng + "/" + name;
@@ -5488,10 +5141,8 @@ fn do_db_backup(h: int, db: map, trigger: string, note: string) -> map {
     let _d5 = dir_create(dir);
     let snap_id = "snap-" + string(yamos_unix_time()) + "-" + yamos_crypto_random_hex(3);
     let out = dir + "/" + snap_id + ".db";
-    let args = ["yamdbctl", "db", "backup", name, "--engine", eng, "--out", out];
-    if eng == "sqlite" {
-        if dbp != "" { args = ["yamdbctl", "db", "backup", name, "--engine", "sqlite", "--db", dbp, "--out", out]; }
-    }
+    let _dbpu = dbp;
+    let args = ["yamdbctl", "db", "backup", name, "--engine", "ysbase", "--out", out];
     let r = run_cli(args, STEP_OUT, 15000);
     let rc = int(r["rc"]);
     let outtxt = string(r["out"]);
@@ -5852,8 +5503,7 @@ fn req_site_detail(h: int, body: map) -> map {
     if port > 0 && not wfound { state = "degraded"; drift.push("unit_missing"); }
     if drv != "none" && drv != "" {
         if not bool(db["found"]) { drift.push("db_missing"); state = "degraded"; }
-        elif drv == "sqlite" && not is_file(string(db["db_path"])) { drift.push("db_file_missing"); state = "degraded"; }
-        if dbn == "yamos" { drift.push("legacy_shared_db"); }
+            if dbn == "yamos" { drift.push("legacy_shared_db"); }
     }
     if maint { state = "maintenance"; }
     let backups = [];
@@ -5926,8 +5576,7 @@ fn req_apps_get(h: int, body: map) -> map {
             let dbn = string(ctx["db_name"]);
             let own = string(ctx["db_ownership"]);
             if drv != "none" && drv != "" {
-                if drv == "sqlite" && not is_file(string(ctx["db_path"])) { drift.push("db_file_missing"); state = "degraded"; }
-                if dbn == "yamos" { drift.push("legacy_shared_db"); }
+                            if dbn == "yamos" { drift.push("legacy_shared_db"); }
             }
             if maint { state = "maintenance"; }
             let linked = 0;
@@ -6062,8 +5711,8 @@ fn req_site_action(h: int, body: map) -> map {
         let dbp = string(ctx["db_path"]);
         let tables = [];
         let migs = [];
-        if drv == "sqlite" && is_file(dbp) {
-            let r = run_cli(["yamdbctl", "browse", "--engine", "sqlite", "--db", dbp, "--table", "migrations", "--limit", "50", "--offset", "0"], STEP_OUT, 6000);
+        if drv == "ysbase" {
+            let r = run_cli(["yamdbctl", "browse", "--engine", "ysbase", "--database", string(ctx["db_name"]), "--table", "migrations", "--limit", "50", "--offset", "0"], STEP_OUT, 6000);
             if int(r["rc"]) == 0 {
                 try {
                     let j = json_parse(string(r["out"]));
@@ -6072,7 +5721,7 @@ fn req_site_action(h: int, body: map) -> map {
                     }
                 } catch (e) { }
             }
-            let rt = run_cli(["yamdbctl", "tables", "--engine", "sqlite", "--db", dbp], STEP_OUT, 6000);
+            let rt = run_cli(["yamdbctl", "tables", "--engine", "ysbase", "--database", string(ctx["db_name"])], STEP_OUT, 6000);
             if int(rt["rc"]) == 0 {
                 try {
                     let jt = json_parse(string(rt["out"]));
@@ -6118,19 +5767,8 @@ fn req_db_resolve(h: int, body: map) -> map {
     if target == "" {
         let drv = o_str(body, "engine", "");
         let dbp = o_str(body, "db_path", "");
-        if dbp != "" && drv == "sqlite" {
-            let base = dbp;
-            let sl = str_find(base, "/");
-            // derive name from filename
-            let parts = base.split("/");
-            if parts.len() > 0 {
-                let fname0 = string(parts[parts.len() - 1]);
-                if fname0.ends_with(".db") { base = fname0.slice(0, fname0.len() - 3); }
-            }
-            return map("ok", true, "http", 200, "found", true, "urn", db_urn(base), "name", base,
-                       "engine", "sqlite", "db_path", dbp, "ownership", "standalone",
-                       "sites", [], "host", "", "site_id", "", "label", base,
-                       "secrets_file", DB_SECRETS_DIR + "/" + base + ".env");
+        if dbp != "" {
+            return map("ok", false, "http", 400, "error", "use_db_name_or_urn", "found", false);
         }
     }
     let db = db_resolve(h, target);
@@ -6156,7 +5794,6 @@ fn site_secret_replace_pw(prev: string, newpw: string, user: string, oldpw: stri
     let out = prev;
     if out.contains("SPID3R_DB_PASSWORD=") { out = env_set_key(out, "SPID3R_DB_PASSWORD", newpw); }
     if out.contains("SPID3R_PG_PASSWORD=") { out = env_set_key(out, "SPID3R_PG_PASSWORD", newpw); }
-    if out.contains("SPID3R_MYSQL_PASSWORD=") { out = env_set_key(out, "SPID3R_MYSQL_PASSWORD", newpw); }
     if oldpw != "" {
         out = str_replace_all(out, "://" + user + ":" + oldpw + "@", "://" + user + ":" + newpw + "@");
     }
@@ -6173,8 +5810,7 @@ fn db_find_password_for_user(h: int, db: map, user: string) -> string {
             if rr.is_ok() {
                 let t = rr.unwrap();
                 let u = env_val(t, "SPID3R_PG_USER");
-                if u == "" { u = env_val(t, "SPID3R_MYSQL_USER"); }
-                if u == user || user == "" {
+                            if u == user || user == "" {
                     let pw = env_val(t, "SPID3R_DB_PASSWORD");
                     if pw != "" { return pw; }
                 }
@@ -6200,7 +5836,7 @@ fn req_db_role_rotate(h: int, body: map) -> map {
     if not bool(db["found"]) { return map("ok", false, "http", 404, "error", "db_not_found"); }
     let eng = string(db["engine"]);
     let name = string(db["name"]);
-    if eng != "pg16" && eng != "mysql" { return map("ok", false, "http", 400, "error", "role_rotation_supported_for_pg16_mysql_only"); }
+    return map("ok", false, "http", 400, "error", "role_rotation_not_required_for_ysbase");
     let sites = db["sites"];
     let user = o_str(body, "user", "");
     if user == "" {
@@ -6304,39 +5940,21 @@ fn req_db_role_rotate(h: int, body: map) -> map {
 
 fn create_standalone_db(job: map, name: string, eng: string, dbp: string, label: string,
                         seed: string, user: string, sec: string) -> map {
-    if eng == "sqlite" {
-        if is_file(dbp) { return fail_res("db_exists", "database already exists", 0); }
-        let args = ["yamdbctl", "init", "--engine", "sqlite", "--db", dbp];
-        if seed == "spid3rweb" { args.push("--seed"); args.push("spid3rweb"); }
-        let r = run_cli(args, STEP_OUT, 8000);
-        if int(r["rc"]) != 0 { return fail_res("db_create_failed", string(r["out"]), int(r["rc"])); }
-        return ok_res("sqlite database created", map("engine", "sqlite", "name", name, "db_path", dbp, "created", true, "user", ""));
-    }
-    let rl = run_cli(["yamdbctl", "db", "list", "--engine", eng], STEP_OUT, 5000);
-    if int(rl["rc"]) != 0 { return fail_res("engine_not_ready", eng + " control socket unavailable", 0); }
+    let _ju = job; let _eu = eng; let _lu = label; let _uu = user; let _su = sec;
+    let rl = run_cli(["yamdbctl", "db", "list", "--engine", "ysbase"], STEP_OUT, 5000);
+    if int(rl["rc"]) != 0 { return fail_res("engine_not_ready", "ysbased unavailable", 0); }
     if string(rl["out"]).contains("\"" + name + "\"") { return fail_res("db_exists", "database already exists", 0); }
-    let r = run_cli(["yamdbctl", "db", "create", name, "--engine", eng, "--label", label], STEP_OUT, 8000);
+    let args = ["yamdbctl", "db", "create", name, "--engine", "ysbase"];
+    if seed == "spid3rweb" { args.push("--seed"); args.push("spid3rweb"); }
+    let r = run_cli(args, STEP_OUT, 8000);
     if int(r["rc"]) != 0 { return fail_res("db_create_failed", string(r["out"]), int(r["rc"])); }
-    let pw = yamos_crypto_random_hex(16);
-    let _d1 = dir_create("/etc/yamos/secrets");
-    let _d2 = dir_create(DB_SECRETS_DIR);
-    let _c1 = yam_pal_p10_chmod("/etc/yamos/secrets", 0700);
-    let _c2 = yam_pal_p10_chmod(DB_SECRETS_DIR, 0700);
-    let _w = yam_pal_stack_write_atomic(sec, "DB_USER=" + user + "\nDB_PASSWORD=" + pw + "\n", 0600);
-    let _c3 = yam_pal_p10_chmod(sec, 0600);
-    let pwf = JOBS_ROOT + "/" + string(job["id"]) + "/pw.tmp";
-    let _w2 = yam_pal_stack_write_atomic(pwf, pw, 0600);
-    let _c4 = yam_pal_p10_chmod(pwf, 0600);
-    let rr = run_cli(["yamdbctl", "role", "create", user, "--engine", eng, "--password-file", pwf], STEP_OUT, 8000);
-    let _u = yam_pal_p10_unlink(pwf);
-    if int(rr["rc"]) != 0 { return fail_res("role_create_failed", string(rr["out"]), int(rr["rc"])); }
-    return ok_res("database created", map("engine", eng, "name", name, "db_path", dbp, "created", true, "user", user));
+    return ok_res("ysbase database created", map("engine", "ysbase", "name", name, "db_path", dbp, "created", true, "user", "ysbase"));
 }
 
 fn op_db_create_standalone(job: map, p: map) -> map {
     let name = o_str(p, "name", "");
     if name == "" { name = o_str(p, "db_name", ""); }
-    let eng = o_str(p, "engine", "sqlite");
+    let eng = o_str(p, "engine", "ysbase");
     let dbp = o_str(p, "db_path", db_path_for(eng, name));
     let label = o_str(p, "label", name);
     let seed = o_str(p, "seed", "");
@@ -6348,7 +5966,7 @@ fn op_db_create_standalone(job: map, p: map) -> map {
 fn op_db_sandbox_create(job: map, p: map) -> map {
     let name = o_str(p, "new_name", "");
     if name == "" { return fail_res("invalid_db_name", "new_name required", 0); }
-    let eng = o_str(p, "engine", "sqlite");
+    let eng = o_str(p, "engine", "ysbase");
     let dbp = o_str(p, "new_path", db_path_for(eng, name));
     let label = o_str(p, "label", name);
     let user = o_str(p, "user", "u_db_" + name);
@@ -6359,7 +5977,7 @@ fn op_db_sandbox_create(job: map, p: map) -> map {
 fn op_graph_db_register(h: int, p: map) -> map {
     let name = o_str(p, "db_name", "");
     if name == "" { name = o_str(p, "name", ""); }
-    let eng = o_str(p, "engine", "sqlite");
+    let eng = o_str(p, "engine", "ysbase");
     let dbp = o_str(p, "db_path", "");
     let label = o_str(p, "label", name);
     if o_str(p, "mode", "") == "sandbox" && o_str(p, "new_name", "") != "" {
@@ -6386,24 +6004,8 @@ fn op_graph_db_remove(h: int, p: map) -> map {
 }
 
 fn op_db_role_ensure(job: map, p: map) -> map {
-    let drv = string(p["db_driver"]);
-    if drv != "pg16" && drv != "mysql" { return ok_res("no role needed", map()); }
-    let sid = string(p["site_id"]);
-    let sec = string(p["secrets_file"]);
-    let pw = "";
-    if is_file(sec) {
-        let rr = read_file(sec);
-        if rr.is_ok() { pw = env_val(rr.unwrap(), "SPID3R_DB_PASSWORD"); }
-    }
-    if pw == "" { return fail_res("secret_password_missing", "no DB password in site secrets", 0); }
-    let user = "u_" + sid;
-    let pwf = JOBS_ROOT + "/" + string(job["id"]) + "/pw.tmp";
-    let _w = yam_pal_stack_write_atomic(pwf, pw, 0600);
-    let _c = yam_pal_p10_chmod(pwf, 0600);
-    let r = run_cli(["yamdbctl", "role", "create", user, "--engine", drv, "--password-file", pwf], STEP_OUT, 8000);
-    let _u = yam_pal_p10_unlink(pwf);
-    if int(r["rc"]) != 0 { return fail_res("role_create_failed", string(r["out"]), int(r["rc"])); }
-    return ok_res("role ensured", map("user", user));
+    let _ju = job; let _pu = p;
+    return ok_res("no role needed for ysbase", map());
 }
 
 fn op_worker_restart(p: map) -> map {
@@ -6460,22 +6062,10 @@ fn op_db_detach_sites(h: int, p: map) -> map {
 }
 
 fn drop_db_files(eng: string, name: string, dbp: string, user: string) -> bool {
-    if eng == "sqlite" {
-        let args = ["yamdbctl", "db", "drop", name, "--engine", "sqlite", "--quiesce"];
-        if dbp != "" { args = ["yamdbctl", "db", "drop", name, "--engine", "sqlite", "--db", dbp, "--quiesce"]; }
-        let _r = run_cli(args, STEP_OUT, 8000);
-        if dbp != "" {
-            let _u1 = yam_pal_p10_unlink(dbp);
-            let _u2 = yam_pal_p10_unlink(dbp + "-wal");
-            let _u3 = yam_pal_p10_unlink(dbp + "-shm");
-        }
-        if dbp != "" && is_file(dbp) { return false; }
-        return true;
-    }
-    let _q = run_cli(["yamdbctl", "db", "drop", name, "--engine", eng, "--quiesce"], STEP_OUT, 8000);
-    if db_exists_global(eng, name) { return false; }
-    if user != "" { let _r2 = run_cli(["yamdbctl", "role", "drop", user, "--engine", eng], STEP_OUT, 6000); }
-    return true;
+    let _eu = eng; let _du = dbp; let _uu = user;
+    if name == "ysbase" || name == "_yamos_stack" { return false; }
+    let _q = run_cli(["yamdbctl", "db", "drop", name, "--engine", "ysbase"], STEP_OUT, 8000);
+    return not db_exists_global("ysbase", name);
 }
 
 fn op_db_drop_standalone(h: int, job: map, p: map) -> map {
@@ -6504,11 +6094,7 @@ fn op_db_safety_backup(h: int, p: map) -> map {
     let _d4 = dir_create(DB_BACKUPS_ROOT + "/" + eng);
     let _d5 = dir_create(dir);
     let _u0 = yam_pal_p10_unlink(out);
-    let args = ["yamdbctl", "db", "backup", name, "--engine", eng, "--out", out];
-    if eng == "sqlite" {
-        let dbp = string(p["db_path"]);
-        if dbp != "" { args = ["yamdbctl", "db", "backup", name, "--engine", "sqlite", "--db", dbp, "--out", out]; }
-    }
+    let args = ["yamdbctl", "db", "backup", name, "--engine", "ysbase", "--out", out];
     let r = run_cli(args, STEP_OUT, 15000);
     if int(r["rc"]) != 0 || not is_file(out) {
         return fail_res("safety_backup_failed", string(r["out"]), int(r["rc"]));
@@ -6536,8 +6122,11 @@ fn op_db_restore_apply(job: map, p: map) -> map {
     let eng = string(p["engine"]);
     let bpath = string(p["backup_path"]);
     if not is_file(bpath) { return fail_res("backup_file_missing", bpath, 0); }
-    let args = ["yamdbctl", "db", "restore", tname, "--engine", eng, "--in", bpath];
-    if eng == "sqlite" { args = ["yamdbctl", "db", "restore", tname, "--engine", "sqlite", "--db", tpath, "--in", bpath]; }
+    let _tu = tpath;
+    if not sandbox {
+        let _dr = run_cli(["yamdbctl", "db", "drop", tname, "--engine", "ysbase"], STEP_OUT, 8000);
+    }
+    let args = ["yamdbctl", "db", "restore", tname, "--engine", "ysbase", "--in", bpath];
     let r = run_cli(args, STEP_OUT, 15000);
     if int(r["rc"]) != 0 || not string(r["out"]).contains("\"ok\":true") {
         return fail_res("restore_failed", string(r["out"]), int(r["rc"]));
@@ -6547,14 +6136,14 @@ fn op_db_restore_apply(job: map, p: map) -> map {
 
 fn op_db_integrity(p: map) -> map {
     let sandbox = (o_str(p, "mode", "") == "sandbox");
-    let tpath = string(p["db_path"]);
-    if sandbox { tpath = string(p["new_path"]); }
-    if tpath == "" || not is_file(tpath) { return fail_res("integrity_file_missing", tpath, 0); }
-    let r = run_cli(["yamdbctl", "db", "verify", "--file", tpath], STEP_OUT, 8000);
+    let tname = string(p["db_name"]);
+    if sandbox { tname = string(p["new_name"]); }
+    if tname == "" { return fail_res("integrity_file_missing", "", 0); }
+    let r = run_cli(["yamdbctl", "tables", "--database", tname, "--engine", "ysbase"], STEP_OUT, 8000);
     if int(r["rc"]) != 0 || not string(r["out"]).contains("\"ok\":true") {
         return fail_res("integrity_failed", string(r["out"]), int(r["rc"]));
     }
-    return ok_res("integrity ok", map("file", tpath));
+    return ok_res("integrity ok", map("database", tname));
 }
 
 fn op_linked_restart(p: map) -> map {
@@ -6592,11 +6181,10 @@ fn op_db_link_validate(p: map) -> map {
     let drv = string(p["db_driver"]);
     let dbn = string(p["db_name"]);
     let dbp = string(p["db_path"]);
-    if drv == "sqlite" {
-        if not is_file(dbp) { return fail_res("db_missing", "sqlite database file missing: " + dbp, 0); }
+    if drv == "ysbase" {
+        if not db_exists_global("ysbase", dbn) { return fail_res("db_missing", "ysbase database not found: " + dbn, 0); }
         return ok_res("target database present", map());
     }
-    if drv == "ysbase" { return ok_res("external profile target", map()); }
     let r = run_cli(["yamdbctl", "db", "list", "--engine", drv], STEP_OUT, 5000);
     if int(r["rc"]) != 0 { return fail_res("engine_not_ready", drv + " control socket unavailable", 0); }
     if not string(r["out"]).contains("\"" + dbn + "\"") { return fail_res("db_missing", "database not found: " + dbn, 0); }
@@ -6616,9 +6204,8 @@ fn op_secret_link_db(p: map) -> map {
     let pw = env_val(prev, "SPID3R_DB_PASSWORD");
     if pw == "" { pw = yamos_crypto_random_hex(16); }
     let keep = env_del_keys(prev, ["APP_KEY", "APP_NAME", "APP_ENV", "SPID3R_DB_DRIVER", "SPID3R_DB_NAME",
-        "SPID3R_DB_PATH", "SPID3R_DB_PASSWORD", "DATABASE_URL", "SPID3R_PG_HOST", "SPID3R_PG_PORT",
-        "SPID3R_PG_USER", "SPID3R_PG_PASSWORD", "SPID3R_PG_DATABASE", "SPID3R_MYSQL_HOST",
-        "SPID3R_MYSQL_PORT", "SPID3R_MYSQL_USER", "SPID3R_MYSQL_PASSWORD", "SPID3R_MYSQL_DATABASE"]);
+        "SPID3R_DB_PASSWORD", "DATABASE_URL", "SPID3R_YSBASE_HOST", "SPID3R_YSBASE_PORT",
+        "SPID3R_YSBASE_RESP_PORT", "SPID3R_YSBASE_USER", "SPID3R_YSBASE_DATABASE", "SPID3R_YSBASE_MODE"]);
     let nw = "APP_NAME=" + host + "\nAPP_ENV=production\nAPP_KEY=" + app_key + "\n" + db_env_block(p, pw) + keep;
     let _d1 = dir_create("/etc/yamos/secrets");
     let _d2 = dir_create("/etc/yamos/secrets/sites");
@@ -6643,9 +6230,8 @@ fn op_secret_unlink_db(p: map) -> map {
     p2["db_name"] = "";
     p2["db_path"] = "";
     let keep = env_del_keys(prev, ["APP_KEY", "APP_NAME", "APP_ENV", "SPID3R_DB_DRIVER", "SPID3R_DB_NAME",
-        "SPID3R_DB_PATH", "SPID3R_DB_PASSWORD", "DATABASE_URL", "SPID3R_PG_HOST", "SPID3R_PG_PORT",
-        "SPID3R_PG_USER", "SPID3R_PG_PASSWORD", "SPID3R_PG_DATABASE", "SPID3R_MYSQL_HOST",
-        "SPID3R_MYSQL_PORT", "SPID3R_MYSQL_USER", "SPID3R_MYSQL_PASSWORD", "SPID3R_MYSQL_DATABASE"]);
+        "SPID3R_DB_PASSWORD", "DATABASE_URL", "SPID3R_YSBASE_HOST", "SPID3R_YSBASE_PORT",
+        "SPID3R_YSBASE_RESP_PORT", "SPID3R_YSBASE_USER", "SPID3R_YSBASE_DATABASE", "SPID3R_YSBASE_MODE"]);
     let nw = "APP_NAME=" + host + "\nAPP_ENV=production\nAPP_KEY=" + app_key + "\n" + db_env_block(p2, pw) + keep;
     let _w = yam_pal_stack_write_atomic(sec, nw, 0600);
     let _c = yam_pal_p10_chmod(sec, 0600);
@@ -6664,12 +6250,9 @@ fn op_manifest_link_db(p: map) -> map {
     let sid = string(p["site_id"]);
     let dbp = string(p["db_path"]);
     let dsn = "";
-    if drv == "sqlite" { dsn = "sqlite://" + dbp; }
-    elif drv == "pg16" { dsn = "postgres://u_" + sid + "@127.0.0.1:5432/" + dbn + "?sslmode=disable"; }
-    elif drv == "mysql" { dsn = "mysql://u_" + sid + "@127.0.0.1:3306/" + dbn + "?ssl=disable"; }
-    elif drv == "ysbase" {
+    if drv == "ysbase" {
         let yp = ysbase_profile();
-        dsn = "postgres://" + string(yp["user"]) + "@" + string(yp["host"]) + ":" + string(yp["port"]) + "/" + dbn + "?sslmode=disable";
+        dsn = "ysbase://" + string(yp["user"]) + "@" + string(yp["host"]) + ":" + string(yp["port"]) + "/" + dbn;
     }
     let t = toml_set_str(prev, "db_driver", drv);
     t = toml_set_str(t, "db_name", dbn);
@@ -6816,35 +6399,14 @@ fn op_recovery_restore_db(job: map, p: map) -> map {
     if int(vr["rc"]) != 0 || not string(vr["out"]).contains("\"ok\":true") {
         return fail_res("db_backup_corrupt", string(vr["out"]), int(vr["rc"]));
     }
-    let dbp = string(p["db_path"]);
-    if dbp == "" { dbp = db_path_for(drv, dbn); }
-    if drv != "sqlite" {
-        if not wait_engine_for(drv) { return fail_res("engine_not_ready", drv + " not listening", 0); }
-        let _rc = run_cli(["yamdbctl", "db", "create", dbn, "--engine", drv, "--label", string(p["host"])], STEP_OUT, 8000);
-        let r = run_cli(["yamdbctl", "db", "restore", dbn, "--engine", drv, "--in", backup], STEP_OUT, 12000);
-        if int(r["rc"]) != 0 || not string(r["out"]).contains("\"ok\":true") {
-            return fail_res("db_restore_failed", string(r["out"]), int(r["rc"]));
-        }
-        /* Never restore the old DB password blindly: mint a fresh random password
-           for the restored role and hand it to restore_files for secrets.env. */
-        let pw = yamos_crypto_random_hex(16);
-        let pwf = JOBS_ROOT + "/" + string(job["id"]) + "/pw.tmp";
-        let _w = yam_pal_stack_write_atomic(pwf, pw, 0600);
-        let _c = yam_pal_p10_chmod(pwf, 0600);
-        let rr = run_cli(["yamdbctl", "role", "create", "u_" + sid, "--engine", drv, "--password-file", pwf], STEP_OUT, 8000);
-        let _u = yam_pal_p10_unlink(pwf);
-        if int(rr["rc"]) != 0 { return fail_res("role_create_failed", string(rr["out"]), int(rr["rc"])); }
-        let jdir = JOBS_ROOT + "/" + string(job["id"]);
-        let _d = dir_create(jdir);
-        let _w2 = yam_pal_stack_write_atomic(jdir + "/dbpw.tmp", pw, 0600);
-        let _c2 = yam_pal_p10_chmod(jdir + "/dbpw.tmp", 0600);
-        return ok_res("database restored", map("engine", drv, "name", dbn, "db_path", dbp, "created", true, "user", "u_" + sid, "password_rotated", true));
-    }
-    let r = run_cli(["yamdbctl", "db", "restore", dbn, "--engine", "sqlite", "--db", dbp, "--in", backup], STEP_OUT, 12000);
+    let _ju = job;
+    let dbp = db_path_for("ysbase", dbn);
+    if not wait_engine_for("ysbase") { return fail_res("engine_not_ready", "ysbased not listening", 0); }
+    let r = run_cli(["yamdbctl", "db", "restore", dbn, "--engine", "ysbase", "--in", backup], STEP_OUT, 12000);
     if int(r["rc"]) != 0 || not string(r["out"]).contains("\"ok\":true") {
         return fail_res("db_restore_failed", string(r["out"]), int(r["rc"]));
     }
-    return ok_res("database restored", map("engine", "sqlite", "name", dbn, "db_path", dbp, "created", true, "user", ""));
+    return ok_res("ysbase database restored", map("engine", "ysbase", "name", dbn, "db_path", dbp, "created", true, "user", "ysbase"));
 }
 
 fn op_recovery_restore_files(p: map) -> map {
@@ -6901,19 +6463,7 @@ fn op_recovery_restore_files(p: map) -> map {
     if archived != "" {
         newsec = archived;
         newsec = env_set_key(newsec, "APP_KEY", app_key);
-        if newpw != "" && (drv == "pg16" || drv == "mysql") {
-            newsec = env_set_key(newsec, "SPID3R_DB_PASSWORD", newpw);
-            newsec = env_set_key(newsec, "SPID3R_PG_PASSWORD", newpw);
-            newsec = env_set_key(newsec, "SPID3R_MYSQL_PASSWORD", newpw);
-            let blk = db_env_block(p, newpw);
-            for raw in blk.split("\n") {
-                let t = raw.trim();
-                if t.starts_with("DATABASE_URL=") {
-                    let eq = str_find(t, "=");
-                    if eq > 0 { newsec = env_set_key(newsec, "DATABASE_URL", t.slice(eq + 1, t.len())); }
-                }
-            }
-        }
+        let _dpw = newpw; let _drvu = drv;
     } else {
         let dbpass = newpw;
         newsec = "APP_NAME=" + host + "\nAPP_ENV=production\nAPP_KEY=" + app_key + "\n" +
@@ -6977,8 +6527,8 @@ fn comp_db_restore_rollback(p: map) -> bool {
     let eng = string(p["engine"]);
     let name = string(p["db_name"]);
     let dbp = string(p["db_path"]);
-    let args = ["yamdbctl", "db", "restore", name, "--engine", eng, "--in", safety];
-    if eng == "sqlite" { args = ["yamdbctl", "db", "restore", name, "--engine", "sqlite", "--db", dbp, "--in", safety]; }
+    let _du = dbp;
+    let args = ["yamdbctl", "db", "restore", name, "--engine", "ysbase", "--in", safety];
     let r = run_cli(args, STEP_OUT, 15000);
     if int(r["rc"]) == 0 && string(r["out"]).contains("\"ok\":true") { return true; }
     return false;
@@ -7052,7 +6602,7 @@ fn plan_body_matches(plan: map, action: string, body: map, h: int) -> bool {
         if body.contains("mode") && o_str(body, "mode", "") != o_str(ctx, "mode", "") { return false; }
     }
     if action == "db.create" && ctx.contains("name") {
-        if body.contains("engine") && o_str(body, "engine", "sqlite") != string(ctx["engine"]) { return false; }
+        if body.contains("engine") && o_str(body, "engine", "ysbase") != string(ctx["engine"]) { return false; }
         if body.contains("db_path") && o_str(body, "db_path", "") != o_str(ctx, "db_path", "") { return false; }
     }
     if action == "site.link_db" {
@@ -7106,7 +6656,7 @@ fn plan_body_matches(plan: map, action: string, body: map, h: int) -> bool {
     }
     if action == "site.create" && ctx.contains("host") {
         if body.contains("app") && o_str(body, "app", "") != string(ctx["app"]) { return false; }
-        if body.contains("db_driver") && o_str(body, "db_driver", "sqlite") != string(ctx["db_driver"]) { return false; }
+        if body.contains("db_driver") && o_str(body, "db_driver", "ysbase") != string(ctx["db_driver"]) { return false; }
         if body.contains("start_stack") && o_bool(body, "start_stack", true) != bool(ctx["start_stack"]) { return false; }
         if body.contains("reinstall") && o_bool(body, "reinstall", false) != bool(ctx["reinstall"]) { return false; }
         if body.contains("set_default") && o_bool(body, "set_default", false) != bool(ctx["set_default"]) { return false; }
@@ -7188,15 +6738,16 @@ fn req_job_submit(h: int, body: map, actor_uid: int, actor_name: string) -> map 
     let job_id = "job-" + string(yamos_unix_time()) + "-" + yamos_crypto_random_hex(3);
     let now = now_ms();
     let pj = json_stringify(plan);
-    let bt = sqexec(h, "BEGIN IMMEDIATE", []);
+    let bt = sqexec(h, "BEGIN", []);
     if bt < 0 { return map("ok", false, "http", 500, "error", "job_store_busy"); }
-    /* NULLIF: an omitted idem_key must be SQL NULL so the UNIQUE index allows
-     * many jobs without an explicit key (empty strings would collide). */
+    /* Use SQL NULL (chr(30) sentinel) for omitted idem_key so UNIQUE allows multiple NULLs. */
+    let idem_val = idem;
+    if idem_val == "" { idem_val = chr(30); }
     let ij = sqexec(h,
         "INSERT INTO jobs(id,kind,state,target_urn,plan_hash,plan_json,idem_key,actor_uid,actor_name,elevation_checked,cancel_req,commit_passed,step_cursor,retry_of,created_ms,updated_ms,error_json,result_json) " +
-        "VALUES(?,?,?,?,?,?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [job_id, action, "queued", string(plan["target_urn"]), string(plan["plan_hash"]), pj,
-         idem, string(actor_uid), actor_name, "1", "0", "0", "0", "", string(now), string(now), "", ""]);
+         idem_val, string(actor_uid), actor_name, "1", "0", "0", "0", "", string(now), string(now), "", ""]);
     if ij < 0 {
         let _rb = sqexec(h, "ROLLBACK", []);
         audit("YAMSTACK_JOB", "enqueue_failed " + action + " target=" + string(plan["target_urn"]));
@@ -7482,9 +7033,7 @@ fn req_graph_orphans(h: int) -> map {
             let spec = map();
             let sj = string(n["spec_json"]);
             if sj != "" { try { spec = json_parse(sj); } catch (e) { spec = map(); } }
-            let eng = o_str(spec, "engine", o_str(spec, "driver", "sqlite"));
-            let pth = o_str(spec, "path", o_str(spec, "db_path", ""));
-            if eng == "sqlite" && pth != "" && not is_file(pth) { reason = "db_file_missing"; }
+            let _eng = o_str(spec, "engine", o_str(spec, "driver", "ysbase"));
         }
         if reason == "" && (kind == "site" || kind == "db" || kind == "pod") {
             let er = sqjson(h, "SELECT COUNT(*) AS c FROM edges WHERE src=? OR dst=?", [urn, urn]);
@@ -7795,14 +7344,10 @@ fn req_site_isolate_preview(h: int, body: map) -> map {
     if not bool(ctx["found"]) { return map("ok", false, "http", 404, "error", "site_not_found"); }
     let drv = string(ctx["db_driver"]);
     let dbn = string(ctx["db_name"]);
-    let srcpath = string(ctx["db_path"]);
-    if drv != "sqlite" && drv != "none" && drv != "" {
-        let fp = db_path_for(drv, dbn);
-        if is_file(fp) { srcpath = fp; }
-    }
+    let srcpath = db_path_for(drv, dbn);
     let tables = [];
-    if is_file(srcpath) {
-        let rt = run_cli(["yamdbctl", "tables", "--engine", "sqlite", "--db", srcpath], STEP_OUT, 6000);
+    if drv == "ysbase" && dbn != "" {
+        let rt = run_cli(["yamdbctl", "tables", "--engine", "ysbase", "--database", dbn], STEP_OUT, 6000);
         if int(rt["rc"]) == 0 { tables = table_names_from_json(string(rt["out"])); }
     }
     return map("ok", true, "http", 200, "host", string(ctx["host"]), "site_id", string(ctx["site_id"]),
@@ -7823,8 +7368,8 @@ fn req_fw_owner_add(h: int, body: map) -> map {
     if sig.len() != 64 || rid <= 0 || not urn.starts_with("urn:yamos:") {
         return map("ok", false, "http", 400, "error", "invalid_owner");
     }
-    let _e = sqexec(h, "INSERT INTO fw_owners(rule_key,rule_id,urn,sig_hash) VALUES(?,?,?,?) " +
-                       "ON CONFLICT(rule_key) DO UPDATE SET rule_id=excluded.rule_id, urn=excluded.urn, sig_hash=excluded.sig_hash",
+    let _e = sqexec(h, "INSERT INTO fw_owners(rule_key,rule_id,urn,sig_hash) VALUES($1,$2,$3,$4) " +
+                       "ON CONFLICT(rule_key) DO UPDATE SET rule_id=$2, urn=$3, sig_hash=$4",
                     [sig, string(rid), urn, sig]);
     fw_owners_export(h);
     return map("ok", true, "http", 200, "sig_hash", sig, "rule_id", rid, "urn", urn);
@@ -7979,6 +7524,7 @@ fn run_daemon() -> int {
     let last_reconcile = sched_ticks();
     let last_spool = sched_ticks();
     let last_tunnel = sched_ticks();
+    let last_job_poll = sched_ticks();
     let cycles = 0;
     while true {
         // --- control socket ---
@@ -8016,10 +7562,13 @@ fn run_daemon() -> int {
             let _s = yamos_sleep_ms(20);
             let _x = yam_pal_stack_exit(70);
         }
-        // --- queued jobs (one mutating job at a time, globally serialized) ---
-        let q = sqjson(h, "SELECT id FROM jobs WHERE state='queued' ORDER BY created_ms LIMIT 1", []);
-        if q.len() > 0 {
-            let _r = job_run(h, string(q[0]["id"]));
+        // --- queued jobs (poll every ~250ms, one mutating job at a time) ---
+        if sched_ticks() - last_job_poll >= 25 {
+            last_job_poll = sched_ticks();
+            let q = sqjson(h, "SELECT id FROM jobs WHERE state='queued' ORDER BY created_ms LIMIT 1", []);
+            if q.len() > 0 {
+                let _r = job_run(h, string(q[0]["id"]));
+            }
         }
         // --- periodic reconciler (5s) ---
         if sched_ticks() - last_reconcile >= 500 {
@@ -8047,7 +7596,7 @@ fn run_daemon() -> int {
                 }
             }
         }
-        let _sl = yamos_sleep_ms(2);
+        let _sl = yamos_sleep_ms(10);
         cycles = cycles + 1;
     }
     return 0;

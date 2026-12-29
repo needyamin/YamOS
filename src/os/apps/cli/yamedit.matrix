@@ -1,0 +1,36 @@
+// YamOS Native Terminal Text Editor — /bin/yamedit (aliases: edit, nano)
+import "yamos";
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 || argv[0] == "-h" || argv[0] == "--help" {
+        println("YamEdit 1.1 (native VT100 text editor, zero Linux compat)");
+        println("Usage: edit [--script \"ops\"] <file>");
+        println("Keys:  Ctrl+S/Ctrl+O Save | Ctrl+W Find | Ctrl+X Quit");
+        return 0;
+    }
+    let script = "";
+    let file = "";
+    let i = 0;
+    while i < argv.len() {
+        if argv[i] == "--script" && i + 1 < argv.len() {
+            script = argv[i + 1];
+            i = i + 2;
+        } else {
+            file = argv[i];
+            i = i + 1;
+        }
+    }
+    if file == "" {
+        println("yamedit: missing file operand");
+        return 2;
+    }
+    let rc = yamos_edit_file(file, script);
+    let out_s = yamos_edit_last_output();
+    if out_s.len() > 0 { print(out_s); }
+    if rc != 0 {
+        let err_s = yamos_edit_last_error();
+        if err_s.len() > 0 { println("yamedit: " + err_s); }
+    }
+    return rc;
+}

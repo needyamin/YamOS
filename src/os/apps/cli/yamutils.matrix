@@ -1,0 +1,29 @@
+// YamOS Native Developer Coreutils — /bin/yamutils
+// Aliases: grep, find, diff, head, tail, wc, sort, uniq, dig, nslookup,
+//          sha256sum, sha1sum, cp, mv, rm, mkdir, chmod, env
+import "yamos";
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("YamUtils 1.1 (native developer coreutils, zero Linux compat)");
+        println("Usage: yamutils <grep|find|diff|head|tail|wc|sort|uniq|dig|nslookup|");
+        println("                 sha256sum|sha1sum|cp|mv|rm|mkdir|chmod|env> [args...]");
+        return 0;
+    }
+    let packed = "";
+    let i = 0;
+    while i < argv.len() {
+        if i > 0 { packed = packed + "<<<YAMSEP>>>"; }
+        packed = packed + argv[i];
+        i = i + 1;
+    }
+    let rc = yamos_utils_exec_args(packed);
+    let out_s = yamos_utils_last_output();
+    if out_s.len() > 0 { print(out_s); }
+    if rc != 0 {
+        let err_s = yamos_utils_last_error();
+        if err_s.len() > 0 { println("yamutils: " + err_s); }
+    }
+    return rc;
+}

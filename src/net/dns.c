@@ -38,14 +38,16 @@ static void dns_callback(u32 src_ip, u16 src_port, const void *data, usize len) 
     const u8 *end = (const u8 *)data + len;
 
     /* Skip QNAME (labels), bounds-checked against the packet end. */
+    int qjumps = 0;
     while (p < end && *p != 0) {
+        if (++qjumps > 128) { g_dns_done = true; return; }
         if ((*p & 0xC0) == 0xC0) {
             if (p + 2 > end) { g_dns_done = true; return; }
             p += 2;
             goto done_name;
         }
         usize llen = (usize)(*p);
-        if (llen + 1 > (usize)(end - p)) { g_dns_done = true; return; }
+        if (llen > 63 || llen + 1 > (usize)(end - p)) { g_dns_done = true; return; }
         p += llen + 1;
     }
     if (p < end) p++; /* null terminator */
@@ -54,16 +56,19 @@ done_name:
     p += 4; /* skip QTYPE and QCLASS */
 
     /* Parse first answer */
-    while (p < end) {
+    int an_guard = 0;
+    while (p < end && ++an_guard <= 64) {
         /* Skip NAME (pointer or label) */
         if (p >= end) break;
         if ((*p & 0xC0) == 0xC0) {
             if (p + 2 > end) break;
             p += 2;
         } else {
+            int ajumps = 0;
             while (p < end && *p) {
+                if (++ajumps > 128) { p = end; break; }
                 usize llen = (usize)(*p);
-                if (llen + 1 > (usize)(end - p)) { p = end; break; }
+                if (llen > 63 || llen + 1 > (usize)(end - p)) { p = end; break; }
                 p += llen + 1;
             }
             if (p < end) p++;
@@ -129,19 +134,24 @@ int dns_resolve(const char *hostname, u32 *ip_out) {
     h->flags   = htons(0x0100); /* Standard query, recursion desired */
     h->qdcount = htons(1);
 
-    /* Encode hostname as DNS labels */
+    /* Encode hostname as DNS labels (strict RFC 1035 bounds checks) */
     u8 *p = buf + sizeof(dns_hdr_t);
+    u8 *buf_end = buf + DNS_BUF;
     const char *name = hostname;
     while (*name) {
         const char *dot = name;
         while (*dot && *dot != '.') dot++;
         usize llen = (usize)(dot - name);
+        if (llen == 0 || llen > 63) return -1;
+        /* Need 1 (len) + llen + 1 (null) + 4 (QTYPE/QCLASS) bytes remaining */
+        if ((usize)(buf_end - p) < llen + 6u) return -1;
         *p++ = (u8)llen;
         memcpy(p, name, llen);
         p += llen;
         if (*dot == '.') dot++;
         name = dot;
     }
+    if ((usize)(buf_end - p) < 5u) return -1;
     *p++ = 0; /* Null terminator */
     *p++ = 0; *p++ = 1; /* QTYPE = A */
     *p++ = 0; *p++ = 1; /* QCLASS = IN */

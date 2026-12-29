@@ -641,7 +641,7 @@
               <tr>
                 <td><strong>Userland</strong></td>
                 <td>Dynamic/static ELFs + 29 Ring-3 Spid3r <code>.matrix</code> modules</td>
-                <td><code>/lib/ld-yamos.so</code> and <code>libc.so</code>, a focused <code>musl</code>-grade DB POSIX SDK, C services (<code>pg16d</code>, <code>mysqld</code>), and Spid3r services/CLIs (<code>yamd</code>, <code>authd</code>, <code>yamweb</code>, <code>yamssh</code>, <code>yamctl</code>, <code>ypkg3</code>, <code>yfw</code>, <code>yaudit</code>, <code>cloud-init</code>, <code>ysh</code>, <code>yamlog</code>).</td>
+                <td><code>/lib/ld-yamos.so</code> and <code>libc.so</code>, a focused <code>musl</code>-grade DB POSIX SDK, YSBASE (<code>ysbased</code> + <code>yamdbctl</code>), and Spid3r services/CLIs (<code>yamd</code>, <code>authd</code>, <code>yamweb</code>, <code>yamssh</code>, <code>yamctl</code>, <code>ypkg3</code>, <code>yfw</code>, <code>yaudit</code>, <code>cloud-init</code>, <code>ysh</code>, <code>yamlog</code>).</td>
               </tr>
             </tbody>
           </table>
@@ -816,7 +816,7 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
             </ul>
           </div>
 
-          <div class="card filterable" data-tags="web database acme pg16 mysql sqlite http2 tls">
+          <div class="card filterable" data-tags="web database acme ysbase resp http2 tls">
             <div class="card-head">
               <span class="card-title">YamWeb &amp; Native Database Stack</span>
               <span class="badge badge-ok">VERIFIED</span>
@@ -824,7 +824,7 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
             <ul class="clean">
               <li>Multi-worker Spid3r <strong>YamWeb</strong> (<code>/bin/yamweb</code>, ports <code>:8080</code>/<code>:443</code>): <code>HTTP/1.1</code> (ETag <code>304</code>, <code>gzip</code>, WAF), multiplexed binary <code>HTTP/2</code> streams (ALPN <code>h2</code>), TLS 1.3, WebSocket (RFC 6455), SSE, FastCGI proxy, Prometheus <code>/metrics</code>, JSON access logs, and zero-downtime <code>SCM_RIGHTS</code> worker reloads.</li>
               <li>Embedded <strong>RFC 8555 ACMEv2</strong> ES256 client supporting <code>http-01</code>, <code>tls-alpn-01</code> (critical <code>1.3.6.1.5.5.7.1.31</code> OID), and <code>dns-01</code> with SHM SNI hot-rotation, managed via <code>/bin/yamwebctl</code>.</li>
-              <li>Native databases: <strong>SQLite 3</strong> (WAL), <strong><code>/bin/pg16d</code></strong> (PostgreSQL v3 wire protocol on <code>:5432</code> + 2 MiB SHM), <strong><code>/bin/mysqld</code></strong> (MySQL 8.4 binary protocol on <code>:3306</code> + 2 MiB SHM), and multi-engine ACID transactions backed by YamFS point-in-time snapshots.</li>
+              <li>Native database: <strong>YSBASE</strong> (<code>/bin/ysbased</code>) — sole native database engine providing PostgreSQL v3 wire protocol on <code>:5432</code> + RESP2/RESP3 cache on <code>:6379</code>, multi-DB isolation, <code>SERIAL</code> sequences, storage modes (<code>STRICT</code>/<code>TURBO</code>/<code>CACHE</code>/<code>COLUMN</code>), JSONB/vector/FTS/geo, and built-in phpMyAdmin-style workbench at <code>/admin/db-studio</code>.</li>
             </ul>
           </div>
 
@@ -978,7 +978,7 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
           <div class="card-head"><span class="card-title">Key Ring-3 Services &amp; CLI Tools</span></div>
           <ul class="clean">
             <li><strong>Supervision and cloud:</strong> <code>/sbin/yamd</code>, <code>/bin/yamctl</code>, <code>/bin/ypkg3</code>, <code>/bin/cloud-init</code>, <code>/bin/ysh</code>, <code>/bin/yamlog</code></li>
-            <li><strong>Web and databases:</strong> <code>/bin/yamweb</code>, <code>/bin/yamwebctl</code>, <code>/bin/yamweb-app</code>, <code>/bin/pg16d</code>, <code>/bin/mysqld</code></li>
+            <li><strong>Web and database:</strong> <code>/bin/yamweb</code>, <code>/bin/yamwebctl</code>, <code>/bin/yamweb-app</code>, <code>/bin/ysbased</code>, <code>/bin/yamdbctl</code></li>
             <li><strong>Security and networking:</strong> <code>/bin/authd</code>, <code>/bin/yamssh</code>, <code>/bin/mtls-admin</code>, <code>/bin/yfw</code>, <code>/bin/yaudit</code></li>
             <li><strong>Storage and certification:</strong> <code>/bin/yamfsctl</code>, <code>/bin/yam-fuzz</code>, <code>/bin/cloud-soak</code></li>
             <li><strong>Install and hardware probes:</strong> <code>/bin/yaminstall</code> (<code>--tui</code>, <code>--answer</code>, <code>--print-plan</code>), <code>/bin/hcl-probe</code></li>

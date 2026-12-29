@@ -1,0 +1,28 @@
+// YamOS Native Archive CLI — /bin/yamtar (aliases: tar, gzip, gunzip)
+import "yamos";
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        println("YamTar 1.1 (POSIX USTAR tar + RFC 1952 gzip/gunzip)");
+        println("Usage: tar -cf|-xf|-tf|-czf|-xzf|-tzf <archive> [-C dir] [paths...]");
+        println("       gzip [-d] [-k] <file>");
+        println("       gunzip [-k] <file>");
+        return 0;
+    }
+    let packed = "";
+    let i = 0;
+    while i < argv.len() {
+        if i > 0 { packed = packed + "<<<YAMSEP>>>"; }
+        packed = packed + argv[i];
+        i = i + 1;
+    }
+    let rc = yamos_tar_exec_args(packed);
+    let out_s = yamos_tar_last_output();
+    if out_s.len() > 0 { print(out_s); }
+    if rc != 0 {
+        let err_s = yamos_tar_last_error();
+        if err_s.len() > 0 { println("yamtar: " + err_s); }
+    }
+    return rc;
+}

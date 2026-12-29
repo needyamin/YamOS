@@ -457,29 +457,20 @@ fn capture_pre_migration_dbs(tag: string) -> list {
             if sid == "" { sid = fname.slice(0, fname.len() - 5); }
             if targets_present && not list_has_str(targets, sid) { continue; }
             let drv = toml_field(text, "db_driver");
-            if drv == "" || drv == "none" || drv == "ysbase" { continue; }
+            if drv == "" || drv == "none" { continue; }
             let dbn = toml_field(text, "db_name");
             if dbn == "" { dbn = sid; }
             if not ident_simple(dbn) { continue; }
             let key = drv + ":" + dbn;
             if list_has_str(done_keys, key) { continue; }
             done_keys.push(key);
-            let outp = bdir + "/" + dbn + ".db";
-            let dbp_for_b = "";
-            if drv == "sqlite" {
-                dbp_for_b = "/var/lib/sqlite/" + dbn + ".db";
-                let dsn = toml_field(text, "db_dsn");
-                if dsn.starts_with("sqlite://") { dbp_for_b = dsn.slice(9, dsn.len()); }
-            }
-            let cmd = "/bin/yamdbctl db backup " + dbn + " --engine " + drv + " --out " + outp;
-            if drv == "sqlite" && dbp_for_b != "/var/lib/sqlite/" + dbn + ".db" {
-                cmd = "/bin/yamdbctl db backup " + dbn + " --engine sqlite --db " + dbp_for_b + " --out " + outp;
-            }
+            let outp = bdir + "/" + dbn + ".sql";
+            let cmd = "/bin/yamdbctl db backup " + dbn + " --engine ysbase --out " + outp;
             let res = yamos_exec_as(cmd, 0, 0, 0);
             if res.contains("\"ok\":true") {
-                out.push(map("engine", drv, "name", dbn, "db_path", dbp_for_b, "backup_path", outp));
+                out.push(map("engine", "ysbase", "name", dbn, "db_path", "", "backup_path", outp));
             } else {
-                audit("SPID3RWEB_DB_PREMIG_FAIL", "db=" + dbn + " drv=" + drv);
+                audit("SPID3RWEB_DB_PREMIG_FAIL", "db=" + dbn + " drv=ysbase");
             }
         }
     }
@@ -978,14 +969,7 @@ fn apply_verified_bundle(cfg: map, st: map, manifest_text: string,
     }
     let sql_path = rev_dir + "/migrations.sql";
     if is_file(sql_path) {
-        let srr = read_file(sql_path);
-        if srr.is_ok() {
-            let sh = yamos_sqlite_open("/var/lib/sqlite/spid3rweb.db");
-            if sh > 0 {
-                let _se = yamos_sqlite_exec(sh, srr.unwrap());
-                let _sc = yamos_sqlite_close(sh);
-            }
-        }
+        let _mg_r = yamos_exec_as("/bin/yamdbctl query --engine ysbase --database ysbase --sql-file " + sql_path, 0, 0, 0);
     }
     audit("SPID3RWEB_MIGRATE", "rev=" + rev + " migration=" + short_str(string(m["migration"]), 64));
 

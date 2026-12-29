@@ -519,17 +519,15 @@ def main() -> int:
 
             # 1. Mount YamFS on NVMe and launch DB + Web stack services
             ym = q.run_cmd("yamfs mkfs nvme0n1 /mnt/yamfs", wait_marker="PASS", timeout_s=30.0)
-            q.run_cmd("service start pg16d", wait_marker="service pg16d started", timeout_s=20.0)
-            q.run_cmd("service start mysqld", wait_marker="service mysqld started", timeout_s=20.0)
-            q.run_cmd("service start yamweb-app", wait_marker="service yamweb-app started", timeout_s=20.0)
-            q.run_cmd("service start yamweb", wait_marker="service yamweb started", timeout_s=20.0)
+            q.run_cmd("service start ysbased", wait_marker="service ysbased", timeout_s=20.0)
+            q.run_cmd("service start yamweb-app", wait_marker="service yamweb-app", timeout_s=20.0)
+            q.run_cmd("service start yamweb", wait_marker="service yamweb", timeout_s=20.0)
 
-            ready_pg = q.wait_log_contains("[PG16D] PostgreSQL 16.4 listening", 20.0)
-            ready_my = q.wait_log_contains("[MYSQLD] MySQL 8.4.3-YamOS listening", 20.0)
+            ready_ys = q.wait_log_contains("YSBASE_LISTENING", 20.0)
             ready_wa = q.wait_log_contains("YAMWEB_APP listening", 20.0)
             ready_yw = q.wait_log_contains("[YAMWEB] Master starting", 25.0)
-            record("yamfs_and_services", ("PASS" in ym) and ready_pg and ready_my and ready_wa and ready_yw,
-                   f"yamfs={'PASS' in ym} pg16d={ready_pg} mysqld={ready_my} app={ready_wa} yamweb={ready_yw}")
+            record("yamfs_and_services", ("PASS" in ym) and ready_ys and ready_wa and ready_yw,
+                   f"yamfs={'PASS' in ym} ysbased={ready_ys} app={ready_wa} yamweb={ready_yw}")
 
             # 1b. Phase 4: structured /proc/services health matches live process state
             svc_raw = q.run_cmd("cat /proc/services", wait_marker="# faults", timeout_s=15.0)
@@ -573,8 +571,7 @@ def main() -> int:
                 svc_row_ok("syslog", "running", "always", "1", "1") and
                 svc_row_ok("authd", "running", "always", "1", "1", "ready") and
                 svc_row_ok("shell", "running", "never", "1", "1") and
-                svc_row_ok("pg16d", "running", "on-failure", "0", "1", "ready") and
-                svc_row_ok("mysqld", "running", "on-failure", "0", "1", "ready") and
+                svc_row_ok("ysbased", "running", "always", "1", "1") and
                 svc_row_ok("yamweb-app", "running", "on-failure", "0", "1") and
                 svc_row_ok("yamweb", "running", "on-failure", "0", "1") and
                 svc_row_ok("telnetd", "skipped", "on-failure", "0", "0") and
@@ -582,7 +579,7 @@ def main() -> int:
             )
             record("proc_services_health_matches_live", services_ok,
                    f"rows={len(svc_rows)} httpd={svc_row_ok('httpd', 'running', 'always', '1', '1')} "
-                   f"pg16d={svc_row_ok('pg16d', 'running', 'on-failure', '0', '1', 'ready')} "
+                   f"ysbased={svc_row_ok('ysbased', 'running', 'always', '1', '1')} "
                    f"telnetd_skip={svc_rows.get('telnetd', [''] * 11)[10]}")
 
             # 1c. Phase 4 t5: /dev/fb0 device node clean on this boot (PASS or -ENODEV)
@@ -597,12 +594,12 @@ def main() -> int:
             record("spid3r_p9_selftest", "P9_SPID3R PASS" in sp9, sp9.strip().splitlines()[-1] if sp9.strip() else "empty")
 
             # 3. Declarative yamwebctl provisioning
-            ctl1 = q.run_cmd("/bin/yamwebctl site add api.example.com --app /bin/yamweb-app --db pg16 --tls acme",
+            ctl1 = q.run_cmd("/bin/yamwebctl site add api.example.com --app /bin/yamweb-app --db ysbase --tls acme",
                              wait_marker="YAMWEBCTL PASS", timeout_s=20.0)
             ctl2 = q.run_cmd("/bin/yamwebctl site list --json", wait_marker="api.example.com.toml", timeout_s=15.0)
-            ctl3 = q.run_cmd("/bin/yamwebctl db status --json", wait_marker="postgres_ok", timeout_s=20.0)
+            ctl3 = q.run_cmd("/bin/yamwebctl db status --json", wait_marker="ysbase_ok", timeout_s=20.0)
             record("yamwebctl_control_plane",
-                   ("YAMWEBCTL PASS" in ctl1) and ("api.example.com.toml" in ctl2) and ('"postgres_ok":true' in ctl3) and ('"mysql_ok":true' in ctl3),
+                   ("YAMWEBCTL PASS" in ctl1) and ("api.example.com.toml" in ctl2) and ('"ysbase_ok":true' in ctl3),
                    f"add={'YAMWEBCTL PASS' in ctl1} list={'api.example.com.toml' in ctl2} db_status={ctl3.strip()[-80:]}")
 
             # Background serial drain during host HTTP/HTTPS/ACME traffic
@@ -642,7 +639,7 @@ def main() -> int:
             sack, pack, sdata = recv_until_h2_streams(tls_s, [1, 3], timeout_s=8.0)
             tls_s.close()
             h2_ok = (alpn == "h2" and ver in ("TLSv1.3", "TLSv1.2") and sack and pack and
-                     b"YamWeb" in sdata[1] and b'"pg16":true' in sdata[3])
+                     b"YamWeb" in sdata[1] and b'"ysbase":true' in sdata[3])
             record("yamweb_tls13_h2_multiplex", h2_ok,
                    f"ver={ver} alpn={alpn} settings_ack={sack} ping_ack={pack} s1={len(sdata[1])} s3={len(sdata[3])}")
 
@@ -665,7 +662,7 @@ def main() -> int:
             ws_s.close()
 
             record("yamweb_proxy_acid_fastcgi_ws_sse",
-                   st_tx == 200 and tx_j.get("acid") == "committed" and tx_j.get("pg16_rows", 0) >= 1 and tx_j.get("mysql84_rows", 0) >= 1 and
+                   st_tx == 200 and tx_j.get("acid") == "committed" and tx_j.get("ysbase_rows", 0) >= 1 and
                    st_fc == 200 and b'"fastcgi"' in b_fc and
                    st_sse == 200 and "text/event-stream" in hsse.get("content-type", "") and ws_up_ok,
                    f"tx={tx_j} fcgi={st_fc} sse={st_sse} ws={ws_up_ok}")

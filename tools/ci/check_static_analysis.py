@@ -28,8 +28,6 @@ EXCLUDE_PREFIXES = (
     "src/os/drivers/",
     "src/os/lib/",
     "src/os/ports/",
-    "src/os/services/pg16d/",
-    "src/os/services/mysqld/",
 )
 
 BASE_FLAGS = [

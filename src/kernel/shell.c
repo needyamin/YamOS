@@ -2576,18 +2576,73 @@ static void cmd_install_package(const char *package) {
  * program exits.
  * ============================================================================ */
 static bool sh_run_program(char *line) {
-    const char *argv[17];
+    const char *argv[18];
     int argc = 0;
 
     char *p = line;
     while (*p && argc < 16) {
         while (*p == ' ' || *p == '\t') *p++ = 0;
         if (!*p) break;
-        argv[argc++] = p;
-        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p == '"' || *p == '\'') {
+            char q = *p++;
+            argv[argc++] = p;
+            while (*p && *p != q) p++;
+            if (*p == q) *p++ = 0;
+        } else {
+            argv[argc++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+        }
     }
     argv[argc] = NULL;
     if (argc == 0) return false;
+
+    /* Native YamOS CLI aliases (zero Linux compat) */
+    if (strcmp(argv[0], "git") == 0) {
+        argv[0] = "yamgit";
+    } else if (strcmp(argv[0], "ssh") == 0) {
+        argv[0] = "yamssh-cli";
+    } else if (strcmp(argv[0], "ssh-keygen") == 0 && argc < 17) {
+        for (int i = argc; i >= 1; i--) argv[i + 1] = argv[i];
+        argv[0] = "yamssh-cli";
+        argv[1] = "keygen";
+        argc += 1;
+        argv[argc] = NULL;
+    } else if ((strcmp(argv[0], "sftp") == 0 || strcmp(argv[0], "scp") == 0) && argc < 17) {
+        const char *sub = argv[0];
+        for (int i = argc; i >= 1; i--) argv[i + 1] = argv[i];
+        argv[0] = "yamssh-cli";
+        argv[1] = sub;
+        argc += 1;
+        argv[argc] = NULL;
+    } else if (strcmp(argv[0], "curl") == 0) {
+        argv[0] = "yamcurl";
+    } else if ((strcmp(argv[0], "tar") == 0 || strcmp(argv[0], "gzip") == 0 ||
+                strcmp(argv[0], "gunzip") == 0) && argc < 17) {
+        const char *sub = argv[0];
+        for (int i = argc; i >= 1; i--) argv[i + 1] = argv[i];
+        argv[0] = "yamtar";
+        argv[1] = sub;
+        argc += 1;
+        argv[argc] = NULL;
+    } else if (strcmp(argv[0], "edit") == 0 || strcmp(argv[0], "nano") == 0) {
+        argv[0] = "yamedit";
+    } else if (argc < 17 && (
+                strcmp(argv[0], "grep") == 0 || strcmp(argv[0], "find") == 0 ||
+                strcmp(argv[0], "diff") == 0 || strcmp(argv[0], "head") == 0 ||
+                strcmp(argv[0], "tail") == 0 || strcmp(argv[0], "wc") == 0 ||
+                strcmp(argv[0], "sort") == 0 || strcmp(argv[0], "uniq") == 0 ||
+                strcmp(argv[0], "dig") == 0 || strcmp(argv[0], "nslookup") == 0 ||
+                strcmp(argv[0], "sha256sum") == 0 || strcmp(argv[0], "sha1sum") == 0 ||
+                strcmp(argv[0], "cp") == 0 || strcmp(argv[0], "mv") == 0 ||
+                strcmp(argv[0], "rm") == 0 || strcmp(argv[0], "mkdir") == 0 ||
+                strcmp(argv[0], "chmod") == 0 || strcmp(argv[0], "env") == 0)) {
+        const char *sub = argv[0];
+        for (int i = argc; i >= 1; i--) argv[i + 1] = argv[i];
+        argv[0] = "yamutils";
+        argv[1] = sub;
+        argc += 1;
+        argv[argc] = NULL;
+    }
 
     char home_env[96];
     if (g_sh_logged_in)

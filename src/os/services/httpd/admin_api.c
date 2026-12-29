@@ -27,6 +27,7 @@
 #include "../../../sched/sched.h"
 #include "../../../sched/wait.h"
 #include "../../../security/audit.h"
+#include "../../../security/feature_policy.h"
 #include "../../../crypto/ed25519.h"
 #include "../../bin/service_manager.h"
 #include "../config/yamos_config.h"
@@ -189,7 +190,6 @@ static char g_ys_port_str[16];
 static char g_lim_str[16];
 static char g_off_str[16];
 static char g_db_engine[24];
-static char g_db_file[224];
 static char g_db_table[80];
 static char g_site_host[96];
 static char g_site_app[160];
@@ -1540,8 +1540,7 @@ static const char *svc_description(const char *name) {
     if (strcmp(name, "telnetd") == 0) return "Serial/TCP console daemon";
     if (strcmp(name, "yamssh") == 0) return "SSH server (Ed25519)";
     if (strcmp(name, "mtls-admin") == 0) return "mTLS admin listener";
-    if (strcmp(name, "pg16d") == 0) return "PostgreSQL 16 compatible engine";
-    if (strcmp(name, "mysqld") == 0) return "MySQL 8.4 compatible engine";
+    if (strcmp(name, "ysbased") == 0) return "YSBASE native SQL + RESP cache engine";
     if (strcmp(name, "yamd") == 0) return "DAG supervisor for yamd units";
     if (strcmp(name, "yamstackd") == 0) return "Lifecycle orchestrator (graph + jobs)";
     if (strcmp(name, "yamweb-app") == 0) return "Spid3rWeb per-site worker runtime";
@@ -1559,7 +1558,7 @@ static void svc_used_by_json(const char *name, jbuf_t *jb) {
     jb_ch(jb, '[');
     bool first = true;
     bool want_sites = strcmp(name, "yamweb") == 0 || strcmp(name, "yamweb-app") == 0 ||
-                      strcmp(name, "pg16d") == 0 || strcmp(name, "mysqld") == 0;
+                      strcmp(name, "ysbased") == 0;
     if (want_sites) {
         static char ubuf[2048];
         vfs_dirent_t de;
@@ -1578,8 +1577,7 @@ static void svc_used_by_json(const char *name, jbuf_t *jb) {
             if (!host[0]) continue;
             bool match = false;
             if (strcmp(name, "yamweb") == 0 || strcmp(name, "yamweb-app") == 0) match = true;
-            else if (strcmp(name, "pg16d") == 0 && strcmp(drv, "pg16") == 0) match = true;
-            else if (strcmp(name, "mysqld") == 0 && strcmp(drv, "mysql") == 0) match = true;
+            else if (strcmp(name, "ysbased") == 0 && strcmp(drv, "ysbase") == 0) match = true;
             if (!match) continue;
             char sid[96];
             usize si = 0;
@@ -1598,6 +1596,61 @@ static void svc_used_by_json(const char *name, jbuf_t *jb) {
         }
     }
     jb_ch(jb, ']');
+}
+
+static void handle_features_write_json(int fd, const char *status) {
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"mask\":"); jb_u64(&jb, feature_policy_get_mask());
+    jb_raw(&jb, ",\"preset\":"); jb_esc(&jb, feature_policy_preset_name());
+    jb_raw(&jb, ",\"features\":[");
+    for (int i = 0; i < (int)YAM_FEAT_COUNT; i++) {
+        const yam_feature_info_t *fi = feature_policy_info((yam_feature_id_t)i);
+        if (!fi) continue;
+        if (i > 0) jb_ch(&jb, ',');
+        jb_raw(&jb, "{\"key\":"); jb_esc(&jb, fi->key);
+        jb_raw(&jb, ",\"label\":"); jb_esc(&jb, fi->label);
+        jb_raw(&jb, ",\"category\":"); jb_esc(&jb, fi->category);
+        jb_raw(&jb, ",\"binaries\":"); jb_esc(&jb, fi->binaries);
+        jb_raw(&jb, ",\"enabled\":"); jb_bool(&jb, feature_policy_is_enabled(fi->id));
+        jb_raw(&jb, ",\"default_on\":"); jb_bool(&jb, fi->default_on);
+        jb_raw(&jb, ",\"outbound_risk\":"); jb_bool(&jb, fi->outbound_risk);
+        jb_raw(&jb, ",\"denied\":"); jb_u64(&jb, feature_policy_denied_count(fi->id));
+        jb_ch(&jb, '}');
+    }
+    jb_raw(&jb, "]}\n");
+    httpd_reply_json(fd, status, "", jb.buf, jb.len);
+}
+
+static void handle_features_get(int fd) {
+    handle_features_write_json(fd, "200 OK");
+}
+
+static void handle_features_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char preset[32];
+    preset[0] = 0;
+    if (json_get_str(req->body, "preset", preset, sizeof(preset)) && preset[0]) {
+        int rc = feature_policy_apply_preset(preset, 0, sess->uid);
+        if (rc < 0) {
+            reply_err(fd, "400 Bad Request", "preset must be 'production' or 'developer'");
+            return;
+        }
+        handle_features_write_json(fd, "200 OK");
+        return;
+    }
+    char fkey[64];
+    bool en = false;
+    if (!json_get_str(req->body, "feature", fkey, sizeof(fkey)) ||
+        !json_get_bool(req->body, "enabled", &en)) {
+        reply_err(fd, "400 Bad Request", "feature and enabled (bool), or preset, required");
+        return;
+    }
+    int rc = feature_policy_set(fkey, en, 0, sess->uid);
+    if (rc == -1) {
+        reply_err(fd, "404 Not Found", "unknown feature key");
+        return;
+    }
+    handle_features_write_json(fd, "200 OK");
 }
 
 static void handle_services_get(int fd) {
@@ -1665,14 +1718,12 @@ static int admin_active_site_count(void) {
     return count;
 }
 
-/* Phase N0 interim guard: stopping pg16d/mysqld/yamweb while sites are
- * configured requires force:true plus an explicit confirmation token
- * ("confirm":"STOP <service>"). Replaced by the N2 impact planner. */
+/* Guard: stopping ysbased/yamweb while sites are configured requires
+ * force:true plus an explicit confirmation token ("confirm":"STOP <service>"). */
 static bool admin_stop_allowed(const char *name, const httpd_req_t *req, int *site_count) {
     int n = admin_active_site_count();
     if (site_count) *site_count = n;
-    bool protected_svc = strcmp(name, "pg16d") == 0 ||
-                         strcmp(name, "mysqld") == 0 ||
+    bool protected_svc = strcmp(name, "ysbased") == 0 ||
                          strcmp(name, "yamweb") == 0;
     if (!protected_svc || n <= 0) return true;
     bool force = false;
@@ -4096,7 +4147,7 @@ static void handle_exec_post(int fd, admin_session_t *sess, const httpd_req_t *r
 }
 
 /* ============================================================================
- * YamDB Studio (SQLite 3 / PG16 / MySQL 8.4 / YSBASE) & Spid3rWeb Apps Manager
+ * YamDB Studio (YSBASE native SQL + RESP cache) & Spid3rWeb Apps Manager
  * ============================================================================ */
 
 static void ensure_dir_ok(const char *path) {
@@ -4434,16 +4485,6 @@ static bool has_suffix_ci(const char *s, const char *suf) {
     return true;
 }
 
-static bool db_path_allowed(const char *p, bool for_write) {
-    if (!admin_path_safe(p, for_write)) return false;
-    bool pfx_ok = (strncmp(p, "/var/lib/sqlite/", 16) == 0) ||
-                  (strncmp(p, "/mnt/yamfs/", 11) == 0) ||
-                  (strncmp(p, "/var/www/", 9) == 0) ||
-                  (strncmp(p, "/tmp/", 5) == 0);
-    if (!pfx_ok) return false;
-    return has_suffix_ci(p, ".db") || has_suffix_ci(p, ".sqlite");
-}
-
 static bool sql_ident_valid(const char *s) {
     if (!s || !s[0]) return false;
     usize n = strlen(s);
@@ -4486,8 +4527,7 @@ static bool snap_name_valid(const char *s) {
 }
 
 static bool db_engine_valid(const char *e) {
-    return strcmp(e, "sqlite") == 0 || strcmp(e, "pg16") == 0 ||
-           strcmp(e, "mysql") == 0 || strcmp(e, "ysbase") == 0;
+    return e && strcmp(e, "ysbase") == 0;
 }
 
 static bool toml_get_val(const char *toml, const char *key, char *out, usize cap) {
@@ -4526,7 +4566,7 @@ static bool toml_get_val(const char *toml, const char *key, char *out, usize cap
 static void ysbase_load_conf(char *host, usize hcap, u32 *port,
                              char *user, usize ucap, char *db, usize dcap) {
     strncpy(host, "127.0.0.1", hcap - 1); host[hcap - 1] = 0;
-    *port = 5433u;
+    *port = 5432u;
     strncpy(user, "ysbase", ucap - 1); user[ucap - 1] = 0;
     strncpy(db, "ysbase", dcap - 1); db[dcap - 1] = 0;
 
@@ -4592,10 +4632,6 @@ static bool file_exists_readable(const char *path) {
  * Phase N1 — per-site identity, secret path, port allocator & yamd unit wiring
  * ============================================================================ */
 static char g_unit_buf[4096];
-static char g_db_host[64];
-static char g_db_user[48];
-static char g_db_port[16];
-static char g_db_name[64];
 
 static bool admin_site_id_for(const char *host, char *out, usize cap) {
     if (!host || !host[0] || cap < 2) return false;
@@ -4626,80 +4662,6 @@ static bool admin_site_env_read_path(const char *host, char *out, usize cap) {
     if (file_exists_readable(leg)) { ksnprintf(out, cap, "%s", leg); return true; }
     ksnprintf(out, cap, "%s", sec);
     return true;
-}
-
-/* Phase N1: resolve explicit DB target for pg16/mysql queries.
- * Accepts "site": "<host>" (reads that site's TOML + 0600 secret env and stages
- * a temporary 0600 password file — never a raw --password argv), or an explicit
- * "database": "<name>" logical target. */
-static void admin_db_target_args(int is_body, const httpd_req_t *req, const char *engine,
-                                 const char **argv, int *argc) {
-    char site[96];
-    site[0] = 0;
-    if (is_body) (void)json_get_str(req->body, "site", site, sizeof(site));
-    else (void)query_get_param(req->query, "site", site, sizeof(site));
-    if (site[0] && site_host_valid(site)) {
-        char tp[192], sec[192];
-        ksnprintf(tp, sizeof(tp), "%s/%s.toml", ADMIN_SITES_DIR, site);
-        if (read_small_file(tp, g_unit_buf, sizeof(g_unit_buf)) > 0) {
-            char dbn[64], pass[96];
-            dbn[0] = 0;
-            pass[0] = 0;
-            if (!toml_get_val(g_unit_buf, "db_name", dbn, sizeof(dbn)) || !dbn[0]) {
-                char sid[64];
-                if (admin_site_id_for(site, sid, sizeof(sid))) ksnprintf(dbn, sizeof(dbn), "%s", sid);
-            }
-            if (!toml_get_val(g_unit_buf, "secrets_file", sec, sizeof(sec)) || !sec[0]) {
-                if (!admin_site_secret_path(site, sec, sizeof(sec))) sec[0] = 0;
-            }
-            ksnprintf(g_db_host, sizeof(g_db_host), "127.0.0.1");
-            ksnprintf(g_db_port, sizeof(g_db_port), "%s", strcmp(engine, "mysql") == 0 ? "3306" : "5432");
-            ksnprintf(g_db_user, sizeof(g_db_user), "%s", strcmp(engine, "mysql") == 0 ? "root" : "postgres");
-            if (sec[0] && read_small_file(sec, g_env_old, sizeof(g_env_old)) > 0) {
-                if (strcmp(engine, "mysql") == 0) {
-                    char v[48];
-                    if (env_lookup_key(g_env_old, "SPID3R_MYSQL_USER", v, sizeof(v)) && v[0]) ksnprintf(g_db_user, sizeof(g_db_user), "%s", v);
-                    if (env_lookup_key(g_env_old, "SPID3R_MYSQL_HOST", v, sizeof(v)) && v[0]) ksnprintf(g_db_host, sizeof(g_db_host), "%s", v);
-                    if (env_lookup_key(g_env_old, "SPID3R_MYSQL_PORT", v, sizeof(v)) && v[0]) ksnprintf(g_db_port, sizeof(g_db_port), "%s", v);
-                    if (env_lookup_key(g_env_old, "SPID3R_MYSQL_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-                    else if (env_lookup_key(g_env_old, "SPID3R_DB_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-                } else {
-                    char v[48];
-                    if (env_lookup_key(g_env_old, "SPID3R_PG_USER", v, sizeof(v)) && v[0]) ksnprintf(g_db_user, sizeof(g_db_user), "%s", v);
-                    if (env_lookup_key(g_env_old, "SPID3R_PG_HOST", v, sizeof(v)) && v[0]) ksnprintf(g_db_host, sizeof(g_db_host), "%s", v);
-                    if (env_lookup_key(g_env_old, "SPID3R_PG_PORT", v, sizeof(v)) && v[0]) ksnprintf(g_db_port, sizeof(g_db_port), "%s", v);
-                    if (env_lookup_key(g_env_old, "SPID3R_PG_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-                    else if (env_lookup_key(g_env_old, "SPID3R_DB_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-                }
-            }
-            secure_zero(g_env_old, sizeof(g_env_old));
-            ksnprintf(g_db_name, sizeof(g_db_name), "%s", dbn[0] ? dbn : "yamos");
-            argv[(*argc)++] = "--host"; argv[(*argc)++] = g_db_host;
-            argv[(*argc)++] = "--port"; argv[(*argc)++] = g_db_port;
-            argv[(*argc)++] = "--user"; argv[(*argc)++] = g_db_user;
-            argv[(*argc)++] = "--database"; argv[(*argc)++] = g_db_name;
-            if (pass[0] && write_whole_file(ADMIN_TMP_PWFILE, pass, strlen(pass))) {
-                (void)sys_chmod(ADMIN_TMP_PWFILE, 0600);
-                argv[(*argc)++] = "--password-file"; argv[(*argc)++] = ADMIN_TMP_PWFILE;
-            }
-            secure_zero(pass, sizeof(pass));
-            return;
-        }
-    }
-    char dbn[64];
-    dbn[0] = 0;
-    if (is_body) (void)json_get_str(req->body, "database", dbn, sizeof(dbn));
-    else (void)query_get_param(req->query, "database", dbn, sizeof(dbn));
-    if (dbn[0] && sql_ident_valid(dbn)) {
-        ksnprintf(g_db_host, sizeof(g_db_host), "127.0.0.1");
-        ksnprintf(g_db_port, sizeof(g_db_port), "%s", strcmp(engine, "mysql") == 0 ? "3306" : "5432");
-        ksnprintf(g_db_user, sizeof(g_db_user), "%s", strcmp(engine, "mysql") == 0 ? "root" : "postgres");
-        ksnprintf(g_db_name, sizeof(g_db_name), "%s", dbn);
-        argv[(*argc)++] = "--host"; argv[(*argc)++] = g_db_host;
-        argv[(*argc)++] = "--port"; argv[(*argc)++] = g_db_port;
-        argv[(*argc)++] = "--user"; argv[(*argc)++] = g_db_user;
-        argv[(*argc)++] = "--database"; argv[(*argc)++] = g_db_name;
-    }
 }
 
 /* ============================================================================
@@ -4736,95 +4698,14 @@ static bool admin_json_span_copy(jbuf_t *jb, const char *start) {
     return true;
 }
 
-static char g_urn_engine[24];
 static char g_urn_name[64];
-static char g_urn_path[224];
-static char g_urn_host[96];
-static char g_urn_sid[64];
-static char g_urn_own[24];
 static char g_env_prev[ADMIN_ENV_MAX + 1];
 static char g_sql_gated_db[64];
 
-static bool admin_db_urn_resolve(const char *urn) {
-    g_urn_engine[0] = 0; g_urn_name[0] = 0; g_urn_path[0] = 0;
-    g_urn_host[0] = 0; g_urn_sid[0] = 0; g_urn_own[0] = 0;
-    if (!urn || !urn[0]) return false;
-    char body[192];
-    ksnprintf(body, sizeof(body), "{\"db_urn\":\"%s\"}", urn);
-    int n = admin_stack_build("db.resolve", "", 0, "", body);
-    if (n <= 0 || (usize)n >= sizeof(g_stack_req)) return false;
-    i64 r = admin_stackd_raw(g_stack_req, 1500);
-    if (r <= 0) return false;
-    if (!json_get_str(g_stack_resp, "name", g_urn_name, sizeof(g_urn_name)) || !g_urn_name[0]) return false;
-    (void)json_get_str(g_stack_resp, "engine", g_urn_engine, sizeof(g_urn_engine));
-    (void)json_get_str(g_stack_resp, "db_path", g_urn_path, sizeof(g_urn_path));
-    (void)json_get_str(g_stack_resp, "host", g_urn_host, sizeof(g_urn_host));
-    (void)json_get_str(g_stack_resp, "site_id", g_urn_sid, sizeof(g_urn_sid));
-    (void)json_get_str(g_stack_resp, "ownership", g_urn_own, sizeof(g_urn_own));
-    return g_urn_engine[0] != 0;
-}
-
-/* Fill pg16/mysql connection args from site or standalone DB secrets. */
-static void admin_db_args_from_secrets(const char *engine, const char *name, const char *host,
-                                       const char *sid, const char **argv, int *argc) {
-    char sec[192];
-    char pass[96];
-    sec[0] = 0; pass[0] = 0;
-    ksnprintf(g_db_host, sizeof(g_db_host), "127.0.0.1");
-    ksnprintf(g_db_port, sizeof(g_db_port), "%s", strcmp(engine, "mysql") == 0 ? "3306" : "5432");
-    ksnprintf(g_db_user, sizeof(g_db_user), "%s", strcmp(engine, "mysql") == 0 ? "root" : "postgres");
-    ksnprintf(g_db_name, sizeof(g_db_name), "%s", (name && name[0]) ? name : "yamos");
-    if (host && host[0]) {
-        char tp[192];
-        ksnprintf(tp, sizeof(tp), "%s/%s.toml", ADMIN_SITES_DIR, host);
-        if (read_small_file(tp, g_unit_buf, sizeof(g_unit_buf)) > 0) {
-            if (!toml_get_val(g_unit_buf, "secrets_file", sec, sizeof(sec)) || !sec[0]) {
-                if (!admin_site_secret_path(host, sec, sizeof(sec))) sec[0] = 0;
-            }
-        }
-    }
-    if (!sec[0] && sid && sid[0]) {
-        ksnprintf(sec, sizeof(sec), "%s/%s.env", ADMIN_SITE_SECRETS_DIR, sid);
-    }
-    if (!sec[0] || !file_exists_readable(sec)) {
-        ksnprintf(sec, sizeof(sec), "/etc/yamos/secrets/dbs/%s.env", g_db_name);
-    }
-    if (file_exists_readable(sec) && read_small_file(sec, g_env_old, sizeof(g_env_old)) > 0) {
-        char v[48];
-        if (strcmp(engine, "mysql") == 0) {
-            if (env_lookup_key(g_env_old, "DB_USER", v, sizeof(v)) && v[0]) ksnprintf(g_db_user, sizeof(g_db_user), "%s", v);
-            else if (env_lookup_key(g_env_old, "SPID3R_MYSQL_USER", v, sizeof(v)) && v[0]) ksnprintf(g_db_user, sizeof(g_db_user), "%s", v);
-            if (env_lookup_key(g_env_old, "SPID3R_MYSQL_HOST", v, sizeof(v)) && v[0]) ksnprintf(g_db_host, sizeof(g_db_host), "%s", v);
-            if (env_lookup_key(g_env_old, "SPID3R_MYSQL_PORT", v, sizeof(v)) && v[0]) ksnprintf(g_db_port, sizeof(g_db_port), "%s", v);
-            if (env_lookup_key(g_env_old, "DB_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-            else if (env_lookup_key(g_env_old, "SPID3R_MYSQL_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-            else if (env_lookup_key(g_env_old, "SPID3R_DB_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-        } else {
-            if (env_lookup_key(g_env_old, "DB_USER", v, sizeof(v)) && v[0]) ksnprintf(g_db_user, sizeof(g_db_user), "%s", v);
-            else if (env_lookup_key(g_env_old, "SPID3R_PG_USER", v, sizeof(v)) && v[0]) ksnprintf(g_db_user, sizeof(g_db_user), "%s", v);
-            if (env_lookup_key(g_env_old, "SPID3R_PG_HOST", v, sizeof(v)) && v[0]) ksnprintf(g_db_host, sizeof(g_db_host), "%s", v);
-            if (env_lookup_key(g_env_old, "SPID3R_PG_PORT", v, sizeof(v)) && v[0]) ksnprintf(g_db_port, sizeof(g_db_port), "%s", v);
-            if (env_lookup_key(g_env_old, "DB_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-            else if (env_lookup_key(g_env_old, "SPID3R_PG_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-            else if (env_lookup_key(g_env_old, "SPID3R_DB_PASSWORD", pass, sizeof(pass)) && pass[0]) { /* ok */ }
-        }
-    }
-    secure_zero(g_env_old, sizeof(g_env_old));
-    argv[(*argc)++] = "--host"; argv[(*argc)++] = g_db_host;
-    argv[(*argc)++] = "--port"; argv[(*argc)++] = g_db_port;
-    argv[(*argc)++] = "--user"; argv[(*argc)++] = g_db_user;
-    argv[(*argc)++] = "--database"; argv[(*argc)++] = g_db_name;
-    if (pass[0] && write_whole_file(ADMIN_TMP_PWFILE, pass, strlen(pass))) {
-        (void)sys_chmod(ADMIN_TMP_PWFILE, 0600);
-        argv[(*argc)++] = "--password-file"; argv[(*argc)++] = ADMIN_TMP_PWFILE;
-    }
-    secure_zero(pass, sizeof(pass));
-}
-
 static const char *admin_env_protected_keys[] = {
-    "SPID3R_DB_DRIVER", "SPID3R_DB_NAME", "SPID3R_DB_PATH", "SPID3R_PG_DATABASE",
-    "SPID3R_MYSQL_DATABASE", "SPID3R_PG_HOST", "SPID3R_PG_PORT", "SPID3R_PG_USER",
-    "SPID3R_MYSQL_HOST", "SPID3R_MYSQL_PORT", "SPID3R_MYSQL_USER", NULL
+    "SPID3R_DB_DRIVER", "SPID3R_DB_NAME", "SPID3R_YSBASE_HOST", "SPID3R_YSBASE_PORT",
+    "SPID3R_YSBASE_RESP_PORT", "SPID3R_YSBASE_USER", "SPID3R_YSBASE_DATABASE",
+    "SPID3R_YSBASE_MODE", NULL
 };
 
 static bool admin_env_binding_check(const char *incoming, const char *old_env,
@@ -4941,7 +4822,7 @@ static void admin_pre_ddl_snapshot(const char *db_name) {
 }
 
 static void handle_db_status(int fd) {
-    u32 yport = 5433u;
+    u32 yport = 5432u;
     ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yport,
                      g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
     ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yport);
@@ -4954,18 +4835,7 @@ static void handle_db_status(int fd) {
     argv[argc++] = "--ysbase-port"; argv[argc++] = g_ys_port_str;
     argv[argc++] = "--ysbase-user"; argv[argc++] = g_ys_user;
     argv[argc++] = "--ysbase-db";   argv[argc++] = g_ys_db;
-    int pg_idx = yam_service_find("pg16d");
-    yam_service_status_t pg_st;
-    memset(&pg_st, 0, sizeof(pg_st));
-    if (pg_idx < 0 || !yam_service_status(pg_idx, &pg_st) || strcmp(pg_st.state, "running") != 0) {
-        argv[argc++] = "--skip-pg16";
-    }
-    int my_idx = yam_service_find("mysqld");
-    yam_service_status_t my_st;
-    memset(&my_st, 0, sizeof(my_st));
-    if (my_idx < 0 || !yam_service_status(my_idx, &my_st) || strcmp(my_st.state, "running") != 0) {
-        argv[argc++] = "--skip-mysql";
-    }
+    argv[argc++] = "--resp-port";   argv[argc++] = "6379";
     argv[argc] = NULL;
     bool to = false;
     (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
@@ -4974,18 +4844,18 @@ static void handle_db_status(int fd) {
 
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
-    jb_raw(&jb, "{\"services\":{\"pg16d\":"); svc_status_json(&jb, "pg16d");
-    jb_raw(&jb, ",\"mysqld\":"); svc_status_json(&jb, "mysqld");
+    jb_raw(&jb, "{\"services\":{\"ysbased\":"); svc_status_json(&jb, "ysbased");
     jb_raw(&jb, "},\"yamfs_mounted\":"); jb_bool(&jb, yamfs_is_mounted());
     jb_raw(&jb, ",\"ysbase_profile\":{\"host\":"); jb_esc(&jb, g_ys_host);
     jb_raw(&jb, ",\"port\":"); jb_u64(&jb, (u64)yport);
+    jb_raw(&jb, ",\"resp_port\":6379");
     jb_raw(&jb, ",\"user\":"); jb_esc(&jb, g_ys_user);
     jb_raw(&jb, ",\"database\":"); jb_esc(&jb, g_ys_db);
     jb_raw(&jb, ",\"has_password\":"); jb_bool(&jb, file_exists_readable(ADMIN_YSBASE_SECRET));
     jb_raw(&jb, ",\"secrets_file\":\"" ADMIN_YSBASE_SECRET "\"}");
     jb_raw(&jb, ",\"probe\":");
     if (have_json) jb_raw(&jb, g_db_out);
-    else jb_raw(&jb, "{\"ok\":false,\"sqlite_ok\":false,\"sqlite_dbs\":[],\"pg16\":{\"up\":false,\"port\":5432,\"version\":\"\",\"shm\":\"\"},\"mysql\":{\"up\":false,\"port\":3306,\"version\":\"\",\"shm\":\"\"},\"ysbase\":{\"up\":false,\"version\":\"\"}}");
+    else jb_raw(&jb, "{\"ok\":false,\"engine\":\"ysbase\",\"ysbase\":{\"up\":false,\"host\":\"127.0.0.1\",\"port\":5432,\"resp_up\":false,\"resp_port\":6379,\"version\":\"\",\"databases\":[]}}");
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
 }
@@ -5002,8 +4872,8 @@ static void handle_db_setup(int fd, admin_session_t *sess, const httpd_req_t *re
             reply_err(fd, "400 Bad Request", "engine required");
             return;
         }
-        if (strcmp(g_s2, "pg16d") != 0 && strcmp(g_s2, "mysqld") != 0) {
-            reply_err(fd, "400 Bad Request", "engine must be pg16d or mysqld");
+        if (strcmp(g_s2, "ysbased") != 0) {
+            reply_err(fd, "400 Bad Request", "engine must be ysbased");
             return;
         }
         int rc = 0;
@@ -5036,42 +4906,48 @@ static void handle_db_setup(int fd, admin_session_t *sess, const httpd_req_t *re
         return;
     }
 
-    if (strcmp(g_s1, "sqlite_create") == 0) {
-        if (!json_get_str(req->body, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
-            reply_err(fd, "400 Bad Request", "db path required");
+    if (strcmp(g_s1, "ysbase_create") == 0) {
+        if (!json_get_str(req->body, "name", g_s2, sizeof(g_s2)) &&
+            !json_get_str(req->body, "db", g_s2, sizeof(g_s2))) {
+            reply_err(fd, "400 Bad Request", "database name required");
             return;
         }
-        if (!db_path_allowed(g_db_file, true)) {
-            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
+        if (!sql_ident_valid(g_s2) || strcmp(g_s2, "_yamos_stack") == 0) {
+            reply_err(fd, "400 Bad Request", "Invalid or reserved database name");
             return;
         }
-        ensure_dir_ok("/var");
-        ensure_dir_ok("/var/lib");
-        ensure_dir_ok("/var/lib/sqlite");
+        u32 yp = 5432u;
+        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
         g_s3[0] = 0;
         (void)json_get_str(req->body, "seed", g_s3, sizeof(g_s3));
-        const char *argv[10];
+        const char *argv[16];
         int argc = 0;
         argv[argc++] = "yamdbctl";
-        argv[argc++] = "init";
-        argv[argc++] = "--engine";
-        argv[argc++] = "sqlite";
-        argv[argc++] = "--db";
-        argv[argc++] = g_db_file;
+        argv[argc++] = "db";
+        argv[argc++] = "create";
+        argv[argc++] = g_s2;
+        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
         if (strcmp(g_s3, "spid3rweb") == 0) {
             argv[argc++] = "--seed";
             argv[argc++] = "spid3rweb";
         }
+        if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
+            argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
+        }
         argv[argc] = NULL;
         bool to = false;
         i32 ec = run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
-                                 g_db_out, sizeof(g_db_out), 5000ULL, &to);
-        audit_log("ADMIN_DB_INIT", 0, sess->uid, g_db_file);
+                                 g_db_out, sizeof(g_db_out), 6000ULL, &to);
+        audit_log("ADMIN_DB_INIT", 0, sess->uid, g_s2);
         if (g_db_out[0] == '{') {
             httpd_reply_json(fd, ec == 0 ? "200 OK" : "500 Internal Server Error",
                              "", g_db_out, strlen(g_db_out));
         } else {
-            reply_err(fd, "500 Internal Server Error", "yamdbctl init failed");
+            reply_err(fd, "500 Internal Server Error", "yamdbctl db create failed");
         }
         return;
     }
@@ -5082,7 +4958,7 @@ static void handle_db_setup(int fd, admin_session_t *sess, const httpd_req_t *re
             reply_err(fd, "400 Bad Request", "Valid host required");
             return;
         }
-        i64 port = 5433;
+        i64 port = 5432;
         (void)json_get_i64(req->body, "port", &port);
         if (port < 1 || port > 65535) {
             reply_err(fd, "400 Bad Request", "port must be 1..65535");
@@ -5171,8 +5047,8 @@ static void handle_databases_catalog(int fd, const httpd_req_t *req) {
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
     jb_raw(&jb, "{\"ok\":true,\"catalogs\":{");
-    static const char *engines[3] = { "pg16", "mysql", "sqlite" };
-    for (int e = 0; e < 3; e++) {
+    static const char *engines[1] = { "ysbase" };
+    for (int e = 0; e < 1; e++) {
         const char *argv[] = { "yamdbctl", "db", "list", "--engine", engines[e], NULL };
         bool to = false;
         i32 ec = run_bin_capture("yamdbctl", 5, argv, ADMIN_DB_OUT_PATH,
@@ -5241,66 +5117,53 @@ static void handle_databases_catalog(int fd, const httpd_req_t *req) {
 }
 
 static void handle_db_tables(int fd, const httpd_req_t *req) {
-    if (!query_get_param(req->query, "engine", g_db_engine, sizeof(g_db_engine))) {
-        strcpy(g_db_engine, "sqlite");
+    if (!query_get_param(req->query, "engine", g_db_engine, sizeof(g_db_engine)) || !g_db_engine[0]) {
+        strcpy(g_db_engine, "ysbase");
     }
     if (!db_engine_valid(g_db_engine)) {
-        reply_err(fd, "400 Bad Request", "Invalid engine");
+        reply_err(fd, "400 Bad Request", "Only ysbase engine is supported");
         return;
     }
     char urn[128];
     bool have_urn = false;
     urn[0] = 0;
     if (query_get_param(req->query, "db_urn", urn, sizeof(urn)) && urn[0]) {
-        if (!admin_urn_ok(urn) || !admin_db_urn_resolve(urn)) { reply_err(fd, "404 Not Found", "db_not_found"); return; }
-        ksnprintf(g_db_engine, sizeof(g_db_engine), "%s", g_urn_engine);
-        if (!db_engine_valid(g_db_engine)) { reply_err(fd, "400 Bad Request", "Invalid engine"); return; }
-        have_urn = true;
+        if (strncmp(urn, "urn:yamos:db:", 13) == 0 && sql_ident_valid(urn + 13)) {
+            ksnprintf(g_urn_name, sizeof(g_urn_name), "%s", urn + 13);
+            have_urn = true;
+        } else {
+            reply_err(fd, "400 Bad Request", "Invalid db_urn");
+            return;
+        }
     }
-    const char *argv[32];
+    u32 yp = 5432u;
+    ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                     g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+    if (have_urn && g_urn_name[0]) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_urn_name);
+    } else if (query_get_param(req->query, "database", g_s3, sizeof(g_s3)) && sql_ident_valid(g_s3)) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_s3);
+    } else if (query_get_param(req->query, "db", g_s3, sizeof(g_s3)) && sql_ident_valid(g_s3)) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_s3);
+    }
+    ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
+    const char *argv[20];
     int argc = 0;
     argv[argc++] = "yamdbctl";
     argv[argc++] = "tables";
-    argv[argc++] = "--engine";
-    argv[argc++] = g_db_engine;
-    bool db_target_pw = false;
-
-    if (strcmp(g_db_engine, "sqlite") == 0) {
-        if (have_urn) {
-            ksnprintf(g_db_file, sizeof(g_db_file), "%s", g_urn_path);
-        } else if (!query_get_param(req->query, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
-            strcpy(g_db_file, "/var/lib/sqlite/yamos.db");
-        }
-        if (!db_path_allowed(g_db_file, false)) {
-            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
-            return;
-        }
-        argv[argc++] = "--db";
-        argv[argc++] = g_db_file;
-    } else if (strcmp(g_db_engine, "pg16") == 0 || strcmp(g_db_engine, "mysql") == 0) {
-        if (have_urn) admin_db_args_from_secrets(g_db_engine, g_urn_name, g_urn_host, g_urn_sid, argv, &argc);
-        else admin_db_target_args(0, req, g_db_engine, argv, &argc);
-        db_target_pw = true;
-    } else if (strcmp(g_db_engine, "ysbase") == 0) {
-        u32 yp = 5433u;
-        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
-                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
-        if (have_urn && g_urn_name[0]) ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_urn_name);
-        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
-        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
-        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
-        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
-        argv[argc++] = "--database"; argv[argc++] = g_ys_db;
-        if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
-            argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
-        }
+    argv[argc++] = "--engine"; argv[argc++] = "ysbase";
+    argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+    argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+    argv[argc++] = "--user"; argv[argc++] = g_ys_user;
+    argv[argc++] = "--database"; argv[argc++] = g_ys_db;
+    if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
+        argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
     }
     argv[argc] = NULL;
 
     bool to = false;
     (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
                           g_db_out, sizeof(g_db_out), 6000ULL, &to);
-    if (db_target_pw) (void)sys_unlink(ADMIN_TMP_PWFILE);
     if (g_db_out[0] == '{') {
         httpd_reply_json(fd, "200 OK", "", g_db_out, strlen(g_db_out));
     } else {
@@ -5309,11 +5172,11 @@ static void handle_db_tables(int fd, const httpd_req_t *req) {
 }
 
 static void handle_db_browse(int fd, const httpd_req_t *req) {
-    if (!query_get_param(req->query, "engine", g_db_engine, sizeof(g_db_engine))) {
-        strcpy(g_db_engine, "sqlite");
+    if (!query_get_param(req->query, "engine", g_db_engine, sizeof(g_db_engine)) || !g_db_engine[0]) {
+        strcpy(g_db_engine, "ysbase");
     }
     if (!db_engine_valid(g_db_engine)) {
-        reply_err(fd, "400 Bad Request", "Invalid engine");
+        reply_err(fd, "400 Bad Request", "Only ysbase engine is supported");
         return;
     }
     if (!query_get_param(req->query, "table", g_db_table, sizeof(g_db_table)) ||
@@ -5328,56 +5191,45 @@ static void handle_db_browse(int fd, const httpd_req_t *req) {
     bool have_urn = false;
     urn[0] = 0;
     if (query_get_param(req->query, "db_urn", urn, sizeof(urn)) && urn[0]) {
-        if (!admin_urn_ok(urn) || !admin_db_urn_resolve(urn)) { reply_err(fd, "404 Not Found", "db_not_found"); return; }
-        ksnprintf(g_db_engine, sizeof(g_db_engine), "%s", g_urn_engine);
-        if (!db_engine_valid(g_db_engine)) { reply_err(fd, "400 Bad Request", "Invalid engine"); return; }
-        have_urn = true;
+        if (strncmp(urn, "urn:yamos:db:", 13) == 0 && sql_ident_valid(urn + 13)) {
+            ksnprintf(g_urn_name, sizeof(g_urn_name), "%s", urn + 13);
+            have_urn = true;
+        } else {
+            reply_err(fd, "400 Bad Request", "Invalid db_urn");
+            return;
+        }
     }
-    const char *argv[32];
+    u32 yp = 5432u;
+    ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                     g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+    if (have_urn && g_urn_name[0]) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_urn_name);
+    } else if (query_get_param(req->query, "database", g_s3, sizeof(g_s3)) && sql_ident_valid(g_s3)) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_s3);
+    } else if (query_get_param(req->query, "db", g_s3, sizeof(g_s3)) && sql_ident_valid(g_s3)) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_s3);
+    }
+    ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
+    const char *argv[24];
     int argc = 0;
     argv[argc++] = "yamdbctl";
     argv[argc++] = "browse";
-    argv[argc++] = "--engine"; argv[argc++] = g_db_engine;
+    argv[argc++] = "--engine"; argv[argc++] = "ysbase";
     argv[argc++] = "--table";  argv[argc++] = g_db_table;
     argv[argc++] = "--limit";  argv[argc++] = g_lim_str;
     argv[argc++] = "--offset"; argv[argc++] = g_off_str;
-    bool db_target_pw = false;
-
-    if (strcmp(g_db_engine, "sqlite") == 0) {
-        if (have_urn) {
-            ksnprintf(g_db_file, sizeof(g_db_file), "%s", g_urn_path);
-        } else if (!query_get_param(req->query, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
-            strcpy(g_db_file, "/var/lib/sqlite/yamos.db");
-        }
-        if (!db_path_allowed(g_db_file, false)) {
-            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
-            return;
-        }
-        argv[argc++] = "--db"; argv[argc++] = g_db_file;
-    } else if (strcmp(g_db_engine, "pg16") == 0 || strcmp(g_db_engine, "mysql") == 0) {
-        if (have_urn) admin_db_args_from_secrets(g_db_engine, g_urn_name, g_urn_host, g_urn_sid, argv, &argc);
-        else admin_db_target_args(0, req, g_db_engine, argv, &argc);
-        db_target_pw = true;
-    } else if (strcmp(g_db_engine, "ysbase") == 0) {
-        u32 yp = 5433u;
-        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
-                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
-        if (have_urn && g_urn_name[0]) ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_urn_name);
-        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
-        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
-        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
-        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
-        argv[argc++] = "--database"; argv[argc++] = g_ys_db;
-        if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
-            argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
-        }
+    argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+    argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+    argv[argc++] = "--user"; argv[argc++] = g_ys_user;
+    argv[argc++] = "--database"; argv[argc++] = g_ys_db;
+    if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
+        argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
     }
     argv[argc] = NULL;
 
     bool to = false;
     (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
                           g_db_out, sizeof(g_db_out), 6000ULL, &to);
-    if (db_target_pw) (void)sys_unlink(ADMIN_TMP_PWFILE);
     if (g_db_out[0] == '{') {
         httpd_reply_json(fd, "200 OK", "", g_db_out, strlen(g_db_out));
     } else {
@@ -5386,11 +5238,11 @@ static void handle_db_browse(int fd, const httpd_req_t *req) {
 }
 
 static void handle_db_query(int fd, admin_session_t *sess, const httpd_req_t *req) {
-    if (!json_get_str(req->body, "engine", g_db_engine, sizeof(g_db_engine))) {
-        strcpy(g_db_engine, "sqlite");
+    if (!json_get_str(req->body, "engine", g_db_engine, sizeof(g_db_engine)) || !g_db_engine[0]) {
+        strcpy(g_db_engine, "ysbase");
     }
     if (!db_engine_valid(g_db_engine)) {
-        reply_err(fd, "400 Bad Request", "Invalid engine");
+        reply_err(fd, "400 Bad Request", "Only ysbase engine is supported");
         return;
     }
     if (!json_get_str(req->body, "sql", g_sql_in, sizeof(g_sql_in)) || !g_sql_in[0]) {
@@ -5407,66 +5259,43 @@ static void handle_db_query(int fd, admin_session_t *sess, const httpd_req_t *re
     bool have_urn = false;
     urn[0] = 0; imp_dbname[0] = 0;
     if (json_get_str(req->body, "db_urn", urn, sizeof(urn)) && urn[0]) {
-        if (!admin_urn_ok(urn) || !admin_db_urn_resolve(urn)) { reply_err(fd, "404 Not Found", "db_not_found"); return; }
-        ksnprintf(g_db_engine, sizeof(g_db_engine), "%s", g_urn_engine);
-        if (!db_engine_valid(g_db_engine)) { reply_err(fd, "400 Bad Request", "Invalid engine"); return; }
-        have_urn = true;
-    }
-    if (have_urn) {
-        ksnprintf(imp_dbname, sizeof(imp_dbname), "%s", g_urn_name);
-    } else if (json_get_str(req->body, "database", imp_dbname, sizeof(imp_dbname)) && imp_dbname[0]) {
-        /* explicit database target */
-    } else if (strcmp(g_db_engine, "sqlite") == 0) {
-        char dbf[224];
-        if (json_get_str(req->body, "db", dbf, sizeof(dbf)) && dbf[0]) {
-            const char *base = dbf;
-            for (const char *bp = dbf; *bp; bp++) { if (*bp == '/') base = bp + 1; }
-            usize bl = strlen(base);
-            if (bl > 3 && strcmp(base + bl - 3, ".db") == 0) bl -= 3;
-            if (bl >= sizeof(imp_dbname)) bl = sizeof(imp_dbname) - 1;
-            memcpy(imp_dbname, base, bl);
-            imp_dbname[bl] = 0;
+        if (strncmp(urn, "urn:yamos:db:", 13) == 0 && sql_ident_valid(urn + 13)) {
+            ksnprintf(g_urn_name, sizeof(g_urn_name), "%s", urn + 13);
+            have_urn = true;
+        } else {
+            reply_err(fd, "400 Bad Request", "Invalid db_urn");
+            return;
         }
+    }
+    u32 yp = 5432u;
+    ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
+                     g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
+    if (have_urn && g_urn_name[0]) {
+        ksnprintf(imp_dbname, sizeof(imp_dbname), "%s", g_urn_name);
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_urn_name);
+    } else if (json_get_str(req->body, "database", imp_dbname, sizeof(imp_dbname)) && sql_ident_valid(imp_dbname)) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", imp_dbname);
+    } else if (json_get_str(req->body, "db", imp_dbname, sizeof(imp_dbname)) && sql_ident_valid(imp_dbname)) {
+        ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", imp_dbname);
+    } else {
+        ksnprintf(imp_dbname, sizeof(imp_dbname), "%s", g_ys_db);
     }
     if (!admin_sql_gate(fd, sess, req, urn, imp_dbname)) return;
     if (g_sql_gated_db[0]) admin_pre_ddl_snapshot(g_sql_gated_db);
 
-    const char *argv[32];
+    ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
+    const char *argv[24];
     int argc = 0;
     argv[argc++] = "yamdbctl";
     argv[argc++] = "query";
-    argv[argc++] = "--engine"; argv[argc++] = g_db_engine;
+    argv[argc++] = "--engine"; argv[argc++] = "ysbase";
     argv[argc++] = "--sql-file"; argv[argc++] = ADMIN_SQL_IN_PATH;
-    bool db_target_pw = false;
-
-    if (strcmp(g_db_engine, "sqlite") == 0) {
-        if (have_urn) {
-            ksnprintf(g_db_file, sizeof(g_db_file), "%s", g_urn_path);
-        } else if (!json_get_str(req->body, "db", g_db_file, sizeof(g_db_file)) || !g_db_file[0]) {
-            strcpy(g_db_file, "/var/lib/sqlite/yamos.db");
-        }
-        if (!db_path_allowed(g_db_file, true)) {
-            reply_err(fd, "403 Forbidden", "Invalid or disallowed SQLite path");
-            return;
-        }
-        argv[argc++] = "--db"; argv[argc++] = g_db_file;
-    } else if (strcmp(g_db_engine, "pg16") == 0 || strcmp(g_db_engine, "mysql") == 0) {
-        if (have_urn) admin_db_args_from_secrets(g_db_engine, g_urn_name, g_urn_host, g_urn_sid, argv, &argc);
-        else admin_db_target_args(1, req, g_db_engine, argv, &argc);
-        db_target_pw = true;
-    } else if (strcmp(g_db_engine, "ysbase") == 0) {
-        u32 yp = 5433u;
-        ysbase_load_conf(g_ys_host, sizeof(g_ys_host), &yp,
-                         g_ys_user, sizeof(g_ys_user), g_ys_db, sizeof(g_ys_db));
-        if (have_urn && g_urn_name[0]) ksnprintf(g_ys_db, sizeof(g_ys_db), "%s", g_urn_name);
-        ksnprintf(g_ys_port_str, sizeof(g_ys_port_str), "%u", (unsigned)yp);
-        argv[argc++] = "--host"; argv[argc++] = g_ys_host;
-        argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
-        argv[argc++] = "--user"; argv[argc++] = g_ys_user;
-        argv[argc++] = "--database"; argv[argc++] = g_ys_db;
-        if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
-            argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
-        }
+    argv[argc++] = "--host"; argv[argc++] = g_ys_host;
+    argv[argc++] = "--port"; argv[argc++] = g_ys_port_str;
+    argv[argc++] = "--user"; argv[argc++] = g_ys_user;
+    argv[argc++] = "--database"; argv[argc++] = g_ys_db;
+    if (file_exists_readable(ADMIN_YSBASE_SECRET)) {
+        argv[argc++] = "--password-file"; argv[argc++] = ADMIN_YSBASE_SECRET;
     }
     argv[argc] = NULL;
 
@@ -5478,8 +5307,7 @@ static void handle_db_query(int fd, admin_session_t *sess, const httpd_req_t *re
     (void)run_bin_capture("yamdbctl", argc, argv, ADMIN_DB_OUT_PATH,
                           g_db_out, sizeof(g_db_out), 6000ULL, &to);
     (void)sys_unlink(ADMIN_SQL_IN_PATH);
-    if (db_target_pw) (void)sys_unlink(ADMIN_TMP_PWFILE);
-    audit_log("ADMIN_DB_QUERY", 0, sess->uid, g_db_engine);
+    audit_log("ADMIN_DB_QUERY", 0, sess->uid, "ysbase");
 
     if (g_db_out[0] == '{') {
         httpd_reply_json(fd, "200 OK", "", g_db_out, strlen(g_db_out));
@@ -5516,8 +5344,7 @@ static void handle_apps_get(int fd, const httpd_req_t *req) {
     jb_init(&jb, g_json, sizeof(g_json));
     jb_raw(&jb, "{\"stack\":{\"yamweb\":"); svc_status_json(&jb, "yamweb");
     jb_raw(&jb, ",\"yamweb_app\":"); svc_status_json(&jb, "yamweb-app");
-    jb_raw(&jb, ",\"pg16d\":"); svc_status_json(&jb, "pg16d");
-    jb_raw(&jb, ",\"mysqld\":"); svc_status_json(&jb, "mysqld");
+    jb_raw(&jb, ",\"ysbased\":"); svc_status_json(&jb, "ysbased");
     jb_raw(&jb, "},\"binaries\":[");
     for (int i = 0; i < nbins; i++) {
         if (i > 0) jb_ch(&jb, ',');
@@ -6119,12 +5946,9 @@ static void handle_stack_jobs_post(int fd, admin_session_t *sess, const httpd_re
         char drv[24];
         drv[0] = 0;
         if (json_get_str(req->body, "db_driver", drv, sizeof(drv))) {
-            if (strcmp(drv, "pg16") == 0) {
-                (void)yam_service_set_enabled("pg16d", true);
-                (void)yam_service_start("pg16d");
-            } else if (strcmp(drv, "mysql") == 0) {
-                (void)yam_service_set_enabled("mysqld", true);
-                (void)yam_service_start("mysqld");
+            if (strcmp(drv, "ysbase") == 0) {
+                (void)yam_service_set_enabled("ysbased", true);
+                (void)yam_service_start("ysbased");
             }
         }
     }
@@ -6274,21 +6098,18 @@ static void handle_apps_install(int fd, admin_session_t *sess, const httpd_req_t
         return;
     }
     if (!json_get_str(req->body, "db_driver", g_site_drv, sizeof(g_site_drv)) || !g_site_drv[0]) {
-        strcpy(g_site_drv, "sqlite");
+        strcpy(g_site_drv, "ysbase");
     }
-    if (!db_engine_valid(g_site_drv)) {
-        reply_err(fd, "400 Bad Request", "db_driver must be sqlite, pg16, mysql, or ysbase");
+    if (strcmp(g_site_drv, "none") != 0 && !db_engine_valid(g_site_drv)) {
+        reply_err(fd, "400 Bad Request", "db_driver must be ysbase or none");
         return;
     }
     bool start_stack = true;
     (void)json_get_bool(req->body, "start_stack", &start_stack);
     if (start_stack) {
-        if (strcmp(g_site_drv, "pg16") == 0) {
-            (void)yam_service_set_enabled("pg16d", true);
-            (void)yam_service_start("pg16d");
-        } else if (strcmp(g_site_drv, "mysql") == 0) {
-            (void)yam_service_set_enabled("mysqld", true);
-            (void)yam_service_start("mysqld");
+        if (strcmp(g_site_drv, "ysbase") == 0) {
+            (void)yam_service_set_enabled("ysbased", true);
+            (void)yam_service_start("ysbased");
         }
         (void)yam_service_set_enabled("yamweb-app", true);
         (void)yam_service_set_enabled("yamweb", true);
@@ -6350,7 +6171,7 @@ static void handle_apps_env_get(int fd, const httpd_req_t *req) {
     jb_raw(&jb, "],\"secrets\":{\"app_key\":"); jb_bool(&jb, has_key);
     jb_raw(&jb, ",\"db_password\":"); jb_bool(&jb, has_pw);
     jb_raw(&jb, ",\"database_url\":"); jb_bool(&jb, has_url);
-    jb_raw(&jb, "},\"protected_keys\":[\"SPID3R_DB_DRIVER\",\"SPID3R_DB_NAME\",\"SPID3R_DB_PATH\",\"SPID3R_PG_DATABASE\",\"SPID3R_MYSQL_DATABASE\",\"SPID3R_PG_HOST\",\"SPID3R_PG_PORT\",\"SPID3R_PG_USER\",\"SPID3R_MYSQL_HOST\",\"SPID3R_MYSQL_PORT\",\"SPID3R_MYSQL_USER\"]}\n");
+    jb_raw(&jb, "},\"protected_keys\":[\"SPID3R_DB_DRIVER\",\"SPID3R_DB_NAME\",\"SPID3R_YSBASE_HOST\",\"SPID3R_YSBASE_PORT\",\"SPID3R_YSBASE_RESP_PORT\",\"SPID3R_YSBASE_USER\",\"SPID3R_YSBASE_DATABASE\",\"SPID3R_YSBASE_MODE\"]}\n");
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
 }
 
@@ -6496,8 +6317,7 @@ static void handle_apps_action(int fd, admin_session_t *sess, const httpd_req_t 
         jb_init(&jb, g_json, sizeof(g_json));
         jb_raw(&jb, "{\"ok\":true,\"yamweb\":"); svc_status_json(&jb, "yamweb");
         jb_raw(&jb, ",\"yamweb_app\":"); svc_status_json(&jb, "yamweb-app");
-        jb_raw(&jb, ",\"pg16d\":"); svc_status_json(&jb, "pg16d");
-        jb_raw(&jb, ",\"mysqld\":"); svc_status_json(&jb, "mysqld");
+        jb_raw(&jb, ",\"ysbased\":"); svc_status_json(&jb, "ysbased");
         jb_raw(&jb, "}\n");
         httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
         return;
@@ -9230,6 +9050,8 @@ static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
     else if (strcmp(path, "/api/admin/power") == 0 && is_post)   handle_power_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/services") == 0 && is_get) handle_services_get(fd);
     else if (strcmp(path, "/api/admin/services") == 0 && is_post) handle_services_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/features") == 0 && is_get) handle_features_get(fd);
+    else if (strcmp(path, "/api/admin/features") == 0 && is_post) handle_features_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/tasks") == 0 && is_get)    handle_tasks_get(fd);
     else if (strcmp(path, "/api/admin/tasks") == 0 && is_post)   handle_tasks_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/net") == 0 && is_get)      handle_net_get(fd);

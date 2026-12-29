@@ -3,6 +3,7 @@
 #include "msr.h"
 #include "percpu.h"
 #include "security.h"
+#include "security/feature_policy.h"
 #include "gdt.h"
 #include "apic.h"
 #include "sched/sched.h"
@@ -2351,6 +2352,45 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             rc = 0;
             break;
         }
+        case YAM_NET_CTL_DNS_RESOLVE: {
+            if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "net_ctl_dns_resolve")) {
+                rc = -EPERM;
+                break;
+            }
+            if (!feature_policy_is_enabled(YAM_FEAT_DEV_DNS_LOOKUP)) {
+                task_t *fcur = this_cpu()->current;
+                audit_log("FEATURE_POLICY_DENY", fcur ? fcur->id : 0, fcur ? fcur->uid : 0,
+                          "feature=dev_dns_lookup");
+                rc = -EACCES;
+                break;
+            }
+            if (arg.out1 == 0 || arg.u1 == 0 || arg.u1 > 253u) {
+                rc = -EINVAL;
+                break;
+            }
+            char host[256];
+            memset(host, 0, sizeof(host));
+            if (copy_from_user(host, arg.out1, (usize)arg.u1) != 0) {
+                rc = -14;
+                break;
+            }
+            host[arg.u1] = '\0';
+            u32 ip_ho = 0;
+            if (dns_resolve(host, &ip_ho) != 0 || ip_ho == 0) {
+                rc = -ENOENT;
+                break;
+            }
+            arg.out2 = (u64)ip_ho;
+            ksnprintf(arg.outstr, sizeof(arg.outstr), "%u.%u.%u.%u",
+                      (ip_ho >> 24) & 0xFFu, (ip_ho >> 16) & 0xFFu,
+                      (ip_ho >> 8) & 0xFFu, ip_ho & 0xFFu);
+            rc = 0;
+            break;
+        }
+        case YAM_NET_CTL_FEATURE_GET:
+            arg.out1 = feature_policy_get_mask();
+            rc = 0;
+            break;
         default:
             break;
     }
@@ -2410,7 +2450,6 @@ static i64 sys_fcntl_user(int fd, int cmd, u64 arg) {
                 bool nonblock = (arg & O_NONBLOCK) != 0;
                 tcp_set_nonblock(sock->tcp_fd, nonblock);
                 sock->nonblocking = nonblock;
-                kprintf("[SOCKET] fcntl fd%d O_NONBLOCK=%d\n", fd, nonblock ? 1 : 0);
             }
         }
         return 0;
@@ -4267,7 +4306,7 @@ static void deliver_pending_signals(task_t *t, syscall_frame_t *frame) {
             /* Default action: terminate for fatal signals */
             if (sig != 17 && sig != 18 && sig != 20) {
                 kprintf_color(0xFFFF3333, "[SYS] signal %d default: kill task %lu\n", sig, t->id);
-                sched_exit_current(128 + sig);
+                sched_exit_group(128 + sig);
                 for (;;) {
                     sched_yield();
                     __asm__ volatile("hlt");

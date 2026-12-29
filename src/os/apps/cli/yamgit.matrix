@@ -1,0 +1,59 @@
+// ============================================================================
+// YamOS Native Git CLI — /bin/yamgit (alias: git)
+// Powered by Spid3r + pure-C11 YamGit + YamSSH + YamCrypto + YamNet
+// Zero Linux compatibility, zero glibc/musl, zero Linux binaries.
+// ============================================================================
+import "yamos";
+
+fn print_usage() {
+    println("YamGit 1.1.0 (native YamOS Git implementation, zero Linux compat)");
+    println("Usage: git [-C <dir>] <command> [args...]");
+    println("Commands:");
+    println("  init [dir]                 Create an empty YamGit repository");
+    println("  clone [-i key] [--ca pem] [--accept-new] <url> [dir]");
+    println("  status                     Show working tree status");
+    println("  add <path|.|--all>         Stage files into .git/index (v2)");
+    println("  commit -m <message>        Record staged changes");
+    println("  log [-n N]                 Show commit history");
+    println("  branch [name]              List or create branches");
+    println("  checkout [-b] <ref>        Switch branches or restore commit");
+    println("  remote add <name> <url>    Configure remote");
+    println("  config [--global] k [v]    Get or set config values");
+    println("  fetch [remote]             Fetch objects from SSH or HTTPS remote");
+    println("  pull [remote] [branch]     Fetch and fast-forward branch");
+    println("  push [remote] [branch]     Pack and push branch over SSH or HTTPS");
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        print_usage();
+        return 0;
+    }
+    let first = argv[0];
+    if first == "-h" || first == "--help" || first == "help" {
+        print_usage();
+        return 0;
+    }
+
+    let packed = "";
+    let i = 0;
+    while i < argv.len() {
+        if i > 0 { packed = packed + "<<<YAMSEP>>>"; }
+        packed = packed + argv[i];
+        i = i + 1;
+    }
+
+    let rc = yamos_git_exec_args("", packed);
+    let out_s = yamos_git_last_output();
+    if out_s.len() > 0 {
+        print(out_s);
+    }
+    if rc != 0 {
+        let err_s = yamos_git_last_error();
+        if err_s.len() > 0 {
+            println("yamgit: " + err_s);
+        }
+    }
+    return rc;
+}

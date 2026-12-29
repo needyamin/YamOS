@@ -27,7 +27,7 @@ Everything between the bootloader handoff and the shell prompt is first-party.
    syscall entry (src/cpu/syscall.c, SYS_MAX=169: 147 handlers, 4 -ENOSYS, 18 reserved)
   ─────────────────────────────────────────────────────────────────────
    kernel services     shell · init/PID 1 · ypkg · httpd · telnetd (off)
-   ring-3 services     authd · yamssh · mtls-admin · yamd · yamweb · pg16d · mysqld
+   ring-3 services     authd · yamssh · mtls-admin · yamd · yamweb · ysbased
   ─────────────────────────────────────────────────────────────────────
    subsystems          sched (EEVDF/NO_HZ) · mem (buddy/PCP/CoW) · vfs/YamFS · net/YamFilter · ipc/YamRing · nexus (YamGraph)
   ─────────────────────────────────────────────────────────────────────

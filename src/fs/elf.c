@@ -9,6 +9,7 @@
 #include "../mem/heap.h"
 #include "../sched/sched.h"
 #include "../nexus/graph.h"
+#include "../security/feature_policy.h"
 #include "vfs.h"
 #include "../cpu/msr.h"
 #include "../lib/kprintf.h"
@@ -1601,6 +1602,11 @@ static i64 elf_spawn_path_argv_envp_ex(const char *path, int argc,
     for (int depth = 0; depth < BINFMT_MAX_DEPTH; depth++) {
         int xrc = sys_exec_check(cur_path);
         if (xrc < 0) return xrc;
+        task_t *fp_cur = this_cpu()->current;
+        if (!feature_policy_check_elf_path(cur_path, fp_cur ? fp_cur->id : 0, fp_cur ? fp_cur->uid : 0)) {
+            kprintf("[POLICY] blocked '%s' (enable in /admin/features)\n", cur_path);
+            return -13; /* -EACCES */
+        }
         usize size = 0;
         u8 *buf = elf_read_whole_file(cur_path, &size);
         if (!buf) return -1;
@@ -1732,6 +1738,11 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     if (xrc < 0) {
         kprintf("[ELF] exec denied '%s' rc=%ld\n", resolved, (long)xrc);
         return xrc;
+    }
+    task_t *fp_cur = this_cpu()->current;
+    if (!feature_policy_check_elf_path(resolved, fp_cur ? fp_cur->id : 0, fp_cur ? fp_cur->uid : 0)) {
+        kprintf("[POLICY] exec blocked '%s' (enable in /admin/features)\n", resolved);
+        return -13; /* -EACCES */
     }
 
     const char *exec_argv[BINFMT_MAX_ARGS + 1];

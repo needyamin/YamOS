@@ -41,7 +41,7 @@ YamOS is an original, headless server operating system built from scratch around
 | --- | --- | --- |
 | **Core Kernel Core** | Pure-integer C11 (`-mno-sse -mno-red-zone -mcmodel=kernel -DYAM_LOCKDEP`) &amp; Assembly | Scheduler, sparse `vmemmap` PMM, VMM/CoW, VFS, dual-stack TCP/IPv6, drivers, YamGraph, syscall ABI (`SYS_MAX=170`) |
 | **Ring-0 Zero-GC Spid3r** | Freestanding AOT Spid3r (`--profile=kernel`) | `YamFS` B+tree engine (`yamfs_engine.o`), `YamFilter` firewall engine (`yamfilter.o`), kernel helpers (`spid3r_khelper.o`) |
-| **Userland &amp; Daemons** | Spid3r AOT/JIT + C11 + `/lib/ld-yamos.so` | `yamd` DAG supervisor, `authd`, `YamSSH`, `YamWeb`, `ypkg3`, `yamctl` (`YamPods`), `cloud-init`, `pg16d`, `mysqld`, CLI suite |
+| **Userland &amp; Daemons** | Spid3r AOT/JIT + C11 + `/lib/ld-yamos.so` | `yamd` DAG supervisor, `authd`, `YamSSH`, `YamWeb`, `ypkg3`, `yamctl` (`YamPods`), `cloud-init`, `ysbased`, `yamdbctl`, CLI suite |
 | **Multi-Arch HAL** | `src/arch/arch.h` vtable (`x86_64`, `aarch64`, `riscv64`) | Full `x86_64` OS + bootable `aarch64` and `riscv64` QEMU `virt` bootstrap kernels with interactive serial shells |
 
 ## Core Capabilities
@@ -50,7 +50,7 @@ YamOS is an original, headless server operating system built from scratch around
 - **Storage, Crash Safety &amp; Bare-Metal I/O:** PCIe ECAM + MSI-X, NVMe (per-CPU queues), Modern VirtIO 1.2 (`blk`/`scsi`/`rng`), AHCI SATA, xHCI USB (Mass Storage + HID hotplug), I2C/SPI/GPIO frameworks, bounded ACPI AML, `ext4` + JBD2 journaling, FatFs R0.16 (`/boot/efi` ESP), and crash-safe Copy-on-Write **YamFS** with LZ4 compression, CRC32C scrubbing, point-in-time snapshots/rollback, and mirror/RAID-Z pools.
 - **Cloud Networking &amp; Transport:** Multi-queue `virtio-net`, AWS ENA, GCP gVNIC, Intel `e1000` and `igb` server NIC baseline, dual-stack IPv6/ICMPv6/NDP/SLAAC/DHCPv6, 802.1Q VLAN, WireGuard (`wg0`), pluggable TCP CC (CUBIC + BBRv2), QUIC/HTTP/3 + Wasm edge workers, `O(1)` `epoll`, zero-copy lockless `YamRing`, `AF_UNIX` `SCM_RIGHTS`, and stateful `YamFilter` firewall/NAT.
 - **Zero-Trust Security &amp; Attestation:** Mandatory **YamGraph** capability monitor (delegation, attenuation, transitive revocation), `authd` (`Argon2id` + `/etc/yamos/shadow`), `YamSSH` (`:22`, Curve25519, ChaCha20-Poly1305, AES-256-GCM, SFTP v3), `mtls-admin` (`:8443`), SMEP/SMAP/UMIP/SSP/W^X/KASLR/PIE ASLR, Intel VT-d IOMMU DMA fault isolation, per-task `seccomp-lite`, ChaCha20-Poly1305 volume encryption, Ed25519 boot manifest &amp; `YAMOSYPKG3` verification, live OVMF Secure Boot, SHA-256 hash-chained `/var/log/audit.yamlog`, and **TPM 2.0** CRB/TIS measured boot (PCR `12–15`) + signed quotes.
-- **Web, Databases, Docker &amp; Cloud Operations:** Multi-worker `YamWeb` (`HTTP/1.1`, `HTTP/2` ALPN `h2`, TLS 1.3, RFC 8555 `ACMEv2`, FastCGI, WebSocket, SSE, zero-downtime `SCM_RIGHTS` reload), `spid3rwebd` signed update pipeline (Ed25519 + SHA-256, redirects, chunked `.tar.gz`, offline bundle upload, automatic rollback), remote **Docker Engine** control plane (TCP/pinned-TLS, chunked/raw-stream log demux, hard C JSON safety scanner) + native **Local YamPods** (`/bin/yamctl`), wire-compatible `pg16d` (`:5432`) and `mysqld` (`:3306`) backed by 2 MiB hugepage SHM + SQLite 3 WAL, `/sbin/yamd`, `/bin/ypkg3` A/B rollback, `/bin/cloud-init`, `/bin/yaminstall`, `vmxnet3` + `yamguestd` (`make vmware-ova`), and signed SPDX 2.3 / CycloneDX 1.5 SBOMs.
+- **Web, Databases, Docker &amp; Cloud Operations:** Multi-worker `YamWeb` (`HTTP/1.1`, `HTTP/2` ALPN `h2`, TLS 1.3, RFC 8555 `ACMEv2`, FastCGI, WebSocket, SSE, zero-downtime `SCM_RIGHTS` reload), `spid3rwebd` signed update pipeline (Ed25519 + SHA-256, redirects, chunked `.tar.gz`, offline bundle upload, automatic rollback), remote **Docker Engine** control plane (TCP/pinned-TLS, chunked/raw-stream log demux, hard C JSON safety scanner) + native **Local YamPods** (`/bin/yamctl`), **YSBASE** (`/bin/ysbased`) as the sole native database engine (pgwire v3 SQL on `:5432` + RESP2/RESP3 cache on `:6379`, multi-database isolation, `SERIAL` sequences, `STRICT`/`TURBO`/`CACHE`/`COLUMN` modes, and built-in phpMyAdmin-style workbench at `/admin/db-studio`), `/sbin/yamd`, `/bin/ypkg3` A/B rollback, `/bin/cloud-init`, `/bin/yaminstall`, `vmxnet3` + `yamguestd` (`make vmware-ova`), and signed SPDX 2.3 / CycloneDX 1.5 SBOMs.
 
 ## Documentation &amp; Honest Boundaries
 
@@ -100,7 +100,7 @@ make verify-storage         # NVMe, VirtIO 1.2, YamFS & crash recovery gate
 make verify-net             # Cloud NICs, 100k epoll, YamRing & YamFilter gate
 make verify-security        # OVMF Secure Boot, TPM 2.0, VT-d, seccomp, YamSSH & mTLS gate
 make verify-hw              # Swap/zram, ext4/JBD2, RAID-Z, AHCI, xHCI USB & ACPI AML
-make verify-web             # YamWeb HTTP/1.1+h2+ACME, PG16, MySQL 8.4, SQLite & PIT
+make verify-web             # YamWeb HTTP/1.1+h2+ACME, YSBASE SQL+RESP & PIT
 make verify-net-scale       # IPv6, VLAN, WireGuard, BBRv2, QUIC/H3, LA57 & NUMA
 make verify-cloud-ops       # yamd DAG, ypkg3 A/B rollback, YamPods & cloud-init
 make verify-cloud-gate      # Installer + cloud publication + soak + NIC HCL + Multi-Arch

@@ -62,6 +62,8 @@ ISO_DIR   := $(BUILD_DIR)/iso_root
 # Embedded PEM for HTTPS trust store (xxd -i -> unsigned char isrgrootx1_pem[])
 CA_EMBED_SRC := $(BUILD_DIR)/net/isrgrootx1_pem.c
 CA_EMBED_OBJ := $(BUILD_DIR)/net/isrgrootx1_pem.o
+CA_BUNDLE_EMBED_SRC := $(BUILD_DIR)/net/yamos_ca_bundle_pem.c
+CA_BUNDLE_EMBED_OBJ := $(BUILD_DIR)/net/yamos_ca_bundle_pem.o
 
 # Server certificate for the TLS console (Phase 7 stage C). Generated per build
 # tree instead of committed: a private key does not belong in the repository,
@@ -90,7 +92,7 @@ YAMOS_APPICON_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/yamos_app_icon_png.o
 
 # Source files (Exclude OS-level apps, drivers, and userspace libs from kernel build; services are kept)
 # Multi-arch ports (src/arch/aarch64, src/arch/riscv64) are built by their own targets.
-C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/fixtures/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/os/services/pg16d/*' -not -path '$(SRC_DIR)/os/services/mysqld/*' -not -path '$(SRC_DIR)/arch/aarch64/*' -not -path '$(SRC_DIR)/arch/riscv64/*')
+C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/fixtures/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/arch/aarch64/*' -not -path '$(SRC_DIR)/arch/riscv64/*')
 ASM_SRCS := $(shell find $(SRC_DIR) -name '*.asm' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/arch/aarch64/*' -not -path '$(SRC_DIR)/arch/riscv64/*')
 
 # Object files
@@ -137,9 +139,8 @@ DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
 SPID3R        ?= $(shell command -v spid3r 2>/dev/null || echo spid3r)
 SYSROOT_DIR   := $(BUILD_DIR)/sysroot
 PAL_DIR       := $(SRC_DIR)/os/lib/pal
-PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_p9.c $(PAL_DIR)/yam_pal_p10.c $(PAL_DIR)/yam_pal_p11.c src/os/services/dockerproxy/docker_policy.c src/os/lib/netp9/quic_h3.c src/os/lib/netp9/wasm_mini.c src/crypto/ed25519.c src/security/update_verify.c $(LIBC_DIR)/string.c
-PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_p9.o $(BUILD_DIR)/pal/yam_pal_p11.o $(BUILD_DIR)/pal/docker_policy.o $(BUILD_DIR)/pal/yam_pal_p10.o $(BUILD_DIR)/pal/quic_h3.o $(BUILD_DIR)/pal/wasm_mini.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/update_verify.o $(BUILD_DIR)/pal/libc_string.o
-SQLITE_LIB    := $(BUILD_DIR)/sqlite3/libsqlite3.a
+PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_p9.c $(PAL_DIR)/yam_pal_p10.c $(PAL_DIR)/yam_pal_p11.c $(PAL_DIR)/yam_pal_ssh.c $(PAL_DIR)/yam_pal_git.c $(PAL_DIR)/yam_pal_tar.c $(PAL_DIR)/yam_pal_curl.c $(PAL_DIR)/yam_pal_utils.c $(PAL_DIR)/yam_pal_edit.c src/os/lib/yamssh/ssh_client.c src/os/lib/yamssh/ssh_xfer.c src/os/lib/yamgit/yam_zlib.c src/os/lib/yamgit/yam_git_obj.c src/os/lib/yamgit/yam_git_pack.c src/os/lib/yamgit/yam_git_index.c src/os/lib/yamgit/yam_git_proto.c src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamarchive/yam_tar_gz.c src/os/lib/yamnet_cli/yam_curl.c src/os/lib/yamutils/yam_utils.c src/os/lib/yamedit/yam_edit.c src/os/services/dockerproxy/docker_policy.c src/os/lib/netp9/quic_h3.c src/os/lib/netp9/wasm_mini.c src/crypto/ed25519.c src/security/update_verify.c $(LIBC_DIR)/string.c
+PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_p9.o $(BUILD_DIR)/pal/yam_pal_p11.o $(BUILD_DIR)/pal/yam_pal_ssh.o $(BUILD_DIR)/pal/yam_pal_git.o $(BUILD_DIR)/pal/yam_pal_tar.o $(BUILD_DIR)/pal/yam_pal_curl.o $(BUILD_DIR)/pal/yam_pal_utils.o $(BUILD_DIR)/pal/yam_pal_edit.o $(BUILD_DIR)/pal/ssh_client.o $(BUILD_DIR)/pal/ssh_xfer.o $(BUILD_DIR)/pal/yam_zlib.o $(BUILD_DIR)/pal/yam_git_obj.o $(BUILD_DIR)/pal/yam_git_pack.o $(BUILD_DIR)/pal/yam_git_index.o $(BUILD_DIR)/pal/yam_git_proto.o $(BUILD_DIR)/pal/yam_git_cmd.o $(BUILD_DIR)/pal/yam_tar_gz.o $(BUILD_DIR)/pal/yam_curl.o $(BUILD_DIR)/pal/yam_utils.o $(BUILD_DIR)/pal/yam_edit.o $(BUILD_DIR)/pal/docker_policy.o $(BUILD_DIR)/pal/yam_pal_p10.o $(BUILD_DIR)/pal/quic_h3.o $(BUILD_DIR)/pal/wasm_mini.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/update_verify.o $(BUILD_DIR)/pal/libc_string.o
 PAL_CRT0_OBJ  := $(SYSROOT_DIR)/lib/crt0.o
 PAL_LIB       := $(SYSROOT_DIR)/lib/libyam_pal.a
 PAL_LDSCRIPT  := $(SYSROOT_DIR)/lib/yamos.ld
@@ -166,6 +167,12 @@ P6_STORAGE_ELF      := $(BUILD_DIR)/p6-storage-test.elf
 P7_NET_TEST_ELF     := $(BUILD_DIR)/p7-net-test.elf
 TLS_WORKER_ELF      := $(BUILD_DIR)/tls-worker.elf
 YAMSSH_ELF          := $(BUILD_DIR)/yamssh.elf
+YAMSSH_CLI_ELF      := $(BUILD_DIR)/yamssh-cli.elf
+YAMGIT_ELF          := $(BUILD_DIR)/yamgit.elf
+YAMTAR_ELF          := $(BUILD_DIR)/yamtar.elf
+YAMCURL_ELF         := $(BUILD_DIR)/yamcurl.elf
+YAMUTILS_ELF        := $(BUILD_DIR)/yamutils.elf
+YAMEDIT_ELF         := $(BUILD_DIR)/yamedit.elf
 MTLS_ADMIN_ELF      := $(BUILD_DIR)/mtls-admin.elf
 YAUDIT_ELF          := $(BUILD_DIR)/yaudit.elf
 P8_REDTEAM_ELF      := $(BUILD_DIR)/p8-redteam-test.elf
@@ -174,8 +181,8 @@ P9_GATE_TEST_ELF    := $(BUILD_DIR)/p9-gate-test.elf
 HCL_PROBE_ELF       := $(BUILD_DIR)/hcl-probe.elf
 YAMINSTALL_ELF      := $(BUILD_DIR)/yaminstall.elf
 SPID3R_P8_ELF       := $(BUILD_DIR)/spid3r-p8-test.elf
-PG16D_ELF           := $(BUILD_DIR)/pg16d.elf
-MYSQLD_ELF          := $(BUILD_DIR)/mysqld.elf
+YSBASE_DIR          ?= ../YSBASE
+YSBASED_ELF         := $(BUILD_DIR)/ysbased.elf
 YAMWEB_ELF          := $(BUILD_DIR)/yamweb.elf
 YAMWEBCTL_ELF       := $(BUILD_DIR)/yamwebctl.elf
 YAMWEB_APP_ELF      := $(BUILD_DIR)/yamweb-app.elf
@@ -204,7 +211,7 @@ PAL_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
               -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse \
               -mno-red-zone -O2 -g -Wall -Wextra -Werror \
               -ffunction-sections -fdata-sections \
-              -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc -Ibuild/keys -Ithird_party/mbedtls/include -Ithird_party/sqlite3
+              -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc -Ibuild/keys -Ithird_party/mbedtls/include
 
 OBJS += $(SPID3R_KHELPER_OBJ) $(YAMFS_ENGINE_OBJ) $(YAMFILTER_ENGINE_OBJ)
 
@@ -283,7 +290,7 @@ all: $(KERNEL_ELF)
 iso: $(KERNEL_ISO)
 
 # Link kernel
-$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ) $(ADMIN_CA_EMBED_OBJ) $(ADMIN_UI_EMBED_OBJ) $(YAMOS_FAVICON_EMBED_OBJ) $(YAMOS_LOGO_EMBED_OBJ) $(YAMOS_APPICON_EMBED_OBJ)
+$(KERNEL_ELF): $(OBJS) $(CA_EMBED_OBJ) $(CA_BUNDLE_EMBED_OBJ) $(TLS_CERT_EMBED_OBJ) $(TLS_KEY_EMBED_OBJ) $(ADMIN_CA_EMBED_OBJ) $(ADMIN_UI_EMBED_OBJ) $(YAMOS_FAVICON_EMBED_OBJ) $(YAMOS_LOGO_EMBED_OBJ) $(YAMOS_APPICON_EMBED_OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $^ -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[LINK] $@"
@@ -293,6 +300,15 @@ $(BUILD_DIR)/net/isrgrootx1_pem.c: src/net/certs/isrgrootx1.pem
 	xxd -i $< | sed 's/src_net_certs_isrgrootx1_pem/isrgrootx1_pem/g' > $@
 
 $(BUILD_DIR)/net/isrgrootx1_pem.o: $(BUILD_DIR)/net/isrgrootx1_pem.c
+	@mkdir -p $(dir $@)
+	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
+	@echo "[EMBED] $<"
+
+$(CA_BUNDLE_EMBED_SRC): src/net/certs/ca-bundle.pem
+	@mkdir -p $(dir $@)
+	xxd -i $< | sed 's/src_net_certs_ca_bundle_pem/yamos_ca_bundle_pem/g' > $@
+
+$(CA_BUNDLE_EMBED_OBJ): $(CA_BUNDLE_EMBED_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(KERNEL_CFLAGS) -c $< -o $@
 	@echo "[EMBED] $<"
@@ -607,6 +623,66 @@ $(BUILD_DIR)/pal/wasm_mini.o: src/os/lib/netp9/wasm_mini.c
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
 	@echo "[PAL]  $<"
 
+$(BUILD_DIR)/pal/ssh_client.o: src/os/lib/yamssh/ssh_client.c src/os/lib/yamssh/ssh_client.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/ssh_xfer.o: src/os/lib/yamssh/ssh_xfer.c src/os/lib/yamssh/ssh_xfer.h src/os/lib/yamssh/ssh_client.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_tar_gz.o: src/os/lib/yamarchive/yam_tar_gz.c src/os/lib/yamarchive/yam_tar_gz.h src/os/lib/yamgit/yam_zlib.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_curl.o: src/os/lib/yamnet_cli/yam_curl.c src/os/lib/yamnet_cli/yam_curl.h src/os/lib/yamarchive/yam_tar_gz.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_utils.o: src/os/lib/yamutils/yam_utils.c src/os/lib/yamutils/yam_utils.h src/os/lib/yamgit/yam_git.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_edit.o: src/os/lib/yamedit/yam_edit.c src/os/lib/yamedit/yam_edit.h src/os/lib/yamgit/yam_git.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_zlib.o: src/os/lib/yamgit/yam_zlib.c src/os/lib/yamgit/yam_zlib.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_git_obj.o: src/os/lib/yamgit/yam_git_obj.c src/os/lib/yamgit/yam_git.h src/os/lib/yamgit/yam_zlib.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_git_pack.o: src/os/lib/yamgit/yam_git_pack.c src/os/lib/yamgit/yam_git.h src/os/lib/yamgit/yam_zlib.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_git_index.o: src/os/lib/yamgit/yam_git_index.c src/os/lib/yamgit/yam_git.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_git_proto.o: src/os/lib/yamgit/yam_git_proto.c src/os/lib/yamgit/yam_git.h src/os/lib/yamssh/ssh_client.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/yam_git_cmd.o: src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamgit/yam_git.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
 $(PAL_CRT0_OBJ): $(PAL_DIR)/crt0.asm
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
@@ -616,22 +692,15 @@ $(PAL_LDSCRIPT): $(PAL_DIR)/yamos.ld
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-$(SQLITE_LIB): src/os/lib/sqlite3/yam_sqlite3.c third_party/sqlite3/sqlite3.c third_party/sqlite3/sqlite3.h
-	@mkdir -p $(dir $@)
-	$(CC) -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check -fPIC -m64 -march=x86-64 -msse2 -mfpmath=sse -mno-red-zone -O2 -Isrc -Isrc/include -Isrc/os/lib -Isrc/os/lib/libc -Ithird_party/sqlite3 -DHAVE_MREMAP=0 -DSQLITE_DEFAULT_SYNCHRONOUS=3 -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 -Wno-implicit-function-declaration -Wno-unused-function -c $< -o $(BUILD_DIR)/sqlite3/sqlite3.o
-	ar rcs $@ $(BUILD_DIR)/sqlite3/sqlite3.o
-	@echo "[SQLITE] $@"
-
-$(PAL_LIB): $(PAL_OBJS) $(SQLITE_LIB) $(MBEDTLS_LIBS)
+$(PAL_LIB): $(PAL_OBJS) $(MBEDTLS_LIBS)
 	@mkdir -p $(dir $@) $(BUILD_DIR)/pal/mbed
 	@rm -f $(BUILD_DIR)/pal/mbed/*.o $@
 	@(cd $(BUILD_DIR)/pal/mbed && \
 		ar x $(CURDIR)/third_party/mbedtls/library/libmbedcrypto.a && \
 		ar x $(CURDIR)/third_party/mbedtls/library/libmbedx509.a && \
-		ar x $(CURDIR)/third_party/mbedtls/library/libmbedtls.a && \
-		ar x $(CURDIR)/$(SQLITE_LIB))
+		ar x $(CURDIR)/third_party/mbedtls/library/libmbedtls.a)
 	ar rcs $@ $(PAL_OBJS) $(BUILD_DIR)/pal/mbed/*.o
-	@echo "[PAL]  $@ (+mbedtls+sqlite3)"
+	@echo "[PAL]  $@ (+mbedtls)"
 
 sysroot-pal: $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT) $(BUILD_DIR)/pal/spid3r_cli_entry.o
 	@echo "[SYSROOT] PAL ready in $(SYSROOT_DIR)/lib"
@@ -730,15 +799,16 @@ $(HCL_PROBE_ELF): src/os/apps/hcl_probe.c src/os/apps/user.ld $(LIBC_OBJS)
 	@echo "[HCL]  $@"
 
 
-$(PG16D_ELF): src/os/services/pg16d/pg16d.c src/os/apps/user.ld $(LIBC_OBJS) $(SQLITE_LIB)
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -Ithird_party/sqlite3 -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/services/pg16d/pg16d.c $(LIBC_OBJS) $(SQLITE_LIB) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
-	@echo "[DB]   $@"
-
-$(MYSQLD_ELF): src/os/services/mysqld/mysqld.c src/os/apps/user.ld $(LIBC_OBJS) $(SQLITE_LIB)
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -Ithird_party/sqlite3 -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/services/mysqld/mysqld.c $(LIBC_OBJS) $(SQLITE_LIB) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
-	@echo "[DB]   $@"
+$(YSBASED_ELF):
+	@if [ -f "$(YSBASE_DIR)/build/ysbased.elf" ]; then \
+		mkdir -p $(dir $@); \
+		cp "$(YSBASE_DIR)/build/ysbased.elf" $@; \
+		echo "[DB]   $@ (copied from $(YSBASE_DIR)/build/ysbased.elf)"; \
+	elif [ -f "$@" ]; then \
+		echo "[DB]   using staged $@"; \
+	else \
+		echo "error: $@ missing (run python YSBASE/tools/build_yamos.py --no-tests)" >&2; exit 1; \
+	fi
 
 $(YAMWEB_ELF): $(SRC_DIR)/os/apps/yamweb.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
@@ -775,15 +845,15 @@ $(YAMFSCTL_ELF): src/os/apps/yamfsctl.c src/os/apps/user.ld $(LIBC_OBJS)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamfsctl.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
-$(YAMDBCTL_ELF): src/os/apps/yamdbctl.c src/os/apps/user.ld $(LIBC_OBJS) $(SQLITE_LIB)
+$(YAMDBCTL_ELF): src/os/apps/yamdbctl.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Ithird_party/sqlite3 -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamdbctl.c $(LIBC_OBJS) $(SQLITE_LIB) $(LIBGCC)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamdbctl.c $(LIBC_OBJS) $(LIBGCC)
 	@echo "[DB]   $@"
 
-$(DB_POSIX_TEST_ELF): ports/db_posix_test.c $(LIBC_SO) $(CRT1_OBJ) $(SQLITE_LIB)
+$(DB_POSIX_TEST_ELF): ports/db_posix_test.c $(LIBC_SO) $(CRT1_OBJ)
 	@mkdir -p $(dir $@) $(BUILD_DIR)/ports
-	$(CC) $(USER_PIE_CFLAGS) -Ithird_party/sqlite3 -c ports/db_posix_test.c -o $(BUILD_DIR)/ports/db_posix_test.o
-	$(CC) -pie -nostdlib -L$(BUILD_DIR) $(CRT1_OBJ) $(BUILD_DIR)/ports/db_posix_test.o $(SQLITE_LIB) -lc -Wl,-dynamic-linker,/lib/ld-yamos.so -Wl,--hash-style=both -o $@
+	$(CC) $(USER_PIE_CFLAGS) -c ports/db_posix_test.c -o $(BUILD_DIR)/ports/db_posix_test.o
+	$(CC) -pie -nostdlib -L$(BUILD_DIR) $(CRT1_OBJ) $(BUILD_DIR)/ports/db_posix_test.o -lc -Wl,-dynamic-linker,/lib/ld-yamos.so -Wl,--hash-style=both -o $@
 	@echo "[PIE]  $@"
 
 $(YAMD_ELF): $(SRC_DIR)/os/apps/yamd.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
@@ -874,6 +944,36 @@ $(CLOUD_SOAK_ELF): src/os/apps/cloud_soak.c src/os/apps/user.ld $(LIBC_OBJS)
 	@echo "[SOAK] $@"
 
 $(YAMSSH_ELF): $(SRC_DIR)/os/apps/yamssh.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMSSH_CLI_ELF): $(SRC_DIR)/os/apps/cli/yamssh_cli.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMGIT_ELF): $(SRC_DIR)/os/apps/cli/yamgit.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMTAR_ELF): $(SRC_DIR)/os/apps/cli/yamtar.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMCURL_ELF): $(SRC_DIR)/os/apps/cli/yamcurl.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMUTILS_ELF): $(SRC_DIR)/os/apps/cli/yamutils.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMEDIT_ELF): $(SRC_DIR)/os/apps/cli/yamedit.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
@@ -974,7 +1074,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P4_FB_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(P8_HW_TEST_ELF) $(P9_GATE_TEST_ELF) $(SPID3R_P8_ELF) $(PG16D_ELF) $(MYSQLD_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(SPID3RWEBD_ELF) $(YAMTUNNEL_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(YAMSTACKCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) $(YAMGUESTD_ELF) $(VMWARE_PROBE_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P4_FB_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(YAMSSH_CLI_ELF) $(YAMGIT_ELF) $(YAMTAR_ELF) $(YAMCURL_ELF) $(YAMUTILS_ELF) $(YAMEDIT_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(P8_HW_TEST_ELF) $(P9_GATE_TEST_ELF) $(SPID3R_P8_ELF) $(YSBASED_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(SPID3RWEBD_ELF) $(YAMTUNNEL_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(YAMSTACKCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) $(YAMGUESTD_ELF) $(VMWARE_PROBE_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -1017,6 +1117,12 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_T
 	cp $(SPID3R_P7_TEST_ELF) $(ISO_DIR)/boot/spid3r-p7-test.elf
 	cp $(YFW_ELF) $(ISO_DIR)/boot/yfw.elf
 	cp $(YAMSSH_ELF) $(ISO_DIR)/boot/yamssh.elf
+	cp $(YAMSSH_CLI_ELF) $(ISO_DIR)/boot/yamssh-cli.elf
+	cp $(YAMGIT_ELF) $(ISO_DIR)/boot/yamgit.elf
+	cp $(YAMTAR_ELF) $(ISO_DIR)/boot/yamtar.elf
+	cp $(YAMCURL_ELF) $(ISO_DIR)/boot/yamcurl.elf
+	cp $(YAMUTILS_ELF) $(ISO_DIR)/boot/yamutils.elf
+	cp $(YAMEDIT_ELF) $(ISO_DIR)/boot/yamedit.elf
 	cp $(MTLS_ADMIN_ELF) $(ISO_DIR)/boot/mtls-admin.elf
 	cp $(YAUDIT_ELF) $(ISO_DIR)/boot/yaudit.elf
 	cp $(P8_REDTEAM_ELF) $(ISO_DIR)/boot/p8-redteam-test.elf
@@ -1025,8 +1131,7 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_T
 	cp $(HCL_PROBE_ELF) $(ISO_DIR)/boot/hcl-probe.elf
 	cp $(YAMINSTALL_ELF) $(ISO_DIR)/boot/yaminstall.elf
 	cp $(SPID3R_P8_ELF) $(ISO_DIR)/boot/spid3r-p8-test.elf
-	cp $(PG16D_ELF) $(ISO_DIR)/boot/pg16d.elf
-	cp $(MYSQLD_ELF) $(ISO_DIR)/boot/mysqld.elf
+	cp $(YSBASED_ELF) $(ISO_DIR)/boot/ysbased.elf
 	cp $(YAMWEB_ELF) $(ISO_DIR)/boot/yamweb.elf
 	cp $(YAMWEBCTL_ELF) $(ISO_DIR)/boot/yamwebctl.elf
 	cp $(YAMWEB_APP_ELF) $(ISO_DIR)/boot/yamweb-app.elf
@@ -1299,7 +1404,7 @@ verify-p9-gate: $(KERNEL_ISO) $(DISK_IMG)
 	@python3 scripts/net_scale_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p9: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & Database Stack (SQLite3+PG16+MySQL8.4+DbPool+2M SHM+YamFS PIT)"
+	@echo "[VERIFY] Running YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & YSBASE (SQL :5432 + RESP :6379 + DbPool + 2M SHM + YamFS PIT)"
 	@python3 scripts/web_db_probe.py $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Framebuffer (/dev/fb0 graphical/headless) & graceful shutdown persistence gate"
 	@python3 scripts/fb_shutdown_probe.py $(KERNEL_ISO) $(DISK_IMG)
@@ -1433,6 +1538,30 @@ verify-n6: $(KERNEL_ISO) $(DISK_IMG)
 verify-n7: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N7 Legacy Migration, Adoption & Drift Self-Healing Gate"
 	@python3 scripts/n7_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+# Native YamGit & Outbound YamSSH verification targets (zero Linux compat)
+.PHONY: verify-yamgit-unit verify-yamssh-client verify-yamgit
+verify-yamgit-unit:
+	@echo "[VERIFY] Running native YamGit/YamSSH host C11 unit & upstream git interop tests"
+	@python3 scripts/verify_yamgit_unit.py
+
+verify-yamssh-client: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running live QEMU outbound YamSSH client end-to-end gate"
+	@python3 scripts/yamgit_ssh_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --mode ssh
+
+verify-yamgit: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running live QEMU native YamGit (SSH + HTTPS clone/commit/push/pull) gate"
+	@python3 scripts/yamgit_ssh_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --mode all
+
+# Native OS Developer Tools & Policy Control Verification
+.PHONY: verify-devtools-unit verify-devtools
+verify-devtools-unit:
+	@echo "[VERIFY] Running native devtools host C11 unit & GNU/TLS/SFTP/SCP interop tests"
+	@python3 scripts/verify_devtools_unit.py
+
+verify-devtools: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running live QEMU devtools + /admin/features ON/OFF policy gate"
+	@python3 scripts/devtools_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # ============================================================================
 #  Setup (install dependencies on Debian/Ubuntu/WSL)

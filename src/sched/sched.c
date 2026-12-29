@@ -735,14 +735,34 @@ void sched_exit_group(i32 code) {
 
 void sched_kill_task(u64 id) {
     if (id == 0 || id == 1 || id == 2) return; /* don't kill init tasks */
+    task_t *to_wake[64];
+    u32 nw = 0;
     u64 tf = spin_lock_irqsave(&g_task_tree_lock);
     task_t *t = sched_find_by_pid_locked(id);
     if (t) {
-        t->signal_pending |= (1 << SIGKILL);
-        t->need_resched = 1;
+        task_t *leader = t->tg_leader ? t->tg_leader : t;
+        task_t *it = leader;
+        do {
+            if (it->id > 2 && it->state != TASK_DEAD && it->state != TASK_ZOMBIE) {
+                __atomic_store_n(&it->pending_kill, 1, __ATOMIC_RELEASE);
+                __atomic_fetch_or(&it->signal_pending, (1u << SIGKILL), __ATOMIC_ACQ_REL);
+                it->need_resched = 1;
+                if (!it->kill_woken && nw < 64 &&
+                    (it->state == TASK_BLOCKED || it->state == TASK_STOPPED)) {
+                    it->kill_woken = 1;
+                    to_wake[nw++] = it;
+                }
+            }
+            it = it->tg_next;
+        } while (it && it != leader);
     }
     spin_unlock_irqrestore(&g_task_tree_lock, tf);
-    if (t && t->state == TASK_BLOCKED) sched_unblock(t);
+    for (u32 i = 0; i < nw; i++) {
+        if (__atomic_load_n(&to_wake[i]->state, __ATOMIC_ACQUIRE) == TASK_BLOCKED) {
+            sched_remove_sleep_waiter(to_wake[i]);
+        }
+        sched_unblock(to_wake[i]);
+    }
 }
 
 /* Phase 4 t4: queue a non-fatal signal (e.g. SIGTERM) for graceful shutdown. */

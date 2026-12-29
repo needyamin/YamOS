@@ -85,13 +85,13 @@ static int test_posix_yamfs(const char *root) {
     }
 
     /* 5. Extended attributes (setxattr / getxattr / listxattr / removexattr) */
-    if (syscall5(SYS_SETXATTR, (u64)p_link, (u64)"user.db", (u64)"pg16", 4, 0) != 0) {
+    if (syscall5(SYS_SETXATTR, (u64)p_link, (u64)"user.db", (u64)"ysbase", 6, 0) != 0) {
         printf("P6_POSIX FAIL setxattr\n"); return 1;
     }
     char xval[32];
     memset(xval, 0, sizeof(xval));
-    if (syscall4(SYS_GETXATTR, (u64)p_link, (u64)"user.db", (u64)xval, sizeof(xval)) != 4 ||
-        strcmp(xval, "pg16") != 0) {
+    if (syscall4(SYS_GETXATTR, (u64)p_link, (u64)"user.db", (u64)xval, sizeof(xval)) != 6 ||
+        strcmp(xval, "ysbase") != 0) {
         printf("P6_POSIX FAIL getxattr\n"); return 1;
     }
     char xlist[64];

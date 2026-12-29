@@ -751,6 +751,8 @@ typedef struct {
 #define YAM_NET_CTL_WG_DISABLE        40u
 #define YAM_NET_CTL_WG_PEER_STATUS    41u
 #define YAM_NET_CTL_WG_LOOPBACK_TEST 42u
+#define YAM_NET_CTL_DNS_RESOLVE      43u
+#define YAM_NET_CTL_FEATURE_GET      44u
 #define YAM_WG_FLAG_OUTBOUND_ONLY     0x1u
 #define YAM_NET_CTL_HCL_COUNT        37u   /* Phase 10 t4: NIC HCL catalog */
 #define YAM_NET_CTL_HCL_GET          38u

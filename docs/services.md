@@ -14,7 +14,7 @@ initrd at `/`. `init_task()` (`src/os/bin/init.c`) then:
    honest `[  OK  ]` or `[ FAIL ]` line for each.
 3. Spawns every service whose autostart is enabled. The console `shell` is one
    of those services, not a separate step.
-4. Prints `[INIT] System ready - 10/15 services started` (with `telnetd`, `pg16d`, `mysqld`, `yamweb-app`, and `yamweb` disabled by default in `services.conf`).
+4. Prints `[INIT] System ready - ... services started` (with `ysbased` enabled by default before `yamstackd`/`yamweb-app`/`yamweb`).
 
 ## Registered services
 
@@ -31,12 +31,11 @@ Declared in a static table in `init.c`:
 | `telnetd` | Loopback remote console behind Ring-3 `/bin/tls-worker` on port `2323` (**disabled by default** in `services.conf`) |
 | `yamssh` | Ring-3 Spid3r SSHv2 + SFTP v3 server on port `22` (`authd`-backed) |
 | `mtls-admin` | Ring-3 mutual-TLS admin daemon (`uid=1000`) on port `8443` verifying `/etc/yamos/admin-ca.crt` |
-| `pg16d` | Native PostgreSQL 16.4 wire-protocol server on port `5432` (`/mnt/yamfs/pg16/yamos.db`, `2 MiB` hugepage SHM; disabled by default in `services.conf`) |
-| `mysqld` | Native MySQL 8.4.3 wire-protocol server on port `3306` (`/mnt/yamfs/mysql/yamos.db`, `2 MiB` hugepage SHM; disabled by default in `services.conf`) |
+| `ysbased` | Native YSBASE database engine: pgwire v3 SQL on port `5432` + RESP2/RESP3 cache on port `6379` (`/var/lib/ysbase`, multi-DB isolation, `SERIAL` sequences; autostart enabled) |
 | `yamweb-app` | Ring-3 Spid3r `web.matrix` + `DbPool` app backend on `:9001` (HTTP) and `:9000` (FastCGI); disabled by default in `services.conf` |
 | `yamweb` | Ring-3 multi-worker Spid3r `YamWeb` reverse proxy (`HTTP/1.1` + `h2` + `TLS 1.3` + `ACMEv2`) on `:8080` / `:443`; disabled by default in `services.conf` |
 | `yamd` | Ring-3 Spid3r unit supervisor (DAG start order, restart/watchdog, quarantine) over `/run/yamos/yamd.sock` |
-| `yamstackd` | Ring-3 Spid3r lifecycle orchestrator (`src/os/apps/yamstackd.matrix`): SQLite WAL graph/job store `/var/lib/yamos/graph.db`, dry-run planner, saga runner with compensation, reconciler and boot recovery, control socket `/run/yamos/stackd.sock`; N3 adapters for site certs/SNI, firewall owner registry, tunnel exposure routes and a 5 s background tunnel-status cache |
+| `yamstackd` | Ring-3 Spid3r lifecycle orchestrator (`src/os/apps/yamstackd.matrix`): YSBASE graph/job store in internal database `_yamos_stack`, dry-run planner, saga runner with compensation, reconciler and boot recovery, control socket `/run/yamos/stackd.sock`; adapters for site certs/SNI, firewall owner registry, tunnel exposure routes and a 5 s background tunnel-status cache |
 | `shell` | The console REPL (runs forever) |
 | `boot-probes` | Runs the boot ABI, orphan, rename, and clock probes |
 
@@ -204,8 +203,8 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
 ## Phase N5 — Spid3rWeb Apps & YamDB Studio
 
 - **yamstackd (`src/os/apps/yamstackd.matrix`)** — new ops: `db.catalog` (unified logical DB list
-  across sqlite/pg16/mysql/ysbase with ownership, sites, managed, engine_up), `db.resolve`,
-  `db.detail`, `db.backup.now` (SQLite online backup + `PRAGMA integrity_check` via
+  across YSBASE databases with ownership, sites, managed, engine_up), `db.resolve`,
+  `db.detail`, `db.backup.now` (YSBASE plain-SQL dump via
   `yamdbctl db verify`, stored in `/var/lib/yamos/backups/dbs/<engine>/<db>/`, recorded in
   `db_backups` + `snapshot` graph nodes with `backs_up` edges), `db.backups.list`, `db.adopt`,
   `db.impact`/`db.sql_impact` (comment/quote-aware destructive SQL classifier: `drop_table`,
@@ -241,7 +240,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   `GET /api/admin/recovery`, `POST /api/admin/recovery/restore|purge`. New elevation scopes:
   `db.drop`, `db.restore` (overwrite only), `db.role_rotate`, `site.rotate_app_key`,
   `recovery.purge`; `site.link_db` requires `db.drop` only for `old_policy:"drop"`.
-  `POST /api/admin/jobs` starts `pg16d`/`mysqld` before `site.create` when requested.
+  `POST /api/admin/jobs` starts `ysbased` before `site.create` when requested.
 - **`yamdbctl.c`** — `db verify --file <path>` (`PRAGMA integrity_check` + size) and
   `integrity`/`integrity_ok`/`size_bytes` fields on `db backup`/`db restore` output.
 - **Admin UI (`admin_ui.html`)** — `loadApps` rebuilt: summary strip + compact Update/Tunnel
@@ -310,7 +309,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
 ## Phase N7 — Legacy migration, adoption & drift self-healing at scale
 
 - **`yamstackd.matrix`** — `graph_migration_v1` (meta `migration_state=v1`) scans legacy
-  TOMLs/env/sqlite/pg16/mysql DB dirs, mints `s_<8hex>` site IDs, applies conservative
+  TOMLs/env and YSBASE databases, mints `s_<8hex>` site IDs, applies conservative
   ownership (`owned`/`legacy_file`, `shared`, `external`, `shared_legacy` worker) and
   records `needs_isolation`; reconciler adds `missing_db_file`, `orphan_unit`,
   `unmanaged_listener`, `legacy_shared_db` findings; new planner actions `site.isolate`
@@ -321,7 +320,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   `offset`/`limit` and returns `total`/`has_more`; `op_snapshot_create` creates 0700/0600
   archives with `env.public`, `archive_meta.json`, verified DB backup integrity; recovery
   restore mints a new DB password and supports `rotate_app_key`.
-- **`yamdbctl.c`** — `sqlite_backup_file` falls back to READWRITE open for WAL databases
+- **`yamdbctl.c`** — YSBASE-only `pgwire v3` + RESP `:6379` control CLI (`status`, `init`, `tables`, `browse`, `query`, `db list|create|drop|backup|restore|verify`)
   without live `-wal/-shm` so pre-delete backups of idle/orphan DBs succeed.
 - **`admin_api.c`** — `GET /api/admin/orphans`, `GET /api/admin/sites/isolate/preview`,
   `POST /api/admin/sites/isolate`; `/api/admin/apps` forwards `offset`/`limit` and returns

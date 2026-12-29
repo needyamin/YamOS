@@ -130,8 +130,8 @@ def main():
         host = "n2probe.local"
         sid = "n2probe_local"
         toml_path = f"/etc/yamos/sites/{host}.toml"
-        db_path = f"/var/lib/sqlite/{sid}.db"
-        plan_req = {"action": "site.create", "host": host, "db_driver": "sqlite"}
+        db_path = f"127.0.0.1:5432/{sid}"
+        plan_req = {"action": "site.create", "host": host, "db_driver": "ysbase"}
 
         # --- 1a. plan latency (<50 ms typical) ---
         st_p0, j_p0, _ = post("/api/admin/plan", plan_req, timeout=5)  # warm-up

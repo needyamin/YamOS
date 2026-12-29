@@ -466,7 +466,7 @@ def main():
         APP_DB_URN = "urn:yamos:db:" + APP_SID
         st_p, plan_a, j_a, job_a = create_site({
             "action": "site.create", "host": APP_HOST, "template": "starter",
-            "db_driver": "sqlite", "db_ownership": "owned", "tls": "local", "waf": "on",
+            "db_driver": "ysbase", "db_ownership": "owned", "tls": "local", "waf": "on",
             "rate_limit_rps": 1000, "start_stack": True, "set_default": False,
             "publish_tunnel": False, "idem_key": "n6-app-create"})
         check("site_create_framework", st_p == 200 and job_a.get("state") == "done",
@@ -724,7 +724,7 @@ def main():
         st_upd2, upd2 = get("/api/admin/updates/status", timeout=20)
         d2 = upd2.get("daemon", {}) if isinstance(upd2, dict) else {}
         bks = d2.get("db_backups", []) if isinstance(d2, dict) else []
-        bk_ok = any(b.get("name") == APP_SID and b.get("engine") == "sqlite" and b.get("backup_path", "").startswith("/var/lib/yamos/update-db-backups/") for b in bks)
+        bk_ok = any(b.get("name") == APP_SID and b.get("engine") == "ysbase" and b.get("backup_path", "").startswith("/var/lib/yamos/update-db-backups/") for b in bks)
         app_toml_2 = fs_read(f"/etc/yamos/sites/{APP_HOST}.toml")
         app_up2m = re.search(r'upstream\s*=\s*"([^"]+)"', app_toml_2)
         app_up2 = app_up2m.group(1) if app_up2m else ""
@@ -789,7 +789,7 @@ def main():
         st_cr, j_cr = exec_cmd("yamstackctl reconcile now", timeout=20)
         st_cj, j_cj = exec_cmd("yamstackctl job list", timeout=15)
         st_crl, j_crl = exec_cmd("yamstackctl recovery list", timeout=15)
-        st_cjob, j_cjob = exec_cmd("yamstackctl job run db.create n6clidb --yes --option engine=sqlite", timeout=40)
+        st_cjob, j_cjob = exec_cmd("yamstackctl job run db.create n6clidb --yes --option engine=ysbase", timeout=40)
         st_cj2, j_cj2 = exec_cmd("yamstackctl job status " + (re.search(r"JOB (job-[0-9a-z-]+)", j_cjob.get("output", "")).group(1) if re.search(r"JOB (job-[0-9a-z-]+)", j_cjob.get("output", "")) else "none"), timeout=15)
         st_cno, j_cno = exec_cmd(f"yamstackctl job run site.delete {CUS_HOST}", timeout=15)
         time.sleep(1.2)

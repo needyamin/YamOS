@@ -1,7 +1,8 @@
 // ============================================================================
-// YamOS Phase 10 — /bin/ysh: Ring-3 POSIX & Spid3r Shell
-// Supports multi-stage pipelines (`cmd1 | cmd2 | cmd3`), `>` / `>>` redirects,
-// builtins (`echo`, `pwd`, `export`, `$VAR`), `-c "<cmd>"` & interactive mode.
+// YamOS /bin/ysh: Ring-3 POSIX & Spid3r Shell
+// Supports multi-stage pipelines (`cmd1 | cmd2`), `>` / `>>` redirects,
+// `&&` / `||` short-circuit chaining, `;`, `$?`, `$VAR`, `export`,
+// `-c "<cmd>"`, and sourcing `/home/root/.yshrc` on interactive startup.
 // ============================================================================
 import "yamos";
 
@@ -21,9 +22,43 @@ fn str_find(s: string, sub: string) -> int {
     return -1;
 }
 
-fn eval_line(line: string, env_keys: list, env_vals: list) -> int {
+fn find_unquoted(s: string, tok: string) -> int {
+    let sl = s.len();
+    let tl = tok.len();
+    let in_sq = 0;
+    let in_dq = 0;
+    let i = 0;
+    while i <= sl - tl {
+        let ch = s.slice(i, i + 1);
+        if ch == "'" && in_dq == 0 { in_sq = 1 - in_sq; }
+        else if ch == "\"" && in_sq == 0 { in_dq = 1 - in_dq; }
+        else if in_sq == 0 && in_dq == 0 && s.slice(i, i + tl) == tok {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn int_to_str(n: int) -> string {
+    if n == 0 { return "0"; }
+    let neg = 0;
+    let v = n;
+    if v < 0 { neg = 1; v = -v; }
+    let digits = ["0","1","2","3","4","5","6","7","8","9"];
+    let out = "";
+    while v > 0 {
+        let d = v % 10;
+        out = digits[d] + out;
+        v = v / 10;
+    }
+    if neg == 1 { return "-" + out; }
+    return out;
+}
+
+fn eval_simple(line: string, env_keys: list, env_vals: list, last_rc: int) -> int {
     let cmd = line.trim();
-    if cmd == "" || cmd.starts_with("#") { return 0; }
+    if cmd == "" || cmd.starts_with("#") { return last_rc; }
 
     if cmd.starts_with("export ") {
         let rest = cmd.slice(7, cmd.len()).trim();
@@ -35,23 +70,24 @@ fn eval_line(line: string, env_keys: list, env_vals: list) -> int {
         }
     }
 
-    // Substitute known $VAR values
+    // Substitute $? and known $VAR values
+    cmd = cmd.replace("$?", int_to_str(last_rc));
     let i = 0;
     while i < env_keys.len() {
         cmd = cmd.replace("$" + env_keys[i], env_vals[i]);
         i = i + 1;
     }
 
-    // Extract stdout redirection (`>> file` or `> file`) when outside quotes
+    // Extract stdout redirection (`>> file` or `> file`) outside quotes
     let redir = "";
     let append = 0;
-    let app_pos = str_find(cmd, ">>");
+    let app_pos = find_unquoted(cmd, ">>");
     if app_pos >= 0 {
         redir = cmd.slice(app_pos + 2, cmd.len()).trim();
         cmd = cmd.slice(0, app_pos).trim();
         append = 1;
     } else {
-        let gt_pos = str_find(cmd, ">");
+        let gt_pos = find_unquoted(cmd, ">");
         if gt_pos >= 0 {
             redir = cmd.slice(gt_pos + 1, cmd.len()).trim();
             cmd = cmd.slice(0, gt_pos).trim();
@@ -59,7 +95,10 @@ fn eval_line(line: string, env_keys: list, env_vals: list) -> int {
         }
     }
 
-    // Single-stage pure echo fastpath (handles echo "text" | external-filter cleanly via pipeline too)
+    if cmd == "true" { return 0; }
+    if cmd == "false" { return 1; }
+
+    // Single-stage pure echo fastpath
     if not cmd.contains("|") && cmd.starts_with("echo ") {
         let txt = cmd.slice(5, cmd.len()).trim();
         if txt.len() >= 2 && ((txt.starts_with("\"") && txt.ends_with("\"")) ||
@@ -86,10 +125,60 @@ fn eval_line(line: string, env_keys: list, env_vals: list) -> int {
     return rc;
 }
 
+// Evaluate `;`, `&&`, and `||` chains (left-to-right, outside quotes)
+fn eval_line(line: string, env_keys: list, env_vals: list, prev_rc: int) -> int {
+    let cur = line.trim();
+    if cur == "" || cur.starts_with("#") { return prev_rc; }
+    let rc = prev_rc;
+    let pos = 0;
+    let n = cur.len();
+    let in_sq = 0;
+    let in_dq = 0;
+    let seg_start = 0;
+    let next_op = 0; // 0=always, 1=and(&&), 2=or(||)
+    let cur_op = 0;
+
+    while pos <= n {
+        let is_end = 0;
+        let step = 1;
+        if pos == n {
+            is_end = 1;
+            next_op = 0;
+        } else {
+            let ch = cur.slice(pos, pos + 1);
+            if ch == "'" && in_dq == 0 { in_sq = 1 - in_sq; }
+            else if ch == "\"" && in_sq == 0 { in_dq = 1 - in_dq; }
+            else if in_sq == 0 && in_dq == 0 {
+                if ch == ";" { is_end = 1; next_op = 0; step = 1; }
+                else if pos + 1 < n && cur.slice(pos, pos + 2) == "&&" { is_end = 1; next_op = 1; step = 2; }
+                else if pos + 1 < n && cur.slice(pos, pos + 2) == "||" { is_end = 1; next_op = 2; step = 2; }
+            }
+        }
+        if is_end == 1 {
+            let seg = cur.slice(seg_start, pos).trim();
+            if seg != "" {
+                let run = 1;
+                if cur_op == 1 && rc != 0 { run = 0; }
+                if cur_op == 2 && rc == 0 { run = 0; }
+                if run == 1 {
+                    rc = eval_simple(seg, env_keys, env_vals, rc);
+                }
+            }
+            cur_op = next_op;
+            seg_start = pos + step;
+            pos = pos + step;
+        } else {
+            pos = pos + 1;
+        }
+    }
+    return rc;
+}
+
 fn main() -> int {
     let argv = args();
-    let env_keys = ["SHELL", "OS"];
-    let env_vals = ["/bin/ysh", "YamOS"];
+    let env_keys = ["SHELL", "OS", "HOME"];
+    let env_vals = ["/bin/ysh", "YamOS", "/home/root"];
+    let last_rc = 0;
 
     if argv.len() >= 2 && argv[0] == "-c" {
         let joined = "";
@@ -104,14 +193,18 @@ fn main() -> int {
                                     (joined.starts_with("'") && joined.ends_with("'"))) {
             joined = joined.slice(1, joined.len() - 1);
         }
-        let last_rc = 0;
-        for part in joined.split(";") {
-            last_rc = eval_line(part, env_keys, env_vals);
-        }
-        return last_rc;
+        return eval_line(joined, env_keys, env_vals, 0);
     }
 
-    println("YamOS /bin/ysh 1.0 (POSIX + Spid3r shell, type 'exit' to quit)");
+    // Source /home/root/.yshrc on interactive startup if present
+    let rc_file = read_file("/home/root/.yshrc");
+    if rc_file.is_ok() {
+        for rline in rc_file.unwrap().split("\n") {
+            last_rc = eval_line(rline, env_keys, env_vals, last_rc);
+        }
+    }
+
+    println("YamOS /bin/ysh 1.1 (POSIX + Spid3r shell, type 'exit' to quit)");
     while true {
         print("ysh> ");
         let raw = yamos_fd_read_str(0, 1024);
@@ -119,9 +212,9 @@ fn main() -> int {
         for part in raw.split("\n") {
             let line = part.trim();
             if line == "" { continue; }
-            if line == "exit" || line == "quit" { return 0; }
-            let _rc = eval_line(line, env_keys, env_vals);
+            if line == "exit" || line == "quit" { return last_rc; }
+            last_rc = eval_line(line, env_keys, env_vals, last_rc);
         }
     }
-    return 0;
+    return last_rc;
 }

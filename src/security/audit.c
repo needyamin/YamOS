@@ -13,9 +13,10 @@
 #include "../crypto/ed25519.h"
 
 #define AUDIT_LINE_MAX   384
-#define AUDIT_PEND_CAP   128
+#define AUDIT_PEND_CAP   512
 
 static spinlock_t g_audit_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_AUDIT, "audit");
+static volatile u32 g_audit_flush_busy = 0;
 static u64  g_audit_seq = 0;
 static char g_audit_tip[65];
 static char g_audit_pend[AUDIT_PEND_CAP][AUDIT_LINE_MAX];
@@ -109,42 +110,59 @@ void audit_log(const char *cat, u64 pid, u32 uid, const char *msg) {
 int audit_flush(void) {
     if (!g_audit_init_done) return 0;
 
+    while (__atomic_exchange_n(&g_audit_flush_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        sched_yield();
+    }
+
     static char batch[8192];
-    usize bpos = 0;
-    int drained = 0;
-
-    u64 fl = spin_lock_irqsave(&g_audit_lock);
-    while (g_audit_pend_count > 0) {
-        const char *ln = g_audit_pend[g_audit_pend_head];
-        usize l = strlen(ln);
-        if (bpos + l >= sizeof(batch)) break;
-        memcpy(batch + bpos, ln, l);
-        bpos += l;
-        g_audit_pend_head = (g_audit_pend_head + 1) % AUDIT_PEND_CAP;
-        g_audit_pend_count--;
-        drained++;
-    }
-    spin_unlock_irqrestore(&g_audit_lock, fl);
-
-    if (bpos == 0) return 0;
-
-    /* Must run with kernel audit_bypass so Ring-0 audit_flush succeeds even if
-     * triggered synchronously from a Ring-3 syscall while tasks remain denied. */
-    percpu_preempt_inc();
-    this_cpu()->audit_bypass = 1;
-    sys_mkdir("/var", 0755);
-    sys_mkdir("/var/log", 0755);
     static bool first_boot_flush = true;
-    u32 open_flags = 0x0001u | 0x0040u | (first_boot_flush ? 0x0200u /* O_TRUNC */ : 0x0400u /* O_APPEND */);
-    int fd = sys_open(AUDIT_LOG_PATH, open_flags);
-    isize wr = (fd >= 0) ? sys_write(fd, batch, bpos) : -1;
-    if (fd >= 0) {
-        sys_close(fd);
-        first_boot_flush = false;
+    int total_drained = 0;
+    int rc = 0;
+
+    for (;;) {
+        usize bpos = 0;
+        int drained = 0;
+
+        u64 fl = spin_lock_irqsave(&g_audit_lock);
+        while (g_audit_pend_count > 0) {
+            const char *ln = g_audit_pend[g_audit_pend_head];
+            usize l = strlen(ln);
+            if (bpos + l >= sizeof(batch)) break;
+            memcpy(batch + bpos, ln, l);
+            bpos += l;
+            g_audit_pend_head = (g_audit_pend_head + 1) % AUDIT_PEND_CAP;
+            g_audit_pend_count--;
+            drained++;
+        }
+        spin_unlock_irqrestore(&g_audit_lock, fl);
+
+        if (bpos == 0) break;
+
+        /* Must run with kernel audit_bypass so Ring-0 audit_flush succeeds even if
+         * triggered synchronously from a Ring-3 syscall while tasks remain denied. */
+        percpu_preempt_inc();
+        this_cpu()->audit_bypass = 1;
+        sys_mkdir("/var", 0755);
+        sys_mkdir("/var/log", 0755);
+        u32 open_flags = 0x0001u | 0x0040u | (first_boot_flush ? 0x0200u /* O_TRUNC */ : 0x0400u /* O_APPEND */);
+        int fd = sys_open(AUDIT_LOG_PATH, open_flags);
+        isize wr = (fd >= 0) ? sys_write(fd, batch, bpos) : -1;
+        if (fd >= 0) {
+            sys_close(fd);
+            first_boot_flush = false;
+        }
+        this_cpu()->audit_bypass = 0;
+        percpu_preempt_dec();
+
+        if (wr != (isize)bpos) {
+            rc = -1;
+            break;
+        }
+        total_drained += drained;
     }
-    this_cpu()->audit_bypass = 0;
-    percpu_preempt_dec();
-    return (wr == (isize)bpos) ? drained : -1;
+
+    __atomic_store_n(&g_audit_flush_busy, 0u, __ATOMIC_RELEASE);
+    return (rc < 0) ? -1 : total_drained;
 }
 
 u64 audit_entry_count(void) {
@@ -229,39 +247,51 @@ bool audit_verify_file(const char *path, u64 *entries_ok, u64 *bad_seq) {
     int fd = sys_open(path ? path : AUDIT_LOG_PATH, 0);
     if (fd < 0) return false;
 
-    static char fbuf[32768];
-    usize total = 0;
-    for (;;) {
-        if (total + 1 >= sizeof(fbuf)) break;
-        isize n = sys_read(fd, fbuf + total, sizeof(fbuf) - 1 - total);
-        if (n <= 0) break;
-        total += (usize)n;
-    }
-    sys_close(fd);
-    fbuf[total] = 0;
-
     char expected_prev[65];
     for (u32 i = 0; i < 64; i++) expected_prev[i] = '0';
     expected_prev[64] = 0;
 
+    char rbuf[512];
+    char line[AUDIT_LINE_MAX];
+    usize lpos = 0;
     u64 seq = 1;
-    usize pos = 0;
-    while (pos < total) {
-        usize eol = pos;
-        while (eol < total && fbuf[eol] != '\n') eol++;
-        if (eol > pos) {
-            char line[AUDIT_LINE_MAX];
-            usize len = eol - pos;
-            if (len >= sizeof(line)) return false;
-            memcpy(line, fbuf + pos, len);
-            line[len] = 0;
-            if (!verify_audit_line(line, expected_prev, seq, bad_seq)) {
-                return false;
+    bool ok = true;
+
+    for (;;) {
+        isize n = sys_read(fd, rbuf, sizeof(rbuf));
+        if (n <= 0) break;
+        for (isize i = 0; i < n; i++) {
+            char c = rbuf[i];
+            if (c == '\n') {
+                if (lpos > 0) {
+                    line[lpos] = 0;
+                    if (!verify_audit_line(line, expected_prev, seq, bad_seq)) {
+                        ok = false;
+                        break;
+                    }
+                    seq++;
+                    lpos = 0;
+                }
+            } else if (lpos + 1 < sizeof(line)) {
+                line[lpos++] = c;
+            } else {
+                if (bad_seq) *bad_seq = seq;
+                ok = false;
+                break;
             }
+        }
+        if (!ok) break;
+    }
+    if (ok && lpos > 0) {
+        line[lpos] = 0;
+        if (!verify_audit_line(line, expected_prev, seq, bad_seq)) {
+            ok = false;
+        } else {
             seq++;
         }
-        pos = eol + 1;
     }
+    sys_close(fd);
+    if (!ok) return false;
     if (entries_ok) *entries_ok = seq - 1;
     return true;
 }

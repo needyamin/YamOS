@@ -319,52 +319,28 @@ fn cmd_reload() -> int {
 }
 
 fn cmd_db_status(argv: list) -> int {
-    let pg_ok = false;
-    let pg_ver = "";
-    let pg_r = db_connect("postgres://postgres@127.0.0.1:5432/yamos?sslmode=disable");
-    if pg_r.is_ok() {
-        let c = pg_r.unwrap();
+    let ys_ok = false;
+    let ys_ver = "";
+    let ys_r = db_connect("postgres://ysbase@127.0.0.1:5432/ysbase?sslmode=disable");
+    if ys_r.is_ok() {
+        let c = ys_r.unwrap();
         let q = c.query("SELECT version()");
         if q.is_ok() {
-            pg_ok = true;
+            ys_ok = true;
             let rows = q.unwrap();
-            if rows.len() > 0 { pg_ver = string(rows[0]["version"]); }
+            if rows.len() > 0 { ys_ver = string(rows[0]["version"]); }
         }
         c.close();
-    }
-
-    let my_ok = false;
-    let my_ver = "";
-    let my_r = db_connect("mysql://root@127.0.0.1:3306/yamos?ssl=disable");
-    if my_r.is_ok() {
-        let c = my_r.unwrap();
-        let q = c.query("SELECT VERSION()");
-        if q.is_ok() {
-            my_ok = true;
-            let rows = q.unwrap();
-            if rows.len() > 0 { my_ver = string(rows[0]["VERSION()"]); }
-        }
-        c.close();
-    }
-
-    let sq_ok = false;
-    let sh = yamos_sqlite_open("/var/lib/sqlite/yamos.db");
-    if sh > 0 {
-        let _e = yamos_sqlite_exec(sh, "CREATE TABLE IF NOT EXISTS _hc (id INTEGER PRIMARY KEY);");
-        let _c = yamos_sqlite_close(sh);
-        sq_ok = true;
     }
 
     if has_flag(argv, "--json") {
         println(json_stringify(map(
-            "postgres_ok", pg_ok, "postgres_version", pg_ver,
-            "mysql_ok", my_ok, "mysql_version", my_ver,
-            "sqlite_ok", sq_ok
+            "ysbase_ok", ys_ok, "ysbase_version", ys_ver
         )));
         return 0;
     }
 
-    println("pg16=" + string(pg_ok) + " (" + pg_ver + ") mysql84=" + string(my_ok) + " (" + my_ver + ") sqlite=" + string(sq_ok));
+    println("ysbase=" + string(ys_ok) + " (" + ys_ver + ")");
     return 0;
 }
 

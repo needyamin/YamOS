@@ -414,13 +414,13 @@ def run(args) -> int:
                                      "spid3rweb=yes", "remote_tunnel=no")),
            f"bytes={len(b_conf)}")
     record("installed_profiles_services",
-           all(k in b_serv for k in ("pg16d=1", "mysqld=1", "yamweb=1", "yamweb-app=1")),
+           all(k in b_serv for k in ("ysbased=1", "yamweb=1", "yamweb-app=1")),
            b_serv.replace("\n", " ")[:160])
     record("installed_services_started",
            all(any(l.startswith(s + " ") and "running" in l
                    for l in b_services.splitlines())
-               for s in ("pg16d", "mysqld", "yamweb", "yamweb-app")),
-           "checked /proc/services for pg16d/mysqld/yamweb/yamweb-app")
+               for s in ("ysbased", "yamweb", "yamweb-app")),
+           "checked /proc/services for ysbased/yamweb/yamweb-app")
     record("installed_safe_options",
            "spid3rweb=yes" in b_conf and "remote_tunnel=no" in b_conf
            and "enabled=1" in b_s3w and "enabled=0" in b_tun,

@@ -132,6 +132,54 @@ static int p10_split_argv(char *buf, size_t max_buf, const char *cmd, char **arg
     if (argc == 0) return 0;
     argv[argc] = NULL;
 
+    /* Native YamOS CLI aliases (zero Linux compat) */
+    if (strcmp(argv[0], "git") == 0) {
+        argv[0] = "yamgit";
+    } else if (strcmp(argv[0], "ssh") == 0) {
+        argv[0] = "yamssh-cli";
+    } else if (strcmp(argv[0], "ssh-keygen") == 0 && argc < max_args - 1) {
+        for (int k = argc; k >= 1; k--) argv[k + 1] = argv[k];
+        argv[0] = "yamssh-cli";
+        argv[1] = "keygen";
+        argc++;
+        argv[argc] = NULL;
+    } else if ((strcmp(argv[0], "sftp") == 0 || strcmp(argv[0], "scp") == 0) && argc < max_args - 1) {
+        char *sub = argv[0];
+        for (int k = argc; k >= 1; k--) argv[k + 1] = argv[k];
+        argv[0] = "yamssh-cli";
+        argv[1] = sub;
+        argc++;
+        argv[argc] = NULL;
+    } else if (strcmp(argv[0], "curl") == 0) {
+        argv[0] = "yamcurl";
+    } else if ((strcmp(argv[0], "tar") == 0 || strcmp(argv[0], "gzip") == 0 ||
+                strcmp(argv[0], "gunzip") == 0) && argc < max_args - 1) {
+        char *sub = argv[0];
+        for (int k = argc; k >= 1; k--) argv[k + 1] = argv[k];
+        argv[0] = "yamtar";
+        argv[1] = sub;
+        argc++;
+        argv[argc] = NULL;
+    } else if (strcmp(argv[0], "edit") == 0 || strcmp(argv[0], "nano") == 0) {
+        argv[0] = "yamedit";
+    } else if (argc < max_args - 1 && (
+                strcmp(argv[0], "grep") == 0 || strcmp(argv[0], "find") == 0 ||
+                strcmp(argv[0], "diff") == 0 || strcmp(argv[0], "head") == 0 ||
+                strcmp(argv[0], "tail") == 0 || strcmp(argv[0], "wc") == 0 ||
+                strcmp(argv[0], "sort") == 0 || strcmp(argv[0], "uniq") == 0 ||
+                strcmp(argv[0], "dig") == 0 || strcmp(argv[0], "nslookup") == 0 ||
+                strcmp(argv[0], "sha256sum") == 0 || strcmp(argv[0], "sha1sum") == 0 ||
+                strcmp(argv[0], "cp") == 0 || strcmp(argv[0], "mv") == 0 ||
+                strcmp(argv[0], "rm") == 0 || strcmp(argv[0], "mkdir") == 0 ||
+                strcmp(argv[0], "chmod") == 0 || strcmp(argv[0], "env") == 0)) {
+        char *sub = argv[0];
+        for (int k = argc; k >= 1; k--) argv[k + 1] = argv[k];
+        argv[0] = "yamutils";
+        argv[1] = sub;
+        argc++;
+        argv[argc] = NULL;
+    }
+
     bool has_slash = false;
     for (int k = 0; argv[0][k]; k++) {
         if (argv[0][k] == '/') { has_slash = true; break; }

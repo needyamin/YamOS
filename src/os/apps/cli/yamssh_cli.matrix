@@ -1,0 +1,311 @@
+// ============================================================================
+// YamOS Native Outbound SSHv2 Client CLI — /bin/yamssh-cli (alias: ssh, ssh-keygen)
+// Powered by Spid3r + pure-C11 YamSSH + YamCrypto (Ed25519/X25519/ChaCha20-Poly1305)
+// Zero Linux compatibility, zero glibc/musl, zero Linux binaries.
+// ============================================================================
+import "yamos";
+
+fn print_usage() {
+    println("YamSSH Client 1.1 (native YamOS SSHv2, zero Linux compat)");
+    println("Usage:");
+    println("  ssh [-p port] [-i key] [-T] [-o StrictHostKeyChecking=yes|accept-new|no]");
+    println("      [-k known_hosts] [user@]host [command...]");
+    println("  ssh keygen [-f path] [-C comment]");
+    println("  ssh known-hosts list | add <host[:port]> <ssh-ed25519 ...>");
+    println("  ssh-keygen [-f path] [-C comment]");
+}
+
+fn default_home() -> string {
+    return "/home/root";
+}
+
+fn cmd_keygen(argv: list, start: int) -> int {
+    let key_path = default_home() + "/.ssh/id_ed25519";
+    let comment = "root@yamos";
+    let i = start;
+    while i < argv.len() {
+        let a = argv[i];
+        if a == "-f" && i + 1 < argv.len() {
+            key_path = argv[i + 1];
+            i = i + 2;
+        } else if a == "-C" && i + 1 < argv.len() {
+            comment = argv[i + 1];
+            i = i + 2;
+        } else if a == "-t" && i + 1 < argv.len() {
+            let kt = argv[i + 1];
+            if kt != "ed25519" {
+                println("yamssh-cli: only ed25519 keys are supported");
+                return 2;
+            }
+            i = i + 2;
+        } else if a == "-N" && i + 1 < argv.len() {
+            i = i + 2;
+        } else {
+            i = i + 1;
+        }
+    }
+    let res = yamos_ssh_keygen(key_path, comment);
+    if res.starts_with("ERR:") {
+        println("yamssh-cli: keygen failed: " + res.slice(4, res.len()));
+        return 1;
+    }
+    println("Generated Ed25519 key: " + key_path);
+    println("Public key (" + key_path + ".pub):");
+    println(res);
+    return 0;
+}
+
+fn cmd_known_hosts(argv: list, start: int) -> int {
+    let kh_path = default_home() + "/.ssh/known_hosts";
+    if start >= argv.len() || argv[start] == "list" {
+        let r1 = read_file("/etc/yamos/ssh/known_hosts");
+        if r1.is_ok() {
+            println("# /etc/yamos/ssh/known_hosts");
+            print(r1.unwrap());
+        }
+        let r2 = read_file(kh_path);
+        if r2.is_ok() {
+            println("# " + kh_path);
+            print(r2.unwrap());
+        }
+        return 0;
+    }
+    if argv[start] == "add" && start + 2 < argv.len() {
+        let host = argv[start + 1];
+        let port = 22;
+        let publine = argv[start + 2];
+        if start + 3 < argv.len() {
+            publine = publine + " " + argv[start + 3];
+        }
+        if start + 4 < argv.len() {
+            publine = publine + " " + argv[start + 4];
+        }
+        let rc = yamos_ssh_known_hosts_add(kh_path, host, port, publine);
+        if rc != 0 {
+            println("yamssh-cli: known-hosts add failed: " + yamos_ssh_last_error());
+            return 1;
+        }
+        println("Added host key for " + host + " to " + kh_path);
+        return 0;
+    }
+    print_usage();
+    return 2;
+}
+
+fn parse_int_simple(s: string, fallback: int) -> int {
+    if s.len() == 0 { return fallback; }
+    let n = 0;
+    let i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        if ch == "0" { n = n * 10 + 0; }
+        else if ch == "1" { n = n * 10 + 1; }
+        else if ch == "2" { n = n * 10 + 2; }
+        else if ch == "3" { n = n * 10 + 3; }
+        else if ch == "4" { n = n * 10 + 4; }
+        else if ch == "5" { n = n * 10 + 5; }
+        else if ch == "6" { n = n * 10 + 6; }
+        else if ch == "7" { n = n * 10 + 7; }
+        else if ch == "8" { n = n * 10 + 8; }
+        else if ch == "9" { n = n * 10 + 9; }
+        else { return fallback; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn main() -> int {
+    let argv = args();
+    if argv.len() == 0 {
+        print_usage();
+        return 0;
+    }
+    let first = argv[0];
+    if first == "-h" || first == "--help" || first == "help" {
+        print_usage();
+        return 0;
+    }
+    if first == "keygen" {
+        return cmd_keygen(argv, 1);
+    }
+    if first == "known-hosts" {
+        return cmd_known_hosts(argv, 1);
+    }
+    if first == "sftp" {
+        let port = 22;
+        let key_path = default_home() + "/.ssh/id_ed25519";
+        let kh_path = default_home() + "/.ssh/known_hosts";
+        let hk_policy = 0;
+        let user = "root";
+        let host = "";
+        let op = "ls";
+        let a1 = ".";
+        let a2 = "";
+        let i = 1;
+        while i < argv.len() {
+            let a = argv[i];
+            if (a == "-P" || a == "-p") && i + 1 < argv.len() { port = parse_int_simple(argv[i + 1], 22); i = i + 2; }
+            else if a == "-i" && i + 1 < argv.len() { key_path = argv[i + 1]; i = i + 2; }
+            else if a == "-k" && i + 1 < argv.len() { kh_path = argv[i + 1]; i = i + 2; }
+            else if a == "-o" && i + 1 < argv.len() {
+                if argv[i + 1] == "StrictHostKeyChecking=accept-new" { hk_policy = 1; }
+                else if argv[i + 1] == "StrictHostKeyChecking=no" { hk_policy = 2; }
+                i = i + 2;
+            } else if host == "" {
+                let at = -1; let k = 0;
+                while k < a.len() { if a.slice(k, k + 1) == "@" { at = k; break; } k = k + 1; }
+                if at > 0 { user = a.slice(0, at); host = a.slice(at + 1, a.len()); }
+                else { host = a; }
+                i = i + 1;
+            } else if op == "ls" && (a == "ls" || a == "get" || a == "put" || a == "mkdir" || a == "rm" || a == "rn") {
+                op = a; i = i + 1;
+            } else if a1 == "." { a1 = a; i = i + 1; }
+            else { a2 = a; i = i + 1; }
+        }
+        if host == "" { println("Usage: sftp [-P port] [-i key] [user@]host [ls|get|put|mkdir|rm] [arg1] [arg2]"); return 2; }
+        let rc = yamos_sftp_exec(host, port, user, key_path, kh_path, hk_policy, op, a1, a2);
+        let os_s = yamos_ssh_last_stdout();
+        if os_s.len() > 0 { print(os_s); }
+        if rc != 0 { println("sftp: " + yamos_ssh_last_error()); return 1; }
+        return 0;
+    }
+    if first == "scp" {
+        let port = 22;
+        let key_path = default_home() + "/.ssh/id_ed25519";
+        let kh_path = default_home() + "/.ssh/known_hosts";
+        let hk_policy = 0;
+        let src = "";
+        let dst = "";
+        let i = 1;
+        while i < argv.len() {
+            let a = argv[i];
+            if (a == "-P" || a == "-p") && i + 1 < argv.len() { port = parse_int_simple(argv[i + 1], 22); i = i + 2; }
+            else if a == "-i" && i + 1 < argv.len() { key_path = argv[i + 1]; i = i + 2; }
+            else if a == "-k" && i + 1 < argv.len() { kh_path = argv[i + 1]; i = i + 2; }
+            else if a == "-o" && i + 1 < argv.len() {
+                if argv[i + 1] == "StrictHostKeyChecking=accept-new" { hk_policy = 1; }
+                else if argv[i + 1] == "StrictHostKeyChecking=no" { hk_policy = 2; }
+                i = i + 2;
+            } else if src == "" { src = a; i = i + 1; }
+            else { dst = a; i = i + 1; }
+        }
+        if src == "" || dst == "" { println("Usage: scp [-P port] [-i key] <src> <dst>"); return 2; }
+        // Determine direction: remote has ':'
+        let upload = 0;
+        let spec = src;
+        let localp = dst;
+        let col = -1; let k = 0;
+        while k < dst.len() { if dst.slice(k, k + 1) == ":" { col = k; break; } k = k + 1; }
+        if col > 0 { upload = 1; spec = dst; localp = src; }
+        else {
+            k = 0;
+            while k < src.len() { if src.slice(k, k + 1) == ":" { col = k; break; } k = k + 1; }
+        }
+        if col <= 0 { println("scp: one operand must be [user@]host:/path"); return 2; }
+        let userhost = spec.slice(0, col);
+        let remotep = spec.slice(col + 1, spec.len());
+        let user = "root";
+        let host = userhost;
+        let at = -1; k = 0;
+        while k < userhost.len() { if userhost.slice(k, k + 1) == "@" { at = k; break; } k = k + 1; }
+        if at > 0 { user = userhost.slice(0, at); host = userhost.slice(at + 1, userhost.len()); }
+        let rc = yamos_scp_transfer(host, port, user, key_path, kh_path, hk_policy, upload,
+                                    if upload == 1 { localp } else { remotep },
+                                    if upload == 1 { remotep } else { localp });
+        if rc != 0 { println("scp: " + yamos_ssh_last_error()); return 1; }
+        return 0;
+    }
+
+    let port = 22;
+    let key_path = default_home() + "/.ssh/id_ed25519";
+    let kh_path = default_home() + "/.ssh/known_hosts";
+    let hk_policy = 0; // STRICT by default
+    let password = "";
+    let user = "root";
+    let host = "";
+    let cmd = "";
+    let no_cmd = 0;
+
+    let i = 0;
+    while i < argv.len() {
+        let a = argv[i];
+        if host == "" {
+            if a == "-p" && i + 1 < argv.len() {
+                port = parse_int_simple(argv[i + 1], 22);
+                i = i + 2;
+            } else if a == "-i" && i + 1 < argv.len() {
+                key_path = argv[i + 1];
+                i = i + 2;
+            } else if a == "-k" && i + 1 < argv.len() {
+                kh_path = argv[i + 1];
+                i = i + 2;
+            } else if a == "-l" && i + 1 < argv.len() {
+                user = argv[i + 1];
+                i = i + 2;
+            } else if a == "-T" {
+                no_cmd = 1;
+                i = i + 1;
+            } else if a == "-o" && i + 1 < argv.len() {
+                let opt = argv[i + 1];
+                if opt == "StrictHostKeyChecking=accept-new" {
+                    hk_policy = 1;
+                } else if opt == "StrictHostKeyChecking=yes" {
+                    hk_policy = 0;
+                } else if opt == "StrictHostKeyChecking=no" {
+                    hk_policy = 2;
+                } else if opt.starts_with("Password=") {
+                    password = opt.slice(9, opt.len());
+                } else if opt.starts_with("UserKnownHostsFile=") {
+                    kh_path = opt.slice(19, opt.len());
+                }
+                i = i + 2;
+            } else if a.starts_with("-") {
+                // Skip unknown boolean flag gently
+                i = i + 1;
+            } else {
+                let at = -1;
+                let k = 0;
+                while k < a.len() {
+                    if a.slice(k, k + 1) == "@" { at = k; break; }
+                    k = k + 1;
+                }
+                if at > 0 {
+                    user = a.slice(0, at);
+                    host = a.slice(at + 1, a.len());
+                } else {
+                    host = a;
+                }
+                i = i + 1;
+            }
+        } else {
+            if cmd != "" { cmd = cmd + " "; }
+            cmd = cmd + a;
+            i = i + 1;
+        }
+    }
+
+    if host == "" {
+        print_usage();
+        return 2;
+    }
+
+    if cmd != "" || no_cmd == 1 {
+        let rc = yamos_ssh_exec(host, port, user, key_path, password, kh_path, hk_policy, cmd);
+        let out_s = yamos_ssh_last_stdout();
+        let err_s = yamos_ssh_last_stderr();
+        if out_s.len() > 0 { print(out_s); }
+        if err_s.len() > 0 { print(err_s); }
+        if rc < 0 {
+            println("yamssh-cli: " + yamos_ssh_last_error());
+            return 255;
+        }
+        return rc;
+    }
+
+    let rc = yamos_ssh_shell(host, port, user, key_path, password, kh_path, hk_policy);
+    if rc < 0 {
+        println("yamssh-cli: " + yamos_ssh_last_error());
+        return 255;
+    }
+    return rc;
+}

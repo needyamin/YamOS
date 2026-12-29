@@ -2,14 +2,13 @@
  * YamOS Phase 10 — Focused musl-Grade POSIX Database Compatibility Suite
  * Target: /bin/db-posix-test (dynamic -fPIE -pie against libc.so & ld-yamos.so)
  *
- * Exercises POSIX primitives required by PostgreSQL 16, MySQL 8.4, and SQLite3:
+ * Exercises POSIX primitives required by YSBASE and databases:
  *   1. dladdr() / dladdr1() dynamic symbol & shared-object lookup
  *   2. locale_t / newlocale() / uselocale() / setlocale("C.UTF-8") / nl_langinfo()
  *   3. uname() + gethostname() UTS inspection (namespace-aware inside YamPods)
  *   4. SysV SHM shmget()/shmat()/shmdt()/shmctl()
  *   5. Positional & vectored I/O: pread/pwrite/readv/writev/preadv/pwritev/truncate
  *   6. mmap(MAP_SHARED) + msync(MS_SYNC) across fork() + file durability
- *   7. SQLite 3.46.1 transactional table create/insert/select sanity check
  * ============================================================================ */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +21,6 @@
 #include <sys/uio.h>
 #include <sys/mman.h>
 #include <sys/utsname.h>
-#include "sqlite3.h"
 
 extern int shmget(int key, size_t size, int shmflg);
 extern void *shmat(int shmid, const void *shmaddr, int shmflg);
@@ -204,33 +202,6 @@ int main(int argc, char **argv) {
                 fail++;
             }
         }
-    }
-
-    /* 7. SQLite 3.46.1 transactional durability check */
-    char db_path[160];
-    snprintf(db_path, sizeof(db_path), "%s/p10_sqlite.db", work_dir);
-    unlink(db_path);
-    sqlite3 *db = NULL;
-    int s_ok = 0;
-    if (sqlite3_open(db_path, &db) == SQLITE_OK && db) {
-        if (sqlite3_exec(db, "CREATE TABLE kv(k TEXT PRIMARY KEY, v INT);"
-                             "INSERT INTO kv VALUES('pg16', 5432), ('mysql84', 3306);",
-                         NULL, NULL, NULL) == SQLITE_OK) {
-            sqlite3_stmt *stmt = NULL;
-            if (sqlite3_prepare_v2(db, "SELECT SUM(v) FROM kv;", -1, &stmt, NULL) == SQLITE_OK && stmt) {
-                if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 8738) {
-                    s_ok = 1;
-                }
-                sqlite3_finalize(stmt);
-            }
-        }
-        sqlite3_close(db);
-    }
-    if (s_ok) {
-        printf("P10_POSIX PASS sqlite3 sum=8738\n");
-    } else {
-        printf("P10_POSIX FAIL sqlite3\n");
-        fail++;
     }
 
     printf("P10_POSIX SUMMARY fail=%d\n", fail);
