@@ -266,7 +266,11 @@ def main() -> int:
             record("guest_boot", booted, f"boot={booted}")
             if not booted:
                 raise RuntimeError("guest failed to boot")
-            time.sleep(2.0)
+            # Wait for ysbased + yamstackd control socket before testing /api/admin/yampods.
+            stack_deadline = time.monotonic() + 60.0
+            while time.monotonic() < stack_deadline and "YAMSTACKD READY" not in q.snapshot():
+                time.sleep(0.25)
+            time.sleep(1.0)
             # Login with test-seeded root account (authd locks root by default without test-seed)
             st_l, sc_l, raw_l = api("POST", "/api/admin/login", {"user": ADMIN_USER, "password": ADMIN_PASS})
             cookie = sc_l.split(";", 1)[0] if sc_l else ""
