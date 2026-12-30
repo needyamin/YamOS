@@ -432,15 +432,19 @@ def check_multiarch_release_and_sbom(checks: list) -> None:
         ["python3", "scripts/release/build_cloud_images.py", "--arch", "all", "--out-dir", out_dir],
         cwd=REPO, capture_output=True, text=True,
     )
+    rel_out = (r_rel.stderr.strip() or r_rel.stdout.strip()) if r_rel.returncode != 0 else (r_rel.stdout.strip() or r_rel.stderr.strip())
+    rel_detail = rel_out.splitlines()[-1][:180] if rel_out else f"rc={r_rel.returncode}"
     checks.append({"name": "multiarch_release_build", "passed": r_rel.returncode == 0,
-                   "detail": (r_rel.stdout or r_rel.stderr).strip().splitlines()[-1][:180]})
+                   "detail": rel_detail})
 
     r_sbom = subprocess.run(
         ["python3", "scripts/release/generate_sbom.py", "--out-dir", sbom_dir],
         cwd=REPO, capture_output=True, text=True,
     )
+    sbom_out = (r_sbom.stderr.strip() or r_sbom.stdout.strip()) if r_sbom.returncode != 0 else (r_sbom.stdout.strip() or r_sbom.stderr.strip())
+    sbom_detail = sbom_out.splitlines()[-1][:180] if sbom_out else f"rc={r_sbom.returncode}"
     checks.append({"name": "multiarch_sbom_build", "passed": r_sbom.returncode == 0,
-                   "detail": (r_sbom.stdout or r_sbom.stderr).strip().splitlines()[-1][:180]})
+                   "detail": sbom_detail})
 
     for label, path in [
         ("sig_cloud_sha256sums", os.path.join(out_dir, "SHA256SUMS")),

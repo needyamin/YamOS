@@ -195,8 +195,26 @@ def normalize_fat32_tree(esp_path: str, epoch: int) -> None:
         norm_dir(root_clus)
 
 
-def build_esp_fat32(esp_path: str, boot_dir: str, provider: dict, epoch: int, version: str) -> None:
-    esp_mib = 192
+def build_esp_fat32(esp_path: str, boot_dir: str, provider: dict, epoch: int, version: str) -> int:
+    # Collect EFI bootloader + Limine BIOS runtime + modules first to size ESP dynamically
+    mcopy_boot = []
+    for fname in sorted(os.listdir(boot_dir)):
+        fpath = os.path.join(boot_dir, fname)
+        if os.path.isfile(fpath) and (
+            fname.endswith(".elf") or fname.endswith(".so") or fname == "modules.manifest"
+        ):
+            mcopy_boot.append(fpath)
+
+    limine_efi = os.path.join(REPO, "limine-git", "BOOTX64.EFI")
+    limine_sys = os.path.join(REPO, "limine-git", "limine-bios.sys")
+    limine_conf = os.path.join(REPO, "limine.conf")
+
+    payload_bytes = sum(os.path.getsize(fp) for fp in mcopy_boot)
+    for fp in (limine_efi, limine_sys, limine_conf):
+        payload_bytes += os.path.getsize(fp)
+    payload_mib = (payload_bytes + (1024 * 1024 - 1)) // (1024 * 1024)
+    esp_mib = max(256, ((payload_mib + 48 + 31) // 32) * 32)
+
     with open(esp_path, "wb") as f:
         f.truncate(esp_mib * 1024 * 1024)
 
@@ -209,15 +227,6 @@ def build_esp_fat32(esp_path: str, boot_dir: str, provider: dict, epoch: int, ve
     for d in ["::/EFI", "::/EFI/BOOT", "::/boot", "::/boot/limine", "::/etc", "::/etc/yamos"]:
         subprocess.run(["mmd", "-i", esp_path, d], check=True)
 
-    # Copy EFI bootloader + Limine BIOS runtime + modules
-    mcopy_boot = []
-    for fname in sorted(os.listdir(boot_dir)):
-        fpath = os.path.join(boot_dir, fname)
-        if os.path.isfile(fpath) and (
-            fname.endswith(".elf") or fname.endswith(".so") or fname == "modules.manifest"
-        ):
-            mcopy_boot.append(fpath)
-
     for i in range(0, len(mcopy_boot), 16):
         subprocess.run(["mcopy", "-i", esp_path] + mcopy_boot[i:i + 16] + ["::/boot/"], check=True)
 
@@ -225,8 +234,6 @@ def build_esp_fat32(esp_path: str, boot_dir: str, provider: dict, epoch: int, ve
         src = os.path.join(REPO, "limine-git", lf)
         subprocess.run(["mcopy", "-i", esp_path, src, f"::/EFI/BOOT/{lf}"], check=True)
 
-    limine_sys = os.path.join(REPO, "limine-git", "limine-bios.sys")
-    limine_conf = os.path.join(REPO, "limine.conf")
     subprocess.run(["mcopy", "-i", esp_path, limine_sys, "::/boot/limine/limine-bios.sys"], check=True)
     subprocess.run(["mcopy", "-i", esp_path, limine_conf, "::/boot/limine/limine.conf"], check=True)
 
@@ -252,12 +259,15 @@ def build_esp_fat32(esp_path: str, boot_dir: str, provider: dict, epoch: int, ve
         os.unlink(cfg_tmp)
 
     normalize_fat32_tree(esp_path, epoch)
+    return esp_mib
 
 
-def build_gpt_disk(raw_path: str, esp_path: str, disk_mib: int, provider_id: str, epoch: int) -> None:
+def build_gpt_disk(raw_path: str, esp_path: str, disk_mib: int, provider_id: str, epoch: int) -> int:
+    esp_bytes = os.path.getsize(esp_path)
+    esp_mib = (esp_bytes + (1024 * 1024 - 1)) // (1024 * 1024)
+    disk_mib = max(disk_mib, esp_mib + 128)
     total_bytes = disk_mib * 1024 * 1024
     total_lbas = total_bytes // SECTOR_SIZE
-    esp_bytes = os.path.getsize(esp_path)
     esp_lbas = esp_bytes // SECTOR_SIZE
 
     p1_start = 2048
@@ -352,6 +362,7 @@ def build_gpt_disk(raw_path: str, esp_path: str, disk_mib: int, provider_id: str
 
     limine_bin = os.path.join(REPO, "limine-git", "limine")
     subprocess.run([limine_bin, "bios-install", raw_path, "2", "--quiet"], check=True)
+    return disk_mib
 
 
 def write_qcow2(raw_path: str, qcow2_path: str) -> None:
@@ -760,8 +771,8 @@ def main() -> int:
                 raw_path = os.path.join(tmp, f"{pid}.raw")
 
                 print(f"[CLOUD-IMG] Building {p['label']}...", flush=True)
-                build_esp_fat32(esp_path, args.boot_dir, p, args.epoch, args.version)
-                build_gpt_disk(raw_path, esp_path, p["disk_mib"], pid, args.epoch)
+                esp_mib = build_esp_fat32(esp_path, args.boot_dir, p, args.epoch, args.version)
+                effective_disk_mib = build_gpt_disk(raw_path, esp_path, p["disk_mib"], pid, args.epoch)
 
                 emitted = []
                 if "raw" in p["formats"]:
@@ -814,7 +825,19 @@ def main() -> int:
 
                 meta_path = os.path.join(args.out_dir, f"{prefix}.meta.json")
                 with open(meta_path, "w", encoding="utf-8", newline="\n") as mf:
-                    json.dump({**p, "arch": "x86_64", "version": args.version, "epoch": args.epoch, "files": emitted}, mf, indent=2)
+                    json.dump(
+                        {
+                            **p,
+                            "disk_mib": effective_disk_mib,
+                            "esp_mib": esp_mib,
+                            "arch": "x86_64",
+                            "version": args.version,
+                            "epoch": args.epoch,
+                            "files": emitted,
+                        },
+                        mf,
+                        indent=2,
+                    )
                     mf.write("\n")
                 emitted.append(os.path.basename(meta_path))
                 artifacts.extend(emitted)
