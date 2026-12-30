@@ -2,12 +2,16 @@
  * YamKernel — Kernel Keyring (Ed25519 Trust Store, Key Lifecycle & Volume Keys)
  * ============================================================================ */
 #include "keyring.h"
+#include "../crypto/pqc_fips202.h"
+#include "../crypto/ml_kem768.h"
+#include "../crypto/ml_dsa65.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
+#include "../mem/heap.h"
 
 extern void kpanic(const char *msg);
 
-/* Build-time trust anchors. scripts/ensure_signing_keys.py emits this header
+/* Build-time trust anchors. scripts/signing/ensure_signing_keys.py emits this header
  * for the active signing keys (external KMS/env or ephemeral build/keys/ dev
  * keys); when absent we fall back to the public release anchor. */
 #if defined(__has_include)
@@ -503,4 +507,85 @@ void keyring_self_test(void) {
                   "[KEYRING] volume key access-control/zeroize drill: PASS (owner ok, other denied, wiped)\n");
 
     kprintf_color(0xFF00FF88, "[KEYRING] Ed25519 RFC 8032 self-test: PASS (pinned SEC-B key active)\n");
+}
+
+/* ---- Phase 4 PQC Dual-Signature Trust Slot (ML-DSA-65 / FIPS 204) ---- */
+static bool g_pqc_pk_set = false;
+static u32  g_pqc_key_id = 0;
+static u8   g_pqc_mldsa_pk[YAM_KEYRING_MLDSA65_PK_BYTES];
+
+int keyring_set_pqc_pubkey(u32 key_id, const u8 mldsa_pk[YAM_KEYRING_MLDSA65_PK_BYTES]) {
+    if (!mldsa_pk || key_id == 0) return -1;
+    memcpy(g_pqc_mldsa_pk, mldsa_pk, YAM_KEYRING_MLDSA65_PK_BYTES);
+    g_pqc_key_id = key_id;
+    g_pqc_pk_set = true;
+    return 0;
+}
+
+int keyring_get_pqc_pubkey(u32 *out_key_id, u8 mldsa_pk_out[YAM_KEYRING_MLDSA65_PK_BYTES]) {
+    if (!g_pqc_pk_set) return -1;
+    if (out_key_id) *out_key_id = g_pqc_key_id;
+    if (mldsa_pk_out) memcpy(mldsa_pk_out, g_pqc_mldsa_pk, YAM_KEYRING_MLDSA65_PK_BYTES);
+    return 0;
+}
+
+bool keyring_verify_dual_pqc(u32 ed_key_id, const u8 *msg, usize msg_len,
+                             const u8 ed_sig[ED25519_SIG_BYTES],
+                             const u8 mldsa_sig[YAM_KEYRING_MLDSA65_SIG_BYTES]) {
+    if (!ed_sig || !mldsa_sig || !g_pqc_pk_set) return false;
+    keyring_ensure_init();
+    keyring_key_t *k = keyring_find_id(ed_key_id);
+    if (!k || k->revoked || keyring_id_in_revoked(ed_key_id)) return false;
+    return pqc_dual_verify(k->pub, g_pqc_mldsa_pk, msg, msg_len, ed_sig, mldsa_sig) == 0;
+}
+
+int keyring_pqc_self_test(void) {
+    int r1 = pqc_fips202_selftest();
+    if (r1 != 0) return -1;
+    int r2 = pqc_hybrid_kex_selftest();
+    if (r2 != 0) return -2;
+    int r3 = mldsa65_selftest();
+    if (r3 != 0) return -3;
+    /* Verify keyring_verify_dual_pqc with ephemeral key slot and clean up */
+    u8 *buf = (u8 *)kmalloc(MLDSA65_PK_BYTES + MLDSA65_SK_BYTES + MLDSA65_SIG_BYTES);
+    if (!buf) return -4;
+    u8 *pk = buf;
+    u8 *sk = buf + MLDSA65_PK_BYTES;
+    u8 *sig = buf + MLDSA65_PK_BYTES + MLDSA65_SK_BYTES;
+    u8 seed[32], rnd[32], ed_seed[32], ed_pk[32], ed_sig[64];
+    for (u32 i = 0; i < 32; i++) {
+        seed[i] = (u8)(0x5A + i * 3);
+        rnd[i] = (u8)(0xC3 ^ i);
+        ed_seed[i] = (u8)(0x17 + i * 9);
+    }
+    static const u8 msg[] = "YAM-KEYRING-PQC-DUAL-SELFTEST";
+    int rc = 0;
+    const u32 tmp_ed_id = 0xF0000099u;
+    if (mldsa65_keygen(seed, pk, sk) != 0 ||
+        mldsa65_sign(sk, msg, sizeof(msg) - 1, rnd, sig) != 0) {
+        rc = -5;
+    } else {
+        ed25519_pubkey(ed_seed, ed_pk);
+        ed25519_sign(ed_seed, msg, sizeof(msg) - 1, ed_sig);
+        if (keyring_add_key(tmp_ed_id, "pqc-drill", ed_pk) != 0 ||
+            keyring_set_pqc_pubkey(0x50514301u, pk) != 0) {
+            rc = -6;
+        } else {
+            bool ok = keyring_verify_dual_pqc(tmp_ed_id, msg, sizeof(msg) - 1, ed_sig, sig);
+            sig[5] ^= 0x01u;
+            bool bad_pq = keyring_verify_dual_pqc(tmp_ed_id, msg, sizeof(msg) - 1, ed_sig, sig);
+            sig[5] ^= 0x01u;
+            ed_sig[2] ^= 0x01u;
+            bool bad_ed = keyring_verify_dual_pqc(tmp_ed_id, msg, sizeof(msg) - 1, ed_sig, sig);
+            if (!ok || bad_pq || bad_ed) rc = -7;
+            keyring_test_drop_key(tmp_ed_id);
+        }
+    }
+    pqc_zeroize(buf, MLDSA65_PK_BYTES + MLDSA65_SK_BYTES + MLDSA65_SIG_BYTES);
+    kfree(buf);
+    if (rc == 0) {
+        kprintf_color(0xFF00FF88,
+                      "[PQC] FIPS 202 + ML-KEM-768/X25519 hybrid + ML-DSA-65/Ed25519 dual-sig: PASS\n");
+    }
+    return rc;
 }

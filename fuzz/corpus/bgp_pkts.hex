@@ -1,0 +1,5 @@
+# Malformed BGP-4 OPEN/UPDATE wire packet corpus
+ffffffffffffffffffffffffffffffff001301040000
+ffffffffffffffffffffffffffffffff00170200000000
+ffffffffffffffffffffffffffffffff001304
+ffffffffffffffffffffffffffffffffffff01

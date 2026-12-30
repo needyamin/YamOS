@@ -45,6 +45,8 @@ int64_t yam_pal_tcp_connect_fd(const char *ip_str, int64_t port);
 #endif
 
 #include "crypto/ed25519.h"
+#include "crypto/pqc_fips202.h"
+#include "crypto/ml_kem768.h"
 #undef SIZE_MAX
 #undef SSIZE_MAX
 #undef PTRDIFF_MIN
@@ -1257,7 +1259,7 @@ static int ssh_x25519_shared(const uint8_t priv[32], const uint8_t peer_pub[32],
 
 static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
                    const yam_ssh_opts_t *opts) {
-    static const char K_KEX[] = "curve25519-sha256,curve25519-sha256@libssh.org";
+    static const char K_KEX[] = "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org";
     static const char K_HK[]  = "ssh-ed25519";
     static const char K_ENC[] = "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com";
     static const char K_MAC[] = "hmac-sha2-256";
@@ -1298,14 +1300,16 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
     const uint8_t *s_kex, *s_hk, *s_c2s, *s_s2c;
     size_t l_kex, l_hk, l_c2s, l_s2c;
     char pick[64];
+    char kex_pick[64];
     if (sr_str(&sr, &s_kex, &l_kex) != 0 || sr_str(&sr, &s_hk, &l_hk) != 0 ||
         sr_str(&sr, &s_c2s, &l_c2s) != 0 || sr_str(&sr, &s_s2c, &l_s2c) != 0 ||
-        ssh_csv_pick(K_KEX, s_kex, l_kex, pick, sizeof(pick)) != 0 ||
+        ssh_csv_pick(K_KEX, s_kex, l_kex, kex_pick, sizeof(kex_pick)) != 0 ||
         ssh_csv_pick(K_HK, s_hk, l_hk, pick, sizeof(pick)) != 0) {
         free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "no compatible KEX/hostkey algorithm");
         return YAM_SSH_ERR_PROTO;
     }
+    int is_hybrid_pqc = (strcmp(kex_pick, "mlkem768x25519-sha256") == 0);
     if (ssh_csv_pick(K_ENC, s_c2s, l_c2s, pick, sizeof(pick)) != 0) {
         free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "no compatible c2s AEAD cipher");
@@ -1321,20 +1325,47 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
     cli->cipher_s2c = (strcmp(pick, "chacha20-poly1305@openssh.com") == 0)
                       ? YAM_SSH_CIPHER_CHACHA20 : YAM_SSH_CIPHER_AES256GCM;
 
-    /* Ephemeral X25519 keypair */
+    /* Ephemeral X25519 (+ ML-KEM-768 when mlkem768x25519-sha256 negotiated) */
     uint8_t eph_priv[32], eph_pub[32];
+    uint8_t *mlkem_ek = NULL, *mlkem_dk = NULL;
+    uint8_t *qc_blob = eph_pub;
+    size_t qc_len = 32u;
     if (ssh_x25519_keygen(eph_priv, eph_pub) != 0) {
         free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "X25519 keygen failed");
         return YAM_SSH_ERR_CRYPTO;
     }
+    if (is_hybrid_pqc) {
+        uint8_t kseed[64];
+        mlkem_ek = (uint8_t *)malloc(MLKEM768_EK_BYTES);
+        mlkem_dk = (uint8_t *)malloc(MLKEM768_DK_BYTES);
+        qc_blob  = (uint8_t *)malloc(MLKEM768_EK_BYTES + 32u);
+        if (!mlkem_ek || !mlkem_dk || !qc_blob ||
+            ssh_random_bytes(kseed, sizeof(kseed)) != 0 ||
+            mlkem768_keygen(kseed, mlkem_ek, mlkem_dk) != 0) {
+            ssh_zeroize(kseed, sizeof(kseed));
+            ssh_zeroize(eph_priv, 32u);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+            free(si_buf); sbuf_free(&ci, 0);
+            ssh_cli_err(cli, "ML-KEM-768 keygen failed");
+            return YAM_SSH_ERR_CRYPTO;
+        }
+        ssh_zeroize(kseed, sizeof(kseed));
+        memcpy(qc_blob, mlkem_ek, MLKEM768_EK_BYTES);
+        memcpy(qc_blob + MLKEM768_EK_BYTES, eph_pub, 32u);
+        qc_len = MLKEM768_EK_BYTES + 32u;
+    }
     sbuf_t einit = {0};
     (void)sbuf_put_u8(&einit, SSH_MSG_KEX_ECDH_INIT);
-    (void)sbuf_put_str(&einit, eph_pub, 32u);
+    (void)sbuf_put_str(&einit, qc_blob, qc_len);
     rc = ssh_send_pkt(cli, einit.data, einit.len);
     sbuf_free(&einit, 0);
     if (rc != YAM_SSH_OK) {
         ssh_zeroize(eph_priv, 32u);
+        if (is_hybrid_pqc) {
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+        }
         free(si_buf); sbuf_free(&ci, 0);
         return rc;
     }
@@ -1344,6 +1375,10 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
     rc = ssh_recv_msg(cli, &rep, &rep_len);
     if (rc != YAM_SSH_OK || rep_len < 1u || rep[0] != SSH_MSG_KEX_ECDH_REPLY) {
         ssh_zeroize(eph_priv, 32u);
+        if (is_hybrid_pqc) {
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+        }
         free(rep); free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "expected KEX_ECDH_REPLY");
         return YAM_SSH_ERR_PROTO;
@@ -1352,10 +1387,15 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
     sread_t rr = { rep, rep_len, 1u };
     const uint8_t *ks_p, *qs_p, *sig_p;
     size_t ks_l, qs_l, sig_l;
+    size_t expect_qs = is_hybrid_pqc ? (MLKEM768_CT_BYTES + 32u) : 32u;
     if (sr_str(&rr, &ks_p, &ks_l) != 0 ||
-        sr_str(&rr, &qs_p, &qs_l) != 0 || qs_l != 32u ||
+        sr_str(&rr, &qs_p, &qs_l) != 0 || qs_l != expect_qs ||
         sr_str(&rr, &sig_p, &sig_l) != 0) {
         ssh_zeroize(eph_priv, 32u);
+        if (is_hybrid_pqc) {
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+        }
         free(rep); free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "malformed KEX_ECDH_REPLY");
         return YAM_SSH_ERR_PROTO;
@@ -1363,6 +1403,10 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
 
     if (ssh_parse_pubblob_ed25519(ks_p, ks_l, cli->host_pub) != 0) {
         ssh_zeroize(eph_priv, 32u);
+        if (is_hybrid_pqc) {
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+        }
         free(rep); free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "server host key is not ssh-ed25519");
         return YAM_SSH_ERR_HOSTKEY_UNK;
@@ -1377,6 +1421,10 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
         sigt_l != 11u || memcmp(sigt_p, "ssh-ed25519", 11u) != 0 ||
         sraw_l != 64u) {
         ssh_zeroize(eph_priv, 32u);
+        if (is_hybrid_pqc) {
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+        }
         free(rep); free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "malformed server host key signature");
         return YAM_SSH_ERR_CRYPTO;
@@ -1384,8 +1432,13 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
 
     /* Compute shared secret K */
     uint8_t shared[32];
-    if (ssh_x25519_shared(eph_priv, qs_p, shared) != 0) {
+    const uint8_t *x_srv_pub = is_hybrid_pqc ? (qs_p + MLKEM768_CT_BYTES) : qs_p;
+    if (ssh_x25519_shared(eph_priv, x_srv_pub, shared) != 0) {
         ssh_zeroize(eph_priv, 32u);
+        if (is_hybrid_pqc) {
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+        }
         free(rep); free(si_buf); sbuf_free(&ci, 0);
         ssh_cli_err(cli, "X25519 shared secret failed");
         return YAM_SSH_ERR_CRYPTO;
@@ -1393,7 +1446,23 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
     ssh_zeroize(eph_priv, 32u);
 
     sbuf_t k_mp = {0}, h_in = {0};
-    (void)sbuf_put_mpint(&k_mp, shared, 32u);
+    if (is_hybrid_pqc) {
+        uint8_t kem_ss[32], x_ss[32], hyb_ss[32];
+        memcpy(x_ss, shared, 32u);
+        if (mlkem768_decaps(mlkem_dk, qs_p, kem_ss) != 0) {
+            ssh_zeroize(x_ss, 32u); ssh_zeroize(shared, 32u);
+            ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+            free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+            free(rep); free(si_buf); sbuf_free(&ci, 0);
+            ssh_cli_err(cli, "ML-KEM-768 decaps failed");
+            return YAM_SSH_ERR_CRYPTO;
+        }
+        pqc_hybrid_kex_combine(kem_ss, x_ss, qs_p, mlkem_ek, hyb_ss);
+        (void)sbuf_put_str(&k_mp, hyb_ss, 32u);
+        ssh_zeroize(kem_ss, 32u); ssh_zeroize(x_ss, 32u); ssh_zeroize(hyb_ss, 32u);
+    } else {
+        (void)sbuf_put_mpint(&k_mp, shared, 32u);
+    }
     ssh_zeroize(shared, 32u);
 
     (void)sbuf_put_cstr(&h_in, SSH_CLIENT_BANNER);
@@ -1401,9 +1470,13 @@ static int ssh_kex(yam_ssh_client_t *cli, const char *srv_banner,
     (void)sbuf_put_str(&h_in, ci.data, ci.len);
     (void)sbuf_put_str(&h_in, si_buf, si_len);
     (void)sbuf_put_str(&h_in, ks_p, ks_l);
-    (void)sbuf_put_str(&h_in, eph_pub, 32u);
-    (void)sbuf_put_str(&h_in, qs_p, 32u);
+    (void)sbuf_put_str(&h_in, qc_blob, qc_len);
+    (void)sbuf_put_str(&h_in, qs_p, qs_l);
     (void)sbuf_put_raw(&h_in, k_mp.data, k_mp.len);
+    if (is_hybrid_pqc) {
+        ssh_zeroize(mlkem_dk, MLKEM768_DK_BYTES);
+        free(mlkem_ek); free(mlkem_dk); free(qc_blob);
+    }
 
     uint8_t h[32];
     mbedtls_sha256(h_in.data, h_in.len, h, 0);

@@ -1,4 +1,4 @@
-/* YamOS AArch64 QEMU virt bootstrap kernel linker script */
+/* YamOS AArch64 QEMU virt kernel linker script */
 ENTRY(_start)
 
 PHDRS {
@@ -27,10 +27,12 @@ SECTIONS {
         *(.bss .bss.*)
         *(COMMON)
         . = ALIGN(16);
-        . = . + 0x10000;          /* 64 KiB kernel stack */
+        . = . + 0x10000;          /* 64 KiB BSP kernel stack */
         __stack_top = .;
         __bss_end = .;
-        __image_size = __bss_end - 0x40080000;
+        . = ALIGN(4096);
+        __kernel_end = .;
+        __image_size = __kernel_end - 0x40080000;
     } :data
 
     /DISCARD/ : {

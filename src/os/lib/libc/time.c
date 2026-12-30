@@ -58,10 +58,33 @@ int clock_getres(int clk_id, struct timespec *tp) {
 }
 
 int clock_settime(int clk_id, const struct timespec *tp) {
-    (void)clk_id;
-    (void)tp;
-    errno = ENOSYS;
-    return -1;
+    if (!tp || tp->tv_nsec < 0 || tp->tv_nsec >= 1000000000L) {
+        errno = EINVAL;
+        return -1;
+    }
+    yam_timespec_t yts;
+    yts.tv_sec = (i64)tp->tv_sec;
+    yts.tv_nsec = (i64)tp->tv_nsec;
+    long rc = (long)syscall3(SYS_CLOCK_SETTIME, (u64)clk_id, (u64)&yts, YAM_CLOCK_SET_STEP);
+    if (rc < 0) {
+        __yam_errno_ret(rc);
+        return -1;
+    }
+    return 0;
+}
+
+int adjtimex(yam_timex_t *tx) {
+    if (!tx) {
+        errno = EINVAL;
+        return -1;
+    }
+    u32 op = (tx->modes == 0u) ? YAM_CLOCK_GET_ADJTIMEX : YAM_CLOCK_SET_ADJTIMEX;
+    long rc = (long)syscall3(SYS_CLOCK_SETTIME, (u64)CLOCK_REALTIME, (u64)tx, (u64)op);
+    if (rc < 0) {
+        __yam_errno_ret(rc);
+        return -1;
+    }
+    return (int)rc;
 }
 
 int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *request, struct timespec *remain) {

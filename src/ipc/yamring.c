@@ -174,6 +174,137 @@ i64 sys_sendfile(int out_fd, int in_fd, u64 uoffset, usize count) {
     return rc;
 }
 
+static bool yr_is_pipe_like(file_t *f) {
+    if (!f) return false;
+    if (f->mount_idx == -1 && !f->dentry && socket_file_tcp_fd(f) < 0 &&
+        f->path[0] == '\0') {
+        return true;
+    }
+    if (f->fops && f->fops->poll && f->mount_idx == -1 && f->path[0] == '/') {
+        /* Named FIFOs store canonical path and mount_idx == -1 */
+        return true;
+    }
+    return false;
+}
+
+static i64 yr_copy_loop(int fd_in, i64 *io_off_in, int fd_out, i64 *io_off_out,
+                        usize len, bool require_pipe) {
+    if (len == 0) return 0;
+    file_t *fin = fd_get_ref(fd_in);
+    file_t *fout = fd_get_ref(fd_out);
+    if (!fin || !fout) {
+        if (fin) vfs_file_release(fin);
+        if (fout) vfs_file_release(fout);
+        return -EBADF;
+    }
+    bool in_pipe = yr_is_pipe_like(fin);
+    bool out_pipe = yr_is_pipe_like(fout);
+    if (require_pipe && !in_pipe && !out_pipe) {
+        vfs_file_release(fin);
+        vfs_file_release(fout);
+        return -EINVAL;
+    }
+    if (require_pipe && ((in_pipe && io_off_in) || (out_pipe && io_off_out))) {
+        vfs_file_release(fin);
+        vfs_file_release(fout);
+        return -ESPIPE;
+    }
+    if (!require_pipe && (io_off_in && *io_off_in < 0)) {
+        vfs_file_release(fin);
+        vfs_file_release(fout);
+        return -EINVAL;
+    }
+    if (!require_pipe && (io_off_out && *io_off_out < 0)) {
+        vfs_file_release(fin);
+        vfs_file_release(fout);
+        return -EINVAL;
+    }
+    task_t *cur = sched_current();
+    if (cur && cur->cap_enforced) {
+        if (!yamgraph_task_check_cap(cur, YAM_CAP_VFS, YAM_PERM_READ) ||
+            !yamgraph_task_check_cap(cur, YAM_CAP_VFS, YAM_PERM_WRITE)) {
+            vfs_file_release(fin);
+            vfs_file_release(fout);
+            return -EPERM;
+        }
+    }
+
+    u8 kbuf[4096];
+    usize total = 0;
+    i64 cur_in = io_off_in ? *io_off_in : 0;
+    i64 cur_out = io_off_out ? *io_off_out : 0;
+
+    while (total < len) {
+        usize chunk = len - total;
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+        isize r = io_off_in
+                  ? sys_pread64(fd_in, kbuf, chunk, (u64)cur_in)
+                  : sys_read(fd_in, kbuf, chunk);
+        if (r < 0) {
+            if (total == 0) {
+                vfs_file_release(fin);
+                vfs_file_release(fout);
+                return r;
+            }
+            break;
+        }
+        if (r == 0) break;
+
+        isize w = 0;
+        if (io_off_out) {
+            w = sys_pwrite64(fd_out, kbuf, (usize)r, (u64)cur_out);
+        } else if (fout->fops && fout->fops->write) {
+            w = fout->fops->write(fout, kbuf, (usize)r);
+        } else {
+            w = sys_write(fd_out, kbuf, (usize)r);
+        }
+        if (w <= 0) {
+            if (total == 0) {
+                vfs_file_release(fin);
+                vfs_file_release(fout);
+                return (w < 0) ? w : -EAGAIN;
+            }
+            break;
+        }
+        if (io_off_in) cur_in += w;
+        if (io_off_out) cur_out += w;
+        total += (usize)w;
+        if ((usize)w < (usize)r) break;
+    }
+
+    if (io_off_in) *io_off_in = cur_in;
+    if (io_off_out) *io_off_out = cur_out;
+    vfs_file_release(fin);
+    vfs_file_release(fout);
+    return (i64)total;
+}
+
+i64 sys_copy_file_range(int fd_in, u64 uoff_in, int fd_out, u64 uoff_out, usize len, u32 flags) {
+    if (flags != 0) return -EINVAL;
+    i64 off_in = 0, off_out = 0;
+    if (uoff_in && yr_copy_from_user(&off_in, uoff_in, sizeof(off_in)) != 0) return -14;
+    if (uoff_out && yr_copy_from_user(&off_out, uoff_out, sizeof(off_out)) != 0) return -14;
+    i64 rc = yr_copy_loop(fd_in, uoff_in ? &off_in : NULL, fd_out, uoff_out ? &off_out : NULL, len, false);
+    if (rc >= 0) {
+        if (uoff_in && yr_copy_to_user(uoff_in, &off_in, sizeof(off_in)) != 0) return -14;
+        if (uoff_out && yr_copy_to_user(uoff_out, &off_out, sizeof(off_out)) != 0) return -14;
+    }
+    return rc;
+}
+
+i64 sys_splice(int fd_in, u64 uoff_in, int fd_out, u64 uoff_out, usize len, u32 flags) {
+    (void)flags;
+    i64 off_in = 0, off_out = 0;
+    if (uoff_in && yr_copy_from_user(&off_in, uoff_in, sizeof(off_in)) != 0) return -14;
+    if (uoff_out && yr_copy_from_user(&off_out, uoff_out, sizeof(off_out)) != 0) return -14;
+    i64 rc = yr_copy_loop(fd_in, uoff_in ? &off_in : NULL, fd_out, uoff_out ? &off_out : NULL, len, true);
+    if (rc >= 0) {
+        if (uoff_in && yr_copy_to_user(uoff_in, &off_in, sizeof(off_in)) != 0) return -14;
+        if (uoff_out && yr_copy_to_user(uoff_out, &off_out, sizeof(off_out)) != 0) return -14;
+    }
+    return rc;
+}
+
 static bool yr_try_exec_sqe(yamring_ctx_t *ctx, const yamring_sqe_t *sqe, i32 *res_out) {
     u64 buf_addr = sqe->addr;
     u32 buf_len = sqe->len;

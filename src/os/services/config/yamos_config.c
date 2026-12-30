@@ -35,13 +35,40 @@ static bool cfg_read(const char *path, char *buf, usize cap, usize *len_out) {
     return true;
 }
 
-static bool cfg_write(const char *path, const char *buf, usize len) {
+static bool cfg_write_atomic(const char *path, const char *buf, usize len) {
     sys_mkdir(YAM_CFG_DIR, 0755);   /* no-op when the FAT32 alias is mounted */
-    int fd = sys_open(path, CFG_O_CREAT | CFG_O_TRUNC | CFG_O_WRONLY);
+    char tmp[160], bak[160];
+    ksnprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    ksnprintf(bak, sizeof(bak), "%s.bak", path);
+    int fd = sys_open(tmp, CFG_O_CREAT | CFG_O_TRUNC | CFG_O_WRONLY);
     if (fd < 0) return false;
     isize n = sys_write(fd, buf, len);
+    int s_rc = sys_fsync(fd);
     sys_close(fd);
-    return n == (isize)len;
+    if (n != (isize)len || s_rc < 0) {
+        (void)sys_unlink(tmp);
+        return false;
+    }
+    /* Keep previous valid copy in .bak for safe swap across power loss. */
+    (void)sys_unlink(bak);
+    (void)sys_rename(path, bak);
+    if (sys_rename(tmp, path) != 0) {
+        (void)sys_rename(bak, path);
+        (void)sys_unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
+static bool cfg_write(const char *path, const char *buf, usize len) {
+    return cfg_write_atomic(path, buf, len);
+}
+
+bool yam_cfg_valid_schema(const char *buf, usize len) {
+    if (!buf || len == 0) return false;
+    if (strncmp(buf, "# schema=yamos.config/v1", 24) == 0) return true;
+    /* Legacy unheaded configs remain readable until next save. */
+    return true;
 }
 
 /* ---- Secure zeroization (P2-T6) ---- */
@@ -430,7 +457,7 @@ bool yam_service_cfg_set(const char *name, bool enabled) {
     char buf[512];
     usize len = 0;
     char out[640];
-    usize pos = 0;
+    usize pos = (usize)ksnprintf(out, sizeof(out), "%s", YAM_CFG_SCHEMA_V1);
     usize nlen = strlen(name);
     bool replaced = false;
 
@@ -441,7 +468,7 @@ bool yam_service_cfg_set(const char *name, bool enabled) {
             char c = (i < len) ? buf[i] : '\n';
             if (c == '\n' || c == 0) {
                 line[lpos] = 0;
-                if (lpos > 0) {
+                if (lpos > 0 && line[0] != '#') {
                     if (lpos > nlen && strncmp(line, name, nlen) == 0 && line[nlen] == '=') {
                         pos += (usize)ksnprintf(out + pos, sizeof(out) - pos, "%s=%d\n",
                                                 name, enabled ? 1 : 0);
@@ -567,10 +594,10 @@ bool yam_net_cfg_load(yam_net_cfg_t *out) {
 
 bool yam_net_cfg_save(const yam_net_cfg_t *cfg) {
     if (!cfg) return false;
-    char out[256];
-    usize pos = 0;
-    pos += (usize)ksnprintf(out + pos, sizeof(out) - pos, "mode=%s\n",
-                            cfg->mode == YAM_NET_STATIC ? "static" : "dhcp");
+    char out[320];
+    usize pos = (usize)ksnprintf(out, sizeof(out), "%smode=%s\n",
+                               YAM_CFG_SCHEMA_V1,
+                               cfg->mode == YAM_NET_STATIC ? "static" : "dhcp");
     if (cfg->mode == YAM_NET_STATIC) {
         pos += (usize)ksnprintf(out + pos, sizeof(out) - pos,
                                 "address=%u.%u.%u.%u/%u\n",
@@ -589,4 +616,73 @@ bool yam_net_cfg_save(const yam_net_cfg_t *cfg) {
                                     (cfg->dns >> 8) & 0xFF, cfg->dns & 0xFF);
     }
     return cfg_write(YAM_CFG_NET, out, pos);
+}
+
+/* ---- Node identity configuration (/etc/yamos/node.conf) ---- */
+
+static bool cfg_valid_ident(const char *s, usize max_len) {
+    if (!s || !s[0]) return false;
+    usize len = strlen(s);
+    if (len >= max_len) return false;
+    for (usize i = 0; i < len; i++) {
+        char c = s[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool yam_node_cfg_load(yam_node_cfg_t *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    char host[64];
+    if (!yam_hostname_get(host, sizeof(host))) strcpy(host, "yamos");
+    strncpy(out->node_id, host, sizeof(out->node_id) - 1);
+    strncpy(out->cluster_domain, "local", sizeof(out->cluster_domain) - 1);
+    strncpy(out->role, "standalone", sizeof(out->role) - 1);
+
+    char buf[512];
+    usize len = 0;
+    if (!cfg_read(YAM_CFG_NODE, buf, sizeof(buf), &len)) return false;
+    char line[160];
+    usize lpos = 0;
+    for (usize i = 0; i <= len; i++) {
+        char c = (i < len) ? buf[i] : '\n';
+        if (c == '\n' || c == 0) {
+            line[lpos] = 0;
+            if (lpos > 0 && line[0] != '#') {
+                char *eq = strchr(line, '=');
+                if (eq) {
+                    *eq = 0;
+                    const char *k = line, *v = eq + 1;
+                    if (strcmp(k, "node_id") == 0 && cfg_valid_ident(v, sizeof(out->node_id)))
+                        strncpy(out->node_id, v, sizeof(out->node_id) - 1);
+                    else if (strcmp(k, "cluster_domain") == 0 && cfg_valid_ident(v, sizeof(out->cluster_domain)))
+                        strncpy(out->cluster_domain, v, sizeof(out->cluster_domain) - 1);
+                    else if (strcmp(k, "role") == 0 && cfg_valid_ident(v, sizeof(out->role)))
+                        strncpy(out->role, v, sizeof(out->role) - 1);
+                }
+            }
+            lpos = 0;
+        } else if (c != '\r' && lpos + 1 < sizeof(line)) {
+            line[lpos++] = c;
+        }
+    }
+    return true;
+}
+
+bool yam_node_cfg_save(const yam_node_cfg_t *cfg) {
+    if (!cfg) return false;
+    if (!cfg_valid_ident(cfg->node_id, sizeof(cfg->node_id)) ||
+        !cfg_valid_ident(cfg->cluster_domain, sizeof(cfg->cluster_domain)) ||
+        !cfg_valid_ident(cfg->role, sizeof(cfg->role))) {
+        return false;
+    }
+    char out[256];
+    int n = ksnprintf(out, sizeof(out),
+                      "%snode_id=%s\ncluster_domain=%s\nrole=%s\n",
+                      YAM_CFG_SCHEMA_V1, cfg->node_id, cfg->cluster_domain, cfg->role);
+    if (n <= 0 || (usize)n >= sizeof(out)) return false;
+    return cfg_write_atomic(YAM_CFG_NODE, out, (usize)n);
 }

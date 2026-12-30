@@ -2025,6 +2025,7 @@ bool ext4_chmod(ext4_vol_t *vol, const char *path, u32 mode) {
     return ok;
 }
 
+
 bool ext4_chown(ext4_vol_t *vol, const char *path, u32 uid, u32 gid) {
     if (!vol || !vol->rw || !path) return false;
     u32 ino = 0;
@@ -2042,6 +2043,23 @@ bool ext4_chown(ext4_vol_t *vol, const char *path, u32 uid, u32 gid) {
     }
     kfree(ib);
     return ok;
+}
+
+int ext4_utimens(ext4_vol_t *vol, const char *path, i64 atime_sec, i64 mtime_sec) {
+    if (!vol || !vol->rw || !path) return -1;
+    u32 ino = 0;
+    if (!ext4_resolve(vol, path, true, &ino)) return -1;
+    u8 *ib = (u8 *)kmalloc(vol->inode_size);
+    if (!ib) return -1;
+    int rc = -1;
+    if (ext4_inode_read(vol, ino, ib) == 0) {
+        if (atime_sec >= 0) wr32(ib + 8, (u32)atime_sec);
+        if (mtime_sec >= 0) wr32(ib + 16, (u32)mtime_sec);
+        wr32(ib + 12, ext4_now());
+        rc = (ext4_inode_write(vol, ino, ib) == 0) ? 0 : -1;
+    }
+    kfree(ib);
+    return rc;
 }
 
 int ext4_truncate(ext4_vol_t *vol, const char *path, u64 new_size) {

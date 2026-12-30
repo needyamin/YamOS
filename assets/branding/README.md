@@ -4,7 +4,7 @@
 
 | File | Purpose |
 | --- | --- |
-| `tokens.css` | Colour, spacing, typography, focus-ring and design-system (`--ds-*`) tokens shared by the `/admin` dashboard and docs. `admin_ui.html` is self-contained and embeds the same declarations; `scripts/admin_probe.py` checks parity. |
+| `tokens.css` | Colour, spacing, typography, focus-ring and design-system (`--ds-*`) tokens shared by the `/admin` dashboard and docs. `admin_ui.html` is self-contained and embeds the same declarations; `scripts/probes/platform/admin_dashboard_probe.py` checks parity. |
 
 ## Accessibility contract (Phase 3, first-run UX)
 

@@ -6,7 +6,7 @@
 #include "../lib/string.h"
 
 /* Build-time trust anchor override (same mechanism as src/security/keyring.c):
- * scripts/ensure_signing_keys.py emits build/keys/yamos_build_keys.h for the
+ * scripts/signing/ensure_signing_keys.py emits build/keys/yamos_build_keys.h for the
  * active signing key; when the header is absent (host tamper harness, syntax
  * checks) the public release anchor below is used. */
 #if defined(__has_include)
@@ -770,4 +770,16 @@ int yam_update_trust_load_text(const char *text) {
         if (rc != 0) return YAM_UPDATE_ERR_MANIFEST;
     }
     return YAM_UPDATE_OK;
+}
+
+#include "../crypto/ml_dsa65.h"
+
+int yam_update_verify_dual_pqc(const u8 *msg, usize msg_len,
+                               const u8 ed_pk[32],
+                               const u8 mldsa_pk[1952],
+                               const u8 ed_sig[64],
+                               const u8 mldsa_sig[3309]) {
+    if (!msg || !ed_pk || !mldsa_pk || !ed_sig || !mldsa_sig) return YAM_UPDATE_ERR_ARG;
+    return (pqc_dual_verify(ed_pk, mldsa_pk, msg, msg_len, ed_sig, mldsa_sig) == 0)
+           ? YAM_UPDATE_OK : YAM_UPDATE_ERR_SIG;
 }

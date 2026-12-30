@@ -4,15 +4,16 @@
 
 #include <nexus/types.h>
 
-#define ACPI_MAX_CPUS        256
+#define ACPI_MAX_CPUS        1024
 #define ACPI_MAX_IOAPICS     8
 #define ACPI_MAX_ISOS        16
 #define ACPI_MAX_MCFG_ALLOCS 8
 #define ACPI_MAX_DMAR_UNITS  8
 #define ACPI_MAX_THERMAL     8
+#define ACPI_MAX_FANS        8
 #define ACPI_MAX_BATTERY     4
 #define ACPI_MAX_SSDTS       16
-#define ACPI_MAX_NUMA        8
+#define ACPI_MAX_NUMA        64
 
 typedef struct {
     u64 base_addr;
@@ -158,6 +159,17 @@ void acpi_power_button_clear(void);
 void acpi_power_poll(void);
 bool acpi_aml_self_test(void);
 void *acpi_map_phys(u64 phys, u64 len);
+
+typedef struct {
+    u32  index;
+    bool present;
+    u32  rpm;
+    u32  state;
+    char name[16];
+} acpi_fan_t;
+
+int  acpi_fan_count(void);
+bool acpi_get_fan(u32 index, acpi_fan_t *out);
 
 /* Phase 9 t6: NUMA topology helpers */
 u32  acpi_numa_node_for_phys(u64 phys);

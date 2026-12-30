@@ -21,7 +21,18 @@
 
 #define CR4_PSE   (1ULL << 4)
 #define CR4_PAE   (1ULL << 5)
+#define CR4_MCE   (1ULL << 6)
 #define CR4_PGE   (1ULL << 7)
+#define MSR_IA32_BIOS_UPDT_TRIG 0x79u
+#define MSR_IA32_BIOS_SIGN_ID   0x8Bu
+#define MSR_IA32_MCG_CAP        0x179u
+#define MSR_IA32_MCG_STATUS     0x17Au
+#define MSR_IA32_MCG_CTL        0x17Bu
+#define MSR_IA32_MC0_CTL        0x400u
+#define MSR_IA32_MC0_STATUS     0x401u
+#define MSR_IA32_MC0_ADDR       0x402u
+#define MSR_IA32_MC0_MISC       0x403u
+#define MSR_AMD64_PATCH_LOADER  0xC0010020u
 #define CR4_OSFXSR     (1ULL << 9)
 #define CR4_OSXMMEXCPT (1ULL << 10)
 #define CR4_UMIP  (1ULL << 11)
@@ -30,6 +41,21 @@
 #define CR4_OSXSAVE    (1ULL << 18)
 #define CR4_SMEP  (1ULL << 20)
 #define CR4_SMAP  (1ULL << 21)
+#define CR4_CET   (1ULL << 23)
+
+#define MSR_IA32_SPEC_CTRL         0x48u
+#define MSR_IA32_PRED_CMD          0x49u
+#define MSR_IA32_ARCH_CAPABILITIES 0x10Au
+#define MSR_IA32_U_CET             0x6A0u
+#define MSR_IA32_S_CET             0x6A2u
+#define MSR_IA32_PL0_SSP           0x6A4u
+
+#define SPEC_CTRL_IBRS             (1ULL << 0)
+#define SPEC_CTRL_STIBP            (1ULL << 1)
+#define SPEC_CTRL_SSBD             (1ULL << 2)
+#define PRED_CMD_IBPB              (1ULL << 0)
+#define CET_SH_STK_EN              (1ULL << 0)
+#define CET_ENDBR_EN               (1ULL << 2)
 
 #define CR3_NOFLUSH    (1ULL << 63)
 

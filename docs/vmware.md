@@ -14,7 +14,7 @@ host in CI, and which parts are deliberately out of scope.
 | Boot splash | `src/drivers/video/splash.{c,h}` | Framebuffer logo + `kernel → init → services ready` progress, ESC to skip |
 | First-boot banner | `src/os/bin/init.c`, `src/lib/qr.{c,h}` | Hostname, IP, dashboard URL and a QR code to `http://<ip>/admin` |
 | Probe helper | `src/os/apps/vmware_probe.matrix` | `/bin/vmware-probe`: backdoor probe + verify-only mock-host control |
-| Gate | `scripts/vmware_probe.py` → `make verify-vmware` | Boots QEMU with `-device vmxnet3` and asserts every item below |
+| Gate | `scripts/probes/boot/vmware_probe.py` → `make verify-vmware` | Boots QEMU with `-device vmxnet3` and asserts every item below |
 
 ### 1.1 vmxnet3
 
@@ -154,7 +154,7 @@ about what is and is not exercised:
 make verify-vmware
 ```
 
-runs `scripts/vmware_probe.py`, which boots QEMU with `-device vmxnet3` and
+runs `scripts/probes/boot/vmware_probe.py`, which boots QEMU with `-device vmxnet3` and
 asserts: vmxnet3 bind/link/DHCP; live backdoor `GETVERSION`; `yamguestd`
 confinement and start; guestinfo publish of exactly the five allow-listed keys
 (host-side view); host time sync; clean shutdown and reboot; first-boot banner
@@ -170,7 +170,7 @@ keep passing.
 make vmware-ova
 ```
 
-runs `scripts/build_vmware_ova.py` and writes `build/yamos-1.1.0-vmware.ova`
+runs `scripts/release/build_vmware_ova.py` and writes `build/yamos-1.1.0-vmware.ova`
 with strict OVF 1.0 tar member order (`.ovf`, `.mf`, `.vmdk`), a `VmxNet3`
 NIC, a `vmware.sata.ahci` SATA controller, deterministic `SOURCE_DATE_EPOCH`
 metadata, a `streamOptimized` VMDK converted via `qemu-img`, and a SHA-256

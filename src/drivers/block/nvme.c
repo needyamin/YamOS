@@ -30,16 +30,19 @@
 #define NVME_CSTS_RDY       (1u << 0)
 
 /* Admin opcodes */
-#define NVME_ADM_CREATE_SQ  0x01
-#define NVME_ADM_CREATE_CQ  0x05
-#define NVME_ADM_IDENTIFY   0x06
-#define NVME_ADM_SET_FEAT   0x09
+#define NVME_ADM_GET_LOG_PAGE 0x02
+#define NVME_ADM_CREATE_SQ    0x01
+#define NVME_ADM_CREATE_CQ    0x05
+#define NVME_ADM_IDENTIFY     0x06
+#define NVME_ADM_SET_FEAT     0x09
 
 /* NVM I/O opcodes */
-#define NVME_CMD_FLUSH      0x00
-#define NVME_CMD_WRITE      0x01
-#define NVME_CMD_READ       0x02
-#define NVME_CMD_DSM        0x09
+#define NVME_CMD_FLUSH        0x00
+#define NVME_CMD_WRITE        0x01
+#define NVME_CMD_READ         0x02
+#define NVME_CMD_DSM          0x09
+#define NVME_RW_FUA           (1u << 30)
+#define NVME_CSTS_CFS         (1u << 1)
 
 #define NVME_MAX_CTRL       4
 #define NVME_MAX_IO_QUEUES  16
@@ -113,6 +116,8 @@ struct nvme_ctrl {
     u32           dstrd_bytes;
     u32           max_entries;
     u32           num_namespaces;
+    bool          online;
+    bool          has_vwc;
     bool          msix_enabled;
     u16           msix_vectors;
     u8            msix_idt_vecs[NVME_MAX_IO_QUEUES + 1];
@@ -122,6 +127,7 @@ struct nvme_ctrl {
     nvme_queue_t  ioq[NVME_MAX_IO_QUEUES];
     u64           ident_phys;
     u8           *ident_buf;
+    nvme_smart_t  smart;
 };
 
 static nvme_ctrl_t g_nvme_ctrls[NVME_MAX_CTRL];
@@ -253,9 +259,48 @@ static nvme_queue_t *nvme_pick_io_queue(nvme_ctrl_t *c) {
     return &c->ioq[cpu % nq];
 }
 
+static bool nvme_ctrl_gone(nvme_ctrl_t *c) {
+    if (!c || !c->online) return true;
+    u32 csts = nvme_r32(c, NVME_REG_CSTS);
+    if (csts == 0xFFFFFFFFu || (csts & NVME_CSTS_CFS)) {
+        c->online = false;
+        kprintf("[NVME] controller offline/removed (csts=0x%x)\n", csts);
+        return true;
+    }
+    return false;
+}
+
+static bool nvme_refresh_smart(nvme_ctrl_t *c) {
+    if (!c || !c->online || !c->ident_buf) return false;
+    memset(c->ident_buf, 0, 512);
+    nvme_sqe_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.opcode = NVME_ADM_GET_LOG_PAGE;
+    cmd.nsid   = 0xFFFFFFFFu;
+    cmd.prp1   = c->ident_phys;
+    cmd.cdw10  = 0x02u | (127u << 16); /* LID=0x02 SMART, NUMDL=127 (512 bytes) */
+    if (nvme_submit_sync(&c->adminq, &cmd, NULL) != 0) return false;
+
+    const u8 *b = c->ident_buf;
+    c->smart.valid = 1;
+    c->smart.critical_warning = b[0];
+    u16 temp_k = (u16)b[1] | ((u16)b[2] << 8);
+    c->smart.temp_c = (temp_k > 0) ? (i16)((int)temp_k - 273) : 0;
+    c->smart.avail_spare = b[3];
+    c->smart.spare_thresh = b[4];
+    c->smart.percent_used = b[5];
+    memcpy(&c->smart.data_units_read, b + 32, 8);
+    memcpy(&c->smart.data_units_written, b + 48, 8);
+    memcpy(&c->smart.power_on_hours, b + 128, 8);
+    memcpy(&c->smart.unsafe_shutdowns, b + 144, 8);
+    memcpy(&c->smart.media_errors, b + 160, 8);
+    return true;
+}
+
 static int nvme_rw(block_device_t *dev, u64 lba, u32 count, void *buf, bool is_write) {
     nvme_ns_t *ns = (nvme_ns_t *)dev->driver_data;
     if (!ns || !ns->ctrl || !buf || count == 0) return -1;
+    if (nvme_ctrl_gone(ns->ctrl)) return -1;
     if (lba + count > ns->sector_count) return -1;
 
     u64 bytes = (u64)count * ns->sector_size;
@@ -273,7 +318,7 @@ static int nvme_rw(block_device_t *dev, u64 lba, u32 count, void *buf, bool is_w
     nvme_setup_prp(q, &cmd, q->bounce_phys, (u32)bytes);
     cmd.cdw10  = (u32)(lba & 0xFFFFFFFFu);
     cmd.cdw11  = (u32)(lba >> 32);
-    cmd.cdw12  = count - 1u;
+    cmd.cdw12  = (count - 1u) | ((is_write && ns->ctrl->has_vwc) ? NVME_RW_FUA : 0u);
 
     u16 cid = q->next_cid++;
     if (q->next_cid == 0) q->next_cid = 1;
@@ -476,6 +521,8 @@ static bool nvme_probe_ctrl(pci_device_t *pci) {
         return false;
     }
     c->num_namespaces = *(u32 *)(c->ident_buf + 516);
+    c->has_vwc = (c->ident_buf[525] & 0x01u) != 0;
+    c->online = true;
     if (c->num_namespaces == 0) c->num_namespaces = 1;
     if (c->num_namespaces > NVME_MAX_NS) c->num_namespaces = NVME_MAX_NS;
 
@@ -532,13 +579,40 @@ static bool nvme_probe_ctrl(pci_device_t *pci) {
     }
 
     u32 ctrl_idx = g_nvme_ctrl_count++;
-    kprintf("[NVME] ctrl%u pci=%02x:%02x.%u vs=%u.%u queues=%u qdepth=%u msix=%s\n",
+    (void)nvme_refresh_smart(c);
+    kprintf("[NVME] ctrl%u pci=%02x:%02x.%u vs=%u.%u queues=%u qdepth=%u msix=%s vwc=%u temp=%dC spare=%u%% wear=%u%%\n",
             ctrl_idx, pci->bus, pci->slot, pci->func,
             (c->vs >> 16) & 0xFFFFu, (c->vs >> 8) & 0xFFu,
-            c->io_queue_count, qdepth, c->msix_enabled ? "on" : "off");
+            c->io_queue_count, qdepth, c->msix_enabled ? "on" : "off",
+            c->has_vwc ? 1u : 0u,
+            c->smart.valid ? (int)c->smart.temp_c : 0,
+            c->smart.valid ? (unsigned)c->smart.avail_spare : 0u,
+            c->smart.valid ? (unsigned)c->smart.percent_used : 0u);
 
-    /* Identify namespaces 1..num_namespaces */
-    for (u32 nsid = 1; nsid <= c->num_namespaces && g_nvme_ns_count < NVME_MAX_NS; nsid++) {
+    /* Discover active namespaces via CNS=0x02 list with fallback to 1..NN */
+    u32 nsids[NVME_MAX_NS];
+    u32 nsid_found = 0;
+    memset(c->ident_buf, 0, PAGE_SIZE);
+    nvme_sqe_t id_list;
+    memset(&id_list, 0, sizeof(id_list));
+    id_list.opcode = NVME_ADM_IDENTIFY;
+    id_list.nsid   = 0;
+    id_list.prp1   = c->ident_phys;
+    id_list.cdw10  = 2; /* CNS=2 Active Namespace ID List */
+    if (nvme_submit_sync(&c->adminq, &id_list, NULL) == 0) {
+        const u32 *arr = (const u32 *)c->ident_buf;
+        for (u32 k = 0; k < NVME_MAX_NS && arr[k] != 0; k++) {
+            nsids[nsid_found++] = arr[k];
+        }
+    }
+    if (nsid_found == 0) {
+        for (u32 nsid = 1; nsid <= c->num_namespaces && nsid_found < NVME_MAX_NS; nsid++) {
+            nsids[nsid_found++] = nsid;
+        }
+    }
+
+    for (u32 ni = 0; ni < nsid_found && g_nvme_ns_count < NVME_MAX_NS; ni++) {
+        u32 nsid = nsids[ni];
         memset(c->ident_buf, 0, PAGE_SIZE);
         nvme_sqe_t id_ns;
         memset(&id_ns, 0, sizeof(id_ns));
@@ -603,6 +677,12 @@ void nvme_init_all(void) {
     }
 }
 
+void nvme_hotplug_poll(void) {
+    for (u32 i = 0; i < g_nvme_ctrl_count; i++) {
+        (void)nvme_ctrl_gone(&g_nvme_ctrls[i]);
+    }
+}
+
 u32 nvme_controller_count(void) { return g_nvme_ctrl_count; }
 u32 nvme_queue_count(u32 ctrl_idx) {
     return (ctrl_idx < g_nvme_ctrl_count) ? g_nvme_ctrls[ctrl_idx].io_queue_count : 0;
@@ -611,4 +691,24 @@ u64 nvme_irq_count(u32 ctrl_idx) {
     return (ctrl_idx < g_nvme_ctrl_count)
          ? __atomic_load_n(&g_nvme_ctrls[ctrl_idx].irq_count, __ATOMIC_RELAXED)
          : 0;
+}
+u32 nvme_namespace_count(u32 ctrl_idx) {
+    u32 n = 0;
+    for (u32 i = 0; i < g_nvme_ns_count; i++) {
+        if (g_nvme_ns[i].ctrl == &g_nvme_ctrls[ctrl_idx]) n++;
+    }
+    return n;
+}
+bool nvme_ctrl_online(u32 ctrl_idx) {
+    return (ctrl_idx < g_nvme_ctrl_count) && g_nvme_ctrls[ctrl_idx].online;
+}
+bool nvme_ctrl_has_vwc(u32 ctrl_idx) {
+    return (ctrl_idx < g_nvme_ctrl_count) && g_nvme_ctrls[ctrl_idx].has_vwc;
+}
+bool nvme_get_smart(u32 ctrl_idx, nvme_smart_t *out) {
+    if (!out || ctrl_idx >= g_nvme_ctrl_count) return false;
+    nvme_ctrl_t *c = &g_nvme_ctrls[ctrl_idx];
+    if (c->online) (void)nvme_refresh_smart(c);
+    *out = c->smart;
+    return c->smart.valid != 0;
 }

@@ -80,8 +80,8 @@ runs:
         echo "${SPID3R_DIR}/target/release" >> "$GITHUB_PATH"
 
         # Generate signing keys & sign YamOS SEC-B runtime manifest
-        python3 scripts/ensure_signing_keys.py --ensure-ed25519 --ensure-ecdsa --quiet
-        python3 scripts/sign_runtime_manifest.py \
+        python3 scripts/signing/ensure_signing_keys.py --ensure-ed25519 --ensure-ecdsa --quiet
+        python3 scripts/signing/sign_runtime_manifest.py \
           --seed-file build/keys/spid3r-runtime-ed25519.seed \
           --staticlib build/sysroot/lib/libspid3r_lang.a \
           --manifest-out build/sysroot/lib/runtime-manifest.json \

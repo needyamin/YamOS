@@ -26,6 +26,13 @@ typedef struct pipe {
 /* Create a pipe: returns 0 on success, sets fds[0] = read-end, fds[1] = write-end */
 int sys_pipe(int fds[2]);
 
+/* Named FIFO (POSIX mkfifo) backed by shared pipe_t ring buffers */
+int  fifo_create(const char *canon_path, u32 mode, u32 uid, u32 gid);
+bool fifo_stat(const char *canon_path, u32 *mode_out, u32 *uid_out, u32 *gid_out, u64 *ino_out);
+bool fifo_exists(const char *canon_path);
+int  fifo_open(const char *canon_path, u32 open_flags);
+int  fifo_unlink(const char *canon_path);
+
 /* Kernel pipe object lifetime counters */
 void pipe_get_object_stats(u64 *allocs, u64 *frees);
 

@@ -77,4 +77,12 @@ int yam_update_verify_manifest_json(const char *json,
 int yam_update_verify_tarball_bytes(const u8 *data, usize len,
                                     const char *expected_sha256_hex);
 
+/* Phase 4 PQC dual-signature verification (Ed25519 + ML-DSA-65).
+ * Both signatures MUST verify; returns YAM_UPDATE_OK or YAM_UPDATE_ERR_SIG. */
+int yam_update_verify_dual_pqc(const u8 *msg, usize msg_len,
+                               const u8 ed_pk[32],
+                               const u8 mldsa_pk[1952],
+                               const u8 ed_sig[64],
+                               const u8 mldsa_sig[3309]);
+
 #endif /* _SECURITY_UPDATE_VERIFY_H */

@@ -3009,3 +3009,109 @@ int vmm_la57_selftest(u64 *out_info) {
                               ((u64)walk_ok << 3);
     return (aligned && walk_ok) ? 0 : -1;
 }
+
+/* ---- Phase 4: Kernel W^X enforcement & zero-RWX audit ---- */
+extern char _text_start[];
+extern char _text_end[];
+
+void vmm_harden_kernel_wx(void) {
+    u64 *pml4 = vmm_get_kernel_pml4();
+    if (!pml4) return;
+    u64 text_s = (u64)(uintptr_t)_text_start;
+    u64 text_e = (u64)(uintptr_t)_text_end;
+    bool changed = false;
+
+    u64 fl = spin_lock_irqsave(&g_kernel_vmm_lock);
+    for (u64 i4 = 256; i4 < 512; i4++) {
+        if (!(pml4[i4] & VMM_FLAG_PRESENT)) continue;
+        u64 *pdpt = (u64 *)vmm_phys_to_virt(pml4[i4] & 0x000FFFFFFFFFF000ULL);
+        for (u64 i3 = 0; i3 < 512; i3++) {
+            if (!(pdpt[i3] & VMM_FLAG_PRESENT)) continue;
+            if (pdpt[i3] & VMM_FLAG_HUGE) {
+                /* 1 GiB leaf mapping: if writable & executable, set NX (never overlaps .text if HHDM) */
+                u64 va = (0xFFFFULL << 48) | (i4 << 39) | (i3 << 30);
+                if ((pdpt[i3] & VMM_FLAG_WRITE) && !(pdpt[i3] & VMM_FLAG_NX) &&
+                    (va + 0x40000000ULL <= text_s || va >= text_e)) {
+                    pdpt[i3] |= VMM_FLAG_NX;
+                    changed = true;
+                }
+                continue;
+            }
+            u64 *pd = (u64 *)vmm_phys_to_virt(pdpt[i3] & 0x000FFFFFFFFFF000ULL);
+            for (u64 i2 = 0; i2 < 512; i2++) {
+                if (!(pd[i2] & VMM_FLAG_PRESENT)) continue;
+                u64 va2 = (0xFFFFULL << 48) | (i4 << 39) | (i3 << 30) | (i2 << 21);
+                if (pd[i2] & VMM_FLAG_HUGE) {
+                    if ((pd[i2] & VMM_FLAG_WRITE) && !(pd[i2] & VMM_FLAG_NX) &&
+                        (va2 + 0x200000ULL <= text_s || va2 >= text_e)) {
+                        pd[i2] |= VMM_FLAG_NX;
+                        changed = true;
+                    }
+                    continue;
+                }
+                u64 *pt = (u64 *)vmm_phys_to_virt(pd[i2] & 0x000FFFFFFFFFF000ULL);
+                for (u64 i1 = 0; i1 < 512; i1++) {
+                    u64 pte = pt[i1];
+                    if (!(pte & VMM_FLAG_PRESENT)) continue;
+                    u64 va = va2 | (i1 << 12);
+                    if (va >= text_s && va < text_e) {
+                        if (pte & VMM_FLAG_WRITE) {
+                            pt[i1] = pte & ~VMM_FLAG_WRITE;
+                            changed = true;
+                        }
+                    } else if ((pte & VMM_FLAG_WRITE) && !(pte & VMM_FLAG_NX)) {
+                        pt[i1] = pte | VMM_FLAG_NX;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    spin_unlock_irqrestore(&g_kernel_vmm_lock, fl);
+    if (changed) vmm_flush_tlb_all();
+}
+
+static u64 vmm_count_rwx_half(u64 *pml4, u64 start_i4, u64 end_i4) {
+    if (!pml4) return 0;
+    u64 rwx = 0;
+    for (u64 i4 = start_i4; i4 < end_i4; i4++) {
+        if (!(pml4[i4] & VMM_FLAG_PRESENT)) continue;
+        u64 *pdpt = (u64 *)vmm_phys_to_virt(pml4[i4] & 0x000FFFFFFFFFF000ULL);
+        for (u64 i3 = 0; i3 < 512; i3++) {
+            if (!(pdpt[i3] & VMM_FLAG_PRESENT)) continue;
+            if (pdpt[i3] & VMM_FLAG_HUGE) {
+                if ((pdpt[i3] & VMM_FLAG_WRITE) && !(pdpt[i3] & VMM_FLAG_NX)) rwx++;
+                continue;
+            }
+            u64 *pd = (u64 *)vmm_phys_to_virt(pdpt[i3] & 0x000FFFFFFFFFF000ULL);
+            for (u64 i2 = 0; i2 < 512; i2++) {
+                if (!(pd[i2] & VMM_FLAG_PRESENT)) continue;
+                if (pd[i2] & VMM_FLAG_HUGE) {
+                    if ((pd[i2] & VMM_FLAG_WRITE) && !(pd[i2] & VMM_FLAG_NX)) rwx++;
+                    continue;
+                }
+                u64 *pt = (u64 *)vmm_phys_to_virt(pd[i2] & 0x000FFFFFFFFFF000ULL);
+                for (u64 i1 = 0; i1 < 512; i1++) {
+                    u64 pte = pt[i1];
+                    if ((pte & VMM_FLAG_PRESENT) &&
+                        (pte & VMM_FLAG_WRITE) && !(pte & VMM_FLAG_NX)) {
+                        rwx++;
+                    }
+                }
+            }
+        }
+    }
+    return rwx;
+}
+
+void vmm_audit_zero_rwx(u64 *out_kern_rwx, u64 *out_user_rwx) {
+    u64 krwx = vmm_count_rwx_half(vmm_get_kernel_pml4(), 256, 512);
+    u64 urwx = 0;
+    u64 fl = spin_lock_irqsave(&g_mm_list_lock);
+    for (mm_struct_t *mm = g_mm_list; mm; mm = mm->list_next) {
+        if (mm->pml4) urwx += vmm_count_rwx_half(mm->pml4, 0, 256);
+    }
+    spin_unlock_irqrestore(&g_mm_list_lock, fl);
+    if (out_kern_rwx) *out_kern_rwx = krwx;
+    if (out_user_rwx) *out_user_rwx = urwx;
+}

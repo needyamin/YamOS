@@ -11,6 +11,7 @@
 #include "../../cpu/tsc.h"
 #include "../../drivers/crypto/virtio_rng.h"
 #include "../../drivers/video/framebuffer.h"
+#include "../../drivers/watchdog/wdt.h"
 #include "../../net/net_socket.h"
 #include "pty.h"
 #include <nexus/types.h>
@@ -291,7 +292,8 @@ bool devfs_exists(const char *path) {
     if (strcmp(path, "random") == 0)  return true;
     if (strcmp(path, "fb0") == 0)     return true;
     if (strcmp(path, "i2c0") == 0 || strcmp(path, "spi0") == 0 ||
-        strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0) return true;
+        strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0 ||
+        strcmp(path, "watchdog") == 0) return true;
     if (pty_path_exists(path))        return true;
     if (strcmp(path, "tty") == 0)     return true;
     if (strcmp(path, "console") == 0) return true;
@@ -308,6 +310,7 @@ isize devfs_read(const char *path, void *buf, usize count, usize offset) {
     if (strcmp(path, "urandom") == 0 || strcmp(path, "random") == 0)
         return devurandom_read(path, buf, count, offset);
     if (strcmp(path, "fb0") == 0) return devfb_read(path, buf, count, offset);
+    if (strcmp(path, "watchdog") == 0) return wdt_is_ready() ? 0 : -ENODEV;
     if (strcmp(path, "i2c0") == 0 || strcmp(path, "spi0") == 0 ||
         strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0) return -EINVAL;
     /* tty devices */
@@ -321,6 +324,15 @@ isize devfs_write(const char *path, const void *buf, usize count) {
     if (strcmp(path, "urandom") == 0 || strcmp(path, "random") == 0)
         return devurandom_write(path, buf, count);
     if (strcmp(path, "fb0") == 0)  return devfb_write(path, buf, count);
+    if (strcmp(path, "watchdog") == 0) {
+        if (!wdt_is_ready()) return -ENODEV;
+        if (buf && count > 0 && ((const char *)buf)[0] == 'V') {
+            (void)wdt_disarm();
+        } else {
+            (void)wdt_pet();
+        }
+        return (isize)count;
+    }
     if (strcmp(path, "i2c0") == 0 || strcmp(path, "spi0") == 0 ||
         strcmp(path, "gpio0") == 0 || strcmp(path, "acpi") == 0) return -EINVAL;
     return devtty_write(path, buf, count);

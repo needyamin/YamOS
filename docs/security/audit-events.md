@@ -148,7 +148,7 @@ enrollment tokens are never written to the audit log.
 
 ## 7. Enforcement in Phase 0
 
-`scripts/phase0_security_probe.py` checks that:
+`scripts/probes/security/security_baseline_probe.py` checks that:
 
 - this schema document exists and names every event the later phases must emit;
 - `audit_log` remains the single write path (no raw writes to `/var/log/audit.yamlog`

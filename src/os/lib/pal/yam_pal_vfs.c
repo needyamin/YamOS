@@ -840,31 +840,76 @@ int flock(int fd, int op) {
     }
     return 0;
 }
-int futimens(int fd, const void *times) { (void)fd; (void)times; return 0; }
+int futimens(int fd, const void *times) {
+    int64_t rc = (int64_t)syscall4(SYS_UTIMENSAT, (uint64_t)(int64_t)fd, 0,
+                                   (uint64_t)(uintptr_t)times, 0);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return 0;
+}
 int utimensat(int dirfd, const char *path, const void *times, int flags) {
-    (void)dirfd; (void)path; (void)times; (void)flags; return 0;
+    if (!path) {
+        *__errno_location() = PAL_EFAULT;
+        return -1;
+    }
+    int64_t rc = (int64_t)syscall4(SYS_UTIMENSAT, (uint64_t)(int64_t)dirfd,
+                                   (uint64_t)(uintptr_t)path,
+                                   (uint64_t)(uintptr_t)times, (uint64_t)(uint32_t)flags);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return 0;
 }
 int mkfifo(const char *path, uint32_t mode) {
-    (void)path; (void)mode; *__errno_location() = PAL_ENOSYS; return -1;
+    if (!path) {
+        *__errno_location() = PAL_EFAULT;
+        return -1;
+    }
+    int64_t rc = (int64_t)syscall2(SYS_MKFIFO, (uint64_t)(uintptr_t)path, (uint64_t)mode);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return 0;
 }
 int statvfs(const char *path, void *buf) {
-    (void)path;
-    if (buf) memset(buf, 0, 112);
+    if (!path || !buf) {
+        *__errno_location() = PAL_EINVAL;
+        return -1;
+    }
+    int64_t rc = (int64_t)syscall2(SYS_STATVFS, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)buf);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
     return 0;
 }
 int64_t copy_file_range(int fd_in, int64_t *off_in, int fd_out, int64_t *off_out, size_t len, unsigned int flags) {
-    (void)fd_in; (void)off_in; (void)fd_out; (void)off_out; (void)len; (void)flags;
-    *__errno_location() = PAL_ENOSYS;
-    return -1;
+    int64_t rc = (int64_t)syscall6(SYS_COPY_FILE_RANGE, (uint64_t)(int64_t)fd_in,
+                                   (uint64_t)(uintptr_t)off_in, (uint64_t)(int64_t)fd_out,
+                                   (uint64_t)(uintptr_t)off_out, (uint64_t)len, (uint64_t)flags);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return rc;
 }
 extern int64_t sendfile(int out_fd, int in_fd, int64_t *offset, size_t count);
 int64_t sendfile64(int out_fd, int in_fd, int64_t *offset, size_t count) {
     return sendfile(out_fd, in_fd, offset, count);
 }
 int64_t splice(int fd_in, int64_t *off_in, int fd_out, int64_t *off_out, size_t len, unsigned int flags) {
-    (void)fd_in; (void)off_in; (void)fd_out; (void)off_out; (void)len; (void)flags;
-    *__errno_location() = PAL_ENOSYS;
-    return -1;
+    int64_t rc = (int64_t)syscall6(SYS_SPLICE, (uint64_t)(int64_t)fd_in,
+                                   (uint64_t)(uintptr_t)off_in, (uint64_t)(int64_t)fd_out,
+                                   (uint64_t)(uintptr_t)off_out, (uint64_t)len, (uint64_t)flags);
+    if (rc < 0) {
+        *__errno_location() = pal_errno_from_rc(rc);
+        return -1;
+    }
+    return rc;
 }
 
 /* ---- Phase 5 (p5-t3): Positional binary disk I/O PAL wrappers ---- */

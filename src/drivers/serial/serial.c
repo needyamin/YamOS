@@ -5,10 +5,25 @@
 #include "serial.h"
 #include "../../lib/spinlock.h"
 
+#define SERIAL_COM2 0x2F8u
+static bool g_com2_present = false;
 static spinlock_t g_serial_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_CONSOLE_SUB, "serial");
 
 void serial_panic_unlock(void) {
     __atomic_clear(&g_serial_lock.locked, __ATOMIC_RELEASE);
+}
+
+static bool com2_probe(void) {
+    outb(SERIAL_COM2 + 7, 0xA5);
+    if (inb(SERIAL_COM2 + 7) != 0xA5) return false;
+    outb(SERIAL_COM2 + 1, 0x00);
+    outb(SERIAL_COM2 + 3, 0x80);
+    outb(SERIAL_COM2 + 0, 0x01); /* 115200 baud */
+    outb(SERIAL_COM2 + 1, 0x00);
+    outb(SERIAL_COM2 + 3, 0x03); /* 8N1 */
+    outb(SERIAL_COM2 + 2, 0xC7);
+    outb(SERIAL_COM2 + 4, 0x0B);
+    return true;
 }
 
 void serial_init(void) {
@@ -20,6 +35,7 @@ void serial_init(void) {
     outb(SERIAL_COM1 + 2, 0xC7);    /* Enable FIFO, clear, 14-byte threshold */
     outb(SERIAL_COM1 + 4, 0x0B);    /* IRQs enabled, RTS/DSR set */
     outb(SERIAL_COM1 + 4, 0x0F);    /* Set in normal operation mode */
+    g_com2_present = com2_probe();
 }
 
 static int serial_transmit_ready(void) {
@@ -29,6 +45,12 @@ static int serial_transmit_ready(void) {
 static void serial_putchar_unlocked(char c) {
     while (!serial_transmit_ready());
     outb(SERIAL_COM1, (u8)c);
+    if (g_com2_present) {
+        for (u32 i = 0; i < 10000u && !(inb(SERIAL_COM2 + 5) & 0x20); i++) {
+            __asm__ volatile("pause");
+        }
+        outb(SERIAL_COM2, (u8)c);
+    }
 }
 
 void serial_putchar(char c) {

@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamOS — httpd: status server + embedded Web Admin Dashboard router (TCP :80)
  *
- * GET / and GET /status remain byte-for-byte compatible with admin_probe.py
+ * GET / and GET /status remain byte-for-byte compatible with admin_dashboard_probe.py
  * and make verify-log. GET /admin serves the self-contained admin SPA, and
  * /api/admin/... dispatches to admin_api_handle().
  * ============================================================================ */

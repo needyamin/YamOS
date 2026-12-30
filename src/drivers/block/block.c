@@ -10,7 +10,9 @@
  */
 #include "block.h"
 #include "../../crypto/chacha20poly1305.h"
+#include "../../crypto/aes_gcm_siv.h"
 #include "../../crypto/ed25519.h"
+#include "../../security/keyring.h"
 #include "../../lib/kprintf.h"
 #include "../../lib/string.h"
 #include "../../mem/heap.h"
@@ -27,9 +29,12 @@ static const char *block_kind_name(block_device_kind_t kind) {
         case BLOCK_DEVICE_VIRTIO: return "virtio";
         case BLOCK_DEVICE_SCSI:   return "scsi";
         case BLOCK_DEVICE_RAM:    return "ram";
-        case BLOCK_DEVICE_AHCI:   return "ahci";
-        case BLOCK_DEVICE_USB:    return "usb";
-        default:                  return "unknown";
+        case BLOCK_DEVICE_AHCI:     return "ahci";
+        case BLOCK_DEVICE_USB:      return "usb";
+        case BLOCK_DEVICE_SAS:      return "sas";
+        case BLOCK_DEVICE_RAID:     return "raid";
+        case BLOCK_DEVICE_NVME_TCP: return "nvme-tcp";
+        default:                    return "unknown";
     }
 }
 
@@ -184,10 +189,13 @@ static int block_crypto_read(block_device_t *dev, u64 lba, u32 count, void *buf)
 
         u8 nonce[BLOCK_CRYPTO_NONCE_BYTES];
         crypto_make_nonce(dev, slba, nonce);
-        /* yam_aead_open computes the tag over ciphertext before decrypting, so
-         * in-place decryption is safe. */
-        if (yam_aead_open(dev->crypto_enc_key, nonce, NULL, 0, sec,
-                          dev->sector_size, tag, sec) != 0) {
+        /* Verify AEAD tag before returning plaintext (cipher-selectable). */
+        int arc = (dev->crypto_cipher == BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV)
+            ? aes256_gcm_siv_open(dev->crypto_enc_key, nonce, NULL, 0, sec,
+                                  dev->sector_size, tag, sec)
+            : yam_aead_open(dev->crypto_enc_key, nonce, NULL, 0, sec,
+                            dev->sector_size, tag, sec);
+        if (arc != 0) {
             kprintf_color(0xFFFF5555,
                           "[CRYPTO] tamper: AEAD tag mismatch dev=%s lba=%lu\n",
                           dev->name, slba);
@@ -222,8 +230,13 @@ static int block_crypto_write(block_device_t *dev, u64 lba, u32 count, const voi
         u8 nonce[BLOCK_CRYPTO_NONCE_BYTES];
         u8 tag[BLOCK_CRYPTO_TAG_BYTES];
         crypto_make_nonce(dev, slba, nonce);
-        yam_aead_seal(dev->crypto_enc_key, nonce, NULL, 0, sec,
-                      dev->sector_size, tmp, tag);
+        if (dev->crypto_cipher == BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV) {
+            (void)aes256_gcm_siv_seal(dev->crypto_enc_key, nonce, NULL, 0, sec,
+                                      dev->sector_size, tmp, tag);
+        } else {
+            yam_aead_seal(dev->crypto_enc_key, nonce, NULL, 0, sec,
+                          dev->sector_size, tmp, tag);
+        }
         rc = dev->raw_write(dev, slba, 1, tmp);
         if (rc == 0) rc = crypto_tag_put(dev, slba, tag);
     }
@@ -237,8 +250,9 @@ static int block_crypto_trim(block_device_t *dev, u64 lba, u32 count) {
     return -EINVAL; /* trimming encrypted sectors is not supported */
 }
 
-int block_crypto_enable(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES]) {
+int block_crypto_enable_cipher(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES], u8 cipher) {
     if (!dev || !key || dev->crypto_enabled) return -EINVAL;
+    if (cipher > BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV) return -EINVAL;
     if (dev->sector_size < 128 || (dev->sector_size % 16u) != 0) return -EINVAL;
     if (!dev->read || !dev->write || dev->sector_count < 8) return -EINVAL;
 
@@ -266,6 +280,7 @@ int block_crypto_enable(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES
     dev->write = block_crypto_write;
     dev->trim = block_crypto_trim;
 
+    dev->crypto_cipher = cipher;
     dev->crypto_phys_sectors = phys;
     dev->crypto_data_sectors = data_sectors;
     dev->crypto_tag_sectors = tag_sectors;
@@ -273,9 +288,86 @@ int block_crypto_enable(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES
     dev->sector_count = data_sectors;
     dev->crypto_enabled = true;
 
-    kprintf("[CRYPTO] volume unlocked dev=%s data_sectors=%lu tag_sectors=%lu (ChaCha20-Poly1305 per sector)\n",
-            dev->name, data_sectors, tag_sectors);
+    kprintf("[CRYPTO] volume unlocked dev=%s data_sectors=%lu tag_sectors=%lu (%s per sector)\n",
+            dev->name, data_sectors, tag_sectors,
+            cipher == BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV ? "AES-256-GCM-SIV" : "ChaCha20-Poly1305");
     return 0;
+}
+
+int block_crypto_enable(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES]) {
+    return block_crypto_enable_cipher(dev, key, BLOCK_CRYPTO_CIPHER_CHACHA20_POLY1305);
+}
+
+int block_crypto_rotate_key(block_device_t *dev, const u8 new_key[BLOCK_CRYPTO_KEY_BYTES]) {
+    if (!dev || !dev->crypto_enabled || !new_key) return -EINVAL;
+    u8 new_enc[32], new_salt32[32], new_salt[4];
+    crypto_derive_subkey(new_key, "yamvol-enc-v1", new_enc);
+    crypto_derive_subkey(new_key, "yamvol-salt-v1", new_salt32);
+    memcpy(new_salt, new_salt32, 4);
+    crypto_zeroize(new_salt32, sizeof(new_salt32));
+
+    u8 *pt = (u8 *)kmalloc(dev->sector_size);
+    u8 *ct = (u8 *)kmalloc(dev->sector_size);
+    if (!pt || !ct) {
+        if (pt) kfree(pt);
+        if (ct) kfree(ct);
+        crypto_zeroize(new_enc, sizeof(new_enc));
+        return -ENOMEM;
+    }
+
+    int rc = 0;
+    for (u64 slba = 0; slba < dev->crypto_data_sectors && rc == 0; slba++) {
+        u8 old_tag[BLOCK_CRYPTO_TAG_BYTES];
+        if (crypto_tag_get(dev, slba, old_tag) != 0) { rc = -EIO; break; }
+        if (crypto_all_zero(old_tag, sizeof(old_tag))) continue;
+        rc = block_crypto_read(dev, slba, 1, pt);
+        if (rc != 0) break;
+        u8 nonce[12], new_tag[BLOCK_CRYPTO_TAG_BYTES];
+        for (int i = 0; i < 4; i++) nonce[i] = new_salt[i];
+        for (int i = 0; i < 8; i++) nonce[4 + i] = (u8)((slba >> (i * 8)) & 0xFFu);
+        if (dev->crypto_cipher == BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV) {
+            (void)aes256_gcm_siv_seal(new_enc, nonce, NULL, 0, pt, dev->sector_size, ct, new_tag);
+        } else {
+            yam_aead_seal(new_enc, nonce, NULL, 0, pt, dev->sector_size, ct, new_tag);
+        }
+        rc = dev->raw_write(dev, slba, 1, ct);
+        if (rc == 0) rc = crypto_tag_put(dev, slba, new_tag);
+    }
+
+    crypto_zeroize(pt, dev->sector_size);
+    crypto_zeroize(ct, dev->sector_size);
+    kfree(pt);
+    kfree(ct);
+    if (rc == 0) {
+        crypto_zeroize(dev->crypto_enc_key, sizeof(dev->crypto_enc_key));
+        memcpy(dev->crypto_enc_key, new_enc, 32);
+        memcpy(dev->crypto_salt, new_salt, 4);
+    }
+    crypto_zeroize(new_enc, sizeof(new_enc));
+    crypto_zeroize(new_salt, sizeof(new_salt));
+    return rc;
+}
+
+int block_crypto_shred(block_device_t *dev, const char *volume) {
+    if (!dev || !dev->crypto_enabled) return -EINVAL;
+    /* Overwrite tag sectors with non-zero cryptographic wipe pattern so old data is unrecoverable */
+    u8 *wipe = (u8 *)kmalloc(dev->sector_size);
+    if (!wipe) return -ENOMEM;
+    u8 seed[32];
+    yam_sha256(dev->crypto_enc_key, 32, seed);
+    for (u32 i = 0; i < dev->sector_size; i++) {
+        wipe[i] = (u8)(seed[i & 31u] ^ (u8)(0xA5u + i));
+    }
+    crypto_zeroize(seed, sizeof(seed));
+    for (u64 t = 0; t < dev->crypto_tag_sectors; t++) {
+        (void)dev->raw_write(dev, dev->crypto_data_sectors + t, 1, wipe);
+    }
+    crypto_zeroize(wipe, dev->sector_size);
+    kfree(wipe);
+    if (volume && volume[0] && keyring_volume_key_present(volume)) {
+        (void)keyring_volume_key_zeroize(volume);
+    }
+    return block_crypto_disable(dev);
 }
 
 int block_crypto_disable(block_device_t *dev) {
@@ -516,4 +608,51 @@ void block_crypto_self_test(void) {
     kprintf_color(0xFF00FF88,
                   "[CRYPTO] Volume AEAD sector encryption self-test: PASS "
                   "(ChaCha20-Poly1305 detached tags, tamper/tag rejected, sealed-key wrap, keys zeroized)\n");
+}
+
+/* ---- Phase 5: Persistent Reservation (PR) storage fencing ---- */
+
+int block_pr_reserve(block_device_t *dev, u64 owner_key, u64 fence_victim_key, u64 *gen_out) {
+    if (!dev || owner_key == 0) return -EINVAL;
+    dev->pr_generation++;
+    dev->pr_owner_key = owner_key;
+    dev->pr_active = true;
+    /* If the new owner was previously fenced, remove it only on explicit re-registration?
+     * No: strictly preserve fenced history so a stale partitioned node stays fenced
+     * unless cleared by the current owner. */
+    if (fence_victim_key != 0 && fence_victim_key != owner_key) {
+        bool already = false;
+        for (u32 i = 0; i < dev->pr_fenced_count && i < 8; i++) {
+            if (dev->pr_fenced_keys[i] == fence_victim_key) { already = true; break; }
+        }
+        if (!already) {
+            u32 slot = (dev->pr_fenced_count < 8) ? dev->pr_fenced_count++ : (u32)(dev->pr_generation & 7u);
+            dev->pr_fenced_keys[slot] = fence_victim_key;
+        }
+        kprintf("[BLOCK-FENCE] dev=%s owner=0x%lx fenced=0x%lx gen=%lu\n",
+                dev->name, (unsigned long)owner_key,
+                (unsigned long)fence_victim_key, (unsigned long)dev->pr_generation);
+    }
+    if (gen_out) *gen_out = dev->pr_generation;
+    return 0;
+}
+
+int block_pr_check_write(const block_device_t *dev, u64 caller_key) {
+    if (!dev || !dev->pr_active) return 0;
+    for (u32 i = 0; i < dev->pr_fenced_count && i < 8; i++) {
+        if (dev->pr_fenced_keys[i] == caller_key) return -EPERM;
+    }
+    if (caller_key != dev->pr_owner_key) return -EPERM;
+    return 0;
+}
+
+int block_pr_clear(block_device_t *dev, u64 owner_key) {
+    if (!dev) return -EINVAL;
+    if (!dev->pr_active) return 0;
+    if (dev->pr_owner_key != owner_key) return -EPERM;
+    dev->pr_owner_key = 0;
+    dev->pr_fenced_count = 0;
+    memset(dev->pr_fenced_keys, 0, sizeof(dev->pr_fenced_keys));
+    dev->pr_active = false;
+    return 0;
 }

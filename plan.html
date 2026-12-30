@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YamOS v1.1 — Forensic Audit, Proxmox Removal, Docker Fix &amp; Release Plan</title>
+<title>YamOS National-Scale Sovereign OS Master Plan</title>
 <style>
   :root {
     --bg: #ffffff;
@@ -11,786 +11,1389 @@
     --border: #d1d5db;
     --border-subtle: #e5e7eb;
     --text: #111827;
-    --muted: #4b5563;
+    --text-muted: #4b5563;
+    --text-faint: #6b7280;
+    --accent: #111827;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   }
+
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #111827;
-      --surface: #1f2937;
-      --border: #374151;
-      --border-subtle: #374151;
-      --text: #f3f4f6;
-      --muted: #9ca3af;
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --border-subtle: #21262d;
+      --text: #e6edf3;
+      --text-muted: #b1bac4;
+      --text-faint: #8b949e;
+      --accent: #e6edf3;
     }
   }
+
   * {
     box-sizing: border-box;
   }
+
   body {
     margin: 0;
-    padding: 2rem 1.25rem 4rem;
+    padding: 24px 16px 64px;
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-family: var(--sans);
     font-size: 14px;
     line-height: 1.55;
   }
-  main {
-    max-width: 980px;
+
+  .container {
+    max-width: 1020px;
     margin: 0 auto;
   }
-  h1 {
-    margin: 0 0 0.35rem;
-    font-size: 1.45rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-  h2 {
-    margin: 2rem 0 0.75rem;
-    font-size: 1.05rem;
-    font-weight: 600;
-    padding-bottom: 0.35rem;
+
+  header {
     border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+    margin-bottom: 20px;
   }
-  p {
-    margin: 0 0 0.75rem;
+
+  h1 {
+    margin: 0 0 6px;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
   }
+
   .subtitle {
-    color: var(--muted);
-    font-size: 13px;
-    margin-bottom: 1.25rem;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 14px;
   }
-  .status-bar {
+
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.65rem 0.9rem;
+    gap: 12px;
     background: var(--surface);
     border: 1px solid var(--border);
-    margin-bottom: 1.5rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 12.5px;
+    padding: 10px 14px;
+    margin-bottom: 20px;
   }
-  button#reset-btn {
-    appearance: none;
+
+  .counter {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  button {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 5px 10px;
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border);
-    padding: 0.25rem 0.65rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 12px;
     cursor: pointer;
   }
-  button#reset-btn:hover {
+
+  button:hover {
     background: var(--surface);
+    border-color: var(--accent);
   }
-  code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 12.2px;
-    background: var(--surface);
-    border: 1px solid var(--border-subtle);
-    padding: 0.05rem 0.28rem;
-  }
-  table {
+
+  .progress-track {
     width: 100%;
-    border-collapse: collapse;
-    margin: 0.5rem 0 1.25rem;
-    font-size: 12.8px;
-  }
-  th, td {
-    text-align: left;
-    vertical-align: top;
-    padding: 0.55rem 0.65rem;
+    height: 4px;
+    background: var(--border-subtle);
     border: 1px solid var(--border);
+    overflow: hidden;
   }
-  th {
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+  }
+
+  .meta-box,
+  .mandate-box,
+  .toc-box {
     background: var(--surface);
-    font-weight: 600;
-  }
-  ul.notes {
-    margin: 0.5rem 0 1.25rem;
-    padding-left: 1.25rem;
-  }
-  ul.notes li {
-    margin-bottom: 0.45rem;
-  }
-  .phase {
     border: 1px solid var(--border);
-    margin-bottom: 1rem;
-    background: var(--bg);
+    padding: 14px 16px;
+    margin-bottom: 18px;
   }
+
+  .box-title {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-family: var(--mono);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text);
+  }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px 16px;
+    font-size: 13px;
+  }
+
+  .meta-item strong {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    display: block;
+  }
+
+  .mandate-list {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13px;
+  }
+
+  .mandate-list li {
+    margin: 4px 0;
+  }
+
+  .toc-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 13px;
+  }
+
+  .toc-list a {
+    color: var(--text);
+    text-decoration: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .toc-list a:hover {
+    border-bottom-color: var(--accent);
+  }
+
+  section.phase {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    margin-bottom: 20px;
+  }
+
   .phase-header {
     display: flex;
     align-items: flex-start;
-    gap: 0.6rem;
-    padding: 0.65rem 0.85rem;
+    gap: 10px;
     background: var(--surface);
-    border-bottom: 1px solid var(--border-subtle);
-    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+    padding: 12px 14px;
   }
-  .phase-header label {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 0.45rem;
+
+  .phase-header input[type="checkbox"] {
+    margin-top: 4px;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
     cursor: pointer;
-    flex: 1;
-  }
-  .phase-body {
-    padding: 0.35rem 0.85rem 0.65rem;
-  }
-  .task {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.6rem;
-    padding: 0.45rem 0;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-  .task:last-child {
-    border-bottom: none;
-  }
-  .task label {
-    cursor: pointer;
-    flex: 1;
-  }
-  input[type="checkbox"] {
-    margin-top: 0.22rem;
-    width: 14px;
-    height: 14px;
     flex-shrink: 0;
-    accent-color: #111827;
+  }
+
+  .phase-title-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .phase-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
     cursor: pointer;
   }
-  @media (prefers-color-scheme: dark) {
-    input[type="checkbox"] {
-      accent-color: #f3f4f6;
-    }
-  }
-  .tag {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 11.2px;
-    font-weight: 500;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    padding: 0 0.3rem;
-    margin-right: 0.2rem;
+
+  .phase-status {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-faint);
+    margin-left: auto;
     white-space: nowrap;
   }
-  .checked-text {
-    text-decoration: line-through;
-    color: var(--muted);
+
+  .phase-body {
+    padding: 14px 16px;
   }
-  .meta {
-    margin-top: 2rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--border-subtle);
-    color: var(--muted);
+
+  .phase-meta {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 13px;
+  }
+
+  .phase-meta p {
+    margin: 0;
+  }
+
+  .phase-meta strong {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    margin-right: 6px;
+  }
+
+  h3.group-title {
+    margin: 14px 0 8px;
+    font-family: var(--mono);
     font-size: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+
+  ul.checklist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  ul.checklist li {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  ul.checklist li:last-child {
+    border-bottom: none;
+  }
+
+  ul.checklist input[type="checkbox"] {
+    margin-top: 3px;
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  ul.checklist label {
+    flex: 1;
+    cursor: pointer;
+  }
+
+  .tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    padding: 0 5px;
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border-subtle);
+    padding: 1px 4px;
+  }
+
+  pre {
+    margin: 8px 0 0;
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 12px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .checked-item > label,
+  .phase-header.checked-phase .phase-title-text {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 8px;
+    font-size: 13px;
+  }
+
+  th,
+  td {
+    border: 1px solid var(--border);
+    padding: 7px 9px;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th {
+    background: var(--surface);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  footer {
+    margin-top: 28px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-faint);
+    font-family: var(--mono);
   }
 </style>
 </head>
 <body>
-<main>
-  <h1>YamOS <code>v1.1.0</code> — Forensic Audit, Proxmox Removal, Docker Fix &amp; Release Plan</h1>
-  <p class="subtitle">
-    Consolidated remediation plan based on forensic audit of uncommitted local-AI changes against
-    <code>implementation_plan.html</code> (Phases 0–7), <code>note.html</code> (post-Spid3r <code>v1.7.5</code>),
-    complete Proxmox/PVE removal, and making Docker Containers &amp; Local YamPods genuinely useful.
-  </p>
+<div class="container">
+  <header>
+    <h1>YamOS National-Scale Sovereign OS Master Plan</h1>
+    <p class="subtitle">Complete, zero-partial engineering, hardware certification, security, clustering, fleet, compliance, and rollout blueprint for deploying YamOS across an entire country.</p>
+  </header>
 
-  <div class="status-bar">
-    <span id="completion-counter">Completed: 0 / 0 tasks (0 / 0 phases)</span>
-    <button type="button" id="reset-btn">Reset checkboxes</button>
+  <div class="toolbar">
+    <div class="counter" id="progressCounter">Completed: 0 / 0 tasks (0 / 10 phases)</div>
+    <div class="toolbar-actions">
+      <button type="button" id="expandAllBtn">Expand all</button>
+      <button type="button" id="collapseDoneBtn">Toggle completed</button>
+      <button type="button" id="resetBtn">Reset progress</button>
+    </div>
+    <div class="progress-track" aria-hidden="true">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
   </div>
 
-  <h2>1. Forensic Audit Summary</h2>
-
-  <p><strong>Baseline checks that passed on the current working tree:</strong></p>
-  <ul class="notes">
-    <li><code>check-contracts</code>: <code>5/5</code> suites pass (<code>version_truth</code>, <code>syscall_abi</code>, <code>service_manifest</code>, <code>stub_contract</code>, <code>docs_consistency</code>).</li>
-    <li><code>check-secrets</code>: <code>532/532</code> files clean.</li>
-    <li><code>check-vendor-lock</code>: <code>5/5</code> vendor trees match lockfile (including <code>update_trust:spid3r_web</code>).</li>
-    <li><code>check-inline-asm</code>: <code>74/74</code> files clean (<code>322</code> inline asm statements).</li>
-    <li>GCC <code>-fanalyzer</code>: <code>132/132</code> Ring-0 C files clean (<code>0</code> warnings, <code>0</code> errors).</li>
-    <li><code>spid3r check</code>: <code>35/35</code> Ring-3 and stdlib <code>.matrix</code> modules pass.</li>
-    <li>PAL export parity: <code>155/155</code> <code>yam_pal_*</code> declarations in <code>stdlib/yamos.matrix</code> exist in <code>build/sysroot/lib/libyam_pal.a</code> (the remaining 1 <code>extern fn</code> is <code>spid3r_on_memory_pressure</code> from <code>libspid3r_lang.a</code>).</li>
-  </ul>
-
-  <p><strong>12 concrete defects and local-AI mistakes identified:</strong></p>
-  <table>
-    <thead>
-      <tr>
-        <th style="width: 7%;">Sev</th>
-        <th style="width: 24%;">Component / Location</th>
-        <th>Root Cause &amp; Real-World Impact</th>
-        <th style="width: 10%;">Fix Phase</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Docker transport<br><code>docker_policy.c:218</code><br><code>yamtunnel.matrix:752</code></td>
-        <td><code>yamtunnel</code> only speaks <code>AF_UNIX</code> to in-guest paths (<code>/var/run/*.sock</code>, <code>/run/*.sock</code>, <code>/tmp/*.sock</code>) via kernel <code>unixp</code> sockets (<code>src/cpu/syscall.c:989</code>). Linux <code>dockerd</code> cannot run inside YamOS, so it only ever talked to the test dummy <code>docker_mockd.c</code>. Real Docker hosts require TCP HTTP (<code>:2375</code>) and HTTPS TLS 1.3 / mTLS / cert-pinned (<code>:2376</code>).</td>
-        <td>Phase 4</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Docker protocol bugs<br><code>admin_api.c:7932,7956</code><br><code>yamtunnel.matrix:752</code></td>
-        <td><code>GET /containers/&lt;cid&gt;/stats</code> omits <code>?stream=false</code>, causing real Docker Engine to stream indefinitely until the 30s timeout (masked by <code>docker_mockd.c</code>). Non-TTY <code>/logs</code> returns 8-byte <code>raw-stream</code> multiplex headers and <code>Transfer-Encoding: chunked</code>, neither of which is decoded.</td>
-        <td>Phase 4</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P1]</span></td>
-        <td>Docker &amp; YamPods UX<br><code>admin_ui.html:4849</code><br><code>docker_policy.c:122</code><br><code>admin_api.c:7701,8272</code></td>
-        <td>Missing <code>GET /info</code>, <code>GET /images/json</code>, <code>POST /containers/&lt;id&gt;/restart</code>, policy-checked container create/pull/remove, host remove/edit route in <code>admin_api.c</code> (even though <code>yamtunnel</code> implements <code>host_remove</code>), inline host onboarding on <code>/admin/docker</code>, and 1-click YamWeb linking. Local YamPods lacks UI for create/run, stop, or restart.</td>
-        <td>Phase 4</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Unwanted Proxmox/PVE<br><code>admin_ui.html</code> (120 hits)<br><code>admin_api.c</code> (28 hits)<br><code>pveproxy/</code>, <code>yamtunnel.matrix</code></td>
-        <td>Proxmox VE UI tab (<code>/admin/proxmox</code>), onboarding step, Remote Access form (<code>#ytPveForm</code>), API routes (<code>/api/admin/connectors/pve/*</code>), <code>pve_policy.{c,h}</code>, <code>yam_pal_pve_*</code>, <code>yamstackd.matrix</code> VMID links, probes, and docs remain across 20+ files. Owner requested full removal.</td>
-        <td>Phase 3</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Seccomp mismatch<br><code>src/security/seccomp.c:62</code><br><code>yamtunnel.matrix:475,627</code></td>
-        <td><code>YAM_SECCOMP_PROFILE_TUNNEL</code> (<code>g_tunnel_extra</code>) only grants <code>SYS_SHM_CTL</code>, <code>SYS_YAMRING_*</code>, and <code>SYS_SETUID</code> — omitting <code>SYS_NET_CTL</code> (WireGuard) and <code>SYS_YFW_CTL</code> (kill-switch/SSRF). Masked because <code>tunnel_probe.py</code> ran <code>/bin/yamtunnel</code> unconfined; under confinement, kill-switch, peers, and revoke fail with <code>-EPERM</code>.</td>
-        <td>Phase 2</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Failing Phase 0 gate<br><code>phase0_security_probe.py:96</code></td>
-        <td><code>seccomp_bounds_check</code> greps <code>"profile_id &gt; YAM_SECCOMP_PROFILE_TUNNEL"</code>, while <code>src/security/seccomp.c:196</code> uses <code>YAM_SECCOMP_PROFILE_ORCHESTRATOR</code>. Currently fails <code>28/29</code> in <code>make verify-phase0</code> and blocks <code>make verify-security</code>.</td>
-        <td>Phase 2</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Updater HTTP/archive bugs<br><code>spid3rwebd.matrix:44,339,446</code></td>
-        <td><code>http_fetch()</code> ignores HTTP status codes (404/500 treated as OK), does not follow <code>301/302/307/308</code> redirects (required by GitHub Releases), and does not decode chunked encoding. <code>ustar_extract()</code> only reads uncompressed <code>.tar</code> (not <code>.tar.gz</code>) via <code>O(N^2)</code> hex string concat. Upstream <code>needyamin/spid3r_web</code> has no published <code>spid3rweb-manifest.json</code> release yet.</td>
-        <td>Phase 5</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P0]</span></td>
-        <td>Untracked PAL &amp; stale script<br><code>stdlib/yamos.matrix</code><br><code>build_spid3r_host.ps1</code></td>
-        <td><code>stdlib/yamos.matrix</code> is untracked in git (clean CI checkouts will fail every <code>.matrix</code> build). <code>scripts/build_spid3r_host.ps1</code> lacks a fail-fast check for it and only builds 7 legacy apps, omitting 15+ Ring-3 <code>.matrix</code> services/CLIs.</td>
-        <td>Phase 1</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P1]</span></td>
-        <td>Version drift<br><code>yamos_version.h:14</code><br><code>yaminstall.c:39</code><br><code>spid3rwebd.matrix:46</code></td>
-        <td><code>yamos_version.h</code> and <code>yaminstall.c</code> still say <code>"1.0.0-LTS"</code>, while <code>spid3rwebd.matrix</code> hardcodes <code>const YAMOS_VERSION = "1.1.0"</code>. Contract checker does not scan <code>.matrix</code> files or <code>src/os/apps/*.c</code>.</td>
-        <td>Phase 6</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P1]</span></td>
-        <td>Dead first-boot QR URL<br><code>src/os/bin/init.c:1224</code></td>
-        <td>First-boot console banner and QR code encode <code>https://&lt;ip&gt;/admin</code>, but kernel <code>httpd</code> serves <code>/admin</code> on HTTP port <code>80</code> (port <code>443</code> is <code>yamweb</code> apps without an <code>/admin</code> proxy). Scanning the QR code fails on a fresh VMware install.</td>
-        <td>Phase 2</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P1]</span></td>
-        <td>Production ISO/mock hygiene<br><code>backdoor.c:35</code>, <code>syscall.c:5214</code><br><code>limine.conf</code>, <code>Makefile</code></td>
-        <td><code>docker_mockd.elf</code> ships as a production Limine boot module in <code>limine.conf</code> and <code>modules.manifest</code>. In-kernel <code>YAM_GUEST_OP_MOCK</code> has no explicit test-mode boot gate or one-way disable lock.</td>
-        <td>Phase 2 / 4</td>
-      </tr>
-      <tr>
-        <td><span class="tag">[P1]</span></td>
-        <td><code>vmxnet3</code> driver defects<br><code>vmxnet3.c:263,316-437</code></td>
-        <td><code>vmx3_map_bar()</code> maps a hardcoded <code>4096</code> bytes instead of <code>bar.size</code> (bounded up to 16 KiB), initializes ranked spinlocks after issuing device commands, and leaks up to 135 PMM pages if <code>ACTIVATE_DEV</code> fails.</td>
-        <td>Phase 2</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <h2>2. Phased Remediation &amp; Release Checklist</h2>
-
-  <!-- PHASE 1 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-1" data-phase="1">
-      <label for="phase-1">
-        <span class="tag">[P0]</span>
-        <span>Phase 1 — Spid3r v1.7.5 Cutover Hygiene &amp; Contract Guards (from <code>note.html</code>)</span>
-      </label>
+  <div class="meta-box">
+    <div class="box-title">Verified Current Baseline (YamOS v1.1.0)</div>
+    <div class="meta-grid">
+      <div class="meta-item"><strong>Kernel &amp; Architecture</strong><code>x86_64</code> production kernel + <code>aarch64</code> / <code>riscv64</code> QEMU <code>virt</code> bootstrap kernels behind <code>src/arch/arch.h</code></div>
+      <div class="meta-item"><strong>Core Subsystems</strong>EEVDF scheduler, PMM/VMM/CoW/PCID, <code>YamFS</code> CoW B+tree + ext4/FAT32, <code>YamGraph</code>, <code>YamFilter</code>, <code>seccomp-lite</code>, TPM 2.0</div>
+      <div class="meta-item"><strong>Services &amp; Stack</strong><code>authd</code>, <code>yamssh</code>, <code>mtls-admin</code>, <code>ysbased</code>, <code>yamd</code>, <code>yamstackd</code>, <code>yamweb</code>, <code>yamtunnel</code>, <code>ypkg3</code>, <code>httpd</code> (<code>/admin</code>)</div>
+      <div class="meta-item"><strong>Verification Suite</strong>62 organized scripts under <code>scripts/</code> (<code>build/</code>, <code>signing/</code>, <code>release/</code>, <code>lib/</code>, <code>host/</code>, <code>probes/{boot,security,network,platform}/</code>)</div>
+      <div class="meta-item"><strong>Syscall Contract</strong><code>SYS_MAX=169</code> (147 implemented, 4 explicit <code>-ENOSYS</code>, 18 reserved) enforced by <code>docs/stub-contract.md</code></div>
+      <div class="meta-item"><strong>Primary Gaps to Close</strong>Bare-metal NIC/RAID/RAS, multi-arch parity, NAPI/BGP/VRF networking, PQC/HSM/attestation, Raft HA/Geo-DR, 100k-node fleet OTA, direct native <code>git pull</code> updates (replacing <code>.json</code> manifests), RBAC/SIEM, compliance</div>
     </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p1-t1" data-parent="phase-1" checked>
-        <label for="p1-t1">
-          Track <code>stdlib/yamos.matrix</code> in git (<code>git add stdlib/yamos.matrix</code>) and verify clean-checkout module resolution across all <code>.matrix</code> targets.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p1-t2" data-parent="phase-1" checked>
-        <label for="p1-t2">
-          Update <code>scripts/build_spid3r_host.ps1</code> with a fail-fast existence check for <code>stdlib\yamos.matrix</code> and add all missing Ring-3 <code>.matrix</code> binaries (<code>spid3rwebd</code>, <code>yamtunnel</code>, <code>yamstackd</code>, <code>yamguestd</code>, <code>vmware-probe</code>, <code>yamweb</code>, <code>yamwebctl</code>, <code>yamweb-app</code>, <code>yamd</code>, <code>ypkg3</code>, <code>yamctl</code>, <code>authd</code>, <code>yamssh</code>, <code>yaudit</code>, <code>cloud-init</code>, <code>ysh</code>, <code>yamlog</code>, <code>spid3r-p8/p9/p10-test</code>).
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p1-t3" data-parent="phase-1" checked>
-        <label for="p1-t3">
-          Add a <code>stdlib/yamos.matrix</code> existence and <code>extern fn yam_pal_*</code> vs <code>build/sysroot/lib/libyam_pal.a</code> symbol-export parity check to <code>tools/ci/check_kernel_contracts.py</code> (<code>make check-contracts</code>).
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p1-t4" data-parent="phase-1" checked>
-        <label for="p1-t4">
-          Add in-guest tests in <code>src/os/apps/spid3r_p8_test.matrix</code> and <code>src/os/apps/spid3r_p9_test.matrix</code> covering new Spid3r <code>v1.7.5</code> / Phase 5 PAL binary APIs: <code>yam_pal_aes256_gcm_{seal,open}_bin</code>, <code>yam_pal_{pread,pwrite}_bin</code>, <code>yam_pal_tls_{read,write}_bin</code>, <code>yam_pal_tls_srv_init_mtls</code>, <code>yam_pal_yamring_submit_{pread,pwrite,fsync}</code>, and <code>yam_pal_tpm_{seal,unseal}</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p1-t5" data-parent="phase-1" checked>
-        <label for="p1-t5">
-          Verify <code>.github/actions/setup-yamos/action.yml</code> builds cleanly against Spid3r <code>v1.7.5</code> (with decoupled <code>YamOS/stdlib/yamos.matrix</code>); rebuild and re-sign <code>build/sysroot/lib/libspid3r_lang.a</code> + <code>runtime-manifest.json</code> (<code>SEC-B</code> Ed25519) only if any Ring-3 app calls new Rust runtime natives.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p1-g1" data-parent="phase-1" checked>
-        <label for="p1-g1">
-          <span class="tag">[GATE]</span>
-          <code>make check-contracts</code>, <code>scripts/build_spid3r_host.ps1 -SkipConformance</code>, and in-guest <code>spid3r_p8/p9_test</code> pass 100% in QEMU.
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <!-- PHASE 2 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-2" data-phase="2" checked>
-      <label for="phase-2">
-        <span class="tag">[P0]</span>
-        <span>Phase 2 — Security Confinement, Seccomp Bounds &amp; Kernel/VMware Driver Fixes</span>
-      </label>
-    </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p2-t1" data-parent="phase-2" checked>
-        <label for="p2-t1">
-          Fix <code>scripts/phase0_security_probe.py:96</code> (<code>seccomp_bounds_check</code>) to match <code>YAM_SECCOMP_PROFILE_ORCHESTRATOR</code> in <code>src/security/seccomp.c:196</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p2-t2" data-parent="phase-2" checked>
-        <label for="p2-t2">
-          Fix <code>YAM_SECCOMP_PROFILE_TUNNEL</code> confinement mismatch in <code>src/security/seccomp.c:62</code> and <code>src/cpu/syscall.c</code>: allow narrow WireGuard-only <code>SYS_NET_CTL</code> sub-ops and tunnel-scoped <code>SYS_YFW_CTL</code> sub-ops (denying interface/route takeover), and run <code>yamtunnel</code> under <code>YAM_SECCOMP_PROFILE_TUNNEL</code> in probes.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p2-t3" data-parent="phase-2" checked>
-        <label for="p2-t3">
-          Harden <code>src/drivers/net/vmxnet3.c</code>: map full <code>bar.size</code> (bounded up to 16 KiB) in <code>vmx3_map_bar()</code>, initialize ranked spinlocks (<code>vmx3_tx</code>, <code>vmx3_rx</code>, <code>vmx3_cmd</code>) before issuing device commands, and free allocated PMM pages on <code>vmxnet3_init()</code> failure paths.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p2-t4" data-parent="phase-2" checked>
-        <label for="p2-t4">
-          Harden <code>src/drivers/vmware/backdoor.c</code> and <code>SYS_GUEST_CTL</code> (<code>src/cpu/syscall.c:5214</code>): guard <code>YAM_GUEST_OP_MOCK</code> behind an explicit boot/kernel test-mode gate so normal boots cannot spoof host clock or guestinfo, and verify safe no-op behavior on QEMU <code>-machine q35,vmport=off</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p2-t5" data-parent="phase-2" checked>
-        <label for="p2-t5">
-          Fix first-boot banner &amp; QR code URL in <code>src/os/bin/init.c:1224</code>: either reverse-proxy <code>https://&lt;ip&gt;/admin</code> through <code>yamweb</code> <code>:443</code> to loopback <code>127.0.0.1:80</code>, or print/encode the live reachable <code>http://&lt;ip&gt;/admin</code> URL, and sync <code>EXPECTED_QR</code> in <code>scripts/vmware_probe.py</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p2-g1" data-parent="phase-2" checked>
-        <label for="p2-g1">
-          <span class="tag">[GATE]</span>
-          <code>make verify-phase0</code>, <code>make verify-security</code> (in <code>yamos-ci:xarch</code>), and <code>make verify-vmware</code> pass 100% with zero PMM leaks or lockdep warnings.
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <!-- PHASE 3 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-3" data-phase="3" checked>
-      <label for="phase-3">
-        <span class="tag">[P0]</span>
-        <span>Phase 3 — Complete Proxmox / PVE Removal Across UI, API, Daemons &amp; Docs</span>
-      </label>
-    </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p3-t1" data-parent="phase-3" checked>
-        <label for="p3-t1">
-          Remove Proxmox from <code>src/os/services/httpd/admin_ui.html</code>: delete <code>/admin/proxmox</code> sidebar nav item (<code>data-tab="proxmox"</code>), <code>loadProxmox()</code> view, Remote Access <code>#ytPveForm</code> and PVE badges, command-palette/deep-link routes, and the onboarding wizard/checklist Proxmox step (15 clean nav tabs total).
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p3-t2" data-parent="phase-3" checked>
-        <label for="p3-t2">
-          Remove Proxmox from Ring-0 Admin API &amp; Onboarding (<code>src/os/services/httpd/admin_api.c</code>, <code>src/os/services/config/onboarding.c</code>, <code>onboarding.h</code>): delete <code>/api/admin/connectors/pve/{nodes,resources,vm}</code> routes, <code>handle_connector_pve_*</code>, <code>proxmox_done</code>, and <code>proxmox_endpoint</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p3-t3" data-parent="phase-3" checked>
-        <label for="p3-t3">
-          Remove Proxmox from <code>yamtunnel</code>, PAL, and lifecycle orchestrator: delete <code>src/os/services/pveproxy/pve_policy.{c,h}</code>, drop <code>pve_policy.o</code> from <code>Makefile</code>, remove <code>yam_pal_pve_*</code> from <code>src/os/lib/pal/yam_pal_p11.c</code> and <code>stdlib/yamos.matrix</code>, remove <code>kind == "pve"</code> / <code>pve_proxy</code> / <code>pve_tls_request</code> from <code>src/os/apps/yamtunnel.matrix</code>, and remove <code>urn:yamos:pve:*</code> / VMID dependency linking from <code>src/os/apps/yamstackd.matrix</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p3-t4" data-parent="phase-3" checked>
-        <label for="p3-t4">
-          Update tests, probes, and docs for zero-Proxmox architecture: <code>scripts/host/tunnel_policy_unit.c</code>, <code>scripts/tunnel_probe.py</code>, <code>scripts/admin_probe.py</code>, <code>scripts/n4_probe.py</code> (expect 15 nav tabs), <code>scripts/n6_probe.py</code>, <code>docs/yamtunnel.md</code>, <code>docs/first-run.md</code>, <code>docs/linked-lifecycle.md</code>, <code>docs/probes.md</code>, <code>docs/services.md</code>, and <code>docs/security/*</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p3-g1" data-parent="phase-3" checked>
-        <label for="p3-g1">
-          <span class="tag">[GATE]</span>
-          Repository scan confirms zero remaining <code>pveproxy</code>, <code>/admin/proxmox</code>, or <code>/api/admin/connectors/pve</code> references; <code>make check-contracts</code> and <code>make iso</code> pass cleanly.
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <!-- PHASE 4 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-4" data-phase="4" checked>
-      <label for="phase-4">
-        <span class="tag">[P0]</span>
-        <span>Phase 4 — Docker Containers &amp; Local YamPods Overhaul (Real Engine + Full UI)</span>
-      </label>
-    </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p4-t1" data-parent="phase-4" checked>
-        <label for="p4-t1">
-          Add real TCP + TLS 1.3 / cert-pinned / mTLS Docker Engine transport in <code>src/os/lib/pal/yam_pal_p11.c</code> and <code>src/os/apps/yamtunnel.matrix</code>: support <code>https://&lt;host&gt;:2376</code> (SHA-256 cert pin or CA/mTLS), WireGuard-peer <code>http://10.99.100.x:2375</code>, and explicit opt-in host-gateway HTTP (<code>10.0.2.2:2375</code> / VMware host-only gateway for Docker Desktop/Engine) alongside <code>unix:///...</code> for local tests — keeping SSRF blocks on <code>169.254.0.0/16</code> and local YamOS admin ports.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p4-t2" data-parent="phase-4" checked>
-        <label for="p4-t2">
-          Fix real Docker Engine HTTP/stream handling: decode <code>Transfer-Encoding: chunked</code>, demultiplex 8-byte <code>application/vnd.docker.raw-stream</code> <code>[stream_type,0,0,0,len_be32]</code> frames on <code>/logs</code>, always pass <code>?stream=false</code> on <code>/stats</code> (eliminating the 30s hang), and compute CPU %, memory usage/limit %, network I/O, and port mappings.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p4-t3" data-parent="phase-4" checked>
-        <label for="p4-t3">
-          Expand <code>src/os/services/dockerproxy/docker_policy.c</code> and <code>admin_api.c</code> safely: read-only (<code>GET /_ping</code>, <code>/version</code>, <code>/info</code>, <code>/images/json</code>, <code>/containers/json?all=1</code>, <code>/json</code>, <code>/logs</code>, <code>/stats?stream=false</code>); lifecycle control with <code>allow_control</code> opt-in + re-auth (<code>POST start/stop/restart/pause/unpause</code>); deploy/remove with <code>allow_deploy</code> opt-in + Impact Modal/re-auth (<code>POST /containers/create</code>, <code>POST /images/create?fromImage=...</code>, <code>DELETE /containers/&lt;id&gt;?force=0</code>) with a hard C JSON scanner rejecting <code>Privileged: true</code>, host <code>Binds</code>, <code>NetworkMode/PidMode/IpcMode: "host"</code>, <code>CapAdd</code>, and <code>Devices</code>. Add missing <code>POST /api/admin/tunnel/hosts/remove</code> and <code>/update</code> routes in <code>admin_api.c</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p4-t4" data-parent="phase-4" checked>
-        <label for="p4-t4">
-          Redesign <code>/admin/docker</code> in <code>src/os/services/httpd/admin_ui.html</code>: inline Add/Edit/Test/Remove Docker Host drawer (presets for Host Gateway <code>10.0.2.2:2375</code>, TLS <code>:2376</code> pinned, and WireGuard peer); engine health summary bar; containers table (state, image, published ports, live CPU/RAM, linked YamWeb sites, Logs, Stats, masked Inspect, Start/Stop/Restart/Remove, Deploy Container modal, 1-Click Expose via YamWeb); and upgraded Local YamPods card (Create &amp; Run modal with cgroup limits &amp; YamFS snapshot, Start/Stop/Remove, Logs, Exec).
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p4-t5" data-parent="phase-4" checked>
-        <label for="p4-t5">
-          Remove <code>docker_mockd.elf</code> from default boot modules in <code>limine.conf</code> / production manifest (keep it strictly for negative red-team socket policy tests). Add <code>scripts/docker_probe.py</code> (<code>make verify-docker</code>) with a real host-side HTTP+TLS Docker Engine mock verifying chunked responses, 8-byte log demux, <code>stream=false</code> stats, blocked <code>Privileged</code>/<code>Binds</code> creates, lifecycle actions, and Local YamPods CRUD.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p4-g1" data-parent="phase-4" checked>
-        <label for="p4-g1">
-          <span class="tag">[GATE]</span>
-          <code>make verify-docker</code> and <code>make verify-tunnel</code> pass 100% end-to-end (real TCP/TLS transport, log demux, security-filter rejections, YamPods CRUD).
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <!-- PHASE 5 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-5" data-phase="5" checked>
-      <label for="phase-5">
-        <span class="tag">[P0]</span>
-        <span>Phase 5 — Spid3rWeb Always-Current Pipeline Fixes (<code>spid3rwebd</code> &amp; Update Center)</span>
-      </label>
-    </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p5-t1" data-parent="phase-5" checked>
-        <label for="p5-t1">
-          Replace fragile text/hex <code>http_fetch()</code> in <code>src/os/apps/spid3rwebd.matrix</code> (and PAL helper in <code>yam_pal_p10.c</code>) with a proper HTTP/1.1 client that checks status codes (<code>200 OK</code> required), follows up to 4 HTTPS <code>301/302/307/308</code> redirects with SSRF validation on every hop, decodes <code>Transfer-Encoding: chunked</code>, and streams binary downloads directly to disk without <code>O(N^2)</code> hex concatenation.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p5-t2" data-parent="phase-5" checked>
-        <label for="p5-t2">
-          Add <code>.tar.gz</code> (gzip decompression + <code>ustar</code> extraction in C PAL) alongside <code>.tar</code> support so standard GitHub release tarballs verify SHA-256, decompress, and stage cleanly with path-traversal, symlink, and size guards.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p5-t3" data-parent="phase-5" checked>
-        <label for="p5-t3">
-          Handle missing upstream <code>needyamin/spid3r_web</code> release manifests cleanly: return structured <code>upstream_no_release_published</code> diagnostic in <code>spid3rwebd</code> and <code>/admin/updates</code>, allow custom signed mirror URL configuration, and add Offline Signed Bundle Upload (<code>manifest.json</code> + <code>.tar.gz</code> verified by the same pinned Ed25519 trust store in <code>update_verify.c</code>).
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p5-g1" data-parent="phase-5" checked>
-        <label for="p5-g1">
-          <span class="tag">[GATE]</span>
-          <code>make verify-spid3rweb</code> passes 100% including 302-redirected <code>.tar.gz</code> download, chunked transfer, Ed25519 + SHA-256 tamper refusal, failed-health automatic YamFS + per-DB rollback, and zero-downtime <code>SCM_RIGHTS</code> switch.
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <!-- PHASE 6 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-6" data-phase="6" checked>
-      <label for="phase-6">
-        <span class="tag">[P1]</span>
-        <span>Phase 6 — Single-Source Version (<code>1.1.0</code>), Admin API Concurrency &amp; Lifecycle Probes</span>
-      </label>
-    </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p6-t1" data-parent="phase-6" checked>
-        <label for="p6-t1">
-          Bump <code>YAMOS_VERSION</code> in <code>src/include/yamos_version.h</code> to <code>"1.1.0"</code>, sync <code>docs/build.md</code> and <code>scripts/generate_sbom.py</code>, replace hardcoded version strings in <code>src/os/apps/yaminstall.c</code> and <code>src/os/apps/spid3rwebd.matrix</code> (read live OS version), and extend <code>tools/ci/check_kernel_contracts.py</code> to flag hardcoded version literals in <code>.matrix</code> and <code>src/os/apps/*.c</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p6-t2" data-parent="phase-6" checked>
-        <label for="p6-t2">
-          Serialize shared static scratch buffers in <code>src/os/services/httpd/admin_api.c</code> (<code>g_json</code>, <code>g_db_out</code>, <code>g_stack_req</code>, <code>g_stack_resp</code>, <code>/tmp/.admin_db.out</code>) under a single admin API lock so concurrent dashboard requests (<code>Promise.all</code> in <code>loadRemote</code> / <code>loadDocker</code> / <code>loadOverview</code>) never interleave or corrupt responses.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p6-t3" data-parent="phase-6" checked>
-        <label for="p6-t3">
-          Run and fix all lifecycle and UX probes after Proxmox removal and Docker/Update Center fixes: <code>scripts/admin_probe.py</code>, <code>scripts/installer_probe.py</code>, and <code>scripts/n2_probe.py</code> through <code>scripts/n7_probe.py</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p6-g1" data-parent="phase-6" checked>
-        <label for="p6-g1">
-          <span class="tag">[GATE]</span>
-          <code>make check-contracts</code>, <code>make verify-installer</code>, <code>make verify-admin</code>, and <code>n2..n7</code> probes pass 100% with zero <code>[LOCKDEP]</code> or race corruptions under concurrent HTTP load.
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <!-- PHASE 7 -->
-  <section class="phase">
-    <div class="phase-header">
-      <input type="checkbox" id="phase-7" data-phase="7" checked>
-      <label for="phase-7">
-        <span class="tag">[P1]</span>
-        <span>Phase 7 — CI Workflows, <code>vmware-ova</code>, Documentation &amp; <code>v1.1.0</code> Release</span>
-      </label>
-    </div>
-    <div class="phase-body">
-      <div class="task">
-        <input type="checkbox" id="p7-t1" data-parent="phase-7" checked>
-        <label for="p7-t1">
-          Wire <code>verify-phase0</code>, <code>verify-vmware</code>, <code>verify-spid3rweb</code>, <code>verify-tunnel</code>, <code>verify-docker</code>, and lifecycle probes into <code>tools/ci/run_gates.py</code>, <code>.github/workflows/ci.yml</code>, and <code>.github/workflows/release.yml</code> with strict exit codes (zero <code>|| true</code>).
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p7-t2" data-parent="phase-7" checked>
-          <label for="p7-t2">
-          Add <code>make vmware-ova</code> target and <code>scripts/build_vmware_ova.py</code> producing a reproducible OVF 1.0 + stream-optimized VMDK + <code>.mf</code> SHA-256 OVA appliance (<code>vmxnet3</code> NIC, SATA AHCI disk, UEFI/BIOS metadata) alongside <code>build/yamkernel.iso</code>.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p7-t3" data-parent="phase-7" checked>
-        <label for="p7-t3">
-          Refresh documentation set (<code>README.md</code>, <code>docs/html/doc.html</code>, <code>docs/vmware.md</code>, <code>docs/spid3rweb.md</code>, <code>docs/yamtunnel.md</code>, <code>docs/docker.md</code>, <code>docs/first-run.md</code>, <code>docs/linked-lifecycle.md</code>, <code>docs/services.md</code>, <code>docs/probes.md</code>, <code>docs/known-issues.md</code>): accurate <code>v1.1.0</code> behavior, zero Proxmox UI/connector claims, honest ESXi hardware caveats, and clear Docker host + YamPods guides.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p7-t4" data-parent="phase-7" checked>
-        <label for="p7-t4">
-          Run bounded mixed-workload soak (<code>make verify-soak</code> extended with YamTunnel, Spid3rWeb status/check, Docker proxy, and Admin API), plus <code>make sbom</code> and <code>make verify-reproducible</code>; verify zero memory/FD/slab leaks and zero audit-chain gaps.
-        </label>
-      </div>
-      <div class="task">
-        <input type="checkbox" id="p7-g1" data-parent="phase-7" checked>
-        <label for="p7-g1">
-          <span class="tag">[GATE]</span>
-          Clean-checkout Docker build + full verification suite (<code>check-contracts</code>, <code>check-secrets</code>, <code>check-vendor-lock</code>, <code>analyze</code>, <code>verify-log</code>, <code>verify-phase0</code>, <code>verify-vmware</code>, <code>verify-installer</code>, <code>verify-spid3rweb</code>, <code>verify-tunnel</code>, <code>verify-docker</code>, <code>verify-admin</code>, <code>verify-arch</code>, <code>verify-soak</code>, <code>sbom</code>) pass 100%, ready for commit, push, and automated <code>v1.1.0</code> GitHub Release.
-        </label>
-      </div>
-    </div>
-  </section>
-
-  <h2>3. Architectural Boundaries &amp; Notes</h2>
-  <ul class="notes">
-    <li><strong>Spid3r core independence:</strong> Do not add YamOS-only bindings or OS shims to <code>spid3r</code> core; keep all <code>yam_pal_*</code> declarations strictly inside <code>YamOS/stdlib/yamos.matrix</code> and <code>YamOS/src/os/lib/pal/*.c</code>.</li>
-    <li><strong>Proxmox scope:</strong> Removing Proxmox applies to the YamOS UI, Admin API, <code>yamtunnel</code>, <code>pveproxy</code>, onboarding, and <code>yamstackd</code> VMID links. Cloud-image build metadata for generic hypervisors (<code>scripts/cloud_images/</code>) can be left intact or noted separately as desired during Phase 3 approval.</li>
-    <li><strong>Optional follow-up from <code>note.html</code>:</strong> Wrapping <code>stdlib/yamos.matrix</code> in a <code>spider.toml</code> package (<code>yamos-pal</code>) stays optional after <code>v1.1.0</code> if external projects such as <code>YSBASE</code> need <code>spid3r add</code> integration.</li>
-    <li><strong>Docker verification images:</strong> Use <code>yamos-ci:local</code> for builds/tunnel/docker/web gates and <code>yamos-ci:xarch</code> (with <code>swtpm</code>, <code>OVMF</code>, <code>virt-fw-vars</code>) for full <code>verify-security</code>.</li>
-  </ul>
-
-  <div class="meta">
-    storage key: yamos_v1_1_audit_remediation_plan_v1 &middot; monochrome local tracker &middot; no external assets
   </div>
-</main>
+
+  <div class="mandate-box">
+    <div class="box-title">Non-Negotiable "Total Complete — Zero Partial" Mandate</div>
+    <ol class="mandate-list">
+      <li><strong>No partial features, stubs, or silent no-ops:</strong> Every task marked complete must be fully implemented in production code, integrated into the boot/runtime path, and proven under live execution. No <code>identify-only</code> driver, mock endpoint, or compatibility no-op may be reported as production-ready.</li>
+      <li><strong>Zero masked failures:</strong> Never use <code>|| true</code>, ignore exit codes, or downgrade verification scripts. Every build, contract check, static analyzer, hardware test, and probe gate must pass cleanly after the final code edit.</li>
+      <li><strong>Ring-0 purity &amp; safety:</strong> Kernel code stays pure integer (<code>-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel</code>) and warning-free under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code> with zero <code>-fanalyzer</code> warnings and audited inline assembly.</li>
+      <li><strong>Strict 3-repository boundary:</strong> Keep <code>spid3r</code> an independent general-purpose language (no YamOS-only PAL/syscalls or DB internals). Keep 100% of database-engine internals in <code>YSBASE</code>. Keep kernel, <code>stdlib/yamos.matrix</code>, OS daemons, clustering, fleet management, and probes in <code>YamOS</code>.</li>
+      <li><strong>Definition of Done per Phase:</strong> A phase is complete only when <strong>100% of its implementation tasks</strong> AND <strong>100% of its hard exit gates</strong> pass with reproducible, signed verification artifacts.</li>
+      <li><strong>Honest capability reporting:</strong> Every hardware device, protocol, benchmark, and security claim in <code>docs/hcl.md</code>, <code>docs/known-issues.md</code>, and <code>docs/stub-contract.md</code> must be updated in the same change and backed by reproducible proof (never emulated claims passed off as bare-metal line rate).</li>
+    </ol>
+  </div>
+
+  <div class="toc-box">
+    <div class="box-title">Master Plan Index (10 Phases)</div>
+    <ul class="toc-list">
+      <li><a href="#sec-phase-0">[P0] Phase 0 — Sovereign Foundation, Truth Parity &amp; Control-Plane Integrity</a></li>
+      <li><a href="#sec-phase-1">[P0] Phase 1 — Bare-Metal Server Hardware, RAS &amp; Physical Silicon Certification</a></li>
+      <li><a href="#sec-phase-2">[P1] Phase 2 — Full Multi-Architecture Parity (x86_64 + AArch64 + RISC-V 64)</a></li>
+      <li><a href="#sec-phase-3">[P0] Phase 3 — Carrier-Grade Networking, National Backbone Routing &amp; DDoS Defense</a></li>
+      <li><a href="#sec-phase-4">[P0] Phase 4 — National-Security Crypto Core, PKI, PQC &amp; Hardware Trust</a></li>
+      <li><a href="#sec-phase-5">[P0] Phase 5 — Enterprise Storage, Active-Active Clustering &amp; National Disaster Recovery</a></li>
+      <li><a href="#sec-phase-6">[P0] Phase 6 — National Fleet Management, Direct Git-Pull Updates, Air-Gapped Supply Chain &amp; Zero-Downtime OTA</a></li>
+      <li><a href="#sec-phase-7">[P1] Phase 7 — National Observability, SOC Telemetry &amp; Multi-Tenant Governance</a></li>
+      <li><a href="#sec-phase-8">[P1] Phase 8 — Multi-Tenant Workload Platform, Sovereign Web Scale &amp; Ecosystem</a></li>
+      <li><a href="#sec-phase-9">[P0] Phase 9 — National Certification, Chaos Engineering &amp; Country-Wide Rollout</a></li>
+    </ul>
+  </div>
+
+  <!-- ==================== PHASE 0 ==================== -->
+  <section class="phase" id="sec-phase-0" data-phase-section="phase-0">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-0" checked>
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-0">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 0 — Sovereign Foundation, Truth Parity &amp; Control-Plane Integrity</span>
+          <span class="phase-status" id="status-phase-0">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> PID 1 (<code>src/os/bin/init.c</code>) still starts services in positional table order with no dependency enforcement or crash supervision; <code>clock_settime()</code> returns <code>-ENOSYS</code> and no authenticated NTP/NTS daemon exists; <code>statvfs()</code>/<code>futimens()</code>/<code>utimensat()</code> are no-op shims and <code>mkfifo()</code>/<code>waitid()</code>/<code>copy_file_range()</code>/<code>splice()</code> return <code>-ENOSYS</code>; release signing defaults to ephemeral dev keys when KMS env vars are absent.</p>
+        <p><strong>Total-Complete Instruction:</strong> Eliminate every boot-ordering fragility, time-sync gap, silent PAL no-op, and dev-key fallback before layering national infrastructure. Every service must have declared dependencies and supervision; every node must synchronize cryptographically authenticated time; release builds must fail closed without real HSM/KMS keys.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t1" checked>
+          <label for="p0-t1"><span class="tag">[P0]</span> Replace positional boot order in <code>src/os/bin/init.c</code> and <code>src/os/bin/services_manifest.def</code> with a full topological dependency graph (<code>requires</code>, <code>after</code>, <code>wants</code>, readiness notifications) and bridge runtime supervision, bounded backoff restart policies, and failure escalation cleanly into <code>src/os/apps/yamd.matrix</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t2" checked>
+          <label for="p0-t2"><span class="tag">[P0]</span> Implement privileged <code>SYS_CLOCK_SETTIME</code> in <code>src/cpu/syscall.c</code> and real <code>clock_settime()</code> / <code>adjtimex()</code> slewing in <code>src/os/lib/libc/time.c</code> and <code>src/arch/x86_64/tsc.c</code>, gated by a dedicated <code>YAM_CAP_TIME</code> capability so non-privileged tasks can never skew audit or TLS timestamps.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t3" checked>
+          <label for="p0-t3"><span class="tag">[P0]</span> Implement native <code>yamntpd</code> daemon supporting NTPv4 (RFC 5905) and Network Time Security (NTS, RFC 8915) over TLS 1.3 with multiple Stratum-1/2 national time servers, leap-second handling, monotonicity guard against backward jumps, and drift alerts written to <code>/proc/timer_stats</code> and <code>yaudit</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t4" checked>
+          <label for="p0-t4"><span class="tag">[P0]</span> Replace compatibility no-op shims in <code>src/os/lib/pal/yam_pal_vfs.c</code> with full kernel-backed <code>statvfs()</code> (real total/free/available blocks and inodes on <code>YamFS</code>, <code>ext4</code>, <code>FAT32</code>, <code>ramfs</code>) and <code>futimens()</code>/<code>utimensat()</code> (persisting nanosecond/second timestamps to disk), updating <code>docs/stub-contract.md</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t5" checked>
+          <label for="p0-t5"><span class="tag">[P0]</span> Implement full kernel-backed POSIX IPC/file primitives currently marked stub: <code>mkfifo()</code> (named pipes in VFS), <code>waitid()</code> (<code>siginfo_t</code> wait semantics in <code>src/os/lib/pal/yam_pal_net.c</code>), and zero-copy <code>copy_file_range()</code> / <code>splice()</code> across VFS/sockets/pipes (remove completed items from <code>docs/stub-contract.md</code> and keep any intentionally unsupported items explicitly <code>-ENOSYS</code>).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t6" checked>
+          <label for="p0-t6"><span class="tag">[P0]</span> Add strict fail-closed <code>--production</code> mode to <code>scripts/signing/ensure_signing_keys.py</code> and <code>Makefile</code> release targets that hard-refuses ephemeral <code>build/keys/</code> generation and requires KMS/HSM/PKCS#11-backed Ed25519 + ECDSA signing credentials.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t7" checked>
+          <label for="p0-t7"><span class="tag">[P0]</span> Audit and eliminate every hardcoded single-node assumption across <code>src/os/services/config/yamos_config.c</code>, <code>src/os/services/httpd/admin_api.c</code>, and <code>src/os/apps/yamstackd.matrix</code>; ensure all configuration is declarative, schema-validated, versioned, and atomically written with fsync + rename.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-t8" checked>
+          <label for="p0-t8"><span class="tag">[P0]</span> Enforce automated contract parity in <code>tools/ci/check_kernel_contracts.py</code> covering version strings, syscall ABI, service dependency DAG cycles, stub inventory, PAL symbols, and SBOM defaults.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-g1" checked>
+          <label for="p0-g1"><span class="tag">[GATE]</span> <code>make check-contracts check-vendor-lock check-secrets analyze</code> passes with 0 errors, 0 analyzer warnings, and 0 private keys tracked.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-g2" checked>
+          <label for="p0-g2"><span class="tag">[GATE]</span> Service DAG &amp; supervision probe proves dependent services wait for readiness, crashed daemons restart automatically within bounded backoff, and circular dependencies fail loudly at boot validation.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-g3" checked>
+          <label for="p0-g3"><span class="tag">[GATE]</span> <code>yamntpd</code> NTS probe syncs against a local mock NTS/NTP Stratum-1 server, rejects spoofed/unsigned responses, verifies sub-5ms offset convergence, and denies unprivileged <code>clock_settime()</code> with <code>-EPERM</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-0" id="p0-g4" checked>
+          <label for="p0-g4"><span class="tag">[GATE]</span> <code>make verify-log verify-phase0 verify-posix verify-reproducible</code> passes 100% including real <code>statvfs</code>, <code>futimens</code>, <code>mkfifo</code>, <code>waitid</code>, <code>copy_file_range</code>, and bit-for-bit identical rebuild hashes; production signing mode fails closed without HSM/KMS credentials.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 1 ==================== -->
+  <section class="phase" id="sec-phase-1" data-phase-section="phase-1">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-1">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-1">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 1 — Bare-Metal Server Hardware, RAS &amp; Physical Silicon Certification</span>
+          <span class="phase-status" id="status-phase-1">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> Per <code>docs/hcl.md</code>, <code>igb</code> and <code>ixgbe</code> use queue-0 single-ring polled datapaths (and <code>ixgbe</code> has never run on bare metal), <code>ice</code> (Intel E810 25/100GbE) is <code>identify-only</code>, <code>mlx5</code>/<code>bnxt</code>/<code>r8169</code> and SAS/RAID HBAs do not exist, and datacenter RAS (<code>#MC</code>/EDAC, PCIe AER, IPMI/Redfish, hardware WDT, SR-IOV, full ACPICA) is absent.</p>
+        <p><strong>Total-Complete Instruction:</strong> Upgrade every catalogued server NIC and storage controller to full multi-queue, interrupt-driven, MSI-X hardware datapaths. Add enterprise RAS, out-of-band BMC management, and certify physically across real OEM server chassis — zero "identify-only" entries left in the production server HCL.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t1">
+          <label for="p1-t1"><span class="tag">[P0]</span> Upgrade <code>src/drivers/net/igb.c</code> to full multi-queue MSI-X + NAPI RX/TX with explicit <code>RAL/RAH</code> MAC valid-bit programming, flow control, hardware checksum offload, and link-speed/duplex autonegotiation verified on physical I350/I210 silicon.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t2">
+          <label for="p1-t2"><span class="tag">[P0]</span> Upgrade <code>src/drivers/net/ixgbe.c</code> to full 64-queue RSS/MSI-X + NAPI 10GbE datapath (SFP+/10GBASE-T PHY init, DCB/flow control, TSO/CSUM offload, watchdog reset) and verify live on physical Intel X540/X550/82599 hardware.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t3" checked>
+          <label for="p1-t3"><span class="tag">[P0]</span> Implement complete 25/100GbE datapath in <code>src/drivers/net/ice.c</code> for Intel E810 (AdminQ, DDP package load, 32-byte flexible descriptors, multi-queue MSI-X/RSS, SR-IOV VF provisioning), promoting it out of <code>identify-only</code> in <code>src/net/net.c</code> and <code>docs/hcl.md</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t4" checked>
+          <label for="p1-t4"><span class="tag">[P0]</span> Add production drivers for NVIDIA/Mellanox ConnectX-5/6/7 (<code>mlx5</code>, 25/100/200GbE), Broadcom NetXtreme-E (<code>bnxt</code>, 10/25/100GbE), and Realtek edge/branch NICs (<code>r8169</code>/<code>r8125</code>) covering major national datacenter and district-office server fleets.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t5" checked>
+          <label for="p1-t5"><span class="tag">[P0]</span> Upgrade <code>src/drivers/block/nvme.c</code> with per-CPU I/O submission/completion queues, MSI-X per queue, multi-namespace discovery, NVMe SMART/temperature/wear log export, power-loss flush guarantees, hot-plug removal, and NVMe-oF/TCP multipath initiator support.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t6" checked>
+          <label for="p1-t6"><span class="tag">[P0]</span> Implement hardware SAS/RAID HBA drivers (<code>mpt3sas</code> for Broadcom/LSI SAS3008/3408 IT/IR, <code>megaraid_sas</code> for PERC/SmartArray/MegaRAID) and upgrade <code>src/drivers/block/ahci.c</code> with NCQ (32-deep command queueing) and SMART health polling exposed via <code>/proc/storage_health</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t7" checked>
+          <label for="p1-t7"><span class="tag">[P0]</span> Implement CPU/Memory RAS: Machine Check Exception (<code>#MC</code>, vector 18) handler in <code>src/arch/x86_64/</code>, EDAC ECC single-bit/multi-bit error decoding &amp; logging, automatic soft/hard bad-page offlining in <code>src/mem/pmm.c</code>, and PCIe AER (Advanced Error Reporting) recovery with live device reset.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t8" checked>
+          <label for="p1-t8"><span class="tag">[P0]</span> Implement datacenter manageability &amp; power resilience: IPMI KCS/SSIF + Redfish BMC client, hardware watchdog drivers (<code>iTCO_wdt</code>, IPMI WDT, AMD SP5100) with daemon heartbeat petting, Serial-over-LAN (SOL) + robust UEFI GOP crash console, SR-IOV VF allocation, NUMA scaling beyond 256 CPUs (up to 1024 logical CPUs / x2APIC clusters), and complete ACPI thermal/fan/power-state handling (replacing bounded mini-AML gaps in <code>src/arch/x86_64/acpi_power.c</code>).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-t9">
+          <label for="p1-t9"><span class="tag">[P0]</span> Establish bare-metal HCL certification lab covering at least 3 OEM server families (e.g., Dell PowerEdge, HPE ProLiant, Supermicro/Lenovo) on both Intel Xeon and AMD EPYC platforms with published firmware/BIOS/microcode baseline matrix and automated microcode update loading at early boot.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-g1" checked>
+          <label for="p1-g1"><span class="tag">[GATE]</span> <code>make verify-hcl verify-hw verify-matrix</code> passes with zero <code>identify-only</code> server NIC entries remaining in <code>docs/hcl.md</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-g2">
+          <label for="p1-g2"><span class="tag">[GATE]</span> Bare-metal 72-hour burn-in passes on Intel Xeon &amp; AMD EPYC servers with zero kernel panics, zero uncorrected hangs, sustained 10/25GbE NIC line-rate traffic, and full NVMe/SAS FIO IOPS stress.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-g3">
+          <label for="p1-g3"><span class="tag">[GATE]</span> RAS &amp; watchdog fault-injection gate passes: injected ECC/MCE event logs cleanly and offlines the page without corrupting state; hung daemon triggers hardware WDT reset and automatic recovery; real AC power-pull on NVMe/RAID recovers <code>YamFS</code> with zero silent corruption.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-1" id="p1-g4">
+          <label for="p1-g4"><span class="tag">[GATE]</span> Signed bare-metal HCL certification dossiers published for every approved server model, NIC, HBA, NVMe, and BMC firmware combination.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 2 ==================== -->
+  <section class="phase" id="sec-phase-2" data-phase-section="phase-2">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-2">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-2">
+          <span class="tag">[P1]</span>
+          <span class="phase-title-text">Phase 2 — Full Multi-Architecture Parity (x86_64 + AArch64 + RISC-V 64)</span>
+          <span class="phase-status" id="status-phase-2">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> <code>src/arch/aarch64/</code> and <code>src/arch/riscv64/</code> are currently freestanding QEMU <code>virt</code> bootstrap kernels (FDT parse, gigapage MMU, timer IRQ, minimal serial shell). The scheduler, VFS, <code>YamFS</code>, TCP/IP stack, security layer, services, and Ring-3 userland are still <code>x86_64</code>-only.</p>
+        <p><strong>Total-Complete Instruction:</strong> Eliminate single-ISA supply-chain and geopolitical risk by elevating <code>aarch64</code> and <code>riscv64</code> to full feature-complete production kernels sharing 100% of core kernel subsystems via <code>src/arch/arch.h</code>.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-t1" checked>
+          <label for="p2-t1"><span class="tag">[P1]</span> Complete <code>src/arch/arch.h</code> HAL abstraction for context switch, syscall entry/exit, TLB shootdown/ASID, per-CPU state, atomic barriers, cache maintenance, usercopy/PAN/SMAP equivalents, and fault/exception frames with zero <code>x86_64</code> leakage in shared kernel subsystems.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-t2" checked>
+          <label for="p2-t2"><span class="tag">[P1]</span> Complete <code>src/arch/aarch64/</code> production kernel: UEFI/ACPI + Devicetree boot, 4-level/5-level 4 KiB VMM with CoW/huge pages/ASID, PSCI <code>CPU_ON</code> SMP bring-up, GICv3 + ITS MSI-X, PCIe ECAM, ARMv8/v9 PAN/PXN/BTI/PAC hardening, VirtIO/NVMe/NIC driver bindings, full syscall ABI, <code>YamGraph</code>, <code>seccomp-lite</code>, and TPM 2.0.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-t3" checked>
+          <label for="p2-t3"><span class="tag">[P1]</span> Complete <code>src/arch/riscv64/</code> production kernel: OpenSBI/UEFI + Devicetree boot, Sv39/Sv48 paging with CoW/ASID, SBI HSM SMP bring-up, PLIC + AIA/IMSIC MSI-X, PCIe ECAM, PMP/SMEP/SUM hardening, VirtIO/NVMe/NIC driver bindings, full syscall ABI, <code>YamGraph</code>, <code>seccomp-lite</code>, and TPM 2.0.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-t4">
+          <label for="p2-t4"><span class="tag">[P1]</span> Port Ring-3 dynamic linker (<code>ld-yamos.so</code>), PIC libc, TLS Variant I/II, PAL (<code>src/os/lib/pal/</code>), all core OS daemons, and coordinate Spid3r compiler cross-targets (<code>aarch64-unknown-yamos</code>, <code>riscv64-unknown-yamos</code> — compiler-side target work only, keeping <code>spid3r</code> core independent).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-t5" checked>
+          <label for="p2-t5"><span class="tag">[P1]</span> Emit signed, reproducible multi-arch release ISOs, UEFI boot images, cloud images (AWS Graviton / Ampere Altra / SiFive RISC-V), and multi-arch <code>ypkg3</code> package repository indices via <code>scripts/release/build_cloud_images.py</code>.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-g1">
+          <label for="p2-g1"><span class="tag">[GATE]</span> Full multi-arch <code>make verify-arch</code> boots <code>x86_64</code>, <code>aarch64</code>, and <code>riscv64</code> with SMP (4+ cores), persistent <code>YamFS</code>, networking/DHCP, TLS, <code>authd</code>, <code>yamssh</code>, <code>httpd</code>, and Ring-3 dynamic ELF execution passing identically on all 3 ISAs.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-g2">
+          <label for="p2-g2"><span class="tag">[GATE]</span> Physical ARM64 server (e.g., Ampere Altra / Graviton) and physical RISC-V 64 server/board pass boot, SMP stress, storage crash, and 24-hour network soak gates.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-2" id="p2-g3" checked>
+          <label for="p2-g3"><span class="tag">[GATE]</span> All 3 ISAs emit signed SBOMs, verified Secure Boot images, and reproducible build hashes in CI with zero ISA-specific skipped tests.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 3 ==================== -->
+  <section class="phase" id="sec-phase-3" data-phase-section="phase-3">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-3">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-3">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 3 — Carrier-Grade Networking, National Backbone Routing &amp; DDoS Defense</span>
+          <span class="phase-status" id="status-phase-3">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> Networking in <code>src/net/net.c</code> uses a polled driver model (<code>net_poll()</code>) rather than interrupt-driven multi-queue NAPI; TLS termination still runs inside kernel mbedTLS (<code>src/net/tls_server.c</code>); there is no LACP bonding, VRF isolation, ECMP, BGP/OSPF/BFD routing daemon, DNSSEC validating resolver, or carrier-grade RX-ring DDoS scrubbing.</p>
+        <p><strong>Total-Complete Instruction:</strong> Transform the native network stack into a carrier-grade dual-stack fabric capable of national IXP peering, multi-agency VRF isolation, sub-second failover, userspace-isolated TLS, and volumetric DDoS absorption — zero polled bottlenecks and zero untrusted TLS parsing in Ring 0.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t1" checked>
+          <label for="p3-t1"><span class="tag">[P0]</span> Replace polled <code>net_poll()</code> in <code>src/net/net.c</code> with full interrupt-driven multi-NIC, multi-queue NAPI RX/TX, per-CPU RSS/RPS steering, zero-copy packet mbuf rings, hardware TX/RX checksum offload, TSO/GSO/GRO, jumbo frames (MTU 9000), and backpressure drop accounting.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t2" checked>
+          <label for="p3-t2"><span class="tag">[P0]</span> Implement L2/L3 datacenter fabric: IEEE 802.3ad LACP dynamic link aggregation + active-backup bonding, full L2 learning bridge + STP/RSTP, 802.1Q + QinQ (802.1ad) VLAN trunking, Policy-Based Routing (PBR), L3/L4 ECMP multipath hashing, and full VRF (Virtual Routing and Forwarding) isolation per ministry/tenant.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t3" checked>
+          <label for="p3-t3"><span class="tag">[P0]</span> Build native dynamic routing daemon <code>yamrouted</code> supporting BGP-4 (RFC 4271 + MP-BGP IPv6 + RPKI ROA validation + graceful restart), OSPFv2/v3, BFD (sub-second link/peer failure detection), and Anycast VIP advertisement for national redundant POPs and IXPs.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t4" checked>
+          <label for="p3-t4"><span class="tag">[P0]</span> Upgrade <code>YamFilter</code> (<code>src/net/yamfilter/yamfilter.c</code>, <code>src/os/apps/cli/yfw.matrix</code>) to carrier-grade firewall/scrubbing: 1M+ concurrent stateful flows with per-CPU lockless lookup, early RX-ring SYN-cookie / UDP-amplification / ICMP flood dropping, radix-trie IP/ASN/geo-prefix sets, conntrack sync across HA pairs, and atomic ruleset commit with dead-man auto-rollback.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t5" checked>
+          <label for="p3-t5"><span class="tag">[P0]</span> Complete migration of all TLS 1.3/1.2 server and client parsing out of Ring-0 <code>src/net/tls_server.c</code> / <code>src/net/https.c</code> into sandboxed Ring-3 <code>/bin/tls-worker</code> processes (seccomp-sealed, minimal caps), with OCSP stapling, TLS session tickets with automatic key rotation, and strict FIPS/national cipher profiles.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t6" checked>
+          <label for="p3-t6"><span class="tag">[P0]</span> Replace basic stub resolver in <code>src/net/dns.c</code> with a full sovereign DNSSEC-validating recursive/caching resolver daemon (<code>yamdnsd</code>) supporting DoT (RFC 7858), DoH (RFC 8484), split-horizon internal agency zones, negative caching, RPZ blocklists, and anti-spoofing source-port randomization.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t7" checked>
+          <label for="p3-t7"><span class="tag">[P0]</span> Implement hardened multi-site mesh/VPN transport in <code>src/net/wireguard.c</code> and <code>yamtunnel</code> with hardware-accelerated AEAD, IPv4/IPv6 dual-stack roaming, NAT traversal, automatic peer key rotation, and strict per-VRF cryptographic routing boundaries.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-t8" checked>
+          <label for="p3-t8"><span class="tag">[P0]</span> Validate full dual-stack IPv6 readiness across every daemon, CLI, firewall rule, socket API, admin panel, and WireGuard tunnel so YamOS operates natively on IPv6-only and dual-stack national backbones.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-g1" checked>
+          <label for="p3-g1"><span class="tag">[GATE]</span> <code>make verify-net verify-net-scale verify-tls</code> passes 100% with zero Ring-0 TLS handshake parsers reachable from untrusted network sockets.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-g2" checked>
+          <label for="p3-g2"><span class="tag">[GATE]</span> Multi-VM carrier routing gate passes: LACP failover on single-link cut, strict VRF packet isolation (0 cross-VRF leaks), BGP/OSPF/BFD convergence under 1 second, and RPKI invalid prefix rejection.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-g3">
+          <label for="p3-g3"><span class="tag">[GATE]</span> Bare-metal 10/25GbE traffic-generator benchmark proves sustained line-rate forwarding/TCP throughput, 1M+ concurrent stateful connections, and DDoS SYN/UDP flood absorption while legitimate SSH/HTTPS management remains responsive (&lt; 50ms p99).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-3" id="p3-g4" checked>
+          <label for="p3-g4"><span class="tag">[GATE]</span> <code>yamdnsd</code> DNSSEC validation probe passes RFC test vectors, hard-fails tampered signatures (SERVFAIL), and verifies DoT/DoH encrypted upstream queries with zero plaintext DNS leaks.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 4 ==================== -->
+  <section class="phase" id="sec-phase-4" data-phase-section="phase-4">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-4">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-4">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 4 — National-Security Crypto Core, PKI, PQC &amp; Hardware Trust</span>
+          <span class="phase-status" id="status-phase-4">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> YamOS has local TPM 2.0 CRB/TIS PCR 12–15 measurement, Ed25519 manifest signing, ChaCha20-Poly1305 volume AEAD, <code>seccomp-lite</code>, and hash-chained <code>yaudit</code>. Missing for national security: remote attestation verifier, PKCS#11/KMIP HSM root CA &amp; quorum signing, Post-Quantum Cryptography (ML-KEM / ML-DSA), full agency-level MAC compartments, CET/Shadow Stack/CFI, sanitizer CI builds, and independent third-party pentesting.</p>
+        <p><strong>Total-Complete Instruction:</strong> Deliver end-to-end sovereign hardware-rooted trust from silicon power-on to runtime memory, resistant to both classical APTs and harvest-now-decrypt-later quantum threats. Zero unvetted hand-rolled symmetric crypto.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t1" checked>
+          <label for="p4-t1"><span class="tag">[P0]</span> Build <code>yamattestd</code> remote attestation server/agent extending <code>src/drivers/crypto/tpm2.c</code>: verify EK/AK certificate chains against national vendor roots, validate PCR 0–15 + binary event log against golden signed manifests, and automatically quarantine/revoke network credentials of any drifting node.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t2" checked>
+          <label for="p4-t2"><span class="tag">[P0]</span> Integrate PKCS#11 (RFC 7512) and KMIP HSM client support for the National Root CA, intermediate CAs, <code>ypkg3</code>/ISO release signing, and KMS key wrapping — including an enforced M-of-N (e.g., 3-of-5) quorum signing ceremony protocol with tamper-evident audit transcripts.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t3" checked>
+          <label for="p4-t3"><span class="tag">[P0]</span> Deploy Post-Quantum Cryptography (PQC) hybrid key exchange (ML-KEM-768 / FIPS 203 + X25519) across <code>YamSSH</code>, <code>YamTunnel</code> (WireGuard), <code>mtls-admin</code>, and Ring-3 <code>tls-worker</code> (TLS 1.3), plus dual-signature verification (ML-DSA-65 / FIPS 204 + Ed25519) in <code>src/security/keyring.c</code>, <code>src/security/update_verify.c</code>, <code>scripts/signing/*</code>, and <code>ypkg3</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t4" checked>
+          <label for="p4-t4"><span class="tag">[P0]</span> Extend <code>YamGraph</code> (<code>src/nexus/</code>) into a full Mandatory Access Control (MAC) engine with classification/compartment labels (Bell-LaPadula / Biba / multi-category ministry isolation), strict default-deny policy enforcement, and signed versioned policy bundles testable in enforcing and audit-only modes.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t5" checked>
+          <label for="p4-t5"><span class="tag">[P0]</span> Complete enterprise cryptographic storage lifecycle on <code>YamFS</code> AEAD volumes (<code>src/fs/yamfs/yamfs.c</code>, <code>src/crypto/chacha20poly1305.c</code>): TPM 2.0 PCR-bound unattended unlock, network-bound NBDE/KMIP key escrow (for datacenter power-on without manual passphrases), FIPS/AES-256-GCM-SIV hardware-accelerated cipher option, online key rotation, and verifiable instant crypto-shred.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t6" checked>
+          <label for="p4-t6"><span class="tag">[P0]</span> Harden audit immutability in <code>src/security/audit.c</code> and <code>yaudit</code>: append-only WORM storage sealing, periodic RFC 3161 / HSM-signed Merkle root checkpoints, guaranteed lossless ring buffering with backpressure policy, and real-time signed streaming over mTLS to external SIEM collectors.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t7" checked>
+          <label for="p4-t7"><span class="tag">[P0]</span> Enable hardware control-flow hardening in <code>src/arch/x86_64/</code> and compiler toolchain: Intel CET Indirect Branch Tracking (IBT) + Shadow Stack (SHSTK), strict kernel CFI, zero RWX mappings audit across kernel and every daemon, DMA/IOMMU strict isolation for all PCIe devices, and complete side-channel mitigations (Spectre/Meltdown/MDS/SRSO/Retbleed microcode + IBRS/STIBP/IBPB).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-t8" checked>
+          <label for="p4-t8"><span class="tag">[P0]</span> Add KASAN/UBSAN/KMSAN CI kernel verification builds, expand <code>fuzz/yam_fuzz.c</code> + <code>fuzz/corpus/</code> to cover every syscall, parser, filesystem, IPC, TLS, BGP, and WireGuard entry point with 24/7 continuous coverage-guided fuzzing, and establish a formal national CVD/CVE security advisory &amp; patch SLA process.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-g1" checked>
+          <label for="p4-g1"><span class="tag">[GATE]</span> <code>make verify-security verify-fuzz</code> passes 100% under live OVMF Secure Boot + <code>swtpm</code> TPM 2.0, including CET/IOMMU/seccomp/MAC enforcement and zero RWX pages.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-g2" checked>
+          <label for="p4-g2"><span class="tag">[GATE]</span> PQC &amp; HSM gate passes: hybrid ML-KEM-768+X25519 handshakes succeed and reject downgrade; ML-DSA-65+Ed25519 dual-signatures verify cleanly and reject single-algorithm tamper; M-of-N HSM quorum ceremony signs and verifies a full ISO release without exposing any raw private key.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-g3" checked>
+          <label for="p4-g3"><span class="tag">[GATE]</span> Remote attestation quarantine drill proves a node with a 1-byte tampered kernel/config fails PCR quote verification, loses access to escrow keys/mesh VLAN, and triggers immediate SOC alert.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-4" id="p4-g4">
+          <label for="p4-g4"><span class="tag">[GATE]</span> 7-day continuous sanitizer + fuzzing campaign completes with 0 ASan/UBSan/KMSAN hits and 0 crashes; independent third-party red-team penetration test reports <strong>0 Critical</strong> and <strong>0 High</strong> open findings.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 5 ==================== -->
+  <section class="phase" id="sec-phase-5" data-phase-section="phase-5">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-5">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-5">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 5 — Enterprise Storage, Active-Active Clustering &amp; National Disaster Recovery</span>
+          <span class="phase-status" id="status-phase-5">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> <code>YamFS</code> supports CoW B+tree, snapshots, and basic mirror/RAID-Z pools, but lacks automated continuous scrub/self-healing under multi-disk failure, online incremental cross-DC replication, online <code>fsck</code>, per-tenant quotas, and multi-node Raft HA clustering. Single-node outages would currently cause downtime or manual recovery.</p>
+        <p><strong>Total-Complete Instruction:</strong> Build zero-data-loss, split-brain-proof storage, Raft clustering, STONITH fencing, and 3-datacenter Geo-DR orchestration (keeping <code>YSBASE</code> engine internals in the <code>YSBASE</code> repo and OS-level orchestration/fencing/replication/PITR in <code>YamOS</code>).</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-t1" checked>
+          <label for="p5-t1"><span class="tag">[P0]</span> Harden <code>src/fs/yamfs/yamfs.c</code> and <code>yamfsctl</code> for multi-PB production storage: online RAID-1/5/6/10 &amp; RAID-Z1/Z2/Z3 pools, hot-spare auto-rebuild, continuous background scrub with end-to-end checksum silent bit-rot auto-repair, thin-provisioned datasets with hard per-agency quotas/reservations, and online consistency verification/<code>fsck</code>.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-t2" checked>
+          <label for="p5-t2"><span class="tag">[P0]</span> Implement encrypted incremental snapshot replication in <code>yamfsctl</code> (<code>yamfs send</code> / <code>yamfs recv</code> over WireGuard/YamSSH) with resumable streams, immutable retention locks (anti-ransomware WORM snapshots), bandwidth throttling, and automated integrity checksums on the replica target.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-t3" checked>
+          <label for="p5-t3"><span class="tag">[P0]</span> Build native Raft consensus cluster daemon <code>yamclusterd</code> supporting 3/5/7-node HA quorums, mutual-TLS Raft RPC with monotonic term persistence, automatic leader election (&lt; 2s), membership reconfiguration, VRRP/Anycast virtual IP failover, and rack/availability-zone/region anti-affinity topology awareness.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-t4" checked>
+          <label for="p5-t4"><span class="tag">[P0]</span> Implement hardware STONITH fencing in <code>yamclusterd</code> via IPMI/Redfish power-off + storage reservation fencing so partitioned nodes can <strong>never</strong> cause split-brain corruption on shared volumes or virtual IPs.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-t5" checked>
+          <label for="p5-t5"><span class="tag">[P0]</span> Implement sovereign <code>YSBASE</code> HA &amp; Geo-DR orchestration in <code>yamstackd</code> + <code>yamdbctl</code> (strictly respecting the 3-repo boundary — using <code>YSBASE</code>'s native replication/WAL/PITR endpoints): synchronous metro replica management, automated primary promotion with fence verification, continuous encrypted PITR archiving to immutable off-site object/snapshot vaults, and scheduled automated restore-and-verify drills.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-t6" checked>
+          <label for="p5-t6"><span class="tag">[P0]</span> Codify the 3-datacenter national reference topology: Primary DC (Active) + Metro Synchronous DC (&lt; 5ms RTT, RPO = 0) + Geographically Separated DR DC (&gt; 300 km, async encrypted replication, RPO &lt;= 5s, RTO &lt;= 60s), with full runbooks for both planned switchover and catastrophic DC loss.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-g1">
+          <label for="p5-g1"><span class="tag">[GATE]</span> <code>make verify-storage verify-web verify-n5 verify-n6 verify-n7</code> passes 100% including <code>yamdbctl</code> clean snapshot/restore rollback and zero cross-tenant leakage.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-g2" checked>
+          <label for="p5-g2"><span class="tag">[GATE]</span> Bit-rot &amp; disk-loss drill passes: intentionally corrupted raw sectors on 1–2 RAID-Z disks are detected and auto-repaired by scrub with 0 data loss; failed drive hot-spare rebuild completes online under live write load.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-g3" checked>
+          <label for="p5-g3"><span class="tag">[GATE]</span> Multi-node Raft cluster + split-brain probe proves automatic leader failover, STONITH fencing of isolated minority node, zero duplicate VIPs, zero dual-primary DB writes, and clean quorum rejoin.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-5" id="p5-g4" checked>
+          <label for="p5-g4"><span class="tag">[GATE]</span> Live cross-DC Disaster Recovery drill executes full primary DC cutoff and brings critical workload + <code>YSBASE</code> online at DR DC with measured <strong>RPO &lt;= 5s</strong>, <strong>RTO &lt;= 60s</strong>, and 100% cryptographic consistency verification.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 6 ==================== -->
+  <section class="phase" id="sec-phase-6" data-phase-section="phase-6">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-6">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-6">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 6 — National Fleet Management, Direct Git-Pull Updates, Air-Gapped Supply Chain &amp; Zero-Downtime OTA</span>
+          <span class="phase-status" id="status-phase-6">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> YamOS manages one node at a time via <code>/admin</code>, <code>ypkg3</code>, <code>ab_boot.c</code>, and <code>spid3rwebd</code>. Even though YamOS already ships native <code>git</code> (<code>yamgit</code>) and outbound <code>ssh</code> (<code>yamssh</code>), project updates still rely on custom <code>.json</code> release manifests (<code>spid3rweb-manifest.json</code>). Deploying across an entire country requires centralized, TPM-attested orchestration for 10,000–100,000+ nodes across ministries, direct GitHub/Git-mirror <code>git pull</code> updates instead of <code>.json</code> manifest polling, air-gapped classified sites, SSO/FIDO2/National-PKI identity, SLSA Level 3+ supply chain, and automated ring-based atomic rollouts.</p>
+        <p><strong>Total-Complete Instruction:</strong> Eliminate manual SSH administration and legacy <code>.json</code> update manifests. Every node enrolls with zero touch, GitHub and sovereign Git projects update directly via native <code>git fetch</code>/<code>git pull</code>/signed tags (or offline <code>git bundle</code>), OS state converges from signed GitOps bundles, and nodes update atomically via A/B rings with automatic rollback on any health regression.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t1" checked>
+          <label for="p6-t1"><span class="tag">[P0]</span> Build hierarchical national fleet control plane (<code>yamfleetd</code> + Regional Relay Agents + Fleet Console): manage 10,000–100,000+ nodes organized by Ministry &rarr; Agency &rarr; Region &rarr; DC &rarr; Cluster, with regional pull-through relays surviving intermittent backbone links.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t2" checked>
+          <label for="p6-t2"><span class="tag">[P0]</span> Implement zero-touch bare-metal provisioning (PXE/iPXE/HTTPS UEFI Boot + signed unattended answer files extending <code>yaminstall</code>) with automatic TPM-attested mTLS enrollment, inventory registration, disk encryption sealing, and baseline policy application with zero manual root password setup.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t3" checked>
+          <label for="p6-t3"><span class="tag">[P0]</span> Implement declarative GitOps desired-state convergence: every OS config, firewall policy, VRF, package pin, user role, and service unit is pulled as a signed bundle, diffed against live <code>YamGraph</code> state, auto-remediated on drift, and fully auditable with rollback history.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t4" checked>
+          <label for="p6-t4"><span class="tag">[P0]</span> Integrate enterprise &amp; sovereign identity in <code>authd</code> and fleet auth: OIDC / SAML 2.0 SSO, LDAP/AD directory bridge, hardware FIDO2 / WebAuthn security keys, National ID / Smartcard X.509 PKI client-cert authentication, and short-lived ephemeral SSH certificates (eliminating static SSH keys).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t5" checked>
+          <label for="p6-t5"><span class="tag">[P0]</span> Build sovereign software supply chain: signed national <code>ypkg3</code> repository mirrors, air-gapped offline bundle export/import (signed physical media bundles for isolated defense/banking/classified networks with full manifest verification), SLSA Level 3+ provenance attestations, independent rebuild verification across separate build hosts, and automated SPDX 2.3 / CycloneDX 1.5 SBOM + VEX CVE feeds.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t6" checked>
+          <label for="p6-t6"><span class="tag">[P0]</span> Productionize atomic immutable A/B OS upgrades (<code>src/os/services/config/ab_boot.c</code> + Limine boot-once watchdog + signed delta updates): enforce phased rollout rings (Canary &rarr; 1% &rarr; 10% &rarr; 50% &rarr; 100%) with automatic health-gate pause/rollback, coordinated cluster workload drain + reboot, and optional zero-reboot critical security live-patching.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t7" checked>
+          <label for="p6-t7"><span class="tag">[P0]</span> Replace legacy <code>.json</code> manifest polling (<code>spid3rweb-manifest.json</code>) in <code>src/os/apps/spid3rwebd.matrix</code>, <code>src/os/services/httpd/admin_api.c</code>, and <code>src/os/services/httpd/admin_ui.html</code> (<code>/admin/updates</code> &amp; <code>/admin/apps</code>) with direct native <code>git</code> (<code>yamgit</code>) clone/fetch/pull workflows over HTTPS (TLS 1.3) or SSH (<code>yamssh</code>) for any GitHub repository or internal sovereign Git mirror — supporting branch tracking, signed-tag/commit-SHA pinning, staged release checkout (<code>/var/www/&lt;site&gt;/releases/&lt;sha&gt;</code> + <code>YamFS</code> snapshot), pre-migration <code>YSBASE</code> backup, health-gated atomic switch, and instant <code>git checkout &lt;prev-sha&gt;</code> (+ optional <code>code_and_db</code>) rollback with zero <code>.json</code> manifest requirement.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-t8" checked>
+          <label for="p6-t8"><span class="tag">[P0]</span> Enforce cryptographic Git update integrity &amp; air-gapped Git parity: require verified Ed25519 / ML-DSA-65 signed Git tags or commits against an <code>allowed_signers</code> keyring in <code>src/security/keyring.c</code> (hard-rejecting unsigned or tampered commits in Production Lockdown), pin SSH host keys and TLS CA bundles, and deliver offline air-gapped project updates via standard <code>git bundle</code> (<code>git bundle create</code> / <code>verify</code> / <code>fetch &lt;file.bundle&gt;</code>) instead of custom <code>.json</code> + tarball upload manifests.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-g1" checked>
+          <label for="p6-g1"><span class="tag">[GATE]</span> <code>make verify-installer verify-spid3rweb verify-tunnel verify-cloud-publish sbom</code> passes 100% with verified signed SBOMs and VEX metadata.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-g2" checked>
+          <label for="p6-g2"><span class="tag">[GATE]</span> Scale test simulates 1,000+ enrolled nodes behind regional relays performing mTLS heartbeats, GitOps drift auto-remediation, and phased A/B ring rollout with injected canary boot failure automatically halting rollout and reverting the canary cleanly.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-g3" checked>
+          <label for="p6-g3"><span class="tag">[GATE]</span> Full air-gapped installation &amp; upgrade gate succeeds with zero internet connectivity using only signed offline media bundles; tampered offline bundles are hard-rejected.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-g4">
+          <label for="p6-g4"><span class="tag">[GATE]</span> Independent 2-host rebuild produces bit-for-bit identical kernel/ISO/package hashes with verified SLSA Level 3+ provenance; SSO + FIDO2 + short-lived SSH certificate auth gate passes with static passwords disabled.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-6" id="p6-g5" checked>
+          <label for="p6-g5"><span class="tag">[GATE]</span> Direct <code>git pull</code> update gate passes end-to-end against real HTTPS and SSH Git servers with zero <code>.json</code> manifest files present: <code>git clone</code> &rarr; upstream commit/signed tag &rarr; <strong>Pull now</strong> performs atomic staged release switch, unsigned/tampered tags are hard-rejected, commit rollback restores the previous revision (and <code>code_and_db</code> restores <code>YSBASE</code>), and offline air-gapped <code>git bundle</code> update succeeds with zero network access.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 7 ==================== -->
+  <section class="phase" id="sec-phase-7" data-phase-section="phase-7">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-7" checked>
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-7">
+          <span class="tag">[P1]</span>
+          <span class="phase-title-text">Phase 7 — National Observability, SOC Telemetry &amp; Multi-Tenant Governance</span>
+          <span class="phase-status" id="status-phase-7">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> <code>yamlog</code> exposes basic Prometheus <code>/metrics</code> and <code>admin_ui.html</code> supports single-admin session login. Missing for national operations: OpenTelemetry export, full hardware/NVMe/NIC/cluster telemetry, automated kernel crash-dump (<code>kdump</code>) capture &amp; symbolication, SIEM streaming pipeline, granular multi-tenant RBAC, four-eyes dual-approval, WCAG 2.1 AA compliance, and full Unicode/national-language localization.</p>
+        <p><strong>Total-Complete Instruction:</strong> Give the National NOC and SOC complete real-time visibility, post-mortem crash forensics, zero shared-root administration, and accessible localized operations tooling.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t1" checked>
+          <label for="p7-t1"><span class="tag">[P1]</span> Expand <code>yamlog</code> and <code>src/kernel/metrics.c</code> with full Prometheus remote-write + OpenTelemetry (OTLP/gRPC) exporters covering CPU, NUMA, slab/PMM pressure, IRQ latency, per-queue NIC counters, NVMe/SAS SMART wear, ECC errors, <code>YamFS</code> scrub/quotas, Raft quorum health, <code>YSBASE</code> lag, <code>YamWeb</code> p99, and <code>YamPods</code> usage.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t2" checked>
+          <label for="p7-t2"><span class="tag">[P1]</span> Standardize structured JSON logging across every Ring-3 daemon and kernel export with mandatory centralized secret redaction (zero leakage of keys, tokens, cookies, passwords, or PII), correlation IDs across services, and deterministic rotation/compression policies.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t3" checked>
+          <label for="p7-t3"><span class="tag">[P1]</span> Implement kernel crash dump (<code>kdump</code>/minidump) capture writing full panic context, stack frames, register dumps, and ring logs to a dedicated reserved crash partition (or encrypted remote dump server) plus automated offline symbolication tooling mapped to build debug symbols.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t4" checked>
+          <label for="p7-t4"><span class="tag">[P1]</span> Build National SOC/NOC telemetry pipeline streaming signed <code>yaudit</code> hash chains, <code>seccomp</code> violations, MAC denials, <code>YamFilter</code> DDoS events, failed logins, and TPM attestation drift over mTLS to central SIEM collectors with pre-authored alert rules and incident-response playbooks.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t5" checked>
+          <label for="p7-t5"><span class="tag">[P1]</span> Implement granular multi-tenant RBAC across <code>src/os/services/httpd/admin_api.c</code>, <code>authd</code>, and <code>yamstackd</code> (Super Admin, Security Auditor [read-only], Regional Operator, Network Admin, DB Admin, App Deployer — zero shared <code>root</code> operations) scoped by Ministry/Agency/Cluster.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t6" checked>
+          <label for="p7-t6"><span class="tag">[P1]</span> Enforce four-eyes (dual-operator) cryptographic approval workflow in <code>yamstackd</code> + <code>admin_api.c</code> for high-blast-radius national operations (fleet rollout, root CA/policy change, cluster fence/destroy, firewall global flush, DB drop, audit export).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-t7" checked>
+          <label for="p7-t7"><span class="tag">[P1]</span> Complete WCAG 2.1 AA accessibility compliance and full UTF-8/Unicode + national-language localization (i18n message catalogs, RTL/complex-script shaping where required, timezone/calendar/number formatting) across <code>admin_ui.html</code>, CLI errors, installer TUI, and operator documentation.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-g1" checked>
+          <label for="p7-g1"><span class="tag">[GATE]</span> <code>make verify-admin verify-n4</code> passes 100% including automated WCAG 2.1 AA accessibility check and zero unlocalized/broken UTF-8 strings.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-g2" checked>
+          <label for="p7-g2"><span class="tag">[GATE]</span> RBAC &amp; four-eyes red-team probe proves cross-agency access denial (HTTP 403), read-only enforcement for Security Auditor, and hard refusal of destructive national actions without a second independent authorized operator signature.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-7" id="p7-g3" checked>
+          <label for="p7-g3"><span class="tag">[GATE]</span> Induced kernel panic captures a verified crash dump and automated symbolicator resolves exact source file, function, and line number; SIEM mTLS stream delivers 100% of audit events under simulated outage/buffer-and-replay without losing a single record.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 8 ==================== -->
+  <section class="phase" id="sec-phase-8" data-phase-section="phase-8">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-8">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-8">
+          <span class="tag">[P1]</span>
+          <span class="phase-title-text">Phase 8 — Multi-Tenant Workload Platform, Sovereign Web Scale &amp; Ecosystem</span>
+          <span class="phase-status" id="status-phase-8">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> <code>YamPods</code> runs single-node isolated workloads; <code>YamWeb</code> has only been benchmarked under CPU-bound QEMU TCG (<code>36.5 req/s</code>), not bare-metal 50k+ RPS; there is no locked multi-year ABI stability guarantee or national developer/operator training program.</p>
+        <p><strong>Total-Complete Instruction:</strong> Deliver a complete, self-reliant application platform so ministries and national institutions can deploy citizen-facing web services, APIs, and databases safely at country-wide concurrency with a locked 5–10 year LTS ABI contract.</p>
+      </div>
+
+      <h3 class="group-title">Implementation Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-t1" checked>
+          <label for="p8-t1"><span class="tag">[P1]</span> Build multi-node <code>YamPods</code> scheduler (<code>yampod-sched</code>) integrated with <code>yamclusterd</code>: declarative workload manifests, bin-packing with anti-affinity/zone spread, overlay WireGuard pod mesh, internal DNS service discovery, rolling updates with automatic rollback, horizontal autoscaling (HPA), and strict cgroup v2 CPU/RAM/IO/network quotas per agency.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-t2" checked>
+          <label for="p8-t2"><span class="tag">[P1]</span> Optimize and validate <code>YamWeb</code> + <code>Spid3rWeb</code> on bare-metal hardware for national citizen-portal peaks: HTTP/2 + HTTP/3 (QUIC) + TLS 1.3 via isolated <code>tls-worker</code>, OWASP CRS-aligned WAF rules, distributed cluster rate limiting, automated Internal-PKI/ACME cert renewal, pooled <code>YSBASE</code> connections, direct <code>git pull</code> deployments for GitHub/sovereign Git apps (zero <code>.json</code> manifest requirement), and zero-downtime blue/green &amp; canary releases.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-t3" checked>
+          <label for="p8-t3"><span class="tag">[P1]</span> Publish and CI-enforce a locked 5-year Standard / 10-year National LTS ABI stability contract covering kernel syscalls, <code>libc.so</code>, <code>ld-yamos.so</code>, and <code>libyam_pal.a</code> so agency software compiled once keeps running across all minor/security releases without recompilation.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-t4" checked>
+          <label for="p8-t4"><span class="tag">[P1]</span> Harden native developer tooling &amp; policy presets (<code>src/security/feature_policy.c</code>): enforced Production Lockdown, Staging, and Air-Gapped Developer presets governing <code>git</code>, <code>ssh</code>, <code>sftp</code>, <code>scp</code>, <code>curl</code>, <code>tar</code>, <code>edit</code>, <code>spid3r</code>, and <code>ypkg3</code>, complete with audited offline agency starter templates and SDK docs.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-t5" checked>
+          <label for="p8-t5"><span class="tag">[P1]</span> Produce national operator enablement curriculum: offline-accessible admin/developer manuals, disaster-recovery tabletop exercise kits, automated lab environments, and tiered certification tracks (YamOS Operator, Security Engineer, Cluster Architect) to train domestic workforce independence.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-g1">
+          <label for="p8-g1"><span class="tag">[GATE]</span> <code>make verify-docker verify-cloud-ops verify-devtools verify-yamgit verify-posix</code> passes 100% including Production Lockdown enforcement across every tool alias.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-g2" checked>
+          <label for="p8-g2"><span class="tag">[GATE]</span> Multi-node <code>YamPods</code> gate proves automatic rescheduling after hard node kill, zero cross-agency pod network leakage, and zero dropped HTTP requests during rolling deployment.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-8" id="p8-g3">
+          <label for="p8-g3"><span class="tag">[GATE]</span> Non-emulated bare-metal <code>YamWeb</code> + <code>YSBASE</code> benchmark achieves <strong>50,000+ RPS per node</strong> (HTTP/2+TLS 1.3 static/cached) and bounded p99 DB-backed API latency with 0 errors and 0 memory/FD leaks; ABI compatibility regression suite passes against frozen baseline binaries.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ==================== PHASE 9 ==================== -->
+  <section class="phase" id="sec-phase-9" data-phase-section="phase-9">
+    <div class="phase-header">
+      <input type="checkbox" class="phase-cb" id="phase-9">
+      <div class="phase-title-wrap">
+        <label class="phase-title" for="phase-9">
+          <span class="tag">[P0]</span>
+          <span class="phase-title-text">Phase 9 — National Certification, Chaos Engineering &amp; Country-Wide Rollout</span>
+          <span class="phase-status" id="status-phase-9">0 / 0</span>
+        </label>
+      </div>
+    </div>
+    <div class="phase-body">
+      <div class="phase-meta">
+        <p><strong>Baseline vs Gap:</strong> CI runs bounded 8–20 second emulated soaks (<code>verify-lts</code>, <code>verify-soak</code>). No full 72-hour bare-metal soak, multi-DC chaos certification, regulatory/Common Criteria dossier, independent third-party source audit, or staged nationwide deployment has been executed.</p>
+        <p><strong>Total-Complete Instruction:</strong> Never flip a country onto an unproven OS. Complete non-emulated 72-hour soak, full chaos engineering, formal compliance/pentest sign-off, and execute a strict 4-stage progressive rollout with measurable SLA gates between every stage.</p>
+      </div>
+
+      <h3 class="group-title">Implementation &amp; Rollout Tasks</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t1">
+          <label for="p9-t1"><span class="tag">[P0]</span> Execute <strong>72-hour continuous bare-metal soak</strong> (extending <code>scripts/probes/network/soak_probe.py</code> / <code>/bin/cloud-soak</code>) across a 3-node cluster running simultaneous HTTP/3, TLS 1.3, <code>YSBASE</code> read/write, SSH/SFTP, <code>YamFS</code> scrub, encrypted snapshot replication, and <code>YamPods</code> churn.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t2">
+          <label for="p9-t2"><span class="tag">[P0]</span> Execute <strong>National Chaos Engineering Matrix</strong> with automated pass/fail assertions: (a) sudden power-loss on active primary, (b) inter-DC fiber cut, (c) dual-path asymmetric network partition, (d) hot NVMe pull under write load, (e) BGP blackhole/route flap, (f) 10Gbps+ SYN/UDP flood, (g) primary HSM outage, (h) forced split-brain quorum test — verifying 100% automatic recovery within SLA and zero data corruption.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t3">
+          <label for="p9-t3"><span class="tag">[P0]</span> Compile full <strong>Compliance &amp; Independent Assurance Dossier</strong>: ISO/IEC 27001 control matrix, NIST SP 800-53 high-baseline mapping, Common Criteria EAL4+ / national cybersecurity &amp; banking/telecom regulator certification evidence, independent third-party kernel source audit, and full DR audit report.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t4">
+          <label for="p9-t4"><span class="tag">[P0]</span> <strong>Rollout Stage 1 — Tier-0 National Certification Lab &amp; Shadow Traffic:</strong> Deploy certified production clusters running mirrored read-only copies of real national workloads (zero citizen impact) for 30 days; verify parity, latency, memory stability, and zero false-positive security blocks.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t5">
+          <label for="p9-t5"><span class="tag">[P0]</span> <strong>Rollout Stage 2 — Regional &amp; Agency Pilot (90 Days):</strong> Migrate 1–3 non-critical government agencies and 1 regional datacenter onto YamOS with 24/7 war room, real user traffic, automated backups, weekly upgrade drills, and strict exit criteria (&ge; 99.95% availability, 0 Sev-1 data incidents).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t6">
+          <label for="p9-t6"><span class="tag">[P0]</span> <strong>Rollout Stage 3 — Critical National Infrastructure Onboarding:</strong> Phased migration of Tier-1 national services (civil registry/NID, taxation, healthcare, banking clearing, telecom/IXP edge, education, utilities) — mandatory 3-DC active-active HA, PQC/HSM, four-eyes RBAC, air-gapped recovery kits, and live rollback readiness before each cutover.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-t7">
+          <label for="p9-t7"><span class="tag">[P0]</span> <strong>Rollout Stage 4 — Nationwide Steady-State Operations:</strong> Hand over to permanent 24/7 National NOC &amp; SOC with committed 5-year Standard / 10-year LTS patch SLAs, 4-hour critical CVE emergency response, automated quarterly Geo-DR failover drills, annual independent red-team audits, and rolling hardware lifecycle refresh.</label>
+        </li>
+      </ul>
+
+      <h3 class="group-title">National Production SLA Targets</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th>Minimum National Target</th>
+            <th>Verification Method</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>Tier-1 Availability</td><td>&ge; 99.99% (&lt; 52.6 min downtime/yr)</td><td>Multi-DC active-active synthetic + RUM monitors</td></tr>
+          <tr><td>Recovery Point Objective (RPO)</td><td>0 (metro sync) / &le; 5s (Geo-DR)</td><td>Quarterly automated cross-DC failover drill</td></tr>
+          <tr><td>Recovery Time Objective (RTO)</td><td>&le; 60s (automated failover)</td><td>Chaos power-cut &amp; fiber-cut test logs</td></tr>
+          <tr><td>Critical CVE Patch SLA</td><td>&le; 24h emergency ring (canary &rarr; 100%)</td><td>Signed SBOM/VEX + fleet rollout audit</td></tr>
+          <tr><td>Open Critical/High Security Findings</td><td>0 at go-live &amp; continuously</td><td>Independent pentest + 24/7 fuzzing/SIEM</td></tr>
+          <tr><td>Build &amp; Supply Chain Integrity</td><td>100% reproducible, HSM M-of-N dual-signed</td><td>Independent multi-host rebuild attestation</td></tr>
+        </tbody>
+      </table>
+
+      <h3 class="group-title">Hard Exit Gates</h3>
+      <ul class="checklist">
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-g1">
+          <label for="p9-g1"><span class="tag">[GATE]</span> <code>make verify-all</code> passes 100% (every contract, static analyzer, vendor lock, security, storage, network, multi-arch, orchestrator, admin, SBOM, and reproducibility gate green with 0 skipped/masked checks).</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-g2">
+          <label for="p9-g2"><span class="tag">[GATE]</span> 72-hour bare-metal soak completes with 0 crashes, 0 RSS/slab/FD leak drift, and bounded p99 latency under peak mixed workload.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-g3">
+          <label for="p9-g3"><span class="tag">[GATE]</span> 100% of National Chaos Engineering fault scenarios recover automatically within RPO/RTO SLAs with verified zero silent data corruption.</label>
+        </li>
+        <li>
+          <input type="checkbox" class="task-cb" data-phase="phase-9" id="p9-g4">
+          <label for="p9-g4"><span class="tag">[GATE]</span> Signed regulatory compliance dossier, independent source/pentest sign-off (0 Critical / 0 High), 30-day shadow parity report, and 90-day pilot SLA sign-off formally approved prior to Stage 3 national cutover.</label>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    YamOS National-Scale Sovereign OS Master Plan &middot; Baseline: YamOS v1.1.0 &middot; Fully self-contained (offline, monochrome, localStorage-persisted) &middot; Strict 3-repo boundary: YamOS / YSBASE / Spid3r
+  </footer>
+</div>
 
 <script>
 (function () {
-  "use strict";
-
-  var STORAGE_KEY = "yamos_v1_1_audit_remediation_plan_v1";
-  var phaseBoxes = Array.prototype.slice.call(document.querySelectorAll('input[type="checkbox"][data-phase]'));
-  var taskBoxes = Array.prototype.slice.call(document.querySelectorAll('input[type="checkbox"][data-parent]'));
+  var STORAGE_KEY = "yamos_national_scale_plan_v2";
+  var LEGACY_STORAGE_KEY = "yamos_national_scale_plan_v1";
+  var phaseBoxes = Array.prototype.slice.call(document.querySelectorAll(".phase-cb"));
+  var taskBoxes = Array.prototype.slice.call(document.querySelectorAll(".task-cb"));
   var allBoxes = phaseBoxes.concat(taskBoxes);
-  var counterEl = document.getElementById("completion-counter");
-  var resetBtn = document.getElementById("reset-btn");
+  var defaults = {};
+
+  allBoxes.forEach(function (cb) {
+    defaults[cb.id] = cb.hasAttribute("checked");
+  });
+
+  function clearLegacyState() {
+    try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (e) {}
+  }
 
   function loadState() {
+    clearLegacyState();
     try {
-      var raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) {
-        return null;
-      }
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { overrides: {}, seenDefaults: {} };
       var parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch (_err) {
-      return null;
+      if (parsed && typeof parsed === "object" && parsed.overrides && typeof parsed.overrides === "object") {
+        return {
+          overrides: parsed.overrides,
+          seenDefaults: (parsed.seenDefaults && typeof parsed.seenDefaults === "object") ? parsed.seenDefaults : {}
+        };
+      }
+      return { overrides: {}, seenDefaults: {} };
+    } catch (e) {
+      return { overrides: {}, seenDefaults: {} };
     }
   }
 
-  function saveState() {
-    var state = {};
-    allBoxes.forEach(function (box) {
-      state[box.id] = Boolean(box.checked);
-    });
+  function saveState(nextState) {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_err) {
-      // ignore storage quota/privacy failures
+      if (!nextState || Object.keys(nextState.overrides).length === 0) {
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      }
+    } catch (e) {}
+  }
+
+  var state = loadState();
+
+  function applyInitialState() {
+    var dirty = false;
+    taskBoxes.forEach(function (cb) {
+      var def = Boolean(defaults[cb.id]);
+      if (Object.prototype.hasOwnProperty.call(state.overrides, cb.id)) {
+        var defaultChanged = Object.prototype.hasOwnProperty.call(state.seenDefaults, cb.id) &&
+                             Boolean(state.seenDefaults[cb.id]) !== def;
+        if (defaultChanged) {
+          delete state.overrides[cb.id];
+          cb.checked = def;
+          dirty = true;
+        } else {
+          cb.checked = Boolean(state.overrides[cb.id]);
+        }
+      } else {
+        cb.checked = def;
+      }
+    });
+    if (dirty || Object.keys(state.overrides).length > 0) {
+      state.seenDefaults = Object.assign({}, defaults);
+      saveState(state);
+    } else {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
     }
   }
 
   function getChildren(phaseId) {
-    return taskBoxes.filter(function (box) {
-      return box.getAttribute("data-parent") === phaseId;
+    return taskBoxes.filter(function (cb) {
+      return cb.getAttribute("data-phase") === phaseId;
     });
   }
 
-  function setLabelStyle(box) {
-    var label = document.querySelector('label[for="' + box.id + '"]');
-    if (!label) {
-      return;
-    }
-    if (box.checked) {
-      label.classList.add("checked-text");
-    } else {
-      label.classList.remove("checked-text");
-    }
-  }
-
-  function syncPhaseFromChildren(phaseBox) {
-    var children = getChildren(phaseBox.id);
-    if (children.length === 0) {
-      phaseBox.indeterminate = false;
-      setLabelStyle(phaseBox);
-      return;
-    }
-    var checkedCount = 0;
-    children.forEach(function (child) {
-      if (child.checked) {
-        checkedCount += 1;
-      }
-    });
-    if (checkedCount === 0) {
-      phaseBox.checked = false;
-      phaseBox.indeterminate = false;
-    } else if (checkedCount === children.length) {
-      phaseBox.checked = true;
-      phaseBox.indeterminate = false;
-    } else {
-      phaseBox.checked = false;
-      phaseBox.indeterminate = true;
-    }
-    setLabelStyle(phaseBox);
-  }
-
-  function updateCounter() {
+  function syncUI() {
+    var totalTasks = taskBoxes.length;
     var doneTasks = 0;
-    taskBoxes.forEach(function (box) {
-      if (box.checked) {
-        doneTasks += 1;
-      }
-    });
+    var totalPhases = phaseBoxes.length;
     var donePhases = 0;
-    phaseBoxes.forEach(function (box) {
-      if (box.checked && !box.indeterminate) {
-        donePhases += 1;
-      }
-    });
-    counterEl.textContent =
-      "Completed: " + doneTasks + " / " + taskBoxes.length +
-      " tasks (" + donePhases + " / " + phaseBoxes.length + " phases)";
-  }
 
-  function applyAllStylesAndSync() {
-    taskBoxes.forEach(setLabelStyle);
-    phaseBoxes.forEach(syncPhaseFromChildren);
-    updateCounter();
-  }
-
-  function init() {
-    var saved = loadState();
-    allBoxes.forEach(function (box) {
-      if (saved && Object.prototype.hasOwnProperty.call(saved, box.id)) {
-        box.checked = Boolean(saved[box.id]);
+    taskBoxes.forEach(function (cb) {
+      var li = cb.closest("li");
+      if (cb.checked) {
+        doneTasks++;
+        if (li) li.classList.add("checked-item");
       } else {
-        box.checked = box.defaultChecked;
+        if (li) li.classList.remove("checked-item");
       }
     });
-    applyAllStylesAndSync();
+
+    phaseBoxes.forEach(function (pb) {
+      var children = getChildren(pb.id);
+      var checkedCount = children.filter(function (c) { return c.checked; }).length;
+      var header = pb.closest(".phase-header");
+      var badge = document.getElementById("status-" + pb.id);
+
+      if (children.length > 0) {
+        if (checkedCount === children.length) {
+          pb.checked = true;
+          pb.indeterminate = false;
+          donePhases++;
+          if (header) header.classList.add("checked-phase");
+        } else if (checkedCount === 0) {
+          pb.checked = false;
+          pb.indeterminate = false;
+          if (header) header.classList.remove("checked-phase");
+        } else {
+          pb.checked = false;
+          pb.indeterminate = true;
+          if (header) header.classList.remove("checked-phase");
+        }
+      } else if (pb.checked) {
+        donePhases++;
+        if (header) header.classList.add("checked-phase");
+      }
+
+      if (badge) {
+        badge.textContent = checkedCount + " / " + children.length;
+      }
+    });
+
+    var counter = document.getElementById("progressCounter");
+    if (counter) {
+      counter.textContent = "Completed: " + doneTasks + " / " + totalTasks + " tasks (" + donePhases + " / " + totalPhases + " phases)";
+    }
+    var fill = document.getElementById("progressFill");
+    if (fill) {
+      var pct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+      fill.style.width = pct + "%";
+    }
   }
 
-  phaseBoxes.forEach(function (phaseBox) {
-    phaseBox.addEventListener("change", function () {
-      var target = Boolean(phaseBox.checked);
-      phaseBox.indeterminate = false;
-      getChildren(phaseBox.id).forEach(function (child) {
-        child.checked = target;
-        setLabelStyle(child);
-      });
-      setLabelStyle(phaseBox);
-      updateCounter();
-      saveState();
-    });
-  });
-
-  taskBoxes.forEach(function (taskBox) {
-    taskBox.addEventListener("change", function () {
-      setLabelStyle(taskBox);
-      var parentId = taskBox.getAttribute("data-parent");
-      var parentBox = parentId ? document.getElementById(parentId) : null;
-      if (parentBox) {
-        syncPhaseFromChildren(parentBox);
+  function persistCurrentState() {
+    var nextOverrides = {};
+    taskBoxes.forEach(function (cb) {
+      if (cb.checked !== Boolean(defaults[cb.id])) {
+        nextOverrides[cb.id] = cb.checked;
       }
-      updateCounter();
-      saveState();
     });
-  });
-
-  resetBtn.addEventListener("click", function () {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch (_err) {
-      // ignore
+    if (Object.keys(nextOverrides).length === 0) {
+      state = { overrides: {}, seenDefaults: {} };
+    } else {
+      state = { overrides: nextOverrides, seenDefaults: Object.assign({}, defaults) };
     }
-    allBoxes.forEach(function (box) {
-      box.checked = box.defaultChecked;
-      box.indeterminate = false;
+    saveState(state);
+  }
+
+  phaseBoxes.forEach(function (pb) {
+    pb.addEventListener("change", function () {
+      var children = getChildren(pb.id);
+      pb.indeterminate = false;
+      children.forEach(function (c) { c.checked = pb.checked; });
+      persistCurrentState();
+      syncUI();
     });
-    applyAllStylesAndSync();
   });
 
-  init();
+  taskBoxes.forEach(function (cb) {
+    cb.addEventListener("change", function () {
+      persistCurrentState();
+      syncUI();
+    });
+  });
+
+  var hideDone = false;
+  var collapseBtn = document.getElementById("collapseDoneBtn");
+  var expandBtn = document.getElementById("expandAllBtn");
+  var resetBtn = document.getElementById("resetBtn");
+
+  function applyVisibility() {
+    taskBoxes.forEach(function (cb) {
+      var li = cb.closest("li");
+      if (!li) return;
+      li.style.display = (hideDone && cb.checked) ? "none" : "";
+    });
+  }
+
+  if (collapseBtn) {
+    collapseBtn.addEventListener("click", function () {
+      hideDone = !hideDone;
+      collapseBtn.textContent = hideDone ? "Show completed" : "Toggle completed";
+      applyVisibility();
+    });
+  }
+
+  if (expandBtn) {
+    expandBtn.addEventListener("click", function () {
+      hideDone = false;
+      if (collapseBtn) collapseBtn.textContent = "Toggle completed";
+      applyVisibility();
+    });
+  }
+
+  if (resetBtn) {
+    resetBtn.addEventListener("click", function () {
+      if (!confirm("Reset all checkboxes to their default state?")) return;
+      try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      clearLegacyState();
+      state = { overrides: {}, seenDefaults: {} };
+      hideDone = false;
+      if (collapseBtn) collapseBtn.textContent = "Toggle completed";
+      allBoxes.forEach(function (cb) {
+        cb.checked = Boolean(defaults[cb.id]);
+        cb.indeterminate = false;
+      });
+      applyVisibility();
+      syncUI();
+    });
+  }
+
+  applyInitialState();
+  syncUI();
 })();
 </script>
 </body>

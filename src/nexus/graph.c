@@ -196,11 +196,11 @@ void yamgraph_init(void) {
 
     static const char *const cap_names[YAM_CAP_SLOT_COUNT] = {
         "cap:vfs", "cap:shadow", "cap:net", "cap:ipc",
-        "cap:proc", "cap:mmio", "cap:exec", "cap:audit"
+        "cap:proc", "cap:mmio", "cap:exec", "cap:audit", "cap:time"
     };
     static const yam_node_type_t cap_types[YAM_CAP_SLOT_COUNT] = {
         YAM_NODE_NAMESPACE, YAM_NODE_FILE, YAM_NODE_NAMESPACE, YAM_NODE_CHANNEL,
-        YAM_NODE_NAMESPACE, YAM_NODE_DEVICE, YAM_NODE_MEMORY, YAM_NODE_FILE
+        YAM_NODE_NAMESPACE, YAM_NODE_DEVICE, YAM_NODE_MEMORY, YAM_NODE_FILE, YAM_NODE_DEVICE
     };
     for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) {
         g_cap_nodes[i] = yamgraph_node_create(cap_types[i], cap_names[i], NULL);
@@ -547,6 +547,24 @@ static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT
          * no net delegation rights. */
         out[YAM_CAP_VFS]    = data_rwcx;
         out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = proc_rwx;
+        out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
+        break;
+    case YAM_PROFILE_NTPD:
+        /* yamntpd: authenticated NTPv4/NTS daemon. Only non-kernel profile
+         * granted YAM_CAP_TIME; no shadow, no mmio, no exec, no audit write. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_TIME]   = YAM_PERM_READ | YAM_PERM_WRITE;
+        break;
+    case YAM_PROFILE_BMC:
+        /* yam-bmc: Redfish TLS client + root-gated BMC/WDT/RAS CLI.
+         * No shadow, no audit, no time rights. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_MMIO]   = YAM_PERM_READ | YAM_PERM_WRITE | YAM_PERM_EXEC;
         out[YAM_CAP_IPC]    = data_rwcx;
         out[YAM_CAP_PROC]   = proc_rwx;
         out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;

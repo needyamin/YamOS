@@ -256,7 +256,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   card with owner links/backup/delete, guarded SQL execution (`runGuardedSql` uses
   `db.sql_impact` + typed confirmation), per-DB Backups tab (sandbox / overwrite restore),
   Access &amp; Users tab (rotate DB password), Connections tab, read-only SQL session and history.
-- **Tests** — `scripts/n5_probe.py` + `make verify-n5` (38 checks).
+- **Tests** — `scripts/probes/platform/apps_db_studio_probe.py` + `make verify-n5` (38 checks).
 
 ## Cross-entity lifecycle (Updates, Remote, Docker, Logs, Console)
 
@@ -304,7 +304,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   timeline (URN chip, source/level/text/time filters, pause-follow pill, JSONL export, detail
   cross-links) preserving `klogPre`/`audPre`; Console context selector, read-only guard,
   async streaming, Tab completion and auto-reconcile.
-- **Tests** — `scripts/n6_probe.py` + `make verify-n6` (45 checks).
+- **Tests** — `scripts/probes/platform/lifecycle_integrations_probe.py` + `make verify-n6` (45 checks).
 
 ## Phase N7 — Legacy migration, adoption & drift self-healing at scale
 
@@ -330,7 +330,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   banner injection on Overview/Apps/Studio/Storage, isolate legacy site modal with table
   picker (clone selected tables vs fresh DB), legacy banner on Apps, Apps pagination
   Previous/Next, recovery strip verified-ready badges + "Restore + rotate APP_KEY".
-- **Tests** — `scripts/n7_probe.py` + `make verify-n7` (24 checks).
+- **Tests** — `scripts/probes/platform/migration_resilience_probe.py` + `make verify-n7` (24 checks).
 
 ## Files
 

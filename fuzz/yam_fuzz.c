@@ -285,14 +285,53 @@ int main(int argc, char **argv) {
         int tcp = 0, dns = 0, dhcp = 0;
         int net_total = fuzz_run_net_parsers(&tcp, &dns, &dhcp);
         int yfw = fuzz_run_yfw();
-        int total = paths + yamfs + net_total + yfw;
+        /* Phase 4 extended corpus harnesses: IPC, TLS records, BGP-4, WireGuard, PQC blobs */
+        int ipc_n = 0, tls_n = 0, bgp_n = 0, wg_n = 0, pqc_n = 0;
+        for (usize i = 0; i < fuzz_corpus_ipc_msgs_count; i++) {
+            const fuzz_blob_t *b = &fuzz_corpus_ipc_msgs[i];
+            (void)syscall3(SYS_CHANNEL_SEND, 0xFFFFu, (u64)b->data, (u64)b->len);
+            ipc_n++;
+        }
+        for (usize i = 0; i < fuzz_corpus_tls_recs_count; i++) {
+            const fuzz_blob_t *b = &fuzz_corpus_tls_recs[i];
+            yam_net_ctl_arg_t a; memset(&a, 0, sizeof(a));
+            a.u1 = 1u; a.u2 = (u32)(u64)b->data; a.u3 = (u32)b->len;
+            (void)syscall2(SYS_NET_CTL, YAM_NET_CTL_FUZZ_PARSER, (u64)&a);
+            tls_n++;
+        }
+        for (usize i = 0; i < fuzz_corpus_bgp_pkts_count; i++) {
+            const fuzz_blob_t *b = &fuzz_corpus_bgp_pkts[i];
+            yam_net_ctl_arg_t a; memset(&a, 0, sizeof(a));
+            a.u1 = 2u; a.u2 = (u32)(u64)b->data; a.u3 = (u32)b->len;
+            (void)syscall2(SYS_NET_CTL, YAM_NET_CTL_FUZZ_PARSER, (u64)&a);
+            bgp_n++;
+        }
+        for (usize i = 0; i < fuzz_corpus_wg_pkts_count; i++) {
+            const fuzz_blob_t *b = &fuzz_corpus_wg_pkts[i];
+            yam_net_ctl_arg_t a; memset(&a, 0, sizeof(a));
+            a.u1 = 3u; a.u2 = (u32)(u64)b->data; a.u3 = (u32)b->len;
+            (void)syscall2(SYS_NET_CTL, YAM_NET_CTL_FUZZ_PARSER, (u64)&a);
+            wg_n++;
+        }
+        for (usize i = 0; i < fuzz_corpus_pqc_blobs_count; i++) {
+            const fuzz_blob_t *b = &fuzz_corpus_pqc_blobs[i];
+            yam_tpm_quote_t q; memset(&q, 0, sizeof(q));
+            usize cp = b->len < sizeof(q) ? b->len : sizeof(q);
+            if (cp > 0) memcpy(&q, b->data, cp);
+            (void)syscall2(SYS_TPM_CTL, YAM_TPM_CTL_ATTEST_VERIFY, (u64)&q);
+            pqc_n++;
+        }
+        int total = paths + yamfs + net_total + yfw + ipc_n + tls_n + bgp_n + wg_n + pqc_n;
         printf("FUZZ_PATHS PASS cases=%d\n", paths);
         printf("FUZZ_YAMFS PASS blocks=%d\n", yamfs);
         printf("FUZZ_NET_PARSERS PASS tcp=%d dns=%d dhcp=%d\n", tcp, dns, dhcp);
         printf("FUZZ_YFW PASS rules=%d\n", yfw);
+        printf("FUZZ_P4_EXTENDED PASS ipc=%d tls=%d bgp=%d wg=%d pqc=%d\n",
+               ipc_n, tls_n, bgp_n, wg_n, pqc_n);
         printf("FUZZ_CORPUS PASS total=%d paths=%d yamfs=%d tcp=%d dns=%d dhcp=%d yfw=%d\n",
                total, paths, yamfs, tcp, dns, dhcp, yfw);
-        if (paths == 0 || yamfs == 0 || tcp == 0 || dns == 0 || dhcp == 0 || yfw == 0) {
+        if (paths == 0 || yamfs == 0 || tcp == 0 || dns == 0 || dhcp == 0 || yfw == 0 ||
+            ipc_n == 0 || tls_n == 0 || bgp_n == 0 || wg_n == 0 || pqc_n == 0) {
             printf("FUZZ_CORPUS FAIL zero_cases\n");
             return 1;
         }

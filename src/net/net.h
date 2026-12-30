@@ -14,6 +14,8 @@
 #define ETH_TYPE_ARP  0x0806
 #define ETH_TYPE_IPV6 0x86DD
 #define ETH_TYPE_VLAN 0x8100   /* IEEE 802.1Q Customer VLAN tag */
+#define ETH_TYPE_QINQ 0x88A8   /* IEEE 802.1ad Service VLAN tag */
+#define ETH_TYPE_LACP 0x8809   /* IEEE 802.3ad Slow Protocols / LACP */
 #define VLAN_HLEN     4u
 #define VLAN_VID_MAX  4094u
 #define VLAN_VID_NONE 0xFFFFu  /* "not a VLAN interface" / wildcard in rules */
@@ -74,6 +76,7 @@ typedef enum {
     NET_IF_VETH     = 3,
     NET_IF_VLAN     = 4,
     NET_IF_WIREGUARD = 5,
+    NET_IF_BOND     = 6,
 } net_if_kind_t;
 
 struct net_if;
@@ -86,6 +89,7 @@ typedef struct net_if {
     bool is_up;
     bool dhcp_done;
     u32  ns_id;
+    u32  vrf_id;
     u8   mac_addr[6];
     u32  ip_addr;
     u32  netmask;
@@ -98,6 +102,7 @@ typedef struct net_if {
     u32  peer_if_id;    /* 0 if not veth, else peer net_if_t.id */
     u32  parent_if_id;  /* Phase 9 t2: VLAN parent net_if_t.id (0 if none) */
     u16  vlan_id;       /* Phase 9 t2: VLAN VID (1..4094) or VLAN_VID_NONE */
+    u16  s_vlan_id;     /* Phase 3: 802.1ad outer S-VLAN VID (0 if single-tag) */
     u16  vlan_pcp;      /* Phase 9 t2: 802.1p priority (0..7) */
     u64  rx_packets;
     u64  rx_bytes;
@@ -116,6 +121,7 @@ typedef struct net_if {
 typedef struct {
     bool valid;
     u32  ns_id;
+    u32  vrf_id;
     u32  dst;
     u8   prefix_len;
     u32  mask;
@@ -257,8 +263,10 @@ u32  net_current_ns(void);
 const char *net_ns_name(u32 ns_id);
 
 int  net_route_add(u32 ns_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32 metric);
+int  net_route_add_vrf(u32 ns_id, u32 vrf_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32 metric);
 int  net_route_del(u32 ns_id, u32 dst, u8 prefix_len);
 bool net_route_lookup(u32 ns_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop);
+bool net_route_lookup_vrf(u32 ns_id, u32 vrf_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop);
 int  net_route_snapshot(u32 ns_id, net_route_t *out, int max);
 
 int  net_bridge_create(const char *name, u32 ns_id, u32 ip, u8 prefix);

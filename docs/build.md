@@ -19,7 +19,7 @@ docker run --rm yamos-build:latest make verify-security
 ```
 
 `verify-security` (`make verify-security`) boots the PE/COFF-signed ISO under live OVMF Secure Boot firmware
-with an enrolled `PK`/`KEK`/`db` vars image (`scripts/enroll_ovmf_vars.py`) and
+with an enrolled `PK`/`KEK`/`db` vars image (`scripts/signing/enroll_ovmf_vars.py`) and
 attaches a `swtpm` TPM 2.0 device to the main QEMU boot.
 
 ## First build
@@ -85,7 +85,7 @@ the only reason it is worth running.
 
 ## Multi-arch bootstrap (AArch64 / RISC-V 64)
 
-`make verify-arch` runs `scripts/arch_smoke.py`, which compiles both bootstrap
+`make verify-arch` runs `scripts/probes/boot/multiarch_smoke_probe.py`, which compiles both bootstrap
 kernels with the cross toolchains, boots each on its QEMU `virt` machine,
 drives the serial shell (`arch`, `mem`, `uname`, `echo`, `ticks`, `halt`) and
 checks the bring-up markers and that timer interrupts actually tick:
@@ -168,7 +168,7 @@ this invariant.
 The size is load-bearing, not arbitrary: FatFs classifies a volume by cluster
 count, and FAT32 needs more than 65525 clusters. See
 [filesystem.md](filesystem.md#why-the-volume-is-40-mib) for the full story.
-`scripts/verify_fat32.py` runs as part of that rule and fails the build if an
+`scripts/build/verify_fat32.py` runs as part of that rule and fails the build if an
 image's geometry disagrees with its own BPB.
 
 Deleting the image is safe — it is a build artifact — but it holds the

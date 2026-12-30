@@ -20,6 +20,8 @@
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
+#include "../../crypto/pqc_fips202.h"
+#include "../../crypto/ml_kem768.h"
 
 #define MTLS_LISTEN_PORT   8443
 #define TLS_CERT_PATH      "/etc/yamos/server.crt"
@@ -239,7 +241,7 @@ static void handle_client(int cli_fd) {
     }
     mbedtls_ssl_set_bio(&ssl, &cli_fd, bio_send_cb, bio_recv_cb, NULL);
 
-    u64 deadline = now_ms_u() + 5000ULL;
+    u64 deadline = now_ms_u() + 15000ULL;
     int rc;
     while ((rc = mbedtls_ssl_handshake(&ssl)) != 0) {
         if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
@@ -268,7 +270,7 @@ static void handle_client(int cli_fd) {
 
     char req[1024];
     int n = 0;
-    u64 rdead = now_ms_u() + 3000ULL;
+    u64 rdead = now_ms_u() + 8000ULL;
     while (now_ms_u() < rdead) {
         int r = mbedtls_ssl_read(&ssl, (unsigned char *)req, sizeof(req) - 1);
         if (r > 0) { n = r; break; }
@@ -311,6 +313,15 @@ static void handle_client(int cli_fd) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--pqc-selftest") == 0) {
+        int r1 = pqc_fips202_selftest();
+        int r2 = pqc_hybrid_kex_selftest();
+        int r3 = (pqc_kex_policy_check(0, 1) != 0 && pqc_kex_policy_check(1, 1) == 0) ? 0 : -1;
+        int ok = (r1 == 0 && r2 == 0 && r3 == 0);
+        printf("[MTLS-ADMIN] PQC %s group=X25519MLKEM768 fips202=%d hybrid=%d downgrade_reject=%d\n",
+               ok ? "PASS" : "FAIL", r1 == 0 ? 1 : 0, r2 == 0 ? 1 : 0, r3 == 0 ? 1 : 0);
+        return ok ? 0 : 1;
+    }
     (void)argc; (void)argv;
     syscall2(SYS_SETUID, 1000, 1000);
 

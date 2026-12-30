@@ -149,9 +149,16 @@ int waitpid(int pid, int *status, int options) {
     return rc;
 }
 int waitid(int idtype, int id, void *infop, int options) {
-    (void)idtype; (void)id; (void)infop; (void)options;
-    *__errno_location() = PAL_ENOSYS;
-    return -1;
+    long rc = (long)syscall4(SYS_WAITID, (uint64_t)(int64_t)idtype,
+                             (uint64_t)(uint64_t)(uint32_t)id,
+                             (uint64_t)(uintptr_t)infop, (uint64_t)(uint32_t)options);
+    if (rc < 0) {
+        int e = (int)(-rc);
+        if (e <= 0 || e > 133) e = PAL_EINVAL;
+        *__errno_location() = e;
+        return -1;
+    }
+    return 0;
 }
 int execvp(const char *file, char *const argv[]) {
     if (!file || !file[0]) { *__errno_location() = PAL_ENOENT; return -1; }

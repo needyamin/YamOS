@@ -115,7 +115,7 @@ The fix is a 40 MiB image with **512-byte clusters pinned** (`-s 1` for
 otherwise chooses 2-sector clusters at 128 MiB, which drops back into FAT16
 territory.
 
-`scripts/verify_fat32.py` now runs as part of the `$(DISK_IMG)` rule and fails
+`scripts/build/verify_fat32.py` now runs as part of the `$(DISK_IMG)` rule and fails
 the build if an image's cluster count disagrees with its own BPB. It was
 verified against the old 32 MiB image, which it rejects:
 

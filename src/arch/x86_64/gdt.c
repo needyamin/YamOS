@@ -18,7 +18,7 @@
  * 5-6: TSS (takes 2 entries in 64-bit mode)
  */
 #define GDT_ENTRIES 7
-#define MAX_CPUS    256
+#define MAX_CPUS    1024
 #define CPU_STACK_BYTES 16384
 
 static gdt_entry_t gdt[MAX_CPUS][GDT_ENTRIES] ALIGNED(16);

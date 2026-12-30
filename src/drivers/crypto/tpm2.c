@@ -13,6 +13,7 @@
 #include "../../lib/kprintf.h"
 #include "../../lib/string.h"
 #include "../../crypto/ed25519.h"
+#include "../../crypto/chacha20poly1305.h"
 #include <nexus/errno.h>
 
 /* ---- TPM 2.0 wire constants ---- */
@@ -703,6 +704,81 @@ bool tpm2_event_get(u32 index, yam_tpm_event_t *out) {
 }
 
 u32 tpm2_event_count(void) { return g_tpm.event_count; }
+
+static void tpm2_derive_pcr_seal_key(u32 pcr_mask, u8 out_key[32]) {
+    u8 buf[32 + 4 + YAM_TPM_MAX_PCRS * 32];
+    usize pos = 0;
+    static const char lbl[] = "YAM-TPM-PCR-SEAL-V1";
+    for (usize i = 0; lbl[i]; i++) buf[pos++] = (u8)lbl[i];
+    buf[pos++] = (u8)(pcr_mask);
+    buf[pos++] = (u8)(pcr_mask >> 8);
+    buf[pos++] = (u8)(pcr_mask >> 16);
+    buf[pos++] = (u8)(pcr_mask >> 24);
+    for (u32 p = 0; p < 16u; p++) {
+        if (pcr_mask & (1u << p)) {
+            memcpy(buf + pos, g_tpm.pcrs[p], 32);
+            pos += 32;
+        }
+    }
+    yam_sha256(buf, pos, out_key);
+    volatile u8 *vp = (volatile u8 *)buf;
+    for (usize i = 0; i < pos; i++) vp[i] = 0;
+}
+
+void tpm2_ek_info(u8 ek_pub_hash_out[32], u8 ak_pub_out[32], u32 *pcr_mask_out) {
+    if (ek_pub_hash_out) {
+        u8 tmp[64];
+        memcpy(tmp, g_tpm.attest_pub, 32);
+        memcpy(tmp + 32, "YAM-EK-V1\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 32);
+        yam_sha256(tmp, 64, ek_pub_hash_out);
+    }
+    if (ak_pub_out) memcpy(ak_pub_out, g_tpm.attest_pub, 32);
+    if (pcr_mask_out) *pcr_mask_out = 0x0000F000u; /* PCR 12..15 */
+}
+
+int tpm2_pcr_seal_key(u32 pcr_mask, const u8 key32[32], u8 blob_out[YAM_TPM_SEALED_KEY_BYTES]) {
+    if (!key32 || !blob_out) return -EINVAL;
+    if (pcr_mask == 0) pcr_mask = 0x0000F000u; /* default PCR 12..15 */
+    u8 seal_k[32];
+    tpm2_derive_pcr_seal_key(pcr_mask, seal_k);
+    blob_out[0] = 'Y'; blob_out[1] = 'T'; blob_out[2] = 'P'; blob_out[3] = 'M';
+    blob_out[4] = (u8)(pcr_mask);
+    blob_out[5] = (u8)(pcr_mask >> 8);
+    blob_out[6] = (u8)(pcr_mask >> 16);
+    blob_out[7] = (u8)(pcr_mask >> 24);
+    u8 nonce[12];
+    memset(nonce, 0, sizeof(nonce));
+    memcpy(nonce, blob_out, 8);
+    /* Layout: hdr[8] | ct[32] | tag[16] | rsv[8] = 64 bytes */
+    yam_aead_seal(seal_k, nonce, blob_out, 8, key32, 32, blob_out + 8, blob_out + 40);
+    memset(blob_out + 56, 0, 8);
+    volatile u8 *vp = (volatile u8 *)seal_k;
+    for (int i = 0; i < 32; i++) vp[i] = 0;
+    return 0;
+}
+
+int tpm2_pcr_unseal_key(const u8 blob_in[YAM_TPM_SEALED_KEY_BYTES], u8 key32_out[32]) {
+    if (!blob_in || !key32_out) return -EINVAL;
+    if (blob_in[0] != 'Y' || blob_in[1] != 'T' || blob_in[2] != 'P' || blob_in[3] != 'M') {
+        return -EINVAL;
+    }
+    u32 pcr_mask = (u32)blob_in[4] | ((u32)blob_in[5] << 8) |
+                   ((u32)blob_in[6] << 16) | ((u32)blob_in[7] << 24);
+    u8 seal_k[32];
+    tpm2_derive_pcr_seal_key(pcr_mask, seal_k);
+    u8 nonce[12];
+    memset(nonce, 0, sizeof(nonce));
+    memcpy(nonce, blob_in, 8);
+    int rc = yam_aead_open(seal_k, nonce, blob_in, 8, blob_in + 8, 32, blob_in + 40, key32_out);
+    volatile u8 *vp = (volatile u8 *)seal_k;
+    for (int i = 0; i < 32; i++) vp[i] = 0;
+    if (rc != 0) {
+        volatile u8 *kp = (volatile u8 *)key32_out;
+        for (int i = 0; i < 32; i++) kp[i] = 0;
+        return -EACCES;
+    }
+    return 0;
+}
 
 void tpm2_self_test(void) {
     if (!g_tpm.present) {

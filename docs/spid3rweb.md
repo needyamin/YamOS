@@ -78,7 +78,7 @@ key_id=0x<8 lowercase hex digits>
 ```
 
 The same bytes are built by `src/security/update_verify.c`
-(`upd_build_canonical`) and `scripts/spid3rweb_manifest.py` (`canonical_bytes`).
+(`upd_build_canonical`) and `scripts/signing/spid3rweb_manifest.py` (`canonical_bytes`).
 A 1-byte change to any signed field or to the signature itself must fail with
 `YAM_UPDATE_ERR_SIG`.
 
@@ -88,7 +88,7 @@ A 1-byte change to any signed field or to the signature itself must fail with
   "SPWB"), public key bytes `164cde3efee9b183f93e93ff2bd8656943b751ad7184bf80f1aed2264fec0a4c`
   (the same Ed25519 root of trust as the YamOS release keyring; the private
   half never lives in the repository).
-- **Build override**: `scripts/ensure_signing_keys.py` emits
+- **Build override**: `scripts/signing/ensure_signing_keys.py` emits
   `YAMOS_BUILD_SPID3RWEB_ED25519_PUBKEY` / `YAMOS_BUILD_SPID3RWEB_KEYID` in
   `build/keys/yamos_build_keys.h` so dev/release builds verify against the
   active build key, exactly like `keyring.c`.
@@ -161,7 +161,7 @@ assets built by a CI job on the repo:
 
 1. `spid3r_web-<version>.tar.gz` — `git archive` of the tagged commit;
 2. `spid3rweb-manifest.json` — generated and signed with
-   `scripts/spid3rweb_manifest.py sign` using the maintainer seed held in CI
+   `scripts/signing/spid3rweb_manifest.py sign` using the maintainer seed held in CI
    secrets (never in the repo), with `commit` = `$GITHUB_SHA` of the tag,
    `tarball_sha256` = SHA-256 of asset 1, `key_id` = the published maintainer
    key, and `tarball_url` pointing at the release asset over `https://`.
@@ -171,7 +171,7 @@ Example job step (in `spid3r_web`'s workflow):
 ```yaml
 - name: Publish signed update manifest
   run: |
-    python3 scripts/spid3rweb_manifest.py sign \
+    python3 scripts/signing/spid3rweb_manifest.py sign \
       --seed-file "$SPID3RWEB_SIGNING_SEED_FILE" \
       --version "${GITHUB_REF_NAME#v}" \
       --commit "$GITHUB_SHA" \
@@ -196,7 +196,7 @@ outside the auto-update path.
   (run by `make check-vendor-lock`) fails if the URL stops being HTTPS, the
   schema/algorithm changes, the hash mismatches, or the C anchor / key id drifts
   from the lockfile without an explicit lockfile update.
-- `make verify-spid3rweb` (`scripts/spid3rweb_probe.py`) compiles
+- `make verify-spid3rweb` (`scripts/probes/platform/spid3rweb_update_probe.py`) compiles
   `scripts/host/update_verify_host.c` against `src/security/update_verify.c` and
   runs the tamper suite: accept valid manifest + tarball; refuse 1-byte sig /
   commit / tarball tamper, wrong key, unknown key id, revoked key, truncated
@@ -287,7 +287,7 @@ Spid3rWeb update state from `GET /api/admin/updates/status` (alias of
 
 ### QEMU verification
 
-`scripts/spid3rweb_qemu_probe.py` (invoked by `make verify-spid3rweb`) boots
+`scripts/probes/platform/spid3rweb_qemu_probe.py` (invoked by `make verify-spid3rweb`) boots
 YamOS against a local HTTPS mirror signed with the active build anchor and
 proves: install v1.0.0 → update v1.1.0 (`.tar.gz` via HTTP `302` redirect and
 `Transfer-Encoding: chunked`) → HTTP `404` returns structured

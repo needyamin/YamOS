@@ -7,6 +7,18 @@
 #include "../lib/string.h"
 #include "../mem/heap.h"
 
+extern void devfs_rng_bytes(u8 *out, usize len);
+
+static u16 dns_rand_u16(void) {
+    u16 v = 0;
+    devfs_rng_bytes((u8 *)&v, sizeof(v));
+    return v;
+}
+
+static u16 dns_rand_sport(void) {
+    return (u16)(16384u + (dns_rand_u16() % (60999u - 16384u + 1u)));
+}
+
 #define DNS_PORT 53
 #define DNS_BUF  512
 
@@ -130,7 +142,9 @@ int dns_resolve(const char *hostname, u32 *ip_out) {
     memset(buf, 0, sizeof(buf));
 
     dns_hdr_t *h = (dns_hdr_t *)buf;
-    h->id      = htons(++g_dns_query_id);
+    g_dns_query_id = dns_rand_u16();
+    if (g_dns_query_id == 0) g_dns_query_id = 0x5A3Cu;
+    h->id      = htons(g_dns_query_id);
     h->flags   = htons(0x0100); /* Standard query, recursion desired */
     h->qdcount = htons(1);
 
@@ -161,8 +175,10 @@ int dns_resolve(const char *hostname, u32 *ip_out) {
     g_dns_result6_valid = false;
     g_dns_done   = false;
 
+    u16 sport = dns_rand_sport();
     int sock = udp_socket();
-    udp_bind(sock, DNS_PORT + 1000);
+    udp_register_callback(sport, dns_callback);
+    udp_bind(sock, sport);
     udp_sendto(sock, buf, query_len, g_net_iface.dns_server, DNS_PORT);
 
     /* Wait for response (up to 3s) */
@@ -170,6 +186,7 @@ int dns_resolve(const char *hostname, u32 *ip_out) {
         if ((i % 1000) == 0) net_poll();
         net_coop_yield((u32)i);
     }
+    udp_unregister_callback(sport, dns_callback);
 
     if (!g_dns_done || !g_dns_result) return -1;
     *ip_out = g_dns_result;
@@ -188,7 +205,9 @@ int dns_resolve_aaaa(const char *hostname, u8 out[16]) {
     memset(buf, 0, sizeof(buf));
 
     dns_hdr_t *h = (dns_hdr_t *)buf;
-    h->id      = htons(++g_dns_query_id);
+    g_dns_query_id = dns_rand_u16();
+    if (g_dns_query_id == 0) g_dns_query_id = 0x7B4Du;
+    h->id      = htons(g_dns_query_id);
     h->flags   = htons(0x0100);
     h->qdcount = htons(1);
 
@@ -213,14 +232,17 @@ int dns_resolve_aaaa(const char *hostname, u8 out[16]) {
     g_dns_result6_valid = false;
     g_dns_done = false;
 
+    u16 sport = dns_rand_sport();
     int sock = udp_socket();
-    udp_bind(sock, DNS_PORT + 1000);
+    udp_register_callback(sport, dns_callback);
+    udp_bind(sock, sport);
     udp_sendto(sock, buf, query_len, g_net_iface.dns_server, DNS_PORT);
 
     for (int i = 0; i < 3000000 && !g_dns_done; i++) {
         if ((i % 1000) == 0) net_poll();
         net_coop_yield((u32)i);
     }
+    udp_unregister_callback(sport, dns_callback);
     if (!g_dns_done || !g_dns_result6_valid) return -1;
     memcpy(out, g_dns_result6, 16);
     return 0;

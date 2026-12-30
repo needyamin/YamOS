@@ -23,7 +23,28 @@
 #include "mbedtls/error.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
+#include "mbedtls/ssl_ticket.h"
 #include "mbedtls/x509_crt.h"
+#include "../../crypto/pqc_fips202.h"
+#include "../../crypto/ml_kem768.h"
+
+#define TLS_OCSP_PATH      "/etc/yamos/ocsp.der"
+#define TLS_TICKET_LIFE_S  3600u
+#define AF_INET6_U         10
+
+/* Strict FIPS/national cipher profile: AEAD-only ECDHE/TLS1.3 (zero CBC/RSA-KEX) */
+static const int g_fips_ciphersuites[] = {
+    MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
+    MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    0
+};
 
 #define TLS_LISTEN_PORT    2323
 #define CONSOLE_BE_PORT    2324
@@ -195,6 +216,28 @@ static mbedtls_ctr_drbg_context g_drbg;
 static mbedtls_ssl_config       g_conf;
 static mbedtls_x509_crt         g_cert;
 static mbedtls_pk_context       g_key;
+static mbedtls_ssl_ticket_context g_tickets;
+static unsigned char            g_ocsp_buf[4096];
+static int                      g_ocsp_len = 0;
+static u64                      g_ticket_last_rot_s = 0;
+static u32                      g_ticket_rotations = 0;
+
+static void tls_maybe_rotate_tickets(void) {
+    u64 now_s = now_ms_u() / 1000ULL;
+    if (g_ticket_last_rot_s == 0 || (now_s - g_ticket_last_rot_s) >= TLS_TICKET_LIFE_S) {
+        unsigned char tname[16];
+        unsigned char tkey[32];
+        size_t o1 = 0, o2 = 0;
+        (void)mbedtls_hardware_poll(NULL, tname, sizeof(tname), &o1);
+        (void)mbedtls_hardware_poll(NULL, tkey, sizeof(tkey), &o2);
+        if (mbedtls_ssl_ticket_rotate(&g_tickets, tname, sizeof(tname),
+                                      tkey, sizeof(tkey), TLS_TICKET_LIFE_S) == 0) {
+            g_ticket_last_rot_s = now_s;
+            g_ticket_rotations++;
+        }
+        explicit_bzero(tkey, sizeof(tkey));
+    }
+}
 
 static int tls_ctx_setup(void) {
     static unsigned char cert_pem[TLS_CRED_MAX];
@@ -210,6 +253,7 @@ static int tls_ctx_setup(void) {
     mbedtls_ssl_config_init(&g_conf);
     mbedtls_x509_crt_init(&g_cert);
     mbedtls_pk_init(&g_key);
+    mbedtls_ssl_ticket_init(&g_tickets);
 
     if (mbedtls_ctr_drbg_seed(&g_drbg, mbedtls_entropy_func, &g_ent,
                               (const unsigned char *)"yamos-ring3-tls", 15) != 0) {
@@ -224,7 +268,25 @@ static int tls_ctx_setup(void) {
     }
     mbedtls_ssl_conf_rng(&g_conf, mbedtls_ctr_drbg_random, &g_drbg);
     mbedtls_ssl_conf_min_tls_version(&g_conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_ciphersuites(&g_conf, g_fips_ciphersuites);
     mbedtls_ssl_conf_authmode(&g_conf, MBEDTLS_SSL_VERIFY_NONE);
+
+    if (mbedtls_ssl_ticket_setup(&g_tickets, mbedtls_ctr_drbg_random, &g_drbg,
+                                 MBEDTLS_CIPHER_AES_256_GCM, TLS_TICKET_LIFE_S) == 0) {
+        mbedtls_ssl_conf_session_tickets_cb(&g_conf,
+                                            mbedtls_ssl_ticket_write,
+                                            mbedtls_ssl_ticket_parse,
+                                            &g_tickets);
+        g_ticket_last_rot_s = now_ms_u() / 1000ULL;
+        g_ticket_rotations = 1;
+    }
+
+    int ofd = open(TLS_OCSP_PATH, 0);
+    if (ofd >= 0) {
+        isize ol = read(ofd, g_ocsp_buf, sizeof(g_ocsp_buf));
+        close(ofd);
+        if (ol > 0) g_ocsp_len = (int)ol;
+    }
 
     int clen = read_file_pem(TLS_CERT_PATH, cert_pem, sizeof(cert_pem));
     int klen = read_file_pem(TLS_KEY_PATH, key_pem, sizeof(key_pem));
@@ -246,6 +308,119 @@ static int tls_ctx_setup(void) {
         return -1;
     }
     return 0;
+}
+
+static int run_client_mode(const char *host, const char *path, const char *out_path) {
+    if (psa_crypto_init() != PSA_SUCCESS) return 1;
+    mbedtls_entropy_context ent;
+    mbedtls_ctr_drbg_context drbg;
+    mbedtls_ssl_config conf;
+    mbedtls_x509_crt ca;
+    mbedtls_ssl_context ssl;
+    mbedtls_entropy_init(&ent);
+    mbedtls_ctr_drbg_init(&drbg);
+    mbedtls_ssl_config_init(&conf);
+    mbedtls_x509_crt_init(&ca);
+    mbedtls_ssl_init(&ssl);
+
+    int rc = 1;
+    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent,
+                              (const unsigned char *)"yamos-r3-cli", 12) != 0) goto out;
+    if (mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT,
+                                    MBEDTLS_SSL_TRANSPORT_STREAM,
+                                    MBEDTLS_SSL_PRESET_DEFAULT) != 0) goto out;
+    mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
+    mbedtls_ssl_conf_min_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_ciphersuites(&conf, g_fips_ciphersuites);
+    {
+        static unsigned char ca_pem[16384];
+        int calen = read_file_pem("/etc/yamos/ca-bundle.pem", ca_pem, sizeof(ca_pem));
+        if (calen > 0 && mbedtls_x509_crt_parse(&ca, ca_pem, (size_t)calen + 1) == 0) {
+            mbedtls_ssl_conf_ca_chain(&conf, &ca, NULL);
+            mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        } else {
+            mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
+        }
+    }
+
+    yam_net_ctl_arg_t dns_arg;
+    memset(&dns_arg, 0, sizeof(dns_arg));
+    strncpy(dns_arg.name, host, sizeof(dns_arg.name) - 1);
+    u32 ip = 0;
+    if (syscall2(SYS_NET_CTL, YAM_NET_CTL_DNS_RESOLVE, (u64)(uintptr_t)&dns_arg) == 0 && dns_arg.out1 != 0) {
+        ip = (u32)dns_arg.out1;
+    } else {
+        u8 ab[4];
+        if (inet_pton(AF_INET_U, host, ab) == 1) {
+            ip = ((u32)ab[0] << 24) | ((u32)ab[1] << 16) | ((u32)ab[2] << 8) | ab[3];
+        }
+    }
+    if (!ip) goto out;
+
+    int fd = (int)syscall3(SYS_SOCKET, AF_INET_U, SOCK_STREAM_U, IPPROTO_TCP_U);
+    if (fd < 0) goto out;
+    sockaddr_in_u_t sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET_U;
+    sa.sin_port = u_htons(443);
+    sa.sin_addr = u_htonl(ip);
+    if (syscall3(SYS_CONNECT, (u64)fd, (u64)(uintptr_t)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        goto out;
+    }
+    syscall3(SYS_FCNTL, (u64)fd, F_SETFL_U, O_NONBLOCK_U);
+    if (mbedtls_ssl_setup(&ssl, &conf) != 0) { close(fd); goto out; }
+    mbedtls_ssl_set_hostname(&ssl, host);
+    mbedtls_ssl_set_bio(&ssl, &fd, bio_send_cb, bio_recv_cb, NULL);
+
+    u64 t0 = now_ms_u();
+    int hr;
+    while ((hr = mbedtls_ssl_handshake(&ssl)) != 0) {
+        if (hr != MBEDTLS_ERR_SSL_WANT_READ && hr != MBEDTLS_ERR_SSL_WANT_WRITE) break;
+        if (now_ms_u() - t0 > 15000ULL) break;
+        syscall1(SYS_SLEEPMS, 2);
+    }
+    if (hr != 0) { close(fd); goto out; }
+
+    char req[512];
+    int rl = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
+    if (rl > 0) {
+        size_t off = 0;
+        while (off < (size_t)rl) {
+            int w = mbedtls_ssl_write(&ssl, (const unsigned char *)req + off, (size_t)rl - off);
+            if (w > 0) off += (size_t)w;
+            else if (w == MBEDTLS_ERR_SSL_WANT_READ || w == MBEDTLS_ERR_SSL_WANT_WRITE) syscall1(SYS_SLEEPMS, 1);
+            else break;
+        }
+    }
+
+    int ofd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC);
+    if (ofd < 0) { close(fd); goto out; }
+    unsigned char buf[2048];
+    for (int iter = 0; iter < 16000; iter++) {
+        int n = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
+        if (n > 0) {
+            (void)write(ofd, buf, (size_t)n);
+        } else if (n == 0 || n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+            break;
+        } else if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            syscall1(SYS_SLEEPMS, 1);
+        } else {
+            break;
+        }
+    }
+    close(ofd);
+    mbedtls_ssl_close_notify(&ssl);
+    close(fd);
+    rc = 0;
+out:
+    mbedtls_ssl_free(&ssl);
+    mbedtls_x509_crt_free(&ca);
+    mbedtls_ssl_config_free(&conf);
+    mbedtls_ctr_drbg_free(&drbg);
+    mbedtls_entropy_free(&ent);
+    return rc;
 }
 
 static void handle_client(int ext_fd) {
@@ -410,11 +585,26 @@ static void handle_client(int ext_fd) {
 }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
-
+    if (argc >= 2 && strcmp(argv[1], "--pqc-selftest") == 0) {
+        int r1 = pqc_fips202_selftest();
+        int r2 = pqc_hybrid_kex_selftest();
+        int r3 = (pqc_kex_policy_check(0, 1) != 0 && pqc_kex_policy_check(1, 1) == 0) ? 0 : -1;
+        int ok = (r1 == 0 && r2 == 0 && r3 == 0);
+        printf("[TLS-WORKER] PQC %s group=X25519MLKEM768 fips202=%d hybrid=%d downgrade_reject=%d\n",
+               ok ? "PASS" : "FAIL", r1 == 0 ? 1 : 0, r2 == 0 ? 1 : 0, r3 == 0 ? 1 : 0);
+        return ok ? 0 : 1;
+    }
+    if (argc >= 5 && strcmp(argv[1], "--client") == 0) {
+        return run_client_mode(argv[2], argv[3], argv[4]);
+    }
     if (tls_ctx_setup() != 0) {
         return 1;
     }
+    /* Seal worker under seccomp after credentials are loaded */
+    (void)syscall1(SYS_SECCOMP_CTL, YAM_SECCOMP_OP_NO_NEW_PRIVS);
+    (void)syscall3(SYS_SECCOMP_CTL, YAM_SECCOMP_OP_APPLY_PROFILE,
+                   YAM_SECCOMP_PROFILE_MTLS_ADMIN, YAM_SECCOMP_ACT_ERRNO);
+    (void)syscall1(SYS_SECCOMP_CTL, YAM_SECCOMP_OP_SEAL);
 
     int srv = (int)syscall3(SYS_SOCKET, AF_INET_U, SOCK_STREAM_U | SOCK_NONBLOCK_U, IPPROTO_TCP_U);
     if (srv < 0) {
@@ -446,10 +636,11 @@ int main(int argc, char **argv) {
         syscall4(SYS_EPOLL_CTL, (u64)ep, EPOLL_CTL_ADD_U, (u64)srv, (u64)(uintptr_t)&ev);
     }
 
-    printf("[TLS-WORKER] unprivileged Ring-3 TLS worker listening on 0.0.0.0:%d -> lo:%d\n",
-           TLS_LISTEN_PORT, CONSOLE_BE_PORT);
+    printf("[TLS-WORKER] unprivileged Ring-3 TLS worker listening on 0.0.0.0:%d -> lo:%d (fips=on tickets=%u ocsp=%d seccomp=sealed)\n",
+           TLS_LISTEN_PORT, CONSOLE_BE_PORT, g_ticket_rotations, g_ocsp_len > 0 ? 1 : 0);
 
     for (;;) {
+        tls_maybe_rotate_tickets();
         int cli = (int)syscall4(SYS_ACCEPT4, (u64)srv, 0, 0, SOCK_NONBLOCK_U);
         if (cli >= 0) {
             handle_client(cli);

@@ -61,7 +61,7 @@ QEMU is `PM1a_CNT_BLK = 0x604`, `len = 2`.
 
 `shutdown` under `qemu -no-shutdown` cannot be distinguished from a hang: the
 guest stops executing either way and QEMU keeps running. So
-`scripts/fb_shutdown_probe.py` (`make verify-fb`) boots **without**
+`scripts/probes/boot/framebuffer_shutdown_probe.py` (`make verify-fb`) boots **without**
 `-no-shutdown` and asserts that QEMU's *process* exits after S5 poweroff.
 
 That is the only honest test of a poweroff.

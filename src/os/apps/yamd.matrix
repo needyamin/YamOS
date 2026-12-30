@@ -111,6 +111,8 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
         "type", "service",
         "exec", "",
         "after", "",
+        "requires", "",
+        "wants", "",
         "listen", "",
         "restart", "on-failure",
         "backoff_ms", 40,
@@ -153,6 +155,8 @@ fn parse_unit_toml(path: string, fallback_name: string) -> map {
         elif k == "type" { u["type"] = v; }
         elif k == "exec" { u["exec"] = v; }
         elif k == "after" { u["after"] = v; }
+        elif k == "requires" { u["requires"] = v; }
+        elif k == "wants" { u["wants"] = v; }
         elif k == "listen" { u["listen"] = v; }
         elif k == "restart" {
             if v == "never" || v == "on-failure" || v == "always" { u["restart"] = v; }
@@ -202,15 +206,13 @@ fn topo_sort_units(units: list) -> list {
         while idx < n {
             if not placed[idx] {
                 let deps_ok = true;
-                let after_str = string(units[idx]["after"]);
-                if after_str != "" {
-                    for dep in after_str.split(",") {
-                        let dname = dep.trim();
-                        if dname == "" { continue; }
-                        let didx = find_unit_idx(units, dname);
-                        if didx >= 0 && not placed[didx] {
-                            deps_ok = false;
-                        }
+                let combined = string(units[idx]["after"]) + "," + string(units[idx]["requires"]);
+                for dep in combined.split(",") {
+                    let dname = dep.trim();
+                    if dname == "" { continue; }
+                    let didx = find_unit_idx(units, dname);
+                    if didx >= 0 && not placed[didx] {
+                        deps_ok = false;
                     }
                 }
                 if deps_ok {
@@ -225,10 +227,17 @@ fn topo_sort_units(units: list) -> list {
         if not progress { break; }
         round = round + 1;
     }
-    // Append any remaining (cycle fallback) cleanly marked
+    // Reject cyclic units explicitly (Kahn's remainder != 0)
     let k = 0;
     while k < n {
-        if not placed[k] { order.push(k); }
+        if not placed[k] {
+            let cyc_name = string(units[k]["name"]);
+            eprint("[YAMD] DAG cycle detected: " + cyc_name + "\n");
+            units[k]["status"] = "failed";
+            units[k]["readiness"] = "cycle";
+            units[k]["enabled"] = false;
+            append_journal(cyc_name, "dag_cycle", "rejected by Kahn topo sort", 0, 0);
+        }
         k = k + 1;
     }
     return order;
@@ -727,7 +736,14 @@ fn cmd_status(argv: list) -> int {
         return 1;
     }
     let st = json_parse(rr.unwrap());
+    let init_svcs = [];
+    let ir = read_file("/run/yamos/init-services.json");
+    if ir.is_ok() {
+        let ij = json_parse(ir.unwrap());
+        if ij.has("services") { init_svcs = ij["services"]; }
+    }
     if has_flag(argv, "--json") {
+        if init_svcs.len() > 0 { st["init_services"] = init_svcs; }
         println(json_stringify(st));
         return 0;
     }
@@ -740,6 +756,14 @@ fn cmd_status(argv: list) -> int {
                 " restart_ms=" + string(u["last_restart_ms"]) + " cg=" + string(u["cg_id"]) +
                 " readiness=" + string(u["readiness"]) + " critical=" + crit_s +
                 " quarantined=" + quar_s);
+    }
+    if init_svcs.len() > 0 {
+        println("PID1 SERVICES:");
+        for s in init_svcs {
+            println("  " + string(s["name"]) + " state=" + string(s["state"]) +
+                    " readiness=" + string(s["readiness"]) + " pid=" + string(s["pid"]) +
+                    " restarts=" + string(s["restarts"]));
+        }
     }
     return 0;
 }

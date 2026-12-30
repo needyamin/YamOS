@@ -19,7 +19,7 @@ COM1 and PS/2 both work. IRQ1 is routed correctly (see
 and `make verify-irq` proves it by typing through QEMU's monitor.
 
 Automated tests still drive the console over the serial port, because that is
-what they can read back deterministically. `scripts/irq_probe.py` is the one
+what they can read back deterministically. `scripts/probes/boot/keyboard_irq_probe.py` is the one
 exception: it exists precisely to exercise the keyboard path, so it uses
 `sendkey` and checks the serial transcript for the echoed command.
 

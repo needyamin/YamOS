@@ -3,6 +3,7 @@
  * ============================================================================ */
 
 #include <nexus/panic.h>
+#include "kdump.h"
 #include "ksyms.h"
 #include "../cpu/idt.h"
 #include "../drivers/video/framebuffer.h"
@@ -108,6 +109,7 @@ NORETURN void kpanic(const char *fmt, ...) {
     lockdep_reset_cpu();
     kprintf_panic_unlock();
     fb_clear(FB_COLOR_DARK_BG);
+    fb_enable_text(true);
     panic_banner();
 
     char buf[512];
@@ -120,7 +122,9 @@ NORETURN void kpanic(const char *fmt, ...) {
 
     u64 rbp = 0;
     __asm__ volatile ("mov %%rbp, %0" : "=r"(rbp));
-    panic_print_backtrace((u64)(uintptr_t)__builtin_return_address(0), rbp);
+    u64 ret_rip = (u64)(uintptr_t)__builtin_return_address(0);
+    panic_print_backtrace(ret_rip, rbp);
+    kdump_capture(NULL, buf, ret_rip, rbp);
 
     kprintf_color(0xFFFF8833, "\n  System halted. Please restart your machine.\n");
 
@@ -134,6 +138,8 @@ NORETURN void kpanic_with_frame(const interrupt_frame_t *frame, const char *fmt,
     lockdep_set_enabled(false);
     lockdep_reset_cpu();
     kprintf_panic_unlock();
+    fb_clear(FB_COLOR_DARK_BG);
+    fb_enable_text(true);
     panic_banner();
 
     char buf[512];
@@ -144,6 +150,7 @@ NORETURN void kpanic_with_frame(const interrupt_frame_t *frame, const char *fmt,
 
     kprintf_color(0xFFFF3333, "%s\n", buf);
     panic_print_frame(frame);
+    kdump_capture(frame, buf, frame ? frame->rip : 0, frame ? frame->rbp : 0);
     kprintf_color(0xFFFF8833, "\n  System halted. Please restart your machine.\n");
 
     for (;;) {

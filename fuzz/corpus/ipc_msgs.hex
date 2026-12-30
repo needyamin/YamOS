@@ -1,0 +1,4 @@
+# IPC channel malformed message corpus
+00000000
+ffffffffdeadbeef
+0102030405060708090a0b0c0d0e0f10

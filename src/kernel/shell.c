@@ -2824,6 +2824,9 @@ static void parse_command_inner(char *cmd) {
         cmd_service(cmd + 8);
     } else if (strcmp(cmd, "fault-test") == 0) {
         yamos_deliberate_pf_test();
+    } else if (strcmp(cmd, "kdump-test") == 0) {
+        extern void kdump_trigger_test_panic(void);
+        kdump_trigger_test_panic();
     } else if (strcmp(cmd, "clock") == 0) {
         cmd_clock();
     } else if (strcmp(cmd, "hypervisor") == 0) {

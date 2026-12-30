@@ -905,7 +905,7 @@ u64 pmm_alloc_pages_zone(u64 count, mem_zone_type_t zone) {
 void pmm_free_order(u64 phys_addr, u8 order) {
     if (!phys_addr && !pmm_pfn_valid(0)) return;
     page_t *pg = pmm_get_page(phys_addr);
-    if (!pg || (pg->flags & PAGE_FLAG_RESERVED)) return;
+    if (!pg || (pg->flags & (PAGE_FLAG_RESERVED | PAGE_FLAG_HWPOISON))) return;
 
     for (;;) {
         u32 rc = __atomic_load_n(&pg->refcount, __ATOMIC_ACQUIRE);
@@ -1260,6 +1260,77 @@ bool pmm_audit_zones(void) {
 }
 
 /* ---- Self-Test ---- */
+
+static volatile u64 g_poisoned_pages = 0;
+
+u64 pmm_poisoned_page_count(void) {
+    return __atomic_load_n(&g_poisoned_pages, __ATOMIC_RELAXED);
+}
+
+/* Remove a single 4 KiB page from allocator circulation permanently.
+ * If the page is currently sitting on a buddy free list (possibly inside a
+ * larger order block), split down to order 0 and isolate the target page. */
+int pmm_offline_page(u64 phys_addr, bool hard) {
+    u64 pfn = phys_addr >> PAGE_SHIFT;
+    if (!pmm_pfn_valid(pfn)) return -1;
+    page_t *pg = pfn_to_page(pfn);
+    if (pg->flags & PAGE_FLAG_HWPOISON) return 0;
+
+    /* Flush PCP caches so a free copy isn't lingering in another bucket */
+    pmm_drain_all_pcp();
+
+    mem_zone_type_t z = (mem_zone_type_t)(pg->zone < ZONE_COUNT ? pg->zone : ZONE_DMA32);
+    u64 f = spin_lock_irqsave(&zone_locks[z]);
+    if (pg->flags & PAGE_FLAG_HWPOISON) {
+        spin_unlock_irqrestore(&zone_locks[z], f);
+        return 0;
+    }
+
+    /* Check if target page lies inside a free buddy block of any order */
+    for (u8 ord = 0; ord <= BUDDY_MAX_ORDER; ord++) {
+        u64 head_pfn = pfn & ~((1ULL << ord) - 1ULL);
+        page_t *head = pfn_to_page(head_pfn);
+        if (head->lru_state == PAGE_LRU_BUDDY && head->order == ord) {
+            buddy_list_remove(z, ord, head);
+            u64 cur_pfn = head_pfn;
+            u8 cur_ord = ord;
+            while (cur_ord > 0) {
+                cur_ord--;
+                u64 half = 1ULL << cur_ord;
+                if (pfn < cur_pfn + half) {
+                    page_t *right = pfn_to_page(cur_pfn + half);
+                    right->flags = 0;
+                    right->refcount = 0;
+                    right->zone = (u16)z;
+                    buddy_list_push(z, cur_ord, right);
+                } else {
+                    page_t *left = pfn_to_page(cur_pfn);
+                    left->flags = 0;
+                    left->refcount = 0;
+                    left->zone = (u16)z;
+                    buddy_list_push(z, cur_ord, left);
+                    cur_pfn += half;
+                }
+            }
+            if (zones[z].buddy_free_pages > 0) zones[z].buddy_free_pages--;
+            if (zones[z].free_pages > 0) zones[z].free_pages--;
+            head = pfn_to_page(pfn);
+            head->lru_state = PAGE_LRU_NONE;
+            head->lru_next = NULL;
+            head->lru_prev = NULL;
+            break;
+        }
+    }
+
+    pg->flags |= PAGE_FLAG_HWPOISON | PAGE_FLAG_RESERVED;
+    __atomic_fetch_add(&g_poisoned_pages, 1ULL, __ATOMIC_RELAXED);
+    spin_unlock_irqrestore(&zone_locks[z], f);
+    kprintf("[RAS-PMM] offlined %s bad page phys=0x%lx pfn=%lu total_poisoned=%lu\n",
+            hard ? "hard(UE)" : "soft(CE)",
+            (unsigned long)(pfn << PAGE_SHIFT), (unsigned long)pfn,
+            (unsigned long)pmm_poisoned_page_count());
+    return 0;
+}
 
 void pmm_self_test(void) {
     kprintf_color(0xFFFFDD00, "\n[PMM] === Sparse vmemmap + Buddy + PCP Self-Test ===\n");

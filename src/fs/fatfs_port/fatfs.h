@@ -33,6 +33,7 @@ typedef struct {
 typedef struct {
     u32  first_cluster;  /* inode for stat; a path hash, not the FAT cluster */
     u32  file_size;
+    i64  mtime;          /* Unix epoch seconds decoded from FAT fdate/ftime */
     bool is_dir;
     char name[256];      /* FF_MAX_LFN is 255 */
 } fatfs_fileinfo_t;
@@ -64,5 +65,7 @@ int  fatfs_readdir(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *out, in
 int  fatfs_readdir_index(fatfs_vol_t *vol, const char *path, u32 index,
                          fatfs_fileinfo_t *out, u32 *total_out);
 bool fatfs_dir_has_entry(fatfs_vol_t *vol, const char *path, const char *name);
+bool fatfs_statvfs(fatfs_vol_t *vol, u64 *bsize_out, u64 *blocks_out, u64 *bfree_out);
+bool fatfs_utimens(fatfs_vol_t *vol, const char *path, i64 mtime_sec);
 
 #endif /* _FS_FATFS_H */

@@ -550,6 +550,7 @@ task_t *sched_spawn(const char *name, void (*entry)(void *), void *arg, u8 prio)
     if (!t) return NULL;
 
     memset(t, 0, sizeof(*t));
+    mac_default_system_label(&t->mac_label);
     t->graph_node = TASK_GRAPH_NODE_INVALID;
     t->id = __atomic_fetch_add(&next_id, 1, __ATOMIC_RELAXED);
     t->prio = (prio < SCHED_PRIO_LEVELS) ? prio : SCHED_PRIO_LEVELS - 1;
@@ -1730,6 +1731,7 @@ i64 sys_fork(u64 syscall_resume_rsp) {
         return -1;
     }
     child->sec_flags = parent->sec_flags;
+    child->mac_label = parent->mac_label;
     child->jit_cap_edge = 0;
     memset(child->cap_edges, 0, sizeof(child->cap_edges));
     yamgraph_inherit_caps(child, parent);
@@ -1827,6 +1829,80 @@ i64 sched_waitpid(i64 pid, i32 *status, u32 options) {
         }
         /* No zombie child found — sleep and try again */
         if (options & 1) return 0; /* WNOHANG-compatible first slice */
+        task_sleep_ms(10);
+    }
+}
+
+static bool waitid_matches(task_t *cur, task_t *c, int idtype, u64 id) {
+    if (!cur || !c || c->parent != cur) return false;
+    if (idtype == YAM_P_ALL) return true;
+    if (idtype == YAM_P_PID) {
+        if (cur->pid_ns_id > 0) return (c->pid_ns_id == cur->pid_ns_id && c->vpid == id);
+        return (c->id == id);
+    }
+    if (idtype == YAM_P_PGID) {
+        u64 target_pgid = (id == 0) ? (cur->pgid ? cur->pgid : cur->id) : id;
+        return (c->pgid == target_pgid);
+    }
+    return false;
+}
+
+i64 sched_waitid(int idtype, u64 id, yam_waitid_info_t *info, u32 options) {
+    task_t *cur = sched_current();
+    if (!cur) return -3; /* -ESRCH */
+    if (idtype != YAM_P_ALL && idtype != YAM_P_PID && idtype != YAM_P_PGID) return -22; /* -EINVAL */
+    if (!(options & YAM_WEXITED)) return -22;
+
+    for (;;) {
+        task_t *reaped = NULL;
+        yam_waitid_info_t out;
+        memset(&out, 0, sizeof(out));
+        bool any_match = false;
+        bool found_zombie = false;
+
+        u64 tf = spin_lock_irqsave(&g_task_tree_lock);
+        for (task_t *child = cur->children_head; child; child = child->sibling_next) {
+            if (!waitid_matches(cur, child, idtype, id)) continue;
+            any_match = true;
+            if (child->state == TASK_ZOMBIE || child->state == TASK_DEAD) {
+                found_zombie = true;
+                out.si_signo = SIGCHLD;
+                out.si_errno = 0;
+                out.si_code = (child->signal_pending & (1u << SIGKILL)) ? YAM_CLD_KILLED : YAM_CLD_EXITED;
+                out.si_pid = (cur->pid_ns_id > 0 && child->pid_ns_id == cur->pid_ns_id && child->vpid > 0)
+                             ? (i64)child->vpid : (i64)child->id;
+                out.si_uid = child->uid;
+                out.si_status = child->exit_code & 0xFF;
+                if (!(options & YAM_WNOWAIT)) {
+                    child->state = TASK_DEAD;
+                    sched_unlink_from_parent_locked(child);
+                    sched_tg_unlink_locked(child);
+                    sched_pid_unregister_locked(child);
+                    reaped = child;
+                }
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_task_tree_lock, tf);
+
+        if (found_zombie) {
+            if (reaped) {
+                while (__atomic_load_n(&reaped->on_cpu, __ATOMIC_ACQUIRE) != 0) {
+                    __asm__ volatile ("pause");
+                }
+                sched_drop_task_count(reaped);
+                bool owns_mm = (reaped->mm != NULL);
+                __atomic_fetch_add(&lifetime_tasks_reaped, 1, __ATOMIC_RELAXED);
+                sched_destroy_task_resources(reaped, owns_mm, true, true);
+            }
+            if (info) *info = out;
+            return 0;
+        }
+        if (!any_match) return -10; /* -ECHILD */
+        if (options & YAM_WNOHANG) {
+            if (info) memset(info, 0, sizeof(*info));
+            return 0;
+        }
         task_sleep_ms(10);
     }
 }
@@ -2119,6 +2195,7 @@ task_t *sched_thread_create(const char *name, u64 entry, u64 stack_top, u64 arg,
         return NULL;
     }
     child->sec_flags = parent->sec_flags;
+    child->mac_label = parent->mac_label;
     child->jit_cap_edge = 0;
     memset(child->cap_edges, 0, sizeof(child->cap_edges));
 

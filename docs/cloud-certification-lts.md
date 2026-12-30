@@ -18,7 +18,7 @@ YamOS `1.0.0-LTS` (`YAMOS_VERSION`) is hardened for production cloud hypervisors
 
 ## Reproducible Cloud Image Pipeline
 
-`make cloud-images` invokes `scripts/cloud_images/build_cloud_images.py` to emit deterministic GPT + Limine BIOS/UEFI + FAT32 ESP + YamFS Part 3 images with Ed25519-signed `SHA256SUMS`:
+`make cloud-images` invokes `scripts/release/build_cloud_images.py` to emit deterministic GPT + Limine BIOS/UEFI + FAT32 ESP + YamFS Part 3 images with Ed25519-signed `SHA256SUMS`:
 
 | Target | Output Artifacts | Verified Local Boot Bus |
 | --- | --- | --- |
@@ -38,6 +38,6 @@ External cloud account uploads (`aws ec2 import-image`, `gcloud compute images i
 ## `1.0.0-LTS`, Bit-for-Bit Reproducibility & Signed SBOMs
 
 - **Release version**: `YAMOS_VERSION` set to `"1.0.0-LTS"` in `src/include/yamos_version.h`.
-- **Reproducible builds** (`Makefile`, `limine.conf`, `scripts/verify_reproducible.py`, `make verify-reproducible`): pins `SOURCE_DATE_EPOCH ?= 1766400000`, `-frandom-seed`, `-fdebug-prefix-map`, FAT32 directory/VolID timestamps, and `xorriso --modification-date`.
-- **Signed SBOMs** (`scripts/generate_sbom.py`, `make sbom`): generates Ed25519-signed SPDX 2.3 (`build/sbom/yamos-1.0.0-lts.spdx.json`) and CycloneDX 1.5 (`build/sbom/yamos-1.0.0-lts.cdx.json`) manifests.
+- **Reproducible builds** (`Makefile`, `limine.conf`, `scripts/release/verify_reproducible.py`, `make verify-reproducible`): pins `SOURCE_DATE_EPOCH ?= 1766400000`, `-frandom-seed`, `-fdebug-prefix-map`, FAT32 directory/VolID timestamps, and `xorriso --modification-date`.
+- **Signed SBOMs** (`scripts/release/generate_sbom.py`, `make sbom`): generates Ed25519-signed SPDX 2.3 (`build/sbom/yamos-1.0.0-lts.spdx.json`) and CycloneDX 1.5 (`build/sbom/yamos-1.0.0-lts.cdx.json`) manifests.
 - **Gate (`make verify-lts`)**: 10-probe end-to-end verification across clean QEMU boots.

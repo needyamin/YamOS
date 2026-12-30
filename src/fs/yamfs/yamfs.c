@@ -4,6 +4,8 @@
  * functions in src/kernel/yamfs_engine.matrix (CRC32C, LZ4, SB/block seal).
  * ============================================================================ */
 #include "yamfs.h"
+#include "../../drivers/crypto/tpm2.h"
+#include "../../crypto/aes_gcm_siv.h"
 #include "../../cpu/tsc.h"
 #include "../../drivers/timer/rtc.h"
 #include "../../lib/kprintf.h"
@@ -13,6 +15,7 @@
 #include "../../mem/pmm.h"
 #include "../../mem/vmm.h"
 #include "../../security/keyring.h"
+#include <nexus/errno.h>
 
 extern void kpanic(const char *msg);
 
@@ -148,9 +151,20 @@ typedef struct PACKED {
 _Static_assert(sizeof(yamfs_bmp_index_t) == YAMFS_BLOCK_SIZE, "bmp index must be 4096 B");
 _Static_assert(sizeof(yamfs_snap_blk_t) == YAMFS_BLOCK_SIZE, "snap blk must be 4096 B");
 
-#define YAMFS_POOL_MAX_DEVS 4
+#define YAMFS_POOL_MAX_DEVS    8
 #define YAMFS_POOL_FLAG_MIRROR (1ULL << 8)
 #define YAMFS_POOL_FLAG_RAIDZ  (1ULL << 9)
+#define YAMFS_POOL_FLAG_RAIDZ2 (1ULL << 10)
+#define YAMFS_POOL_FLAG_RAIDZ3 (1ULL << 11)
+#define YAMFS_POOL_FLAG_RAID10 (1ULL << 12)
+
+typedef struct {
+    char prefix[64];
+    u64  limit_bytes;
+    u64  reserve_bytes;
+    u64  used_bytes;
+    bool active;
+} yamfs_quota_t;
 
 typedef struct {
     block_device_t *dev;
@@ -161,12 +175,14 @@ typedef struct {
 
 struct yamfs_vol {
     block_device_t    *dev;
+    block_device_t    *hot_spare;
     yamfs_pool_member_t members[YAMFS_POOL_MAX_DEVS];
     u32                member_count;
-    u32                pool_mode; /* YAMFS_POOL_SINGLE/MIRROR/RAIDZ */
+    u32                pool_mode; /* YAMFS_POOL_SINGLE/MIRROR/RAIDZ/RAIDZ2/RAIDZ3/RAID10 */
     u64                pool_degraded_reads;
     u64                pool_repairs;
     u64                pool_errors;
+    u64                scrub_runs;
     u64                part_start_lba;
     u64                part_sectors;
     u32                sec_per_blk;
@@ -183,7 +199,10 @@ struct yamfs_vol {
     u8                *pre_tx_bmp;
     u8                *snap_pin_bmp;
     yamfs_snap_entry_t snaps[YAMFS_MAX_SNAPSHOTS];
+    i64                snap_worm_until[YAMFS_MAX_SNAPSHOTS];
+    bool               snap_worm_locked[YAMFS_MAX_SNAPSHOTS];
     u32                snap_count;
+    yamfs_quota_t      quotas[YAMFS_MAX_QUOTAS];
     u64                crc_errors;
     u64                lz4_saved_bytes;
     u64                alloc_cursor;
@@ -238,78 +257,363 @@ static bool yamfs_member_write(yamfs_vol_t *v, u32 idx, u64 blk, const void *buf
     return m->dev->write(m->dev, lba, v->sec_per_blk, buf) == 0;
 }
 
-static bool yamfs_raidz_read_blk(yamfs_vol_t *v, u64 blk, void *buf) {
-    u32 n = v->member_count;
-    u32 data = n - 1u;
-    u64 stripe = blk / data;
-    u32 idx = (u32)(blk % data);
-    if (yamfs_member_read(v, idx, stripe, buf)) return true;
-    if (v->members[idx].online) { v->members[idx].online = false; v->pool_errors++; }
-    u8 *tmp = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
-    if (!tmp) return false;
-    u8 *out = (u8 *)buf;
-    memset(out, 0, YAMFS_BLOCK_SIZE);
-    for (u32 j = 0; j < data; j++) {
-        if (j == idx) continue;
-        if (!yamfs_member_read(v, j, stripe, tmp)) {
-            if (v->members[j].online) { v->members[j].online = false; v->pool_errors++; }
-            kfree(tmp);
-            return false;
+/* ---- Phase 5: GF(256) Reed-Solomon engine (primitive poly 0x11D, g=2) ---- */
+static u8   g_gf_exp[512];
+static u8   g_gf_log[256];
+static bool g_gf_ready = false;
+
+static void gf_init(void) {
+    if (g_gf_ready) return;
+    u32 x = 1u;
+    for (u32 i = 0; i < 255u; i++) {
+        g_gf_exp[i] = (u8)x;
+        g_gf_log[x] = (u8)i;
+        x <<= 1;
+        if (x & 0x100u) x ^= 0x11Du;
+    }
+    for (u32 i = 255u; i < 512u; i++) g_gf_exp[i] = g_gf_exp[i - 255u];
+    g_gf_log[0] = 0;
+    g_gf_ready = true;
+}
+
+static inline u8 gf_mul(u8 a, u8 b) {
+    if (a == 0 || b == 0) return 0;
+    return g_gf_exp[(u32)g_gf_log[a] + (u32)g_gf_log[b]];
+}
+
+static inline u8 gf_inv(u8 a) {
+    if (a == 0) return 0;
+    return g_gf_exp[255u - (u32)g_gf_log[a]];
+}
+
+static inline u8 gf_pow2(u32 e) {
+    return g_gf_exp[e % 255u];
+}
+
+static inline bool yamfs_mode_is_raidz(u32 mode) {
+    return mode == YAMFS_POOL_RAIDZ || mode == YAMFS_POOL_RAIDZ2 || mode == YAMFS_POOL_RAIDZ3;
+}
+
+static inline u32 yamfs_raidz_parity_count(u32 mode) {
+    if (mode == YAMFS_POOL_RAIDZ3) return 3u;
+    if (mode == YAMFS_POOL_RAIDZ2) return 2u;
+    if (mode == YAMFS_POOL_RAIDZ)  return 1u;
+    return 0u;
+}
+
+static inline u32 yamfs_pool_min_devs(u32 mode) {
+    if (mode == YAMFS_POOL_RAIDZ3) return 5u;
+    if (mode == YAMFS_POOL_RAIDZ2) return 4u;
+    if (mode == YAMFS_POOL_RAIDZ)  return 3u;
+    if (mode == YAMFS_POOL_RAID10) return 4u;
+    return 2u;
+}
+
+static const char *yamfs_pool_mode_name(u32 mode) {
+    switch (mode) {
+    case YAMFS_POOL_MIRROR: return "mirror";
+    case YAMFS_POOL_RAIDZ:  return "raidz";
+    case YAMFS_POOL_RAIDZ2: return "raidz2";
+    case YAMFS_POOL_RAIDZ3: return "raidz3";
+    case YAMFS_POOL_RAID10: return "raid10";
+    default:                return "single";
+    }
+}
+
+static bool gf_inv3x3(const u8 m[3][3], u8 inv[3][3]) {
+    u8 a[3][6];
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+            a[r][c] = m[r][c];
+            a[r][c + 3] = (r == c) ? 1u : 0u;
         }
-        for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) out[k] ^= tmp[k];
     }
-    if (!yamfs_member_read(v, data, stripe, tmp)) {
-        if (v->members[data].online) { v->members[data].online = false; v->pool_errors++; }
-        kfree(tmp);
-        return false;
+    for (int col = 0; col < 3; col++) {
+        int piv = -1;
+        for (int r = col; r < 3; r++) {
+            if (a[r][col] != 0) { piv = r; break; }
+        }
+        if (piv < 0) return false;
+        if (piv != col) {
+            for (int c = 0; c < 6; c++) { u8 t = a[col][c]; a[col][c] = a[piv][c]; a[piv][c] = t; }
+        }
+        u8 sc = gf_inv(a[col][col]);
+        for (int c = 0; c < 6; c++) a[col][c] = gf_mul(a[col][c], sc);
+        for (int r = 0; r < 3; r++) {
+            if (r == col || a[r][col] == 0) continue;
+            u8 f = a[r][col];
+            for (int c = 0; c < 6; c++) a[r][c] ^= gf_mul(f, a[col][c]);
+        }
     }
-    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) out[k] ^= tmp[k];
-    kfree(tmp);
-    v->pool_degraded_reads++;
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) inv[r][c] = a[r][c + 3];
     return true;
 }
 
-static bool yamfs_raidz_write_blk(yamfs_vol_t *v, u64 blk, const void *buf) {
+static void gf_xor_scale(u8 *dst, const u8 *src, u8 coeff) {
+    if (coeff == 0) return;
+    if (coeff == 1u) {
+        for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) dst[k] ^= src[k];
+        return;
+    }
+    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) dst[k] ^= gf_mul(src[k], coeff);
+}
+
+static void yamfs_rs_solve2(u32 a, u32 b, const u8 *s0, const u8 *s1, u8 *out_a, u8 *out_b) {
+    gf_init();
+    u8 ga = gf_pow2(a);
+    u8 gb = gf_pow2(b);
+    u8 inv_d = gf_inv((u8)(ga ^ gb));
+    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) {
+        u8 num = (u8)(s1[k] ^ gf_mul(ga, s0[k]));
+        u8 db = gf_mul(num, inv_d);
+        out_b[k] = db;
+        out_a[k] = (u8)(s0[k] ^ db);
+    }
+}
+
+static bool yamfs_rs_solve3(u32 a, u32 b, u32 c,
+                            const u8 *s0, const u8 *s1, const u8 *s2,
+                            u8 *out_a, u8 *out_b, u8 *out_c) {
+    gf_init();
+    u8 ga = gf_pow2(a), gb = gf_pow2(b), gc = gf_pow2(c);
+    u8 m[3][3] = {
+        { 1u, 1u, 1u },
+        { ga, gb, gc },
+        { gf_mul(ga, ga), gf_mul(gb, gb), gf_mul(gc, gc) },
+    };
+    u8 inv[3][3];
+    if (!gf_inv3x3(m, inv)) return false;
+    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) {
+        u8 v0 = s0[k], v1 = s1[k], v2 = s2[k];
+        out_a[k] = (u8)(gf_mul(inv[0][0], v0) ^ gf_mul(inv[0][1], v1) ^ gf_mul(inv[0][2], v2));
+        out_b[k] = (u8)(gf_mul(inv[1][0], v0) ^ gf_mul(inv[1][1], v1) ^ gf_mul(inv[1][2], v2));
+        out_c[k] = (u8)(gf_mul(inv[2][0], v0) ^ gf_mul(inv[2][1], v1) ^ gf_mul(inv[2][2], v2));
+    }
+    return true;
+}
+
+static bool yamfs_rs_reconstruct_stripe(u32 data, u32 pcount,
+                                        u8 **data_bufs, bool *okd,
+                                        u8 **par_bufs, const bool *okp) {
+    gf_init();
+    u32 miss[3];
+    u32 nmiss = 0;
+    for (u32 j = 0; j < data; j++) {
+        if (!okd[j]) {
+            if (nmiss >= pcount || nmiss >= 3u) return false;
+            miss[nmiss++] = j;
+        }
+    }
+    if (nmiss == 0) return true;
+    u8 *s0 = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *s1 = (pcount >= 2) ? (u8 *)kmalloc(YAMFS_BLOCK_SIZE) : NULL;
+    u8 *s2 = (pcount >= 3) ? (u8 *)kmalloc(YAMFS_BLOCK_SIZE) : NULL;
+    if (!s0 || (pcount >= 2 && !s1) || (pcount >= 3 && !s2)) {
+        if (s0) kfree(s0);
+        if (s1) kfree(s1);
+        if (s2) kfree(s2);
+        return false;
+    }
+    bool ok = false;
+    if (nmiss == 1) {
+        u32 a = miss[0];
+        if (okp[0]) {
+            memcpy(s0, par_bufs[0], YAMFS_BLOCK_SIZE);
+            for (u32 j = 0; j < data; j++) if (j != a) gf_xor_scale(s0, data_bufs[j], 1u);
+            memcpy(data_bufs[a], s0, YAMFS_BLOCK_SIZE);
+            okd[a] = true;
+            ok = true;
+        } else if (pcount >= 2 && okp[1] && s1) {
+            memcpy(s1, par_bufs[1], YAMFS_BLOCK_SIZE);
+            for (u32 j = 0; j < data; j++) if (j != a) gf_xor_scale(s1, data_bufs[j], gf_pow2(j));
+            u8 ig = gf_inv(gf_pow2(a));
+            for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) data_bufs[a][k] = gf_mul(s1[k], ig);
+            okd[a] = true;
+            ok = true;
+        } else if (pcount >= 3 && okp[2] && s2) {
+            memcpy(s2, par_bufs[2], YAMFS_BLOCK_SIZE);
+            for (u32 j = 0; j < data; j++) if (j != a) gf_xor_scale(s2, data_bufs[j], gf_pow2(2u * j));
+            u8 ig = gf_inv(gf_pow2(2u * a));
+            for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) data_bufs[a][k] = gf_mul(s2[k], ig);
+            okd[a] = true;
+            ok = true;
+        }
+    } else if (nmiss == 2 && pcount >= 2 && okp[0] && okp[1] && s1) {
+        u32 a = miss[0], b = miss[1];
+        memcpy(s0, par_bufs[0], YAMFS_BLOCK_SIZE);
+        memcpy(s1, par_bufs[1], YAMFS_BLOCK_SIZE);
+        for (u32 j = 0; j < data; j++) {
+            if (j == a || j == b) continue;
+            gf_xor_scale(s0, data_bufs[j], 1u);
+            gf_xor_scale(s1, data_bufs[j], gf_pow2(j));
+        }
+        yamfs_rs_solve2(a, b, s0, s1, data_bufs[a], data_bufs[b]);
+        okd[a] = true;
+        okd[b] = true;
+        ok = true;
+    } else if (nmiss == 3 && pcount >= 3 && okp[0] && okp[1] && okp[2] && s1 && s2) {
+        u32 a = miss[0], b = miss[1], c = miss[2];
+        memcpy(s0, par_bufs[0], YAMFS_BLOCK_SIZE);
+        memcpy(s1, par_bufs[1], YAMFS_BLOCK_SIZE);
+        memcpy(s2, par_bufs[2], YAMFS_BLOCK_SIZE);
+        for (u32 j = 0; j < data; j++) {
+            if (j == a || j == b || j == c) continue;
+            gf_xor_scale(s0, data_bufs[j], 1u);
+            gf_xor_scale(s1, data_bufs[j], gf_pow2(j));
+            gf_xor_scale(s2, data_bufs[j], gf_pow2(2u * j));
+        }
+        ok = yamfs_rs_solve3(a, b, c, s0, s1, s2, data_bufs[a], data_bufs[b], data_bufs[c]);
+        if (ok) { okd[a] = true; okd[b] = true; okd[c] = true; }
+    }
+    kfree(s0);
+    if (s1) kfree(s1);
+    if (s2) kfree(s2);
+    return ok;
+}
+
+static bool yamfs_raidz_read_stripe_slot(yamfs_vol_t *v, u64 stripe, u32 target_idx, void *buf) {
     u32 n = v->member_count;
-    u32 data = n - 1u;
+    u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+    u32 data = n - pcount;
+    if (target_idx >= data) return false;
+    if (yamfs_member_read(v, target_idx, stripe, buf)) return true;
+    if (v->members[target_idx].online) {
+        v->members[target_idx].online = false;
+        v->pool_errors++;
+    }
+    u8 *dbufs[YAMFS_POOL_MAX_DEVS];
+    u8 *pbufs[3] = { NULL, NULL, NULL };
+    bool okd[YAMFS_POOL_MAX_DEVS];
+    bool okp[3] = { false, false, false };
+    memset(dbufs, 0, sizeof(dbufs));
+    memset(okd, 0, sizeof(okd));
+    bool alloc_ok = true;
+    for (u32 j = 0; j < data; j++) {
+        dbufs[j] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        if (!dbufs[j]) alloc_ok = false;
+    }
+    for (u32 p = 0; p < pcount; p++) {
+        pbufs[p] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        if (!pbufs[p]) alloc_ok = false;
+    }
+    bool ok = false;
+    if (alloc_ok) {
+        for (u32 j = 0; j < data; j++) {
+            if (j == target_idx) { okd[j] = false; continue; }
+            u64 b = stripe * data + j;
+            if (b >= v->total_blocks) { memset(dbufs[j], 0, YAMFS_BLOCK_SIZE); okd[j] = true; continue; }
+            okd[j] = yamfs_member_read(v, j, stripe, dbufs[j]);
+            if (!okd[j] && v->members[j].online) { v->members[j].online = false; v->pool_errors++; }
+        }
+        for (u32 p = 0; p < pcount; p++) {
+            okp[p] = yamfs_member_read(v, data + p, stripe, pbufs[p]);
+            if (!okp[p] && v->members[data + p].online) {
+                v->members[data + p].online = false;
+                v->pool_errors++;
+            }
+        }
+        ok = yamfs_rs_reconstruct_stripe(data, pcount, dbufs, okd, pbufs, okp);
+        if (ok) {
+            memcpy(buf, dbufs[target_idx], YAMFS_BLOCK_SIZE);
+            v->pool_degraded_reads++;
+        }
+    }
+    for (u32 j = 0; j < data; j++) if (dbufs[j]) kfree(dbufs[j]);
+    for (u32 p = 0; p < pcount; p++) if (pbufs[p]) kfree(pbufs[p]);
+    return ok;
+}
+
+static bool yamfs_raidz_read_blk(yamfs_vol_t *v, u64 blk, void *buf) {
+    u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+    u32 data = v->member_count - pcount;
+    return yamfs_raidz_read_stripe_slot(v, blk / data, (u32)(blk % data), buf);
+}
+
+static bool yamfs_raidz_write_blk(yamfs_vol_t *v, u64 blk, const void *buf) {
+    gf_init();
+    u32 n = v->member_count;
+    u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+    u32 data = n - pcount;
     u64 stripe = blk / data;
     u32 idx = (u32)(blk % data);
-    u8 *parity = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+
+    u8 *pbufs[3] = { NULL, NULL, NULL };
     u8 *tmp = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
-    if (!parity || !tmp) {
-        if (parity) kfree(parity);
+    bool alloc_ok = (tmp != NULL);
+    for (u32 p = 0; p < pcount; p++) {
+        pbufs[p] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        if (!pbufs[p]) alloc_ok = false;
+    }
+    if (!alloc_ok) {
         if (tmp) kfree(tmp);
+        for (u32 p = 0; p < pcount; p++) if (pbufs[p]) kfree(pbufs[p]);
         return false;
     }
-    memcpy(parity, buf, YAMFS_BLOCK_SIZE);
+    for (u32 p = 0; p < pcount; p++) memset(pbufs[p], 0, YAMFS_BLOCK_SIZE);
+
+    bool sib_ok = true;
     for (u32 j = 0; j < data; j++) {
-        if (j == idx) continue;
-        if (!yamfs_member_read(v, j, stripe, tmp)) {
-            if (v->members[j].online) { v->members[j].online = false; v->pool_errors++; }
-            kfree(parity); kfree(tmp);
-            return false; /* degraded RAID-Z writes require a rebuild first */
+        const u8 *src = NULL;
+        if (j == idx) {
+            src = (const u8 *)buf;
+        } else {
+            u64 sb = stripe * data + j;
+            if (sb >= v->total_blocks) {
+                memset(tmp, 0, YAMFS_BLOCK_SIZE);
+            } else if (!yamfs_raidz_read_stripe_slot(v, stripe, j, tmp)) {
+                sib_ok = false;
+                break;
+            }
+            src = tmp;
         }
-        for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) parity[k] ^= tmp[k];
+        gf_xor_scale(pbufs[0], src, 1u);
+        if (pcount >= 2) gf_xor_scale(pbufs[1], src, gf_pow2(j));
+        if (pcount >= 3) gf_xor_scale(pbufs[2], src, gf_pow2(2u * j));
     }
-    bool ok = yamfs_member_write(v, idx, stripe, buf);
-    if (!ok) {
-        if (v->members[idx].online) { v->members[idx].online = false; v->pool_errors++; }
-        kfree(parity); kfree(tmp);
-        return false;
+
+    bool ok = false;
+    if (sib_ok) {
+        bool dok = yamfs_member_write(v, idx, stripe, buf);
+        if (!dok && v->members[idx].online) {
+            v->members[idx].online = false;
+            v->pool_errors++;
+        }
+        u32 pok_cnt = 0;
+        for (u32 p = 0; p < pcount; p++) {
+            if (yamfs_member_write(v, data + p, stripe, pbufs[p])) {
+                pok_cnt++;
+            } else if (v->members[data + p].online) {
+                v->members[data + p].online = false;
+                v->pool_errors++;
+            }
+        }
+        ok = dok || (pok_cnt >= 1u);
     }
-    if (!yamfs_member_write(v, data, stripe, parity)) {
-        if (v->members[data].online) { v->members[data].online = false; v->pool_errors++; }
-    }
-    kfree(parity); kfree(tmp);
-    return true;
+
+    kfree(tmp);
+    for (u32 p = 0; p < pcount; p++) kfree(pbufs[p]);
+    return ok;
 }
 
 static bool yamfs_dev_read_blk(yamfs_vol_t *v, u64 blk, void *buf) {
     if (!v || blk >= v->total_blocks) return false;
     if (v->member_count > 1 && v->pool_mode != 0) {
-        if (v->pool_mode == YAMFS_POOL_RAIDZ && blk >= 4)
+        if (yamfs_mode_is_raidz(v->pool_mode) && blk >= 4)
             return yamfs_raidz_read_blk(v, blk, buf);
-        /* Mirror (and RAID-Z metadata/superblock slots): try each member. */
+        if (v->pool_mode == YAMFS_POOL_RAID10 && blk >= 4) {
+            u32 pairs = v->member_count / 2u;
+            u32 pair = (u32)(blk % pairs);
+            u64 pblk = blk / pairs;
+            for (u32 side = 0; side < 2u; side++) {
+                u32 idx = pair * 2u + side;
+                if (!v->members[idx].online) continue;
+                if (yamfs_member_read(v, idx, pblk, buf)) return true;
+                v->members[idx].online = false;
+                v->pool_errors++;
+            }
+            return false;
+        }
         for (u32 i = 0; i < v->member_count; i++) {
             if (!v->members[i].online) continue;
             if (yamfs_member_read(v, i, blk, buf)) return true;
@@ -326,8 +630,21 @@ static bool yamfs_dev_read_blk(yamfs_vol_t *v, u64 blk, void *buf) {
 static bool yamfs_dev_write_blk(yamfs_vol_t *v, u64 blk, const void *buf) {
     if (!v || blk >= v->total_blocks) return false;
     if (v->member_count > 1 && v->pool_mode != 0) {
-        if (v->pool_mode == YAMFS_POOL_RAIDZ && blk >= 4)
+        if (yamfs_mode_is_raidz(v->pool_mode) && blk >= 4)
             return yamfs_raidz_write_blk(v, blk, buf);
+        if (v->pool_mode == YAMFS_POOL_RAID10 && blk >= 4) {
+            u32 pairs = v->member_count / 2u;
+            u32 pair = (u32)(blk % pairs);
+            u64 pblk = blk / pairs;
+            bool any = false;
+            for (u32 side = 0; side < 2u; side++) {
+                u32 idx = pair * 2u + side;
+                if (!v->members[idx].online) continue;
+                if (yamfs_member_write(v, idx, pblk, buf)) any = true;
+                else { v->members[idx].online = false; v->pool_errors++; }
+            }
+            return any;
+        }
         bool any = false;
         for (u32 i = 0; i < v->member_count; i++) {
             if (!v->members[i].online) continue;
@@ -1728,6 +2045,73 @@ void yamfs_crypto_self_test(void) {
     kprintf_color(0xFF00FF88,
                   "[CRYPTO] YamFS encrypted volume self-test: PASS "
                   "(format/mount/write/read/remount, wrong key rejected, plaintext absent at rest, unmount zeroized)\n");
+    /* Phase 4 lifecycle self-test: AES-256-GCM-SIV KAT + TPM PCR seal/unseal + key rotation + crypto-shred */
+    if (aes256_gcm_siv_selftest() != 0) {
+        kpanic("[CRYPTO] AES-256-GCM-SIV RFC 8452 self-test failed");
+    }
+    u8 *p4_backing = (u8 *)kmalloc(64u * 512u);
+    if (!p4_backing) kpanic("[CRYPTO] Phase 4 lifecycle self-test: OOM");
+    memset(p4_backing, 0, 64u * 512u);
+    yamfs_ram_disk_t p4_disk = { .data = p4_backing, .sectors = 64, .sector_size = 512 };
+    block_device_t p4_dev;
+    memset(&p4_dev, 0, sizeof(p4_dev));
+    strncpy(p4_dev.name, "ramcrypt-p4", sizeof(p4_dev.name) - 1);
+    p4_dev.kind = BLOCK_DEVICE_RAM;
+    p4_dev.sector_count = 64;
+    p4_dev.sector_size = 512;
+    p4_dev.driver_data = &p4_disk;
+    p4_dev.read = yamfs_ram_read;
+    p4_dev.write = yamfs_ram_write;
+    u8 k1[32], k2[32], sealed[YAM_TPM_SEALED_KEY_BYTES], unsealed[32];
+    u8 sec_in[512], sec_out[512];
+    for (int i = 0; i < 32; i++) { k1[i] = (u8)(0x41 + i); k2[i] = (u8)(0xB1 + i); }
+    for (int i = 0; i < 512; i++) sec_in[i] = (u8)(0x33 ^ i);
+    if (block_crypto_enable_cipher(&p4_dev, k1, BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV) != 0 ||
+        p4_dev.write(&p4_dev, 1, 1, sec_in) != 0 ||
+        p4_dev.read(&p4_dev, 1, 1, sec_out) != 0 ||
+        memcmp(sec_in, sec_out, 512) != 0) {
+        kpanic("[CRYPTO] AES-256-GCM-SIV volume R/W failed");
+    }
+    if (block_crypto_rotate_key(&p4_dev, k2) != 0 ||
+        p4_dev.read(&p4_dev, 1, 1, sec_out) != 0 ||
+        memcmp(sec_in, sec_out, 512) != 0) {
+        kpanic("[CRYPTO] online key rotation failed");
+    }
+    if (tpm2_pcr_seal_key(0x0000F000u, k2, sealed) != 0 ||
+        tpm2_pcr_unseal_key(sealed, unsealed) != 0 ||
+        memcmp(k2, unsealed, 32) != 0) {
+        kpanic("[CRYPTO] TPM PCR-bound seal/unseal failed");
+    }
+    sealed[10] ^= 0x01u;
+    if (tpm2_pcr_unseal_key(sealed, unsealed) == 0) {
+        kpanic("[CRYPTO] TPM PCR-bound tampered blob accepted");
+    }
+    if (block_crypto_shred(&p4_dev, NULL) != 0 || p4_dev.crypto_enabled) {
+        kpanic("[CRYPTO] instant crypto-shred failed");
+    }
+    if (block_crypto_enable_cipher(&p4_dev, k2, BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV) == 0 &&
+        p4_dev.read(&p4_dev, 1, 1, sec_out) == 0) {
+        kpanic("[CRYPTO] shredded sector remained readable");
+    }
+    if (p4_dev.crypto_enabled) (void)block_crypto_disable(&p4_dev);
+    yamfs_zeroize_local(k1, sizeof(k1));
+    yamfs_zeroize_local(k2, sizeof(k2));
+    yamfs_zeroize_local(unsealed, sizeof(unsealed));
+    kfree(p4_backing);
+    kprintf_color(0xFF00FF88,
+                  "[CRYPTO] Phase 4 lifecycle self-test: PASS "
+                  "(AES-256-GCM-SIV, online rotate, TPM PCR seal/unseal, crypto-shred)\n");
+}
+
+int yamfs_volume_unlock_tpm_pcr(block_device_t *dev, const char *volume,
+                                const u8 sealed_blob[64], u32 uid) {
+    if (!dev || !volume || !sealed_blob) return -1;
+    u8 key[32];
+    if (tpm2_pcr_unseal_key(sealed_blob, key) != 0) return -13;
+    int rc = keyring_volume_key_set(volume, key, uid);
+    if (rc == 0) rc = block_crypto_enable_cipher(dev, key, BLOCK_CRYPTO_CIPHER_AES256_GCM_SIV);
+    yamfs_zeroize_local(key, sizeof(key));
+    return rc;
 }
 
 /* ---- Public VFS / POSIX Operations ---- */
@@ -1946,6 +2330,8 @@ static bool collect_item_cb(const yamfs_key_t *key, const void *val, u16 len, vo
     return ck->count < 64;
 }
 
+static int quota_find_match(const yamfs_vol_t *v, const char *path);
+
 bool yamfs_unlink(yamfs_vol_t *v, const char *path) {
     if (!v || !path || strcmp(path, "/") == 0) return false;
     u64 f = spin_lock_irqsave(&v->lock);
@@ -1997,6 +2383,13 @@ bool yamfs_unlink(yamfs_vol_t *v, const char *path) {
         (void)btree_delete(v, &ik);
     }
 
+    if (iv.nlink <= 1) {
+        int qslot = quota_find_match(v, path);
+        if (qslot >= 0) {
+            if (v->quotas[qslot].used_bytes > iv.size) v->quotas[qslot].used_bytes -= iv.size;
+            else v->quotas[qslot].used_bytes = 0;
+        }
+    }
     bool ok = yamfs_commit_tx(v);
     spin_unlock_irqrestore(&v->lock, f);
     return ok;
@@ -2079,6 +2472,25 @@ bool yamfs_chown(yamfs_vol_t *v, const char *path, u32 uid, u32 gid) {
     return ok;
 }
 
+int yamfs_utimens(yamfs_vol_t *v, const char *path, i64 atime_sec, i64 mtime_sec) {
+    if (!v || !path) return -1;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 ino = 0;
+    yamfs_inode_val_t iv;
+    char target[256];
+    if (!yamfs_resolve_locked(v, path, true, &ino, NULL, 0) ||
+        !yamfs_get_inode_full(v, ino, &iv, target, sizeof(target))) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -1;
+    }
+    if (atime_sec >= 0) iv.atime = atime_sec;
+    if (mtime_sec >= 0) iv.mtime = mtime_sec;
+    iv.ctime = yamfs_now_sec();
+    bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    spin_unlock_irqrestore(&v->lock, f);
+    return ok ? 0 : -1;
+}
+
 int yamfs_truncate(yamfs_vol_t *v, const char *path, u64 new_size) {
     if (!v || !path) return -1;
     u64 f = spin_lock_irqsave(&v->lock);
@@ -2105,9 +2517,22 @@ int yamfs_truncate(yamfs_vol_t *v, const char *path, u64 new_size) {
             (void)btree_delete(v, &ck.keys[i]);
         }
     }
+    u64 old_sz = iv.size;
     iv.size = new_size;
     iv.mtime = iv.ctime = yamfs_now_sec();
     bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    if (ok) {
+        int qslot = quota_find_match(v, path);
+        if (qslot >= 0) {
+            if (new_size < old_sz) {
+                u64 dec = old_sz - new_size;
+                v->quotas[qslot].used_bytes = (v->quotas[qslot].used_bytes > dec)
+                    ? (v->quotas[qslot].used_bytes - dec) : 0;
+            } else {
+                v->quotas[qslot].used_bytes += (new_size - old_sz);
+            }
+        }
+    }
     spin_unlock_irqrestore(&v->lock, f);
     return ok ? 0 : -1;
 }
@@ -2323,6 +2748,70 @@ isize yamfs_read_at(yamfs_vol_t *v, const char *path, void *buf, usize count, u6
     return (isize)done;
 }
 
+static bool quota_prefix_match(const char *path, const char *prefix) {
+    if (!path || !prefix || !prefix[0]) return false;
+    usize plen = strlen(prefix);
+    if (strncmp(path, prefix, plen) != 0) return false;
+    return path[plen] == '\0' || path[plen] == '/' || prefix[plen - 1] == '/';
+}
+
+static int quota_find_match(const yamfs_vol_t *v, const char *path) {
+    int best = -1;
+    usize best_len = 0;
+    for (u32 i = 0; i < YAMFS_MAX_QUOTAS; i++) {
+        if (!v->quotas[i].active) continue;
+        if (quota_prefix_match(path, v->quotas[i].prefix)) {
+            usize pl = strlen(v->quotas[i].prefix);
+            if (pl >= best_len) { best = (int)i; best_len = pl; }
+        }
+    }
+    return best;
+}
+
+int yamfs_quota_set(yamfs_vol_t *v, const char *prefix, u64 limit_bytes, u64 reserve_bytes) {
+    if (!v || !prefix || !prefix[0]) return -EINVAL;
+    u64 f = spin_lock_irqsave(&v->lock);
+    int slot = -1;
+    for (u32 i = 0; i < YAMFS_MAX_QUOTAS; i++) {
+        if (v->quotas[i].active && strcmp(v->quotas[i].prefix, prefix) == 0) {
+            slot = (int)i; break;
+        }
+        if (!v->quotas[i].active && slot < 0) slot = (int)i;
+    }
+    if (slot < 0) { spin_unlock_irqrestore(&v->lock, f); return -ENOSPC; }
+    if (!v->quotas[slot].active) v->quotas[slot].used_bytes = 0;
+    strncpy(v->quotas[slot].prefix, prefix, sizeof(v->quotas[slot].prefix) - 1);
+    v->quotas[slot].prefix[sizeof(v->quotas[slot].prefix) - 1] = '\0';
+    v->quotas[slot].limit_bytes = limit_bytes;
+    v->quotas[slot].reserve_bytes = reserve_bytes;
+    v->quotas[slot].active = (limit_bytes > 0 || reserve_bytes > 0);
+    spin_unlock_irqrestore(&v->lock, f);
+    return 0;
+}
+
+int yamfs_quota_get(yamfs_vol_t *v, const char *prefix, u64 *limit_out, u64 *reserve_out, u64 *used_out) {
+    if (!v || !prefix || !prefix[0]) return -EINVAL;
+    u64 f = spin_lock_irqsave(&v->lock);
+    int slot = -1;
+    for (u32 i = 0; i < YAMFS_MAX_QUOTAS; i++) {
+        if (v->quotas[i].active && strcmp(v->quotas[i].prefix, prefix) == 0) {
+            slot = (int)i; break;
+        }
+    }
+    if (slot < 0) {
+        if (limit_out) *limit_out = 0;
+        if (reserve_out) *reserve_out = 0;
+        if (used_out) *used_out = 0;
+        spin_unlock_irqrestore(&v->lock, f);
+        return -ENOENT;
+    }
+    if (limit_out) *limit_out = v->quotas[slot].limit_bytes;
+    if (reserve_out) *reserve_out = v->quotas[slot].reserve_bytes;
+    if (used_out) *used_out = v->quotas[slot].used_bytes;
+    spin_unlock_irqrestore(&v->lock, f);
+    return 0;
+}
+
 isize yamfs_write_at(yamfs_vol_t *v, const char *path, const void *buf, usize count, u64 offset, bool direct_io) {
     if (!v || !path || (!buf && count > 0) || !v->dev || v->dev->read_only) return -1;
     if (count == 0) return 0;
@@ -2336,6 +2825,16 @@ isize yamfs_write_at(yamfs_vol_t *v, const char *path, const void *buf, usize co
         (iv.mode & YAM_S_IFMT) == YAM_S_IFDIR) {
         spin_unlock_irqrestore(&v->lock, f);
         return -1;
+    }
+
+    int qslot = quota_find_match(v, path);
+    u64 orig_size = iv.size;
+    u64 end_off = offset + (u64)count;
+    u64 q_delta = (end_off > orig_size) ? (end_off - orig_size) : 0ULL;
+    if (qslot >= 0 && v->quotas[qslot].limit_bytes > 0 &&
+        v->quotas[qslot].used_bytes + q_delta > v->quotas[qslot].limit_bytes) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -ENOSPC;
     }
 
     u8 *raw4k = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
@@ -2417,6 +2916,9 @@ isize yamfs_write_at(yamfs_vol_t *v, const char *path, const void *buf, usize co
     iv.blocks = (iv.size + YAMFS_BLOCK_SIZE - 1ULL) / YAMFS_BLOCK_SIZE;
     iv.mtime = iv.ctime = yamfs_now_sec();
     bool ok = yamfs_put_inode_full(v, &iv, target) && yamfs_commit_tx(v);
+    if (ok && qslot >= 0 && iv.size > orig_size) {
+        v->quotas[qslot].used_bytes += (iv.size - orig_size);
+    }
     spin_unlock_irqrestore(&v->lock, f);
     return ok ? (isize)done : -1;
 }
@@ -2499,6 +3001,25 @@ int yamfs_snapshot_clone(yamfs_vol_t *v, const char *src_snap, const char *dst_s
     return ok ? 0 : -1;
 }
 
+int yamfs_snapshot_set_worm(yamfs_vol_t *v, const char *name, u64 days) {
+    if (!v || !name || !name[0] || days == 0) return -EINVAL;
+    u64 f = spin_lock_irqsave(&v->lock);
+    int idx = -1;
+    for (u32 i = 0; i < v->snap_count; i++) {
+        if (strcmp(v->snaps[i].name, name) == 0) { idx = (int)i; break; }
+    }
+    if (idx < 0) { spin_unlock_irqrestore(&v->lock, f); return -ENOENT; }
+    i64 until = yamfs_now_sec() + (i64)days * 86400LL;
+    if (v->snap_worm_locked[idx] && until < v->snap_worm_until[idx]) {
+        spin_unlock_irqrestore(&v->lock, f);
+        return -EPERM; /* cannot shorten active WORM retention */
+    }
+    v->snap_worm_locked[idx] = true;
+    v->snap_worm_until[idx] = until;
+    spin_unlock_irqrestore(&v->lock, f);
+    return 0;
+}
+
 int yamfs_snapshot_rollback(yamfs_vol_t *v, const char *name) {
     if (!v || !name || !name[0]) return -1;
     u64 f = spin_lock_irqsave(&v->lock);
@@ -2507,6 +3028,13 @@ int yamfs_snapshot_rollback(yamfs_vol_t *v, const char *name) {
         if (strcmp(v->snaps[i].name, name) == 0) { idx = (int)i; break; }
     }
     if (idx < 0) { spin_unlock_irqrestore(&v->lock, f); return -1; }
+    i64 now = yamfs_now_sec();
+    for (u32 i = (u32)idx; i < v->snap_count; i++) {
+        if (v->snap_worm_locked[i] && v->snap_worm_until[i] > now) {
+            spin_unlock_irqrestore(&v->lock, f);
+            return -EPERM;
+        }
+    }
 
     /* Restore snapshot bitmap so rolled-back blocks stay allocated */
     u64 bidx_blk = v->snaps[idx].bitmap_index_block;
@@ -2731,6 +3259,81 @@ static bool yamfs_pool_repair_block(yamfs_vol_t *v, u64 blk, u32 expected_crc, u
     return fixed;
 }
 
+/* Collect live extents with CRC mismatches for multi-disk silent bit-rot repair */
+typedef struct {
+    u64 disk_block;
+    u32 stored_len;
+    u32 expected_crc;
+} bad_ext_t;
+
+typedef struct {
+    yamfs_vol_t *vol;
+    bad_ext_t   *bad;
+    u32          bad_count;
+    u32          bad_cap;
+} ext_scan_ctx_t;
+
+static bool ext_scan_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    ext_scan_ctx_t *ctx = (ext_scan_ctx_t *)p;
+    if (key->type != YAMFS_KEY_EXTENT || len < sizeof(yamfs_extent_val_t)) return true;
+    const yamfs_extent_val_t *ev = (const yamfs_extent_val_t *)val;
+    yamfs_vol_t *v = ctx->vol;
+    if (ev->disk_block < 4 || ev->disk_block >= v->total_blocks) return true;
+    u32 stored_len = (ev->disk_len > 0 && ev->disk_len <= YAMFS_BLOCK_SIZE) ? ev->disk_len : YAMFS_BLOCK_SIZE;
+    u8 *page = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!page) return true;
+    bool raw_ok = false;
+    if (yamfs_mode_is_raidz(v->pool_mode)) {
+        u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+        u32 data = v->member_count - pcount;
+        raw_ok = yamfs_raw_member_read(v->members[ev->disk_block % data].dev,
+                                       v->members[ev->disk_block % data].start_lba,
+                                       v->sec_per_blk, ev->disk_block / data, page);
+    } else if (v->pool_mode == YAMFS_POOL_RAID10) {
+        u32 pairs = v->member_count / 2u;
+        u32 pair = (u32)(ev->disk_block % pairs);
+        raw_ok = yamfs_raw_member_read(v->members[pair * 2u].dev,
+                                       v->members[pair * 2u].start_lba,
+                                       v->sec_per_blk, ev->disk_block / pairs, page);
+    } else {
+        raw_ok = yamfs_raw_member_read(v->members[0].dev, v->members[0].start_lba,
+                                       v->sec_per_blk, ev->disk_block, page);
+    }
+    bool crc_ok = raw_ok && ((u32)yamfs_k_crc32c(saddr(page), stored_len, 0) == ev->data_crc32c);
+    kfree(page);
+    if (!crc_ok && ctx->bad_count < ctx->bad_cap) {
+        ctx->bad[ctx->bad_count].disk_block = ev->disk_block;
+        ctx->bad[ctx->bad_count].stored_len = stored_len;
+        ctx->bad[ctx->bad_count].expected_crc = ev->data_crc32c;
+        ctx->bad_count++;
+    }
+    return true;
+}
+
+/* Also find the first live file extent located on a given RAID-Z data slot */
+typedef struct {
+    u32  data_disks;
+    u32  target_slot;
+    bool found;
+    u64  found_stripe;
+    u64  found_blk;
+} find_slot_ctx_t;
+
+static bool find_slot_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    find_slot_ctx_t *ctx = (find_slot_ctx_t *)p;
+    if (ctx->found) return false;
+    if (key->type != YAMFS_KEY_EXTENT || len < sizeof(yamfs_extent_val_t)) return true;
+    const yamfs_extent_val_t *ev = (const yamfs_extent_val_t *)val;
+    if (ev->disk_block < 4) return true;
+    if (ctx->data_disks == 0 || (ev->disk_block % ctx->data_disks) == ctx->target_slot) {
+        ctx->found = true;
+        ctx->found_blk = ev->disk_block;
+        ctx->found_stripe = (ctx->data_disks > 0) ? (ev->disk_block / ctx->data_disks) : ev->disk_block;
+        return false;
+    }
+    return true;
+}
+
 bool yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **out) {
     if (!devs || !out || ndevs < 2 || ndevs > YAMFS_POOL_MAX_DEVS) return false;
     block_device_t *primary = NULL;
@@ -2770,11 +3373,18 @@ bool yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **
     if (pick < 0 || !sb_dev) { kfree(sb0); kfree(sb1); return false; }
     const yamfs_sb_t *chosen = (pick == 0) ? sb0 : sb1;
     if (mode == 0) {
-        if (chosen->flags & YAMFS_POOL_FLAG_RAIDZ) mode = YAMFS_POOL_RAIDZ;
+        if (chosen->flags & YAMFS_POOL_FLAG_RAIDZ3) mode = YAMFS_POOL_RAIDZ3;
+        else if (chosen->flags & YAMFS_POOL_FLAG_RAIDZ2) mode = YAMFS_POOL_RAIDZ2;
+        else if (chosen->flags & YAMFS_POOL_FLAG_RAID10) mode = YAMFS_POOL_RAID10;
+        else if (chosen->flags & YAMFS_POOL_FLAG_RAIDZ)  mode = YAMFS_POOL_RAIDZ;
         else if (chosen->flags & YAMFS_POOL_FLAG_MIRROR) mode = YAMFS_POOL_MIRROR;
     }
-    if (mode == YAMFS_POOL_RAIDZ && ndevs < 3) { kfree(sb0); kfree(sb1); return false; }
-    if (mode != YAMFS_POOL_MIRROR && mode != YAMFS_POOL_RAIDZ) { kfree(sb0); kfree(sb1); return false; }
+    if (mode < YAMFS_POOL_MIRROR || mode > YAMFS_POOL_RAID10 || ndevs < yamfs_pool_min_devs(mode)) {
+        kfree(sb0); kfree(sb1); return false;
+    }
+    if (mode == YAMFS_POOL_RAID10 && (ndevs & 1u) != 0) {
+        kfree(sb0); kfree(sb1); return false;
+    }
 
     yamfs_vol_t *v = (yamfs_vol_t *)kmalloc(sizeof(yamfs_vol_t));
     if (!v) { kfree(sb0); kfree(sb1); return false; }
@@ -2800,7 +3410,6 @@ bool yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **
         v->members[i].sectors = devs[i] ? devs[i]->sector_count : 0;
         v->members[i].online = (devs[i] != NULL);
     }
-    /* Use the first online member for single-device compatibility paths. */
     for (u32 i = 0; i < ndevs; i++) {
         if (v->members[i].online) { v->dev = v->members[i].dev; break; }
     }
@@ -2849,7 +3458,7 @@ bool yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **
     kfree(sb0);
     kfree(sb1);
     kprintf("[YAMFS] Mounted %s pool mode=%s members=%u degraded=%u gen=%lu free=%lu/%lu\n",
-            v->dev->name, mode == YAMFS_POOL_RAIDZ ? "raidz" : "mirror",
+            v->dev->name, yamfs_pool_mode_name(mode),
             v->member_count, v->pool_degraded_reads, v->gen, v->free_blocks, v->total_blocks);
     *out = v;
     return true;
@@ -2857,8 +3466,8 @@ bool yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **
 
 int yamfs_pool_format(block_device_t **devs, u32 ndevs, u32 mode) {
     if (!devs || ndevs < 2 || ndevs > YAMFS_POOL_MAX_DEVS) return -1;
-    if (mode == YAMFS_POOL_RAIDZ && ndevs < 3) return -1;
-    if (mode != YAMFS_POOL_MIRROR && mode != YAMFS_POOL_RAIDZ) return -1;
+    if (mode < YAMFS_POOL_MIRROR || mode > YAMFS_POOL_RAID10 || ndevs < yamfs_pool_min_devs(mode)) return -1;
+    if (mode == YAMFS_POOL_RAID10 && (ndevs & 1u) != 0) return -1;
     for (u32 i = 0; i < ndevs; i++) {
         if (!devs[i] || !yamfs_format(devs[i], 0, devs[i]->sector_count)) return -1;
     }
@@ -2886,8 +3495,11 @@ int yamfs_pool_format(block_device_t **devs, u32 ndevs, u32 mode) {
         }
         saved_blk[k++] = b;
     }
-    /* Tag superblock copies with the pool layout mode. */
-    u64 flag = (mode == YAMFS_POOL_RAIDZ) ? YAMFS_POOL_FLAG_RAIDZ : YAMFS_POOL_FLAG_MIRROR;
+    u64 flag = YAMFS_POOL_FLAG_MIRROR;
+    if (mode == YAMFS_POOL_RAIDZ)  flag = YAMFS_POOL_FLAG_RAIDZ;
+    if (mode == YAMFS_POOL_RAIDZ2) flag = YAMFS_POOL_FLAG_RAIDZ2;
+    if (mode == YAMFS_POOL_RAIDZ3) flag = YAMFS_POOL_FLAG_RAIDZ3;
+    if (mode == YAMFS_POOL_RAID10) flag = YAMFS_POOL_FLAG_RAID10;
     for (u64 i = 0; i < k; i++) {
         if (saved_blk[i] == YAMFS_SB_SLOT0_BLK || saved_blk[i] == YAMFS_SB_SLOT1_BLK) {
             yamfs_sb_t *sb = (yamfs_sb_t *)(saved + i * YAMFS_BLOCK_SIZE);
@@ -2903,7 +3515,6 @@ int yamfs_pool_format(block_device_t **devs, u32 ndevs, u32 mode) {
         v->members[i].sectors = devs[i]->sector_count;
         v->members[i].online = true;
     }
-    /* Zero every member so RAID-Z parity starts from a clean slate. */
     u8 *zero = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
     if (!zero) { kfree(saved); kfree(saved_blk); yamfs_unmount(v); return -1; }
     memset(zero, 0, YAMFS_BLOCK_SIZE);
@@ -2927,118 +3538,264 @@ int yamfs_pool_format(block_device_t **devs, u32 ndevs, u32 mode) {
 
 int yamfs_pool_scrub(yamfs_vol_t *v, u64 *checked_out, u64 *repaired_out, u64 *errors_out) {
     if (!v || v->member_count <= 1 || v->pool_mode == 0) return -1;
+    gf_init();
     u64 f = spin_lock_irqsave(&v->lock);
     u64 chk = 0, rep = 0, err = 0;
     u8 *bufs[YAMFS_POOL_MAX_DEVS];
-    u8 *parity = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
-    if (!parity) { spin_unlock_irqrestore(&v->lock, f); return -1; }
-    for (u32 i = 0; i < v->member_count; i++) bufs[i] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
-    bool alloc_ok = true;
-    for (u32 i = 0; i < v->member_count; i++) if (!bufs[i]) alloc_ok = false;
+    memset(bufs, 0, sizeof(bufs));
+    u8 *s0 = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *s1 = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    u8 *s2 = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    bool alloc_ok = (s0 && s1 && s2);
+    for (u32 i = 0; i < v->member_count; i++) {
+        bufs[i] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        if (!bufs[i]) alloc_ok = false;
+    }
     if (!alloc_ok) {
         for (u32 i = 0; i < v->member_count; i++) if (bufs[i]) kfree(bufs[i]);
-        kfree(parity);
+        if (s0) kfree(s0);
+        if (s1) kfree(s1);
+        if (s2) kfree(s2);
         spin_unlock_irqrestore(&v->lock, f);
         return -1;
     }
 
-    if (v->pool_mode == YAMFS_POOL_MIRROR) {
-        for (u64 blk = 0; blk < v->total_blocks; blk++) {
-            chk++;
-            bool okm[YAMFS_POOL_MAX_DEVS];
-            for (u32 i = 0; i < v->member_count; i++)
-                okm[i] = yamfs_raw_member_read(v->members[i].dev, v->members[i].start_lba,
-                                               v->sec_per_blk, blk, bufs[i]);
-            int good = -1;
-            for (u32 i = 0; i < v->member_count; i++) {
-                if (okm[i] && yamfs_pool_block_ok(bufs[i], blk)) { good = (int)i; break; }
-            }
-            if (good < 0) {
-                for (u32 i = 0; i < v->member_count; i++) if (okm[i]) { good = (int)i; break; }
-            }
-            if (good < 0) { err++; continue; }
-            for (u32 i = 0; i < v->member_count; i++) {
-                if ((int)i == good) continue;
-                if (!okm[i] || memcmp(bufs[i], bufs[good], YAMFS_BLOCK_SIZE) != 0) {
-                    if (yamfs_raw_member_write(v->members[i].dev, v->members[i].start_lba,
-                                               v->sec_per_blk, blk, bufs[good])) {
-                        v->members[i].online = true;
-                        rep++;
-                    } else {
-                        err++;
+    if (v->pool_mode == YAMFS_POOL_MIRROR || v->pool_mode == YAMFS_POOL_RAID10) {
+        if (v->pool_mode == YAMFS_POOL_MIRROR) {
+            for (u64 blk = 0; blk < v->total_blocks; blk++) {
+                chk++;
+                bool okm[YAMFS_POOL_MAX_DEVS];
+                for (u32 i = 0; i < v->member_count; i++)
+                    okm[i] = yamfs_raw_member_read(v->members[i].dev, v->members[i].start_lba,
+                                                   v->sec_per_blk, blk, bufs[i]);
+                int good = -1;
+                for (u32 i = 0; i < v->member_count; i++) {
+                    if (okm[i] && yamfs_pool_block_ok(bufs[i], blk)) { good = (int)i; break; }
+                }
+                if (good < 0) {
+                    for (u32 i = 0; i < v->member_count; i++) if (okm[i]) { good = (int)i; break; }
+                }
+                if (good < 0) { err++; continue; }
+                for (u32 i = 0; i < v->member_count; i++) {
+                    if ((int)i == good) continue;
+                    if (!okm[i] || memcmp(bufs[i], bufs[good], YAMFS_BLOCK_SIZE) != 0) {
+                        if (yamfs_raw_member_write(v->members[i].dev, v->members[i].start_lba,
+                                                   v->sec_per_blk, blk, bufs[good])) {
+                            v->members[i].online = true;
+                            rep++;
+                        } else err++;
                     }
+                }
+            }
+        } else {
+            u32 pairs = v->member_count / 2u;
+            u64 pblks = (v->total_blocks + pairs - 1u) / pairs;
+            for (u64 pb = 0; pb < pblks; pb++) {
+                for (u32 p = 0; p < pairs; p++) {
+                    chk++;
+                    u32 m0 = p * 2u, m1 = p * 2u + 1u;
+                    bool o0 = yamfs_raw_member_read(v->members[m0].dev, v->members[m0].start_lba, v->sec_per_blk, pb, bufs[0]);
+                    bool o1 = yamfs_raw_member_read(v->members[m1].dev, v->members[m1].start_lba, v->sec_per_blk, pb, bufs[1]);
+                    u64 lblk = pb * pairs + p;
+                    if (o0 && o1 && memcmp(bufs[0], bufs[1], YAMFS_BLOCK_SIZE) == 0) continue;
+                    int good = (o0 && yamfs_pool_block_ok(bufs[0], lblk)) ? 0 : (o1 ? 1 : (o0 ? 0 : -1));
+                    if (good < 0) { err++; continue; }
+                    u32 dst = (good == 0) ? m1 : m0;
+                    if (yamfs_raw_member_write(v->members[dst].dev, v->members[dst].start_lba, v->sec_per_blk, pb, bufs[good])) {
+                        v->members[dst].online = true;
+                        rep++;
+                    } else err++;
                 }
             }
         }
     } else {
-        u32 n = v->member_count, data = n - 1u;
-        u64 stripes = (v->total_blocks + data - 1) / data;
+        u32 n = v->member_count;
+        u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+        u32 data = n - pcount;
+
+        /* Pass 1: Extent-CRC-assisted silent bit-rot repair (handles 1 or 2 corrupt
+         * disks in the same stripe for RAID-Z2/Z3 using exact RS erasure solving). */
+        const u32 bad_cap = 128u;
+        bad_ext_t *bad_list = (bad_ext_t *)kmalloc(bad_cap * sizeof(bad_ext_t));
+        if (bad_list) {
+            ext_scan_ctx_t sctx = { v, bad_list, 0, bad_cap };
+            bool stop = false;
+            (void)btree_walk_node(v, yamfs_cur_root(v), NULL, NULL, ext_scan_cb, &sctx, &stop);
+            bool handled[128];
+            memset(handled, 0, sizeof(handled));
+            for (u32 bi = 0; bi < sctx.bad_count; bi++) {
+                if (handled[bi]) continue;
+                u64 stripe = bad_list[bi].disk_block / data;
+                u32 slots[3];
+                u32 slens[3];
+                u32 ecrcs[3];
+                u32 nbad = 0;
+                for (u32 bj = bi; bj < sctx.bad_count && nbad < 3u; bj++) {
+                    if (handled[bj]) continue;
+                    if (bad_list[bj].disk_block / data == stripe) {
+                        slots[nbad] = (u32)(bad_list[bj].disk_block % data);
+                        slens[nbad] = bad_list[bj].stored_len;
+                        ecrcs[nbad] = bad_list[bj].expected_crc;
+                        handled[bj] = true;
+                        nbad++;
+                    }
+                }
+                u8 *db[YAMFS_POOL_MAX_DEVS];
+                u8 *pb[3];
+                bool okd[YAMFS_POOL_MAX_DEVS];
+                bool okp[3] = { false, false, false };
+                for (u32 j = 0; j < data; j++) {
+                    db[j] = bufs[j];
+                    u64 blk = stripe * data + j;
+                    if (blk >= v->total_blocks) { memset(db[j], 0, YAMFS_BLOCK_SIZE); okd[j] = true; continue; }
+                    okd[j] = yamfs_raw_member_read(v->members[j].dev, v->members[j].start_lba, v->sec_per_blk, stripe, db[j]);
+                }
+                for (u32 p = 0; p < pcount; p++) {
+                    pb[p] = bufs[data + p];
+                    okp[p] = yamfs_raw_member_read(v->members[data + p].dev, v->members[data + p].start_lba, v->sec_per_blk, stripe, pb[p]);
+                }
+                for (u32 k = 0; k < nbad; k++) okd[slots[k]] = false;
+                if (nbad <= pcount && yamfs_rs_reconstruct_stripe(data, pcount, db, okd, pb, okp)) {
+                    for (u32 k = 0; k < nbad; k++) {
+                        u32 sl = slots[k];
+                        u32 c = (u32)yamfs_k_crc32c(saddr(db[sl]), slens[k], 0);
+                        if (c == ecrcs[k] &&
+                            yamfs_raw_member_write(v->members[sl].dev, v->members[sl].start_lba, v->sec_per_blk, stripe, db[sl])) {
+                            v->members[sl].online = true;
+                            rep++;
+                        } else {
+                            err++;
+                        }
+                    }
+                }
+            }
+            kfree(bad_list);
+        }
+
+        /* Pass 2: Full stripe-parity syndrome scan across all stripes. */
+        u64 stripes = (v->total_blocks + data - 1u) / data;
         for (u64 s = 0; s < stripes; s++) {
             chk++;
             bool okd[YAMFS_POOL_MAX_DEVS];
-            u32 failed = 0, failed_idx = 0;
+            bool okp[3] = { false, false, false };
+            u32 failed = 0;
             for (u32 j = 0; j < data; j++) {
                 u64 blk = s * data + j;
                 if (blk >= v->total_blocks) { memset(bufs[j], 0, YAMFS_BLOCK_SIZE); okd[j] = true; continue; }
                 okd[j] = yamfs_raw_member_read(v->members[j].dev, v->members[j].start_lba,
                                                v->sec_per_blk, s, bufs[j]);
-                if (!okd[j]) { failed++; failed_idx = j; }
+                if (!okd[j]) failed++;
             }
-            bool pok = yamfs_raw_member_read(v->members[data].dev, v->members[data].start_lba,
-                                             v->sec_per_blk, s, parity);
-            if (failed > 1) { err++; continue; }
-            if (failed == 1) {
-                if (!pok) { err++; continue; }
-                u8 *rec = bufs[failed_idx];
-                memset(rec, 0, YAMFS_BLOCK_SIZE);
-                for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) rec[k] = parity[k];
-                for (u32 j = 0; j < data; j++) {
-                    if (j == failed_idx) continue;
-                    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) rec[k] ^= bufs[j][k];
-                }
-                if (yamfs_raw_member_write(v->members[failed_idx].dev, v->members[failed_idx].start_lba,
-                                           v->sec_per_blk, s, rec)) {
-                    v->members[failed_idx].online = true;
-                    rep++;
+            for (u32 p = 0; p < pcount; p++) {
+                okp[p] = yamfs_raw_member_read(v->members[data + p].dev, v->members[data + p].start_lba,
+                                               v->sec_per_blk, s, bufs[data + p]);
+            }
+            if (failed > pcount) { err++; continue; }
+            if (failed > 0) {
+                u8 *db[YAMFS_POOL_MAX_DEVS];
+                u8 *pb[3] = { NULL, NULL, NULL };
+                bool was_ok[YAMFS_POOL_MAX_DEVS];
+                for (u32 j = 0; j < data; j++) { db[j] = bufs[j]; was_ok[j] = okd[j]; }
+                for (u32 p = 0; p < pcount; p++) pb[p] = bufs[data + p];
+                if (yamfs_rs_reconstruct_stripe(data, pcount, db, okd, pb, okp)) {
+                    for (u32 j = 0; j < data; j++) {
+                        if (!was_ok[j]) {
+                            if (yamfs_raw_member_write(v->members[j].dev, v->members[j].start_lba,
+                                                       v->sec_per_blk, s, db[j])) {
+                                v->members[j].online = true;
+                                rep++;
+                            } else err++;
+                        }
+                    }
                 } else err++;
                 continue;
             }
-            /* All data blocks readable: verify XOR parity. */
-            memset(bufs[data], 0, YAMFS_BLOCK_SIZE);
-            for (u32 j = 0; j < data; j++)
-                for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) bufs[data][k] ^= bufs[j][k];
-            if (pok && memcmp(bufs[data], parity, YAMFS_BLOCK_SIZE) == 0) continue;
-            /* Parity mismatch or parity unreadable: identify a corrupt data block. */
-            int bad = -1;
+            /* Compute syndromes s0 (P), s1 (Q), s2 (R) */
+            memset(s0, 0, YAMFS_BLOCK_SIZE);
+            memset(s1, 0, YAMFS_BLOCK_SIZE);
+            memset(s2, 0, YAMFS_BLOCK_SIZE);
             for (u32 j = 0; j < data; j++) {
-                u64 blk = s * data + j;
-                if (blk >= v->total_blocks) continue;
-                if (!yamfs_pool_block_ok(bufs[j], blk)) { bad = (int)j; break; }
+                gf_xor_scale(s0, bufs[j], 1u);
+                if (pcount >= 2) gf_xor_scale(s1, bufs[j], gf_pow2(j));
+                if (pcount >= 3) gf_xor_scale(s2, bufs[j], gf_pow2(2u * j));
             }
-            if (bad >= 0 && pok) {
-                u8 *rec = bufs[bad];
+            bool p_match = okp[0] && (memcmp(s0, bufs[data], YAMFS_BLOCK_SIZE) == 0);
+            bool q_match = (pcount < 2) || (okp[1] && (memcmp(s1, bufs[data + 1], YAMFS_BLOCK_SIZE) == 0));
+            bool r_match = (pcount < 3) || (okp[2] && (memcmp(s2, bufs[data + 2], YAMFS_BLOCK_SIZE) == 0));
+            if (p_match && q_match && r_match) continue;
+
+            if (pcount >= 2 && okp[0] && okp[1] && !p_match && !q_match) {
+                /* Compute diff syndromes: ds0 = s0^P, ds1 = s1^Q */
                 for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) {
-                    u8 x = parity[k];
-                    for (u32 j = 0; j < data; j++) if ((int)j != bad) x ^= bufs[j][k];
-                    rec[k] = x;
+                    s0[k] ^= bufs[data][k];
+                    s1[k] ^= bufs[data + 1][k];
                 }
-                if (yamfs_raw_member_write(v->members[bad].dev, v->members[bad].start_lba,
-                                           v->sec_per_blk, s, rec)) rep++;
-                else err++;
-            } else {
-                /* Assume parity is corrupt (or missing) and rebuild it. */
-                if (yamfs_raw_member_write(v->members[data].dev, v->members[data].start_lba,
-                                           v->sec_per_blk, s, bufs[data])) {
-                    v->members[data].online = true;
-                    rep++;
+                int bad = -1;
+                for (u32 j = 0; j < data; j++) {
+                    u8 gj = gf_pow2(j);
+                    bool hit = true;
+                    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) {
+                        if (gf_mul(s0[k], gj) != s1[k]) { hit = false; break; }
+                    }
+                    if (hit) { bad = (int)j; break; }
+                }
+                if (bad >= 0) {
+                    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) bufs[bad][k] ^= s0[k];
+                    if (yamfs_raw_member_write(v->members[bad].dev, v->members[bad].start_lba,
+                                               v->sec_per_blk, s, bufs[bad])) {
+                        v->members[bad].online = true;
+                        rep++;
+                    } else err++;
+                    continue;
+                }
+                /* Recompute clean parity if not single-disk data corruption */
+                memset(s0, 0, YAMFS_BLOCK_SIZE);
+                memset(s1, 0, YAMFS_BLOCK_SIZE);
+                memset(s2, 0, YAMFS_BLOCK_SIZE);
+                for (u32 j = 0; j < data; j++) {
+                    gf_xor_scale(s0, bufs[j], 1u);
+                    gf_xor_scale(s1, bufs[j], gf_pow2(j));
+                    if (pcount >= 3) gf_xor_scale(s2, bufs[j], gf_pow2(2u * j));
+                }
+            }
+            /* Heal corrupt metadata/data disk for RAID-Z1 or mismatched parity disks */
+            if (!p_match && pcount == 1) {
+                int bad = -1;
+                for (u32 j = 0; j < data; j++) {
+                    u64 blk = s * data + j;
+                    if (blk >= v->total_blocks) continue;
+                    if (!yamfs_pool_block_ok(bufs[j], blk)) { bad = (int)j; break; }
+                }
+                if (bad >= 0 && okp[0]) {
+                    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) bufs[bad][k] ^= (u8)(s0[k] ^ bufs[data][k]);
+                    if (yamfs_raw_member_write(v->members[bad].dev, v->members[bad].start_lba,
+                                               v->sec_per_blk, s, bufs[bad])) rep++;
+                    else err++;
+                    continue;
+                }
+            }
+            if (!p_match) {
+                if (yamfs_raw_member_write(v->members[data].dev, v->members[data].start_lba, v->sec_per_blk, s, s0)) {
+                    v->members[data].online = true; rep++;
+                } else err++;
+            }
+            if (pcount >= 2 && !q_match) {
+                if (yamfs_raw_member_write(v->members[data + 1].dev, v->members[data + 1].start_lba, v->sec_per_blk, s, s1)) {
+                    v->members[data + 1].online = true; rep++;
+                } else err++;
+            }
+            if (pcount >= 3 && !r_match) {
+                if (yamfs_raw_member_write(v->members[data + 2].dev, v->members[data + 2].start_lba, v->sec_per_blk, s, s2)) {
+                    v->members[data + 2].online = true; rep++;
                 } else err++;
             }
         }
     }
     v->pool_repairs += rep;
     v->pool_errors += err;
+    v->scrub_runs++;
     for (u32 i = 0; i < v->member_count; i++) kfree(bufs[i]);
-    kfree(parity);
+    kfree(s0); kfree(s1); kfree(s2);
     spin_unlock_irqrestore(&v->lock, f);
     if (checked_out) *checked_out = chk;
     if (repaired_out) *repaired_out = rep;
@@ -3050,18 +3807,13 @@ int yamfs_pool_rebuild(yamfs_vol_t *v, u32 slot, block_device_t *newdev) {
     if (!v || slot >= v->member_count || !newdev || !newdev->write || newdev->sector_size == 0)
         return -1;
     if (v->member_count <= 1 || v->pool_mode == 0) return -1;
+    gf_init();
     u32 spb = YAMFS_BLOCK_SIZE / newdev->sector_size;
     if (spb == 0) spb = 1;
     if (newdev->sector_count / spb < v->total_blocks) return -1;
     u64 f = spin_lock_irqsave(&v->lock);
     u8 *buf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
-    u8 *tmp = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
-    if (!buf || !tmp) {
-        if (buf) kfree(buf);
-        if (tmp) kfree(tmp);
-        spin_unlock_irqrestore(&v->lock, f);
-        return -1;
-    }
+    if (!buf) { spin_unlock_irqrestore(&v->lock, f); return -1; }
     bool ok = true;
     u64 rebuilt = 0;
     if (v->pool_mode == YAMFS_POOL_MIRROR) {
@@ -3075,36 +3827,57 @@ int yamfs_pool_rebuild(yamfs_vol_t *v, u32 slot, block_device_t *newdev) {
             if (!got || !yamfs_raw_member_write(newdev, 0, spb, blk, buf)) ok = false;
             else rebuilt++;
         }
+    } else if (v->pool_mode == YAMFS_POOL_RAID10) {
+        u32 peer = slot ^ 1u;
+        u32 pairs = v->member_count / 2u;
+        u64 pblks = (v->total_blocks + pairs - 1u) / pairs;
+        for (u64 pb = 0; pb < pblks && ok; pb++) {
+            if (!yamfs_raw_member_read(v->members[peer].dev, v->members[peer].start_lba, v->sec_per_blk, pb, buf) ||
+                !yamfs_raw_member_write(newdev, 0, spb, pb, buf)) ok = false;
+            else rebuilt++;
+        }
     } else {
-        u32 n = v->member_count, data = n - 1u;
-        u64 stripes = (v->total_blocks + data - 1) / data;
+        u32 n = v->member_count;
+        u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+        u32 data = n - pcount;
+        u64 stripes = (v->total_blocks + data - 1u) / data;
+        u8 *db[YAMFS_POOL_MAX_DEVS];
+        u8 *pb[3] = { NULL, NULL, NULL };
+        memset(db, 0, sizeof(db));
+        for (u32 j = 0; j < data; j++) db[j] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+        for (u32 p = 0; p < pcount; p++) pb[p] = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
         for (u64 s = 0; s < stripes && ok; s++) {
+            bool okd[YAMFS_POOL_MAX_DEVS];
+            bool okp[3] = { false, false, false };
+            for (u32 j = 0; j < data; j++) {
+                if (j == slot) { okd[j] = false; continue; }
+                u64 blk = s * data + j;
+                if (blk >= v->total_blocks) { memset(db[j], 0, YAMFS_BLOCK_SIZE); okd[j] = true; continue; }
+                okd[j] = v->members[j].online &&
+                         yamfs_raw_member_read(v->members[j].dev, v->members[j].start_lba, v->sec_per_blk, s, db[j]);
+            }
+            for (u32 p = 0; p < pcount; p++) {
+                if (data + p == slot) { okp[p] = false; continue; }
+                okp[p] = v->members[data + p].online &&
+                         yamfs_raw_member_read(v->members[data + p].dev, v->members[data + p].start_lba, v->sec_per_blk, s, pb[p]);
+            }
+            if (!yamfs_rs_reconstruct_stripe(data, pcount, db, okd, pb, okp)) { ok = false; break; }
             if (slot < data) {
-                if (!yamfs_raw_member_read(v->members[data].dev, v->members[data].start_lba,
-                                           v->sec_per_blk, s, buf)) { ok = false; break; }
-                for (u32 j = 0; j < data && ok; j++) {
-                    if (j == slot) continue;
-                    u64 blk = s * data + j;
-                    if (blk >= v->total_blocks) continue;
-                    if (!yamfs_raw_member_read(v->members[j].dev, v->members[j].start_lba,
-                                               v->sec_per_blk, s, tmp)) { ok = false; break; }
-                    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) buf[k] ^= tmp[k];
-                }
-                if (!ok || !yamfs_raw_member_write(newdev, 0, spb, s, buf)) ok = false;
+                if (!yamfs_raw_member_write(newdev, 0, spb, s, db[slot])) ok = false;
                 else rebuilt++;
             } else {
+                u32 pi = slot - data;
                 memset(buf, 0, YAMFS_BLOCK_SIZE);
-                for (u32 j = 0; j < data && ok; j++) {
-                    u64 blk = s * data + j;
-                    if (blk >= v->total_blocks) continue;
-                    if (!yamfs_raw_member_read(v->members[j].dev, v->members[j].start_lba,
-                                               v->sec_per_blk, s, tmp)) { ok = false; break; }
-                    for (u32 k = 0; k < YAMFS_BLOCK_SIZE; k++) buf[k] ^= tmp[k];
+                for (u32 j = 0; j < data; j++) {
+                    u8 c = (pi == 0) ? 1u : (pi == 1 ? gf_pow2(j) : gf_pow2(2u * j));
+                    gf_xor_scale(buf, db[j], c);
                 }
-                if (!ok || !yamfs_raw_member_write(newdev, 0, spb, s, buf)) ok = false;
+                if (!yamfs_raw_member_write(newdev, 0, spb, s, buf)) ok = false;
                 else rebuilt++;
             }
         }
+        for (u32 j = 0; j < data; j++) if (db[j]) kfree(db[j]);
+        for (u32 p = 0; p < pcount; p++) if (pb[p]) kfree(pb[p]);
     }
     if (ok) {
         v->members[slot].dev = newdev;
@@ -3116,11 +3889,93 @@ int yamfs_pool_rebuild(yamfs_vol_t *v, u32 slot, block_device_t *newdev) {
         if (slot == 0) v->dev = newdev;
     }
     kfree(buf);
-    kfree(tmp);
     spin_unlock_irqrestore(&v->lock, f);
     kprintf("[YAMFS] Pool rebuild slot=%u dev=%s -> %s (blocks=%lu)\n",
             slot, newdev->name, ok ? "PASS" : "FAIL", rebuilt);
     return ok ? 0 : -1;
+}
+
+int yamfs_pool_set_spare(yamfs_vol_t *v, block_device_t *spare) {
+    if (!v || !spare || !spare->write) return -EINVAL;
+    u64 f = spin_lock_irqsave(&v->lock);
+    v->hot_spare = spare;
+    spin_unlock_irqrestore(&v->lock, f);
+    kprintf("[YAMFS-POOL] armed hot-spare=%s\n", spare->name);
+    return 0;
+}
+
+int yamfs_pool_corrupt_raw(yamfs_vol_t *v, u32 slot, u64 raw_blk) {
+    if (!v || slot >= v->member_count || !v->members[slot].dev) return -EINVAL;
+    u64 f = spin_lock_irqsave(&v->lock);
+    u64 target = raw_blk;
+    if (target == 0xFFFFFFFFFFFFFFFFULL) {
+        find_slot_ctx_t ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        if (yamfs_mode_is_raidz(v->pool_mode)) {
+            u32 pcount = yamfs_raidz_parity_count(v->pool_mode);
+            ctx.data_disks = v->member_count - pcount;
+            ctx.target_slot = (slot < ctx.data_disks) ? slot : 0u;
+        }
+        bool stop = false;
+        (void)btree_walk_node(v, yamfs_cur_root(v), NULL, NULL, find_slot_cb, &ctx, &stop);
+        target = ctx.found ? ctx.found_stripe : 4ULL;
+    }
+    u8 *buf = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (!buf) { spin_unlock_irqrestore(&v->lock, f); return -ENOMEM; }
+    bool ok = yamfs_raw_member_read(v->members[slot].dev, v->members[slot].start_lba, v->sec_per_blk, target, buf);
+    if (ok) {
+        for (u32 i = 0; i < 8; i++) buf[i] ^= 0xA5u;
+        ok = yamfs_raw_member_write(v->members[slot].dev, v->members[slot].start_lba, v->sec_per_blk, target, buf);
+        if (v->members[slot].dev->flush) (void)v->members[slot].dev->flush(v->members[slot].dev);
+    }
+    kfree(buf);
+    spin_unlock_irqrestore(&v->lock, f);
+    kprintf("[YAMFS-POOL] raw bit-rot injected slot=%u raw_blk=%lu ok=%d\n",
+            slot, (unsigned long)target, ok ? 1 : 0);
+    return ok ? 0 : -EIO;
+}
+
+typedef struct {
+    yamfs_vol_t *vol;
+    u64          nodes;
+    u64          inodes;
+    u64          errors;
+} fsck_ctx_t;
+
+static bool fsck_cb(const yamfs_key_t *key, const void *val, u16 len, void *p) {
+    fsck_ctx_t *ctx = (fsck_ctx_t *)p;
+    if (key->type == YAMFS_KEY_INODE) {
+        ctx->inodes++;
+    } else if (key->type == YAMFS_KEY_EXTENT && len >= sizeof(yamfs_extent_val_t)) {
+        const yamfs_extent_val_t *ev = (const yamfs_extent_val_t *)val;
+        ctx->nodes++;
+        if (ev->disk_block < 4 || ev->disk_block >= ctx->vol->total_blocks ||
+            !bmp_get(ctx->vol->live_bmp, ev->disk_block)) {
+            ctx->errors++;
+        }
+    }
+    return true;
+}
+
+int yamfs_fsck(yamfs_vol_t *v, u64 *nodes_out, u64 *inodes_out, u64 *errors_out) {
+    if (!v) return -EINVAL;
+    u64 f = spin_lock_irqsave(&v->lock);
+    fsck_ctx_t ctx = { v, 0, 0, 0 };
+    u8 *sb = (u8 *)kmalloc(YAMFS_BLOCK_SIZE);
+    if (sb) {
+        if (!yamfs_dev_read_blk(v, v->active_sb_slot == 0 ? YAMFS_SB_SLOT0_BLK : YAMFS_SB_SLOT1_BLK, sb) ||
+            yamfs_k_superblock_verify(saddr(sb)) <= 0) {
+            ctx.errors++;
+        }
+        kfree(sb);
+    }
+    bool stop = false;
+    (void)btree_walk_node(v, yamfs_cur_root(v), NULL, NULL, fsck_cb, &ctx, &stop);
+    spin_unlock_irqrestore(&v->lock, f);
+    if (nodes_out) *nodes_out = ctx.nodes;
+    if (inodes_out) *inodes_out = ctx.inodes;
+    if (errors_out) *errors_out = ctx.errors;
+    return ctx.errors == 0 ? 0 : -EIO;
 }
 
 void yamfs_pool_get_info(yamfs_vol_t *v, yamfs_pool_info_t *out) {
@@ -3140,6 +3995,27 @@ void yamfs_pool_get_info(yamfs_vol_t *v, yamfs_pool_info_t *out) {
     out->degraded_reads = v->pool_degraded_reads;
     out->repairs = v->pool_repairs;
     out->errors = v->pool_errors;
+    out->scrub_runs = v->scrub_runs;
+    if (v->hot_spare) {
+        strncpy(out->hot_spare, v->hot_spare->name, sizeof(out->hot_spare) - 1);
+    }
+}
+
+usize yamfs_pool_format_proc(yamfs_vol_t *v, char *buf, usize cap) {
+    if (!buf || cap == 0) return 0;
+    if (!v || v->member_count <= 1) {
+        int n = ksnprintf(buf, cap, "pools=0\n");
+        return (n > 0) ? ((usize)n >= cap ? cap - 1 : (usize)n) : 0;
+    }
+    yamfs_pool_info_t pi;
+    yamfs_pool_get_info(v, &pi);
+    int n = ksnprintf(buf, cap,
+                      "mode=%s members=%u online=%u spare=%s degraded=%u repairs=%lu scrubs=%lu errors=%lu\n",
+                      yamfs_pool_mode_name(pi.mode), pi.members, pi.online,
+                      pi.hot_spare[0] ? pi.hot_spare : "none",
+                      pi.degraded_reads, (unsigned long)pi.repairs,
+                      (unsigned long)pi.scrub_runs, (unsigned long)pi.errors);
+    return (n > 0) ? ((usize)n >= cap ? cap - 1 : (usize)n) : 0;
 }
 
 block_device_t *yamfs_volume_device(yamfs_vol_t *v) {
@@ -3149,5 +4025,13 @@ block_device_t *yamfs_volume_device(yamfs_vol_t *v) {
 int yamfs_volume_set_member_offline(yamfs_vol_t *v, u32 slot) {
     if (!v || slot >= v->member_count) return -1;
     v->members[slot].online = false;
+    block_device_t *spare = v->hot_spare;
+    if (spare) {
+        v->hot_spare = NULL;
+        int rc = yamfs_pool_rebuild(v, slot, spare);
+        kprintf("[YAMFS-POOL] hot-spare auto-rebuild slot=%u -> %s %s\n",
+                slot, spare->name, rc == 0 ? "PASS" : "FAIL");
+        return rc;
+    }
     return 0;
 }

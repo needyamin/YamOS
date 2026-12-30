@@ -65,6 +65,14 @@ static u64          g_base_ns = 0;
 static u64          g_kvm_base_ns = 0;
 static u64          g_realtime_offset_ns = 0;
 static volatile u64 g_last_mono_ns = 0;
+static volatile i64 g_ntp_slew_ppm = 0;
+static volatile u64 g_ntp_slew_base_mono_ns = 0;
+static volatile i64 g_ntp_slew_base_off_ns = 0;
+static volatile i64 g_ntp_offset_ns = 0;
+static volatile u32 g_ntp_stratum = 16u;
+static volatile u32 g_ntp_leap = 3u;
+static volatile u32 g_ntp_synced = 0u;
+static volatile u64 g_ntp_drift_alerts = 0ULL;
 
 static inline u64 tsc_read_ordered(void) {
     u32 lo, hi;
@@ -388,17 +396,79 @@ u64 clock_monotonic_ns(void) {
 }
 
 u64 clock_realtime_ns(void) {
-    return g_realtime_offset_ns + clock_monotonic_ns();
+    u64 mono = clock_monotonic_ns();
+    u64 base_off = __atomic_load_n(&g_realtime_offset_ns, __ATOMIC_ACQUIRE);
+    i64 ppm = __atomic_load_n(&g_ntp_slew_ppm, __ATOMIC_ACQUIRE);
+    if (ppm == 0) return base_off + mono;
+    u64 smono = __atomic_load_n(&g_ntp_slew_base_mono_ns, __ATOMIC_ACQUIRE);
+    i64 soff = __atomic_load_n(&g_ntp_slew_base_off_ns, __ATOMIC_ACQUIRE);
+    u64 dt = (mono > smono) ? (mono - smono) : 0ULL;
+    /* Apply gradual ppm frequency slew (bounded +/- 500 ppm) strictly to
+     * realtime; monotonic time never steps or slows backward. */
+    i64 adj = (i64)(((__int128_t)dt * (__int128_t)ppm) / 1000000LL);
+    i64 eff_off = (i64)base_off + soff + adj;
+    if (eff_off < 0) return mono;
+    return (u64)eff_off + mono;
 }
 
 /* Phase 2: step the wall clock from an authoritative host time (VMware
  * GETTIMEFULL). Monotonic time is never touched; only the realtime offset. */
 void clock_realtime_set_epoch(u64 epoch_sec) {
     if (epoch_sec < 1700000000ULL) return;
+    clock_realtime_set_ns(epoch_sec * 1000000000ULL, true);
+}
+
+void clock_realtime_set_ns(u64 epoch_ns, bool allow_backward) {
+    if (epoch_ns < 1700000000ULL * 1000000000ULL) return;
     u64 mono = clock_monotonic_ns();
-    u64 epoch_ns = epoch_sec * 1000000000ULL;
-    u64 off = (epoch_ns > mono) ? (epoch_ns - mono) : 0;
+    u64 cur_rt = clock_realtime_ns();
+    if (!allow_backward && epoch_ns < cur_rt) {
+        /* Monotonicity guard: caller disallowed backward step. */
+        return;
+    }
+    u64 off = (epoch_ns > mono) ? (epoch_ns - mono) : 0ULL;
+    __atomic_store_n(&g_ntp_slew_base_off_ns, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_slew_base_mono_ns, mono, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_slew_ppm, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_realtime_offset_ns, off, __ATOMIC_RELEASE);
+}
+
+void clock_ntp_set_state(i64 offset_ns, i64 freq_ppm, u32 stratum,
+                         u32 leap_indicator, bool synced, u64 drift_alert_inc) {
+    u64 mono = clock_monotonic_ns();
+    /* Snapshot any accrued slew into g_realtime_offset_ns before updating ppm */
+    i64 prev_ppm = __atomic_load_n(&g_ntp_slew_ppm, __ATOMIC_ACQUIRE);
+    if (prev_ppm != 0) {
+        u64 smono = __atomic_load_n(&g_ntp_slew_base_mono_ns, __ATOMIC_ACQUIRE);
+        i64 soff = __atomic_load_n(&g_ntp_slew_base_off_ns, __ATOMIC_ACQUIRE);
+        u64 dt = (mono > smono) ? (mono - smono) : 0ULL;
+        i64 adj = (i64)(((__int128_t)dt * (__int128_t)prev_ppm) / 1000000LL);
+        i64 new_base = (i64)__atomic_load_n(&g_realtime_offset_ns, __ATOMIC_ACQUIRE) + soff + adj;
+        if (new_base < 0) new_base = 0;
+        __atomic_store_n(&g_realtime_offset_ns, (u64)new_base, __ATOMIC_RELEASE);
+    }
+    if (freq_ppm > 500) freq_ppm = 500;
+    if (freq_ppm < -500) freq_ppm = -500;
+    __atomic_store_n(&g_ntp_slew_base_mono_ns, mono, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_slew_base_off_ns, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_slew_ppm, freq_ppm, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_offset_ns, offset_ns, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_stratum, stratum, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_leap, leap_indicator, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ntp_synced, synced ? 1u : 0u, __ATOMIC_RELEASE);
+    if (drift_alert_inc) {
+        __atomic_fetch_add(&g_ntp_drift_alerts, drift_alert_inc, __ATOMIC_RELAXED);
+    }
+}
+
+void clock_ntp_get_state(u32 *synced, u32 *stratum, i64 *offset_us,
+                         i64 *slew_ppm, u32 *leap, u64 *drift_alerts) {
+    if (synced)       *synced       = __atomic_load_n(&g_ntp_synced, __ATOMIC_ACQUIRE);
+    if (stratum)      *stratum      = __atomic_load_n(&g_ntp_stratum, __ATOMIC_ACQUIRE);
+    if (offset_us)    *offset_us    = __atomic_load_n(&g_ntp_offset_ns, __ATOMIC_ACQUIRE) / 1000LL;
+    if (slew_ppm)     *slew_ppm     = __atomic_load_n(&g_ntp_slew_ppm, __ATOMIC_ACQUIRE);
+    if (leap)         *leap         = __atomic_load_n(&g_ntp_leap, __ATOMIC_ACQUIRE);
+    if (drift_alerts) *drift_alerts = __atomic_load_n(&g_ntp_drift_alerts, __ATOMIC_RELAXED);
 }
 
 void clock_self_test(void) {

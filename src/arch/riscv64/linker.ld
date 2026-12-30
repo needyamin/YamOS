@@ -1,10 +1,11 @@
-/* YamOS RISC-V 64 QEMU virt bootstrap kernel linker script (Phase 10 t5)
- *
- * With QEMU's default OpenSBI firmware, the boot payload is entered in S-mode
- * at 0x80200000 with a0 = hart id and a1 = physical address of the device tree.
- */
+/* YamOS RISC-V 64 QEMU virt kernel linker script */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
+
+PHDRS {
+    text PT_LOAD FLAGS(5);   /* R | X */
+    data PT_LOAD FLAGS(6);   /* R | W */
+}
 
 SECTIONS {
     . = 0x80200000;
@@ -12,17 +13,17 @@ SECTIONS {
     .text : {
         KEEP(*(.text.boot))
         *(.text .text.*)
-    }
+    } :text
 
     .rodata : ALIGN(16) {
         *(.rodata .rodata.*)
         *(.srodata .srodata.*)
-    }
+    } :text
 
-    .data : ALIGN(16) {
+    .data : ALIGN(4096) {
         *(.data .data.*)
         *(.sdata .sdata.*)
-    }
+    } :data
 
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
@@ -30,10 +31,12 @@ SECTIONS {
         *(.bss .bss.*)
         *(COMMON)
         . = ALIGN(16);
-        . = . + 0x10000;          /* 64 KiB kernel stack */
+        . = . + 0x10000;          /* 64 KiB BSP kernel stack */
         __stack_top = .;
         __bss_end = .;
-    }
+        . = ALIGN(4096);
+        __kernel_end = .;
+    } :data
 
     /DISCARD/ : {
         *(.comment)

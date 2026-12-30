@@ -23,10 +23,12 @@
 #include "../mem/vmm.h"
 #include "../sched/sched.h"
 #include "../nexus/graph.h"
+#include "../nexus/mac.h"
 #include <nexus/errno.h>
 #include "../security/audit.h"
 #include "../os/dev/pty.h"
 #include "inotify.h"
+#include "../ipc/pipe.h"
 
 /* ---- Mount Table ---- */
 #define VFS_MAX_MOUNTS 24
@@ -54,6 +56,9 @@ typedef struct {
     u32  mode;
     u32  uid;
     u32  gid;
+    i64  atime;
+    i64  mtime;
+    i64  ctime;
     bool is_dir;
     bool used;
 } ramfs_node_t;
@@ -86,6 +91,7 @@ typedef struct {
 static vfs_mount_t g_mounts[VFS_MAX_MOUNTS];
 static int g_mount_count = 0;
 static ramfs_t g_ramfs_tmp;
+static ramfs_t g_ramfs_run;
 static ramfs_t g_ramfs_var;
 static ramfs_t g_ramfs_usr_local;
 static ramfs_t g_ramfs_opt;
@@ -1726,7 +1732,17 @@ static bool procfs_exists(const char *path) {
            strcmp(path, "pressure/io") == 0 ||
            strcmp(path, "services") == 0 ||
            strcmp(path, "kstats") == 0 ||
-           strcmp(path, "metrics") == 0;
+           strcmp(path, "metrics") == 0 ||
+           strcmp(path, "ras") == 0 ||
+           strcmp(path, "bmc") == 0 ||
+           strcmp(path, "watchdog") == 0 ||
+           strcmp(path, "thermal") == 0 ||
+           strcmp(path, "storage_health") == 0 ||
+           strcmp(path, "net_datapath") == 0 ||
+           strcmp(path, "mac_policy") == 0 ||
+           strcmp(path, "audit_merkle") == 0 ||
+           strcmp(path, "sec_hardening") == 0 ||
+           strcmp(path, "yamfs_pools") == 0;
 }
 
 /* ---- Advisory flock / fcntl Byte-Range Lock Table ---- */
@@ -2290,12 +2306,19 @@ static bool vfs_check_path_cap(const char *abs, yam_perm_t need, yam_cap_slot_t 
             if (slot_out) *slot_out = slot;
             return true;
         }
+        if (audit_is_worm_sealed()) {
+            audit_log("AUDIT_WORM_DENY", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, abs ? abs : "?");
+            return false;
+        }
     } else if ((strcmp(abs, "/var") == 0 || strcmp(abs, "/var/log") == 0) &&
                percpu_is_ready() && this_cpu()->audit_bypass) {
         if (slot_out) *slot_out = YAM_CAP_AUDIT;
         return true;
     }
     if (slot_out) *slot_out = slot;
+    if (cur && mac_check_access(cur, abs, (need & (YAM_PERM_WRITE | YAM_PERM_CREATE | YAM_PERM_DESTROY)) != 0) != 0) {
+        return false;
+    }
     if (!yamgraph_task_check_cap(cur, slot, need)) {
         kprintf_color(0xFFFF5555,
                       "[SEC-AUDIT] cap_deny path='%s' slot=%u need=0x%x pid=%lu uid=%u\n",
@@ -2341,6 +2364,11 @@ int sys_open(const char *pathname, u32 flags) {
     char abs[256];
     ksnprintf(abs, sizeof(abs), "%s", cp.abs);
     if (nofollow && cp.is_symlink) return -ELOOP;
+
+    /* Named FIFO fast path: attach to shared pipe_t ring buffer */
+    if (fifo_exists(abs)) {
+        return fifo_open(abs, flags);
+    }
 
     u32 acc = flags & 0x3u;
     yam_perm_t need = 0;
@@ -2528,6 +2556,9 @@ int sys_unlink(const char *pathname) {
     char abs[256];
     ksnprintf(abs, sizeof(abs), "%s", cp.abs);
     if (!vfs_check_path_cap(abs, YAM_PERM_WRITE | YAM_PERM_DESTROY, NULL)) return -EPERM;
+    if (fifo_exists(abs)) {
+        return fifo_unlink(abs);
+    }
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
     vfs_attr_t attr;
     if (!vfs_lookup_attr_locked(abs, &attr)) {
@@ -2868,6 +2899,14 @@ static int sys_stat_abs_unlocked(const char *abs, yam_stat_t *out) {
         vfs_fill_stat(out, YAM_S_IFDIR | YAM_S_IRUSR | YAM_S_IWUSR | YAM_S_IXUSR, 0, 1);
         return 0;
     }
+    u32 fmode = 0, fuid = 0, fgid = 0;
+    u64 fino = 0;
+    if (fifo_stat(abs, &fmode, &fuid, &fgid, &fino)) {
+        vfs_fill_stat(out, fmode, 0, fino);
+        out->uid = fuid;
+        out->gid = fgid;
+        return 0;
+    }
     for (int i = 0; i < g_mount_count; i++) {
         if (g_mounts[i].active && strcmp(g_mounts[i].mount_point, abs) == 0) {
             vfs_fill_stat(out, YAM_S_IFDIR | YAM_S_IRUSR | YAM_S_IWUSR | YAM_S_IXUSR, 0, (u64)(i + 2));
@@ -2887,6 +2926,9 @@ static int sys_stat_abs_unlocked(const char *abs, yam_stat_t *out) {
                       (i64)n->size, (u64)(n - ((ramfs_t *)m->priv)->nodes + 1000));
         out->uid = n->uid;
         out->gid = n->gid;
+        out->atime = n->atime;
+        out->mtime = n->mtime;
+        out->ctime = n->ctime;
         return 0;
     }
     if (m->type == FS_YAMFS) {
@@ -2904,6 +2946,9 @@ static int sys_stat_abs_unlocked(const char *abs, yam_stat_t *out) {
         if (!vol || !fatfs_lookup(vol, rel, &info)) return -1;
         u32 kind = info.is_dir ? (YAM_S_IFDIR | 0755u) : (YAM_S_IFREG | 0644u);
         vfs_fill_stat(out, kind, (i64)info.file_size, info.first_cluster);
+        out->mtime = info.mtime;
+        out->atime = info.mtime;
+        out->ctime = info.mtime;
         return 0;
     }
     if (m->type == FS_INITRD) {
@@ -3625,6 +3670,7 @@ void vfs_init(void) {
     /* Initialize and mount initrd as root */
     initrd_init();
     ramfs_init(&g_ramfs_tmp);
+    ramfs_init(&g_ramfs_run);
     ramfs_init(&g_ramfs_var);
     ramfs_init(&g_ramfs_usr_local);
     ramfs_init(&g_ramfs_opt);
@@ -3635,6 +3681,7 @@ void vfs_init(void) {
     ramfs_mkdir_p(&g_ramfs_var, "/cache/yamos/ypkg");
     ramfs_mkdir_p(&g_ramfs_var, "/lib/yamos/packages");
     ramfs_mkdir_p(&g_ramfs_var, "/log");
+    ramfs_mkdir_p(&g_ramfs_run, "/yamos");
     ramfs_mkdir_p(&g_ramfs_usr_local, "/bin");
     ramfs_mkdir_p(&g_ramfs_usr_local, "/lib");
     ramfs_mkdir_p(&g_ramfs_usr_local, "/share");
@@ -3647,6 +3694,7 @@ void vfs_init(void) {
     vfs_mount("procfs", "/proc", "procfs");
     vfs_mount((const char *)&g_ramfs_tmp, "/tmp", "ramfs");
     g_ramfs_tmp.nodes[0].mode = YAM_S_IFDIR | 0777u;   /* POSIX sticky /tmp semantics (world-writable) */
+    vfs_mount((const char *)&g_ramfs_run, "/run", "ramfs");
     vfs_mount((const char *)&g_ramfs_var, "/var", "ramfs");
     vfs_mount((const char *)&g_ramfs_usr_local, "/usr/local", "ramfs");
     vfs_mount((const char *)&g_ramfs_opt, "/opt", "ramfs");
@@ -3811,6 +3859,211 @@ int vfs_fcntl_flock(int fd, int cmd, yam_flock_t *fl) {
     yam_flock_t *get_out = (cmd == YAM_F_GETLK) ? fl : NULL;
     int rc = vfs_apply_lock_locked(midx, ino, pid, f, false, fl->l_type, start, end, blocking, get_out);
     vfs_file_release(f);
+    return rc;
+}
+
+int sys_statvfs(const char *pathname, yam_statvfs_t *out) {
+    if (!pathname || !out) return -EINVAL;
+    memset(out, 0, sizeof(*out));
+    vfs_canon_t cp;
+    int crc = vfs_canonicalize_path(pathname, true, &cp);
+    if (crc < 0) return crc;
+    char abs[256];
+    ksnprintf(abs, sizeof(abs), "%s", cp.abs);
+
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    const char *rel = NULL;
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
+    if (midx < 0) {
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return -ENOENT;
+    }
+    vfs_mount_t *m = &g_mounts[midx];
+    int rc = 0;
+    out->f_fsid = (u64)(midx + 1);
+    out->f_namemax = 255;
+    switch (m->type) {
+        case FS_YAMFS: {
+            yamfs_vol_t *yvol = (yamfs_vol_t *)m->priv;
+            yamfs_info_t yi;
+            memset(&yi, 0, sizeof(yi));
+            if (!yvol) { rc = -EIO; break; }
+            vfs_yamfs_select(m);
+            yamfs_get_info(yvol, &yi);
+            out->f_bsize = YAMFS_BLOCK_SIZE;
+            out->f_frsize = YAMFS_BLOCK_SIZE;
+            out->f_blocks = yi.total_blocks;
+            out->f_bfree = yi.free_blocks;
+            out->f_bavail = yi.free_blocks;
+            out->f_files = yi.total_blocks;
+            out->f_ffree = (yi.total_blocks > yi.next_ino) ? (yi.total_blocks - yi.next_ino) : 0;
+            out->f_favail = out->f_ffree;
+            break;
+        }
+        case FS_EXT4: {
+            ext4_vol_t *ev = (ext4_vol_t *)m->priv;
+            yam_ext4_ctl_arg_t ea;
+            memset(&ea, 0, sizeof(ea));
+            if (!ev || ext4_statfs(ev, &ea) != 0) { rc = -EIO; break; }
+            out->f_bsize = ea.block_size ? ea.block_size : 4096;
+            out->f_frsize = out->f_bsize;
+            out->f_blocks = ea.blocks;
+            out->f_bfree = ea.free_blocks;
+            out->f_bavail = ea.free_blocks;
+            out->f_files = ea.inodes ? ea.inodes : ea.blocks;
+            out->f_ffree = ea.free_inodes ? ea.free_inodes : ea.free_blocks;
+            out->f_favail = out->f_ffree;
+            break;
+        }
+        case FS_FAT32: {
+            fatfs_vol_t *fv = (fatfs_vol_t *)m->priv;
+            u64 bsz = 0, blks = 0, bfree = 0;
+            if (!fv || !fatfs_statvfs(fv, &bsz, &blks, &bfree)) { rc = -EIO; break; }
+            out->f_bsize = bsz ? bsz : 512;
+            out->f_frsize = out->f_bsize;
+            out->f_blocks = blks;
+            out->f_bfree = bfree;
+            out->f_bavail = bfree;
+            out->f_files = blks;
+            out->f_ffree = bfree;
+            out->f_favail = bfree;
+            break;
+        }
+        case FS_RAMFS: {
+            ramfs_t *rfs = (ramfs_t *)m->priv;
+            u64 used_nodes = 0;
+            if (rfs) {
+                for (int i = 0; i < RAMFS_MAX_FILES; i++) {
+                    if (rfs->nodes[i].used) used_nodes++;
+                }
+            }
+            u64 max_b = (u64)RAMFS_MAX_DATA / 4096ULL;
+            u64 used_b = rfs ? ((u64)rfs->bytes_used + 4095ULL) / 4096ULL : 0ULL;
+            out->f_bsize = 4096;
+            out->f_frsize = 4096;
+            out->f_blocks = max_b;
+            out->f_bfree = (max_b > used_b) ? (max_b - used_b) : 0ULL;
+            out->f_bavail = out->f_bfree;
+            out->f_files = RAMFS_MAX_FILES;
+            out->f_ffree = (RAMFS_MAX_FILES > used_nodes) ? (RAMFS_MAX_FILES - used_nodes) : 0ULL;
+            out->f_favail = out->f_ffree;
+            break;
+        }
+        case FS_INITRD:
+        case FS_DEVFS:
+        case FS_PROCFS:
+            out->f_bsize = 4096;
+            out->f_frsize = 4096;
+            out->f_blocks = 1;
+            out->f_bfree = 0;
+            out->f_bavail = 0;
+            out->f_flag = 1; /* ST_RDONLY */
+            break;
+        default:
+            rc = -ENOENT;
+            break;
+    }
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    return rc;
+}
+
+int sys_utimensat(int dirfd, const char *pathname, const yam_timespec_t times[2], int flags) {
+    bool follow = (flags & 0x100 /* AT_SYMLINK_NOFOLLOW */) == 0;
+    char abs[256];
+    if (!pathname) {
+        file_t *f = fd_get_ref(dirfd);
+        if (!f) return -EBADF;
+        strncpy(abs, f->path, sizeof(abs) - 1);
+        abs[sizeof(abs) - 1] = 0;
+        vfs_file_release(f);
+        if (!abs[0]) return -EBADF;
+    } else if (pathname[0] == '/' || dirfd == YAM_AT_FDCWD) {
+        vfs_canon_t cp;
+        int crc = vfs_canonicalize_path(pathname, follow, &cp);
+        if (crc < 0) return crc;
+        ksnprintf(abs, sizeof(abs), "%s", cp.abs);
+    } else {
+        file_t *df = fd_get_ref(dirfd);
+        if (!df) return -EBADF;
+        char joined[256];
+        ksnprintf(joined, sizeof(joined), "%s/%s", df->path, pathname);
+        vfs_file_release(df);
+        vfs_canon_t cp;
+        int crc = vfs_canonicalize_path(joined, follow, &cp);
+        if (crc < 0) return crc;
+        ksnprintf(abs, sizeof(abs), "%s", cp.abs);
+    }
+    if (!vfs_check_path_cap(abs, YAM_PERM_WRITE, NULL)) return -EPERM;
+
+    i64 now_s = (i64)(clock_realtime_ns() / 1000000000ULL);
+    i64 atime_s = now_s;
+    i64 mtime_s = now_s;
+    if (times) {
+        if (times[0].tv_nsec == YAM_UTIME_OMIT) atime_s = -1;
+        else if (times[0].tv_nsec == YAM_UTIME_NOW) atime_s = now_s;
+        else if (times[0].tv_nsec < 0 || times[0].tv_nsec >= 1000000000L) return -EINVAL;
+        else atime_s = times[0].tv_sec;
+
+        if (times[1].tv_nsec == YAM_UTIME_OMIT) mtime_s = -1;
+        else if (times[1].tv_nsec == YAM_UTIME_NOW) mtime_s = now_s;
+        else if (times[1].tv_nsec < 0 || times[1].tv_nsec >= 1000000000L) return -EINVAL;
+        else mtime_s = times[1].tv_sec;
+    }
+
+    u64 vflags = spin_lock_irqsave(&g_vfs_lock);
+    const char *rel = NULL;
+    char relbuf[256];
+    int midx = vfs_find_mount(abs, &rel, relbuf, sizeof(relbuf));
+    if (midx < 0) {
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return -ENOENT;
+    }
+    int rc = -EIO;
+    vfs_mount_t *m = &g_mounts[midx];
+    if (m->type == FS_RAMFS) {
+        ramfs_node_t *n = ramfs_find((ramfs_t *)m->priv, rel);
+        if (!n) rc = -ENOENT;
+        else {
+            if (atime_s >= 0) n->atime = atime_s;
+            if (mtime_s >= 0) n->mtime = mtime_s;
+            n->ctime = now_s;
+            rc = 0;
+        }
+    } else if (m->type == FS_YAMFS) {
+        yamfs_vol_t *yvol = (yamfs_vol_t *)m->priv;
+        vfs_yamfs_select(m);
+        rc = (yvol && yamfs_utimens(yvol, rel, atime_s, mtime_s) == 0) ? 0 : -EIO;
+    } else if (m->type == FS_EXT4) {
+        ext4_vol_t *ev = (ext4_vol_t *)m->priv;
+        rc = (ev && ext4_utimens(ev, rel, atime_s, mtime_s) == 0) ? 0 : -EIO;
+    } else if (m->type == FS_FAT32) {
+        fatfs_vol_t *fv = (fatfs_vol_t *)m->priv;
+        i64 target_m = (mtime_s >= 0) ? mtime_s : ((atime_s >= 0) ? atime_s : now_s);
+        rc = (fv && fatfs_utimens(fv, rel, target_m)) ? 0 : -EIO;
+    } else {
+        rc = -EROFS;
+    }
+    spin_unlock_irqrestore(&g_vfs_lock, vflags);
+    if (rc == 0) vfs_notify_file_event(abs, YAM_IN_ATTRIB, 0);
+    return rc;
+}
+
+int sys_mkfifo(const char *pathname, u32 mode) {
+    if (!pathname || !pathname[0]) return -EINVAL;
+    vfs_canon_t cp;
+    int crc = vfs_canonicalize_path(pathname, false, &cp);
+    if (crc < 0) return crc;
+    char abs[256];
+    ksnprintf(abs, sizeof(abs), "%s", cp.abs);
+    if (!vfs_check_path_cap(abs, YAM_PERM_WRITE | YAM_PERM_CREATE, NULL)) return -EPERM;
+    yam_stat_t st;
+    if (sys_stat_abs(abs, &st) == 0) return -EEXIST;
+    task_t *cur = sched_current();
+    u32 uid = cur ? cur->uid : 0;
+    u32 gid = cur ? cur->gid : 0;
+    int rc = fifo_create(abs, mode, uid, gid);
+    if (rc == 0) vfs_notify_child_path(abs, YAM_IN_CREATE, 0);
     return rc;
 }
 
@@ -4230,15 +4483,48 @@ static vfs_mount_t *vfs_find_yamfs_mount_by_hint(const char *vol_hint) {
     return g_primary_yamfs_mount;
 }
 
-static u32 yamfs_ctl_resolve_pool_devs(yamfs_ctl_arg_t *arg, block_device_t **devs) {
+static u32 yamfs_ctl_resolve_pool_devs(yamfs_ctl_arg_t *arg, const void *extra, usize extra_len, block_device_t **devs) {
     u32 n = arg->pool_members;
-    if (n < 2 || n > YAMFS_CTL_POOL_MAX_DEVS) return 0;
+    if (n < 2 || n > YAMFS_POOL_MAX_MEMBERS) return 0;
+    const char *ext_names = (const char *)extra;
     for (u32 i = 0; i < n; i++) {
-        if (!arg->pool_dev[i][0]) return 0;
-        devs[i] = block_find(arg->pool_dev[i]);
+        const char *nm = NULL;
+        if (i < YAMFS_CTL_POOL_MAX_DEVS) {
+            nm = arg->pool_dev[i];
+        } else if (ext_names && extra_len >= (usize)(i - YAMFS_CTL_POOL_MAX_DEVS + 1u) * 32u) {
+            nm = ext_names + (usize)(i - YAMFS_CTL_POOL_MAX_DEVS) * 32u;
+        }
+        if (!nm || !nm[0]) return 0;
+        char dname[32];
+        memcpy(dname, nm, 31);
+        dname[31] = '\0';
+        devs[i] = block_find(dname);
         if (!devs[i] || !devs[i]->write) return 0;
     }
     return n;
+}
+
+usize vfs_format_yamfs_pools_proc(char *buf, usize cap) {
+    if (!buf || cap == 0) return 0;
+    usize used = 0;
+    u32 found = 0;
+    /* Caller (vfs_read_at_offset -> procfs_read) already holds g_vfs_lock. */
+    for (int i = 0; i < g_mount_count && used + 1 < cap; i++) {
+        if (!g_mounts[i].active || g_mounts[i].type != FS_YAMFS || !g_mounts[i].priv) continue;
+        yamfs_vol_t *yv = (yamfs_vol_t *)g_mounts[i].priv;
+        char line[256];
+        usize ln = yamfs_pool_format_proc(yv, line, sizeof(line));
+        if (ln > 0 && strncmp(line, "pools=0", 7) != 0) {
+            int p = ksnprintf(buf + used, cap - used, "mp=%s %s", g_mounts[i].mount_point, line);
+            if (p > 0) used += ((usize)p >= cap - used) ? (cap - used - 1) : (usize)p;
+            found++;
+        }
+    }
+    if (found == 0) {
+        int p = ksnprintf(buf, cap, "pools=0\n");
+        return (p > 0) ? ((usize)p >= cap ? cap - 1 : (usize)p) : 0;
+    }
+    return used;
 }
 
 /* ============================================================================
@@ -4331,9 +4617,24 @@ i64 sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len) {
     /* Phase 8 t2: multi-device pool format/mount. pool_dev[] carries the
      * member block-device names, pool_mode selects mirror/RAID-Z1, and
      * name (optional) is the mount point (default /mnt/pool). */
+    if (op == YAMFS_CTL_FENCE_RESERVE) {
+        block_device_t *dev = arg->volume[0] ? block_find(arg->volume) : NULL;
+        if (!dev) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -ENODEV; }
+        int rc = 0;
+        if (arg->uarg2 == 0xFFFFFFFFFFFFFFFFULL) {
+            rc = block_pr_check_write(dev, arg->uarg1);
+        } else {
+            u64 gen = 0;
+            rc = block_pr_reserve(dev, arg->uarg1, arg->uarg2, &gen);
+            arg->gen = gen;
+        }
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+
     if (op == YAMFS_CTL_POOL_FORMAT || op == YAMFS_CTL_POOL_MOUNT) {
-        block_device_t *devs[YAMFS_CTL_POOL_MAX_DEVS];
-        u32 n = yamfs_ctl_resolve_pool_devs(arg, devs);
+        block_device_t *devs[YAMFS_POOL_MAX_MEMBERS];
+        u32 n = yamfs_ctl_resolve_pool_devs(arg, extra, extra_len, devs);
         if (n < 2) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -EINVAL; }
         u32 mode = arg->pool_mode;
         if (op == YAMFS_CTL_POOL_FORMAT) {
@@ -4419,6 +4720,47 @@ i64 sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len) {
     }
     if (op == YAMFS_CTL_POOL_OFFLINE) {
         int rc = yamfs_volume_set_member_offline(yvol, (u32)arg->uarg1);
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+    if (op == YAMFS_CTL_POOL_SPARE) {
+        const char *dname = arg->pool_dev[0][0] ? arg->pool_dev[0] : arg->name;
+        block_device_t *spare = dname[0] ? block_find(dname) : NULL;
+        if (!spare) { spin_unlock_irqrestore(&g_vfs_lock, vflags); return -ENODEV; }
+        int rc = yamfs_pool_set_spare(yvol, spare);
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+    if (op == YAMFS_CTL_POOL_CORRUPT_RAW) {
+        int rc = yamfs_pool_corrupt_raw(yvol, (u32)arg->uarg1, arg->uarg2);
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+    if (op == YAMFS_CTL_QUOTA_SET) {
+        int rc = yamfs_quota_set(yvol, arg->name, arg->uarg1, arg->uarg2);
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+    if (op == YAMFS_CTL_QUOTA_GET) {
+        u64 lim = 0, res = 0, used = 0;
+        int rc = yamfs_quota_get(yvol, arg->name, &lim, &res, &used);
+        arg->uarg1 = lim;
+        arg->uarg2 = used;
+        arg->total_blocks = res;
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+    if (op == YAMFS_CTL_FSCK) {
+        u64 nodes = 0, inodes = 0, errs = 0;
+        int rc = yamfs_fsck(yvol, &nodes, &inodes, &errs);
+        arg->uarg1 = nodes;
+        arg->uarg2 = inodes;
+        arg->crc_errors = errs;
+        spin_unlock_irqrestore(&g_vfs_lock, vflags);
+        return rc;
+    }
+    if (op == YAMFS_CTL_SNAP_WORM) {
+        int rc = yamfs_snapshot_set_worm(yvol, arg->name, arg->uarg1);
         spin_unlock_irqrestore(&g_vfs_lock, vflags);
         return rc;
     }

@@ -18,12 +18,13 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, "scripts"))
-from test_report import write_reports  # noqa: E402
+sys.path.insert(0, REPO)
+from scripts.lib.test_report import write_reports  # noqa: E402
 
 EXCLUDE_PREFIXES = (
     "src/arch/aarch64/",
     "src/arch/riscv64/",
+    "src/arch/common/",
     "src/os/apps/",
     "src/os/drivers/",
     "src/os/lib/",

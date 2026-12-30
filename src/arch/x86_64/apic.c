@@ -55,7 +55,7 @@ static volatile u8 *mmio_map(u64 phys, u64 hhdm) {
 #define LAPIC_TIMER_CUR  0x390
 #define LAPIC_TIMER_DIV  0x3E0
 #define MSR_IA32_TSC_DEADLINE 0x6E0u
-#define APIC_MAX_CPUS    256u
+#define APIC_MAX_CPUS    1024u
 
 static volatile u8 *g_lapic = NULL;
 static volatile u8 *g_ioapic = NULL;

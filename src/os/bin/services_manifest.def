@@ -1,9 +1,12 @@
-/* Single source of truth for PID 1 services (init.c, verify_log.py, check_kernel_contracts.py).
- * YAM_SERVICE(name, fn, autostart_default) */
+/* Single source of truth for PID 1 services (init.c, boot_log_probe.py, check_kernel_contracts.py).
+ * YAM_SERVICE(name, fn, autostart_default)
+ * YAM_SERVICE_DEP(name, requires_csv, after_csv, wants_csv) */
+#ifndef YAM_SERVICES_DEP_ONLY
 YAM_SERVICE("authd",       init_authd_task,       true)
 YAM_SERVICE("net-init",    init_net_task,         true)
 YAM_SERVICE("dhcpd",       init_dhcpd_task,       true)
-YAM_SERVICE("yamguestd",    init_yamguestd_task,  true)
+YAM_SERVICE("yamntpd",     init_yamntpd_task,     true)
+YAM_SERVICE("yamguestd",   init_yamguestd_task,   true)
 YAM_SERVICE("syslog",      init_syslog_task,      true)
 YAM_SERVICE("cron",        init_cron_task,        true)
 YAM_SERVICE("httpd",       init_httpd_task,       true)
@@ -17,3 +20,25 @@ YAM_SERVICE("yamweb-app",  init_yamweb_app_task,  false)
 YAM_SERVICE("yamweb",      init_yamweb_task,      false)
 YAM_SERVICE("shell",       init_shell_task,       true)
 YAM_SERVICE("boot-probes", init_boot_probes_task, true)
+#endif
+
+#ifdef YAM_SERVICE_DEP
+YAM_SERVICE_DEP("authd",       "",          "",                        "")
+YAM_SERVICE_DEP("syslog",      "",          "",                        "")
+YAM_SERVICE_DEP("net-init",    "",          "syslog",                  "")
+YAM_SERVICE_DEP("dhcpd",       "net-init",  "net-init",                "")
+YAM_SERVICE_DEP("yamntpd",     "net-init",  "net-init,dhcpd",          "dhcpd")
+YAM_SERVICE_DEP("yamguestd",   "",          "syslog",                  "")
+YAM_SERVICE_DEP("cron",        "",          "syslog",                  "")
+YAM_SERVICE_DEP("httpd",       "net-init",  "authd,net-init",          "dhcpd")
+YAM_SERVICE_DEP("telnetd",     "net-init",  "authd,net-init",          "")
+YAM_SERVICE_DEP("yamssh",      "net-init",  "authd,net-init",          "dhcpd")
+YAM_SERVICE_DEP("mtls-admin",  "net-init",  "authd,net-init",          "dhcpd")
+YAM_SERVICE_DEP("ysbased",     "",          "syslog,authd",            "")
+YAM_SERVICE_DEP("yamd",        "",          "syslog,authd",            "")
+YAM_SERVICE_DEP("yamstackd",   "yamd",      "yamd,ysbased",            "ysbased")
+YAM_SERVICE_DEP("yamweb-app",  "ysbased",   "ysbased",                 "")
+YAM_SERVICE_DEP("yamweb",      "net-init",  "net-init,yamweb-app",     "yamweb-app")
+YAM_SERVICE_DEP("shell",       "",          "authd,syslog",            "")
+YAM_SERVICE_DEP("boot-probes", "",          "authd,net-init,ysbased,yamd", "")
+#endif

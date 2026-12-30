@@ -8,10 +8,12 @@
 #include "../lib/spinlock.h"
 #include "rbtree.h"
 #include "../security/seccomp.h"
+#include "../nexus/mac.h"
+#define YAM_SCHED_CAP_SLOTS 9u
 
 #define SCHED_PRIO_LEVELS 4
 #define SCHED_STACK_SIZE  (16 * 1024)
-#define MAX_CPUS          256
+#define MAX_CPUS          1024
 #define MAX_NICE          19
 #define MIN_NICE          (-20)
 #define DEFAULT_NICE      0
@@ -136,8 +138,8 @@ typedef struct task {
     u32           sec_flags;
     u8            cap_enforced;      /* 1 = YamGraph mandatory reference monitor active */
     u8            cap_profile;       /* yam_cap_profile_t */
-    u32           cap_cache[8];      /* Per-slot cached YAM_PERM_* bitmasks */
-    u64           cap_edges[8];      /* Per-slot backing YAM_EDGE_CAPABILITY edge IDs */
+    u32           cap_cache[YAM_SCHED_CAP_SLOTS];      /* Per-slot cached YAM_PERM_* bitmasks */
+    u64           cap_edges[YAM_SCHED_CAP_SLOTS];      /* Per-slot backing YAM_EDGE_CAPABILITY edge IDs */
     u64           cap_epoch;         /* Epoch when cap_cache was last refreshed */
 
 #define TASK_SEC_NO_JIT (1u << 0)
@@ -146,6 +148,8 @@ typedef struct task {
     task_seccomp_t seccomp;
     /* One-shot: profile installed on the next child created by sched_spawn */
     u32           spawn_seccomp_profile;
+    /* Phase 4: YamGraph MAC security label (BLP/Biba + 64-bit ministry categories) */
+    yam_mac_label_t mac_label;
 
     /* Thread group & POSIX robustness / signals */
     u64           tls_base;      /* FS base for thread-local storage */
@@ -248,6 +252,7 @@ u64     sched_oom_kill_target(u64 pid, struct cgroup *cg_filter);
 
 i64     sys_fork(u64 syscall_resume_rsp);
 i64     sched_waitpid(i64 pid, i32 *status, u32 options);
+i64     sched_waitid(int idtype, u64 id, yam_waitid_info_t *info, u32 options);
 void    task_exit(void);
 void    sched_exit_current(i32 code);
 void    sched_exit_group(i32 code);

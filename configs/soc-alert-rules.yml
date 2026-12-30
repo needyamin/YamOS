@@ -1,0 +1,59 @@
+groups:
+  - name: yamos-national-soc
+    rules:
+      - alert: YamFilterDDoSSpike
+        expr: rate(yamos_yamfilter_syn_drops_total[1m]) > 500
+        for: 30s
+        labels:
+          severity: critical
+          team: national-soc
+        annotations:
+          summary: "YamFilter SYN flood scrubber active"
+          playbook: "docs/observability-soc-governance.md#ddos-playbook"
+
+      - alert: YamOSKernelCrashDumpCaptured
+        expr: yamos_kdump_ready == 1 and changes(yamos_syscall_total[2m]) == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: national-noc
+        annotations:
+          summary: "Node halted with possible kdump crash partition write"
+          playbook: "docs/observability-soc-governance.md#kdump-playbook"
+
+      - alert: YamOSEccUncorrectableError
+        expr: increase(yamos_ras_ecc_ue_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: hardware-ops
+        annotations:
+          summary: "Uncorrectable DRAM ECC error detected; drain node immediately"
+          playbook: "docs/observability-soc-governance.md#hardware-ras-playbook"
+
+      - alert: YamOSNvmeWearCritical
+        expr: yamos_nvme_smart_wear_percent >= 85
+        for: 5m
+        labels:
+          severity: warning
+          team: hardware-ops
+        annotations:
+          summary: "NVMe SMART wear >= 85%"
+
+      - alert: YamOSRaftQuorumLost
+        expr: yamos_raft_quorum_healthy == 0
+        for: 30s
+        labels:
+          severity: critical
+          team: national-noc
+        annotations:
+          summary: "Cluster Raft quorum degraded"
+
+      - alert: YamOSMemoryPressureHigh
+        expr: yamos_psi_mem_some_us > 5000000
+        for: 2m
+        labels:
+          severity: warning
+          team: national-noc
+        annotations:
+          summary: "Sustained memory PSI stall pressure"

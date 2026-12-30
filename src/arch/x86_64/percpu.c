@@ -6,7 +6,7 @@
 #include "../../lib/kprintf.h"
 #include <nexus/panic.h>
 
-#define MAX_CPUS 256
+#define MAX_CPUS 1024
 static percpu_t  bsp_percpu;
 static percpu_t *g_percpu_ptrs[MAX_CPUS];
 static volatile bool g_percpu_ready = false;

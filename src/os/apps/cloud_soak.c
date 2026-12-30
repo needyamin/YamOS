@@ -10,10 +10,10 @@
  *   5. health checks      /proc/entropy "health=PASS" every 5 iterations
  *
  * Emits periodic `SOAK_SNAP` lines with system RSS (used memory), slab, open
- * file objects and p99 iteration latency so scripts/run_soak.py can detect
+ * file objects and p99 iteration latency so scripts/probes/network/soak_probe.py can detect
  * leaks and latency drift over time.
  *
- * Output contract (also consumed by scripts/lts_cert_probe.py):
+ * Output contract (also consumed by scripts/probes/network/lts_certification_probe.py):
  *   SOAK_SNAP iter= elapsed_s= rss_kb= slab_kb= fds= app_fds= p99_us= max_us= errors=
  *   SOAK_TELEMETRY iters= elapsed_s= pages= max_stw_us= slow_gc_cnt= errors= sql=
  *   SOAK_HV <one-line /proc/hypervisor>

@@ -387,8 +387,43 @@ void heap_init(void) {
                   heap_size / 1024, heap_base);
 }
 
+extern void kasan_record_violation(const char *kind, const void *ptr);
+
+#ifdef YAM_KASAN
+#define KASAN_RZ_SIZE     16u
+#define KASAN_RZ_FILL     0xFAu
+#define KASAN_FREE_FILL   0xFBu
+#define KASAN_HDR_MAGIC   0x4B4153414E303031ULL
+typedef struct {
+    u64 magic;
+    u64 req_size;
+} kasan_hdr_t;
+#endif
+
 void *kmalloc(usize size) {
     if (size == 0) return NULL;
+#ifdef YAM_KASAN
+    usize total = sizeof(kasan_hdr_t) + KASAN_RZ_SIZE + size + KASAN_RZ_SIZE;
+    total = align_up(total, HEAP_ALIGN);
+    u64 kf = spin_lock_irqsave(&heap_lock);
+kasan_retry:;
+    u8 *base = (u8 *)heap_alloc_raw(total);
+    if (!base) {
+        if (heap_expand_for(total)) goto kasan_retry;
+        spin_unlock_irqrestore(&heap_lock, kf);
+        return NULL;
+    }
+    spin_unlock_irqrestore(&heap_lock, kf);
+    kasan_hdr_t *kh = (kasan_hdr_t *)base;
+    kh->magic = KASAN_HDR_MAGIC;
+    kh->req_size = size;
+    memset(base + sizeof(kasan_hdr_t), KASAN_RZ_FILL, KASAN_RZ_SIZE);
+    u8 *user_ptr = base + sizeof(kasan_hdr_t) + KASAN_RZ_SIZE;
+    memset(user_ptr, 0, size);
+    memset(user_ptr + size, KASAN_RZ_FILL, KASAN_RZ_SIZE);
+    __atomic_fetch_add(&stat_alloc_count, 1, __ATOMIC_RELAXED);
+    return user_ptr;
+#endif
 
     int bidx = bucket_index(size);
     if (bidx >= 0) {
@@ -467,6 +502,32 @@ void kfree(void *ptr) {
         kfree((void *)(uintptr_t)at->base);
         return;
     }
+
+#ifdef YAM_KASAN
+    kasan_hdr_t *kh = (kasan_hdr_t *)((u8 *)ptr - KASAN_RZ_SIZE - sizeof(kasan_hdr_t));
+    if (kh->magic == KASAN_HDR_MAGIC) {
+        u8 *rz_pre = (u8 *)ptr - KASAN_RZ_SIZE;
+        u8 *rz_post = (u8 *)ptr + kh->req_size;
+        for (u32 i = 0; i < KASAN_RZ_SIZE; i++) {
+            if (rz_pre[i] != KASAN_RZ_FILL) {
+                kasan_record_violation("left_redzone_overflow", ptr);
+                break;
+            }
+        }
+        for (u32 i = 0; i < KASAN_RZ_SIZE; i++) {
+            if (rz_post[i] != KASAN_RZ_FILL) {
+                kasan_record_violation("right_redzone_overflow", ptr);
+                break;
+            }
+        }
+        kh->magic = 0xDEADBEEFCAFEBABEULL;
+        memset(ptr, KASAN_FREE_FILL, kh->req_size);
+        ptr = (void *)kh;
+    } else if (kh->magic == 0xDEADBEEFCAFEBABEULL) {
+        kasan_record_violation("double_free", ptr);
+        return;
+    }
+#endif
 
     bucket_hdr_t *hdr = bucket_hdr_of(ptr);
     if (hdr) {
@@ -547,6 +608,10 @@ usize ksize(void *ptr) {
     if (!ptr) return 0;
     aligned_tag_t *at = (aligned_tag_t *)((u8 *)ptr - sizeof(aligned_tag_t));
     if (at->magic == ALIGNED_TAG_MAGIC) return ksize((void *)(uintptr_t)at->base);
+#ifdef YAM_KASAN
+    kasan_hdr_t *kh = (kasan_hdr_t *)((u8 *)ptr - KASAN_RZ_SIZE - sizeof(kasan_hdr_t));
+    if (kh->magic == KASAN_HDR_MAGIC) return (usize)kh->req_size;
+#endif
     bucket_hdr_t *hdr = bucket_hdr_of(ptr);
     if (hdr) return bucket_sizes[hdr->bucket];
     heap_block_t *block = (heap_block_t *)((u8 *)ptr - sizeof(heap_block_t));

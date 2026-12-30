@@ -1,27 +1,17 @@
-/* YamOS AArch64 QEMU virt bootstrap entry (Phase 10 t5)
- *
- * The image starts with the 64-byte arm64 Linux Image header so that QEMU's
- * `-kernel` loader treats it as a Linux-style payload: it loads the image at
- * RAM base + text_offset (0x40080000), generates a device tree blob, places
- * it in RAM and enters the entry point at EL1 with x0 = physical DTB address,
- * MMU off, caches off and interrupts masked.
- *
- * Only the boot CPU (affinity 0) proceeds; secondary harts park in WFE until
- * the kernel grows PSCI CPU_ON support.
- */
+/* YamOS AArch64 QEMU virt entry (arm64 Image header + PSCI CPU_ON AP entry) */
     .section .text.boot, "ax"
 
     /* --- arm64 Image header (Documentation/arch/arm64/booting.rst) ------- */
     b       _start                  /* code0: branch to real entry           */
-    .word   0                       /* code1                                  */
-    .quad   0x80000                 /* text_offset                            */
-    .quad   __image_size            /* image_size (filled by linker script)   */
-    .quad   0x1                     /* flags: little-endian, 4 KiB pages      */
-    .quad   0                       /* res2                                   */
-    .quad   0                       /* res3                                   */
-    .quad   0                       /* res4                                   */
-    .word   0x644d5241              /* magic: "ARM\x64"                       */
-    .word   0                       /* res5                                   */
+    .word   0                       /* code1                                 */
+    .quad   0x80000                 /* text_offset                           */
+    .quad   __image_size            /* image_size (filled by linker script)  */
+    .quad   0x1                     /* flags: little-endian, 4 KiB pages     */
+    .quad   0                       /* res2                                  */
+    .quad   0                       /* res3                                  */
+    .quad   0                       /* res4                                  */
+    .word   0x644d5241              /* magic: "ARM\x64"                      */
+    .word   0                       /* res5                                  */
 
     .global _start
 _start:
@@ -53,3 +43,55 @@ _start:
 .Lsecondary:
     wfe
     b       .Lsecondary
+
+    /* PSCI CPU_ON target: x0 = context_id (logical cpu_idx) */
+    .global aarch64_secondary_entry
+    .balign 4
+aarch64_secondary_entry:
+    msr     daifset, #0xf
+    mov     x19, x0                 /* logical cpu_idx */
+    ldr     x1, =g_a64_ap_stacks
+    ldr     x2, [x1, x19, lsl #3]
+    mov     sp, x2
+    mov     x0, x19
+    bl      aarch64_ap_main
+.Lap_hang:
+    wfe
+    b       .Lap_hang
+
+    /* Enter EL0 user mode cleanly and allow SYS_EXIT to return here.
+     * x0 = entry, x1 = user_sp */
+    .global aarch64_enter_el0
+    .balign 4
+aarch64_enter_el0:
+    sub     sp, sp, #96
+    stp     x19, x20, [sp, #0]
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    stp     x29, x30, [sp, #80]
+    ldr     x9, =g_a64_el1_ret_sp
+    mov     x10, sp
+    str     x10, [x9]
+
+    msr     sp_el0, x1
+    msr     elr_el1, x0
+    msr     spsr_el1, xzr           /* EL0t, DAIF unmasked */
+    isb
+    eret
+
+    .global aarch64_el0_exit_trampoline
+    .balign 4
+aarch64_el0_exit_trampoline:
+    ldr     x9, =g_a64_el1_ret_sp
+    ldr     x10, [x9]
+    mov     sp, x10
+    ldp     x19, x20, [sp, #0]
+    ldp     x21, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x25, x26, [sp, #48]
+    ldp     x27, x28, [sp, #64]
+    ldp     x29, x30, [sp, #80]
+    add     sp, sp, #96
+    ret

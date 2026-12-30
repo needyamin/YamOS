@@ -96,6 +96,7 @@ typedef struct {
 /* Forward declarations for services */
 static void init_authd_task(void *arg);
 static void init_net_task(void *arg);
+static void init_yamntpd_task(void *arg);
 static void init_telnetd_task(void *arg);
 static void init_yamssh_task(void *arg);
 static void init_mtls_admin_task(void *arg);
@@ -128,6 +129,26 @@ static service_t g_services[] = {
 #define SERVICE_COUNT (sizeof(g_services)/sizeof(g_services[0]))
 static u64 g_service_task_id[SERVICE_COUNT];
 
+typedef struct {
+    const char *name;
+    const char *requires_csv;
+    const char *after_csv;
+    const char *wants_csv;
+} service_dep_t;
+
+static const service_dep_t g_service_deps[] = {
+#define YAM_SERVICES_DEP_ONLY 1
+#define YAM_SERVICE_DEP(name, req, after, wants) { name, req, after, wants },
+#include "services_manifest.def"
+#undef YAM_SERVICE_DEP
+#undef YAM_SERVICES_DEP_ONLY
+};
+#define SERVICE_DEP_COUNT (sizeof(g_service_deps)/sizeof(g_service_deps[0]))
+
+static usize g_dag_order[SERVICE_COUNT];
+static usize g_dag_count = 0;
+static int   g_dag_edges = 0;
+
 /* ---- Phase 4 t1/t2: supervision metadata, restart policy, readiness ----
  * The manifest keeps its 3-argument YAM_SERVICE(name, fn, autostart) form for
  * the contract checker; restart/critical/readiness policy lives in this table
@@ -159,6 +180,7 @@ static const service_policy_t g_service_policy[] = {
     { "authd",       SERVICE_RESTART_ALWAYS,     true,  0,    true  },
     { "net-init",    SERVICE_RESTART_NEVER,      false, 0,    false },
     { "dhcpd",       SERVICE_RESTART_NEVER,      false, 0,    false },
+    { "yamntpd",     SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamguestd",   SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "syslog",      SERVICE_RESTART_ALWAYS,     true,  0,    false },
     { "cron",        SERVICE_RESTART_ALWAYS,     false, 0,    false },
@@ -199,6 +221,7 @@ static const service_policy_t *service_policy_for(usize idx) {
 }
 
 static void service_trampoline(void *arg);
+static void init_publish_services_json(void);
 
 static int service_spawn_slot(usize idx) {
     task_t *t = sched_spawn(g_services[idx].name, service_trampoline,
@@ -240,6 +263,7 @@ static const char *service_readiness(usize idx) {
  * exponential backoff and quarantine crash loops. */
 static void service_supervise_tick(void) {
     u64 now = pit_uptime_ms();
+    bool changed = false;
     for (usize i = 0; i < SERVICE_COUNT; i++) {
         const service_policy_t *pol = service_policy_for(i);
         if (g_services[i].running) {
@@ -264,9 +288,16 @@ static void service_supervise_tick(void) {
 
         if (g_service_fail_count[i] >= SERVICE_QUARANTINE_AFTER) {
             g_service_quarantined[i] = true;
+            changed = true;
             klog_event("[ WARN ]", "service %s quarantined after %u restarts%s",
                        g_services[i].name, (unsigned)g_service_fail_count[i],
                        pol->critical ? " (critical service)" : "");
+            if (pol->critical) {
+                char emsg[128];
+                ksnprintf(emsg, sizeof(emsg), "critical service %s quarantined after %u failures",
+                          g_services[i].name, (unsigned)g_service_fail_count[i]);
+                audit_log("SERVICE_ESCALATE", g_service_task_id[i], 0, emsg);
+            }
             continue;
         }
 
@@ -279,6 +310,7 @@ static void service_supervise_tick(void) {
 
         g_service_restarts[i]++;
         if (service_spawn_slot(i) == 0) {
+            changed = true;
             klog_event("[ INFO ]", "service %s restarted (attempt %u, pid %lu, backoff %lums)",
                        g_services[i].name, (unsigned)g_service_fail_count[i],
                        (unsigned long)g_service_task_id[i], (unsigned long)backoff);
@@ -286,6 +318,7 @@ static void service_supervise_tick(void) {
             g_service_fail_count[i]++;
         }
     }
+    if (changed) init_publish_services_json();
 }
 
 /* Services run through this trampoline so `running` reflects reality: the flag
@@ -403,6 +436,7 @@ int yam_service_start(const char *name) {
     yam_service_cfg_set(g_services[idx].name, true);
     klog_event("[  OK  ]", "service %s started (pid %lu)", g_services[idx].name,
                (unsigned long)g_service_task_id[idx]);
+    init_publish_services_json();
     return 0;
 }
 
@@ -466,6 +500,7 @@ int yam_service_stop(const char *name) {
     }
     service_graceful_stop((usize)idx);
     klog_event("[ INFO ]", "service %s stopped", g_services[idx].name);
+    init_publish_services_json();
     /* Kernel services are cooperative: clear slot state immediately so
      * status polls reflect the stop without stale running flags. */
     return 0;
@@ -581,6 +616,7 @@ static u32 init_seccomp_profile_for(const char *path) {
     if (strstr(path, "yamguestd"))  return YAM_SECCOMP_PROFILE_GUEST;
     if (strstr(path, "yamtunnel"))  return YAM_SECCOMP_PROFILE_TUNNEL;
     if (strstr(path, "yamstackd"))  return YAM_SECCOMP_PROFILE_ORCHESTRATOR;
+    if (strstr(path, "yamntpd"))    return YAM_SECCOMP_PROFILE_NTPD;
     if (strstr(path, "yamd"))       return YAM_SECCOMP_PROFILE_NONE; /* supervisor: spawn/cgroup/socket surface */
     return 0;
 }
@@ -631,6 +667,11 @@ static void init_spawn_daemon(const char *path, usize idx) {
 
 static void init_authd_task(void *arg) {
     init_spawn_daemon("/bin/authd", (usize)arg);
+}
+
+static void init_yamntpd_task(void *arg) {
+    static const char *const ntpd_argv[] = { "--daemon", "--config", "/etc/yamos/ntp.conf", NULL };
+    init_spawn_daemon_argv("/bin/yamntpd", ntpd_argv, (usize)arg);
 }
 
 static void init_yamssh_task(void *arg) {
@@ -1356,6 +1397,177 @@ static void init_seed_tls_credentials(void) {
     feature_policy_init();
 }
 
+static int dag_find_name(const char *const *names, usize n, const char *target, usize tlen) {
+    for (usize i = 0; i < n; i++) {
+        if (strlen(names[i]) == tlen && strncmp(names[i], target, tlen) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int service_dag_kahn(const char *const *names, const char *const *req_csv,
+                            const char *const *after_csv, usize n,
+                            usize *order_out, int *edges_out) {
+    if (n > 64) return -1;
+    u8 adj[64][64];
+    int indeg[64];
+    memset(adj, 0, sizeof(adj));
+    memset(indeg, 0, sizeof(indeg));
+    int edges = 0;
+
+    for (usize i = 0; i < n; i++) {
+        const char *lists[2] = { req_csv ? req_csv[i] : "", after_csv ? after_csv[i] : "" };
+        for (int li = 0; li < 2; li++) {
+            const char *p = lists[li];
+            if (!p) continue;
+            while (*p) {
+                while (*p == ' ' || *p == ',' || *p == '\t') p++;
+                const char *s = p;
+                while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+                usize len = (usize)(p - s);
+                if (len == 0) continue;
+                int dep = dag_find_name(names, n, s, len);
+                if (dep < 0) return -2; /* unknown dependency */
+                if ((usize)dep == i) return -3; /* self-cycle */
+                if (!adj[dep][i]) {
+                    adj[dep][i] = 1;
+                    indeg[i]++;
+                    edges++;
+                }
+            }
+        }
+    }
+
+    usize q[64];
+    usize qh = 0, qt = 0;
+    for (usize i = 0; i < n; i++) {
+        if (indeg[i] == 0) q[qt++] = i;
+    }
+    usize placed = 0;
+    while (qh < qt) {
+        usize u = q[qh++];
+        if (order_out) order_out[placed] = u;
+        placed++;
+        for (usize v = 0; v < n; v++) {
+            if (adj[u][v]) {
+                adj[u][v] = 0;
+                indeg[v]--;
+                if (indeg[v] == 0) q[qt++] = v;
+            }
+        }
+    }
+    if (edges_out) *edges_out = edges;
+    if (placed != n) return -3; /* cycle detected */
+    return (int)placed;
+}
+
+static bool service_dag_selftest(void) {
+    static const char *const cn[2] = { "svcA", "svcB" };
+    static const char *const cr[2] = { "svcB", "svcA" };
+    static const char *const ca[2] = { "", "" };
+    int rc = service_dag_kahn(cn, cr, ca, 2, NULL, NULL);
+    bool pass = (rc == -3);
+    kprintf_color(pass ? 0xFF00FF88 : 0xFFFF3333,
+                  "[INIT] Service DAG cycle-rejection self-test: %s\n",
+                  pass ? "PASS" : "FAIL");
+    return pass;
+}
+
+static int service_dag_resolve(void) {
+    const char *names[64];
+    const char *reqs[64];
+    const char *afters[64];
+    for (usize i = 0; i < SERVICE_COUNT; i++) {
+        names[i] = g_services[i].name;
+        reqs[i] = "";
+        afters[i] = "";
+        for (usize d = 0; d < SERVICE_DEP_COUNT; d++) {
+            if (strcmp(g_service_deps[d].name, g_services[i].name) == 0) {
+                reqs[i] = g_service_deps[d].requires_csv;
+                afters[i] = g_service_deps[d].after_csv;
+                break;
+            }
+        }
+    }
+    g_dag_edges = 0;
+    int rc = service_dag_kahn(names, reqs, afters, SERVICE_COUNT, g_dag_order, &g_dag_edges);
+    if (rc < 0) {
+        kprintf_color(0xFFFF3333, "[INIT] Service DAG INVALID (rc=%d), falling back to manifest order\n", rc);
+        for (usize i = 0; i < SERVICE_COUNT; i++) g_dag_order[i] = i;
+        g_dag_count = SERVICE_COUNT;
+        return rc;
+    }
+    g_dag_count = (usize)rc;
+    kprintf_color(0xFF00FF88, "[INIT] Service DAG validated: nodes=%lu edges=%d cycles=0\n",
+                  (unsigned long)g_dag_count, g_dag_edges);
+    return 0;
+}
+
+static void init_publish_services_json(void) {
+    (void)sys_mkdir("/run", 0755);
+    (void)sys_mkdir("/run/yamos", 0755);
+    char buf[3584];
+    usize pos = 0;
+    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos, "{\"dag_order\":[");
+    for (usize k = 0; k < g_dag_count && pos + 64 < sizeof(buf); k++) {
+        pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos, "%s\"%s\"",
+                                k ? "," : "", g_services[g_dag_order[k]].name);
+    }
+    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos, "],\"services\":[");
+    for (usize i = 0; i < SERVICE_COUNT && pos + 192 < sizeof(buf); i++) {
+        yam_service_status_t st;
+        if (!yam_service_status((int)i, &st)) continue;
+        pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos,
+            "%s{\"name\":\"%s\",\"state\":\"%s\",\"readiness\":\"%s\",\"pid\":%lu,\"restarts\":%u,\"critical\":%s,\"quarantined\":%s}",
+            i ? "," : "",
+            st.name, st.state, st.readiness,
+            (unsigned long)st.pid, (unsigned)st.restarts,
+            st.critical ? "true" : "false",
+            g_service_quarantined[i] ? "true" : "false");
+    }
+    pos += (usize)ksnprintf(buf + pos, sizeof(buf) - pos, "]}\n");
+    const char *tmp = "/run/yamos/init-services.json.tmp";
+    const char *dst = "/run/yamos/init-services.json";
+    int fd = sys_open(tmp, 0x0001u | 0x0040u | 0x0200u);
+    if (fd >= 0) {
+        (void)sys_write(fd, buf, pos);
+        (void)sys_fsync(fd);
+        (void)sys_close(fd);
+        (void)sys_rename(tmp, dst);
+    }
+}
+
+static bool service_deps_ready(usize idx) {
+    const char *req = "";
+    for (usize d = 0; d < SERVICE_DEP_COUNT; d++) {
+        if (strcmp(g_service_deps[d].name, g_services[idx].name) == 0) {
+            req = g_service_deps[d].requires_csv;
+            break;
+        }
+    }
+    if (!req || !req[0]) return true;
+    const char *p = req;
+    while (*p) {
+        while (*p == ' ' || *p == ',') p++;
+        const char *s = p;
+        while (*p && *p != ',' && *p != ' ') p++;
+        usize len = (usize)(p - s);
+        if (len == 0) continue;
+        for (usize j = 0; j < SERVICE_COUNT; j++) {
+            if (strlen(g_services[j].name) == len && strncmp(g_services[j].name, s, len) == 0) {
+                if (strcmp(g_services[j].name, "net-init") == 0) {
+                    if (!g_net_iface.is_up && g_service_task_id[j] == 0) return false;
+                } else if (strcmp(g_services[j].name, "authd") == 0) {
+                    if (yamgraph_find_node_by_name("auth_channel") == 0) return false;
+                } else if (g_service_enabled[j] && !g_services[j].running && !g_service_task_id[j]) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 void init_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00FF88, "[INIT] PID 1 starting...\n");
@@ -1434,7 +1646,11 @@ void init_task(void *arg) {
     init_seed_tls_credentials();
     yam_ab_boot_init();
 
-    /* Start autostart services (authd starts first and creates auth_channel + /etc/yamos/shadow) */
+    /* Validate DAG ordering before booting any service. */
+    (void)service_dag_resolve();
+    (void)service_dag_selftest();
+
+    /* Start autostart services in resolved Kahn topological DAG order */
     /* Cache persisted policy first so /proc/services never has to read the VFS
      * while procfs holds the VFS lock. */
     for (usize i = 0; i < SERVICE_COUNT; i++)
@@ -1444,7 +1660,8 @@ void init_task(void *arg) {
     int started = 0;
     int skipped = 0;
     int failed = 0;
-    for (usize i = 0; i < SERVICE_COUNT; i++) {
+    for (usize k = 0; k < g_dag_count; k++) {
+        usize i = g_dag_order[k];
         splash_poll();
         bool want = g_service_enabled[i];
         if (!want) {
@@ -1454,6 +1671,9 @@ void init_task(void *arg) {
             kprintf_color(0xFF888888, "[ SKIP ] %s (disabled in services.conf)\n",
                           g_services[i].name);
             continue;
+        }
+        for (u32 dw = 0; dw < 100 && !service_deps_ready(i); dw++) {
+            task_sleep_ms(10);
         }
         g_service_desired[i] = true;
         g_service_skipped[i] = false;
@@ -1472,6 +1692,7 @@ void init_task(void *arg) {
             kprintf_color(0xFFFF3333, "[ FAIL ] Failed to start %s\n", g_services[i].name);
         }
     }
+    init_publish_services_json();
 
     if (!yam_accounts_exist()) {
         /* P2-T6: no unconditional default credentials. authd provisions either
@@ -1502,6 +1723,12 @@ void init_task(void *arg) {
     for (;;) {
         splash_poll();
         service_supervise_tick();
+        if (net_tick > 0 && (net_tick % 1200u) == 0u) init_publish_services_json();
+        if ((net_tick % 20u) == 0u) {
+            extern bool wdt_autopet_enabled(void);
+            extern int wdt_pet(void);
+            if (wdt_autopet_enabled()) (void)wdt_pet();
+        }
         if ((net_tick++ & 7u) == 0u) (void)admin_net_pending_tick();
         task_sleep_ms(50);
     }

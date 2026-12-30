@@ -38,6 +38,7 @@ bool  ext4_symlink(ext4_vol_t *vol, const char *target, const char *linkpath,
 isize ext4_readlink(ext4_vol_t *vol, const char *path, char *buf, usize cap);
 bool  ext4_chmod(ext4_vol_t *vol, const char *path, u32 mode);
 bool  ext4_chown(ext4_vol_t *vol, const char *path, u32 uid, u32 gid);
+int   ext4_utimens(ext4_vol_t *vol, const char *path, i64 atime_sec, i64 mtime_sec);
 int   ext4_truncate(ext4_vol_t *vol, const char *path, u64 new_size);
 isize ext4_read_at(ext4_vol_t *vol, const char *path, void *buf, usize count,
                    u64 offset);

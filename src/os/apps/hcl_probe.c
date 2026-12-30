@@ -3,7 +3,7 @@
  *
  * Queries the kernel NIC HCL catalog (YAM_NET_CTL_HCL_COUNT / HCL_GET) and
  * prints one machine-readable line per catalogued driver plus a PASS/FAIL
- * verdict.  scripts/hcl_probe.py boots this under QEMU with a physical server
+ * verdict.  scripts/probes/boot/nic_hcl_probe.py boots this under QEMU with a physical server
  * NIC model (`-device igb`) to prove the server NIC family binds and reports
  * through the common NAPI/RSS seam, and re-boots with `-device e1000` as a
  * regression check.
@@ -51,8 +51,9 @@ int main(int argc, char **argv) {
     int count = (int)a.out1;
     printf("HCL count=%d\n", count);
 
-    int igb_idx = -1, ixgbe_idx = -1, ice_idx = -1, bound_idx = -1;
+    int igb_idx = -1, ixgbe_idx = -1, ice_idx = -1, mlx5_idx = -1, bnxt_idx = -1, r8169_idx = -1, bound_idx = -1;
     int catalog_ok = 1;
+    int identify_only = 0;
     char bound_name[24];
     bound_name[0] = '\0';
 
@@ -78,6 +79,10 @@ int main(int argc, char **argv) {
         if (strcmp(a.name, "igb") == 0) igb_idx = i;
         if (strcmp(a.name, "ixgbe") == 0) ixgbe_idx = i;
         if (strcmp(a.name, "ice") == 0) ice_idx = i;
+        if (strcmp(a.name, "mlx5") == 0) mlx5_idx = i;
+        if (strcmp(a.name, "bnxt") == 0) bnxt_idx = i;
+        if (strcmp(a.name, "r8169") == 0) r8169_idx = i;
+        if (support != 0) identify_only++;
         if (bound) {
             bound_idx = i;
             strncpy(bound_name, a.name, sizeof(bound_name) - 1);
@@ -88,10 +93,10 @@ int main(int argc, char **argv) {
     if (bound_name[0])
         printf("HCL_BOUND name=%s\n", bound_name);
 
-    /* Catalog completeness: server NIC family must be advertised with the
-     * documented speeds and support level (igb/ixgbe datapath, ice identify). */
-    int server_ok = 1;
-    if (count < 7 || igb_idx < 0 || ixgbe_idx < 0 || ice_idx < 0) server_ok = 0;
+    /* Catalog completeness: zero identify-only NICs; full server NIC family advertised. */
+    int server_ok = (identify_only == 0);
+    if (count < 11 || igb_idx < 0 || ixgbe_idx < 0 || ice_idx < 0 ||
+        mlx5_idx < 0 || bnxt_idx < 0 || r8169_idx < 0) server_ok = 0;
     if (igb_idx >= 0) {
         memset(&a, 0, sizeof(a));
         a.u1 = (u32)igb_idx;
@@ -108,7 +113,25 @@ int main(int argc, char **argv) {
         memset(&a, 0, sizeof(a));
         a.u1 = (u32)ice_idx;
         net_ctl(YAM_NET_CTL_HCL_GET, &a);
-        if (a.out2 != 100000 || a.out8 != 1 || !has_str(a.outstr, "1592")) server_ok = 0;
+        if (a.out2 != 100000 || a.out8 != 0 || !has_str(a.outstr, "1592")) server_ok = 0;
+    }
+    if (mlx5_idx >= 0) {
+        memset(&a, 0, sizeof(a));
+        a.u1 = (u32)mlx5_idx;
+        net_ctl(YAM_NET_CTL_HCL_GET, &a);
+        if (a.out2 != 200000 || a.out8 != 0 || !has_str(a.outstr, "1017")) server_ok = 0;
+    }
+    if (bnxt_idx >= 0) {
+        memset(&a, 0, sizeof(a));
+        a.u1 = (u32)bnxt_idx;
+        net_ctl(YAM_NET_CTL_HCL_GET, &a);
+        if (a.out2 != 100000 || a.out8 != 0 || !has_str(a.outstr, "16d7")) server_ok = 0;
+    }
+    if (r8169_idx >= 0) {
+        memset(&a, 0, sizeof(a));
+        a.u1 = (u32)r8169_idx;
+        net_ctl(YAM_NET_CTL_HCL_GET, &a);
+        if (a.out2 != 2500 || a.out8 != 0 || !has_str(a.outstr, "8168")) server_ok = 0;
     }
 
     if (!catalog_ok || !server_ok) {

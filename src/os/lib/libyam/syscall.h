@@ -46,6 +46,10 @@
 #define SYS_DUP               45
 #define SYS_DUP2              46
 #define SYS_SCHED_INFO        47
+/* 56-58 deliberately unsupported / retired input syscalls (contract: -ENOSYS) */
+#define SYS_TOUCH_CALIBRATE   56
+#define SYS_TOUCH_GET_SLOTS   57
+#define SYS_GESTURE_CONFIG    58
 
 #define SYS_CHANNEL_SEND      60
 #define SYS_CHANNEL_RECV      61
@@ -166,7 +170,79 @@
 /* Phase 10 t1: disk installer control plane (TUI + unattended answer file) */
 #define SYS_INSTALLER_CTL     168
 #define SYS_GUEST_CTL         169
-#define SYS_MAX               170
+#define SYS_CLOCK_SETTIME     170
+#define SYS_STATVFS           171
+#define SYS_UTIMENSAT         172
+#define SYS_MKFIFO            173
+#define SYS_WAITID            174
+#define SYS_COPY_FILE_RANGE   175
+#define SYS_SPLICE            176
+#define SYS_MAX               177
+
+#ifndef YAM_PHASE0_ABI_DEFINED
+#define YAM_PHASE0_ABI_DEFINED
+#define YAM_CLOCK_SET_STEP         0u
+#define YAM_CLOCK_SET_SLEW         1u
+#define YAM_CLOCK_SET_ADJTIMEX     2u
+#define YAM_CLOCK_GET_ADJTIMEX     3u
+
+typedef struct {
+    u32 modes;
+    u32 status;
+    i64 offset_ns;
+    i64 freq_ppm;
+    i64 max_error_us;
+    i64 est_error_us;
+    u32 stratum;
+    u32 leap_indicator;
+    i64 drift_alert_ppm;
+    u32 synced;
+    u32 _pad;
+    u64 drift_alerts;
+} yam_timex_t;
+
+typedef struct {
+    u64 f_bsize;
+    u64 f_frsize;
+    u64 f_blocks;
+    u64 f_bfree;
+    u64 f_bavail;
+    u64 f_files;
+    u64 f_ffree;
+    u64 f_favail;
+    u64 f_fsid;
+    u64 f_flag;
+    u64 f_namemax;
+    u64 _reserved[6];
+} yam_statvfs_t;
+
+#define YAM_P_ALL          0
+#define YAM_P_PID          1
+#define YAM_P_PGID         2
+#define YAM_WNOHANG        1u
+#define YAM_WEXITED        4u
+#define YAM_WNOWAIT        0x01000000u
+#define YAM_CLD_EXITED     1
+#define YAM_CLD_KILLED     2
+
+typedef struct {
+    i32 si_signo;
+    i32 si_errno;
+    i32 si_code;
+    i32 _pad0;
+    i64 si_pid;
+    u32 si_uid;
+    i32 si_status;
+    u64 _pad[4];
+} yam_waitid_info_t;
+
+#define YAM_AT_FDCWD       (-100)
+#define YAM_UTIME_NOW      ((i64)0x3fffffffL)
+#define YAM_UTIME_OMIT     ((i64)0x3ffffffeL)
+#ifndef YAM_S_IFIFO
+#define YAM_S_IFIFO        0010000u
+#endif
+#endif
 
 #ifndef YAM_INSTALLER_CTL_ABI_DEFINED
 #define YAM_INSTALLER_CTL_ABI_DEFINED
@@ -214,6 +290,16 @@ typedef struct {
 #define YAM_CAP_OP_REVOKE     3u
 #define YAM_CAP_OP_LIST       4u
 #define YAM_CAP_OP_GET_EDGE   5u
+/* Phase 4: YamGraph MAC control plane (BLP/Biba + signed policy bundles) */
+#define YAM_CAP_OP_MAC_STATUS      10u
+#define YAM_CAP_OP_MAC_SET_MODE    11u
+#define YAM_CAP_OP_MAC_SET_TASK    12u
+#define YAM_CAP_OP_MAC_SET_OBJ     13u
+#define YAM_CAP_OP_MAC_LOAD_BUNDLE 14u
+#define YAM_CAP_OP_MAC_SELFTEST    15u
+#define YAM_AUDIT_OP_CHECKPOINT    5u
+#define YAM_AUDIT_OP_STATS         6u
+#define YAM_AUDIT_OP_WORM_SEAL     7u
 #define YAM_NODE_SERVICE_ANY  0xFFFFFFFFu
 
 #ifndef YAM_POSIX_LOCK_DEFINED
@@ -258,10 +344,24 @@ typedef struct {
 #define YAMFS_CTL_POOL_SCRUB     13u
 #define YAMFS_CTL_POOL_REBUILD   14u
 #define YAMFS_CTL_POOL_INFO      15u
-#define YAMFS_CTL_POOL_OFFLINE   16u
-#define YAMFS_CTL_POOL_MAX_DEVS  4u
-#define YAMFS_POOL_MODE_MIRROR   1u
-#define YAMFS_POOL_MODE_RAIDZ    2u
+#define YAMFS_CTL_POOL_OFFLINE     16u
+/* Phase 5: enterprise RAID-Z2/Z3/RAID-10, bit-rot inject, hot-spare, quotas,
+ * online fsck, WORM snapshot locks, and block PR fencing.
+ * ABI rule: keep YAMFS_CTL_POOL_MAX_DEVS=4u so sizeof(yamfs_ctl_arg_t) is
+ * unchanged for prebuilt Spid3r ELFs; members 4..7 pass via `extra` (128 B). */
+#define YAMFS_CTL_POOL_CORRUPT_RAW 17u
+#define YAMFS_CTL_POOL_SPARE       18u
+#define YAMFS_CTL_QUOTA_SET        19u
+#define YAMFS_CTL_QUOTA_GET        20u
+#define YAMFS_CTL_FSCK             21u
+#define YAMFS_CTL_SNAP_WORM        22u
+#define YAMFS_CTL_FENCE_RESERVE    23u
+#define YAMFS_CTL_POOL_MAX_DEVS    4u
+#define YAMFS_POOL_MODE_MIRROR     1u
+#define YAMFS_POOL_MODE_RAIDZ      2u
+#define YAMFS_POOL_MODE_RAIDZ2     3u
+#define YAMFS_POOL_MODE_RAIDZ3     4u
+#define YAMFS_POOL_MODE_RAID10     5u
 
 typedef struct {
     char volume[64];
@@ -753,6 +853,18 @@ typedef struct {
 #define YAM_NET_CTL_WG_LOOPBACK_TEST 42u
 #define YAM_NET_CTL_DNS_RESOLVE      43u
 #define YAM_NET_CTL_FEATURE_GET      44u
+#define YAM_NET_CTL_DATAPATH_STATS   45u   /* Phase 3: mbuf/RPS/GSO/GRO/jumbo */
+#define YAM_NET_CTL_VRF_CREATE       46u
+#define YAM_NET_CTL_IF_SET_VRF       47u
+#define YAM_NET_CTL_BOND_CREATE      48u
+#define YAM_NET_CTL_BOND_ADD_SLAVE   49u
+#define YAM_NET_CTL_BOND_SET_LINK    50u
+#define YAM_NET_CTL_QINQ_CREATE      51u
+#define YAM_NET_CTL_PBR_ADD          52u
+#define YAM_NET_CTL_ECMP_ADD         53u
+#define YAM_NET_CTL_FABRIC_SELFTEST  54u
+#define YAM_NET_CTL_WG_REKEY         55u
+#define YAM_NET_CTL_WG_PQC_TEST      56u
 #define YAM_WG_FLAG_OUTBOUND_ONLY     0x1u
 #define YAM_NET_CTL_HCL_COUNT        37u   /* Phase 10 t4: NIC HCL catalog */
 #define YAM_NET_CTL_HCL_GET          38u
@@ -823,8 +935,16 @@ typedef struct {
 #define YFW_CTL_FLUSH         3u
 #define YFW_CTL_GET_STATS     4u
 #define YFW_CTL_LIST_RULES    5u
-#define YFW_CTL_TEST_PKT      6u
-#define YFW_CTL_SET_NAT_IF    7u
+#define YFW_CTL_TEST_PKT          6u
+#define YFW_CTL_SET_NAT_IF        7u
+#define YFW_CTL_BEGIN_TX          8u
+#define YFW_CTL_COMMIT_TX         9u
+#define YFW_CTL_CONFIRM_TX        10u
+#define YFW_CTL_ROLLBACK_TX       11u
+#define YFW_CTL_TRIE_ADD          12u
+#define YFW_CTL_SCRUB_CONFIG      13u
+#define YFW_CTL_CT_SYNC_TEST      14u
+#define YFW_CTL_CARRIER_SELFTEST  15u
 
 typedef struct {
     u32 id;
@@ -1042,6 +1162,8 @@ typedef struct {
 #define YAM_SECCOMP_PROFILE_GUEST      6u
 #define YAM_SECCOMP_PROFILE_UPDATER    7u
 #define YAM_SECCOMP_PROFILE_TUNNEL     8u
+#define YAM_SECCOMP_PROFILE_ORCHESTRATOR 9u
+#define YAM_SECCOMP_PROFILE_NTPD         10u
 
 typedef struct {
     u32 nr;
@@ -1077,6 +1199,8 @@ typedef struct {
 #define YAM_KEYRING_CTL_VOL_ZEROIZE 9u
 #define YAM_KEYRING_CTL_VOL_STATUS  10u
 #define YAM_KEYRING_CTL_GENERATION  11u
+#define YAM_KEYRING_CTL_PQC_SELFTEST 12u
+#define YAM_KEYRING_CTL_DUAL_VERIFY  13u
 
 #define YAM_KEYRING_KEYNAME_MAX     24
 
@@ -1098,6 +1222,9 @@ typedef struct {
 #define YAM_TPM_CTL_EVENT_LOG     4u
 #define YAM_TPM_CTL_ATTEST_VERIFY 5u
 #define YAM_TPM_CTL_SELFTEST      6u
+#define YAM_TPM_CTL_EK_INFO       7u
+#define YAM_TPM_CTL_PCR_SEAL      8u
+#define YAM_TPM_CTL_PCR_UNSEAL    9u
 
 #define YAM_TPM_MAX_PCRS          24
 #define YAM_TPM_EVENT_MAX         32
@@ -1188,6 +1315,9 @@ typedef struct {
 #define YAM_BUS_CTL_SELFTEST       6u
 #define YAM_BUS_CTL_HOTPLUG_POLL   7u
 #define YAM_BUS_CTL_STORAGE_INFO   8u
+#define YAM_BUS_CTL_RAS_INFO       9u
+#define YAM_BUS_CTL_RAS_INJECT     10u
+#define YAM_BUS_CTL_WDT_CTL        11u
 #define YAM_BUSIO_INFO             0x4201u
 #define YAM_BUSIO_I2C_XFER         0x4202u
 #define YAM_BUSIO_SPI_XFER         0x4203u
@@ -1320,13 +1450,17 @@ typedef struct {
 #define YAM_GUEST_KEY_MAX        48u
 #define YAM_GUEST_VAL_MAX        512u
 
+#ifndef YAM_GUEST_ARG_T_DEFINED
+#define YAM_GUEST_ARG_T_DEFINED
 typedef struct {
     char key[YAM_GUEST_KEY_MAX];
     char value[YAM_GUEST_VAL_MAX];
     u64  aux;
     i64  result;
 } yam_guest_arg_t;
+#endif
 
+#if defined(__x86_64__)
 static inline u64 syscall0(u64 num) {
     u64 ret;
     __asm__ volatile("syscall" : "=a"(ret) : "a"(num) : "rcx", "r11", "memory");
@@ -1374,5 +1508,50 @@ static inline u64 syscall6(u64 num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 
     __asm__ volatile("syscall" : "=a"(ret) : "a"(num), "D"(arg1), "S"(arg2), "d"(arg3), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
     return ret;
 }
+#elif defined(__aarch64__)
+static inline u64 syscall6(u64 num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 arg5, u64 arg6) {
+    register u64 x8 __asm__("x8") = num;
+    register u64 x0 __asm__("x0") = arg1;
+    register u64 x1 __asm__("x1") = arg2;
+    register u64 x2 __asm__("x2") = arg3;
+    register u64 x3 __asm__("x3") = arg4;
+    register u64 x4 __asm__("x4") = arg5;
+    register u64 x5 __asm__("x5") = arg6;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                     : "memory");
+    return x0;
+}
+static inline u64 syscall0(u64 n) { return syscall6(n, 0, 0, 0, 0, 0, 0); }
+static inline u64 syscall1(u64 n, u64 a1) { return syscall6(n, a1, 0, 0, 0, 0, 0); }
+static inline u64 syscall2(u64 n, u64 a1, u64 a2) { return syscall6(n, a1, a2, 0, 0, 0, 0); }
+static inline u64 syscall3(u64 n, u64 a1, u64 a2, u64 a3) { return syscall6(n, a1, a2, a3, 0, 0, 0); }
+static inline u64 syscall4(u64 n, u64 a1, u64 a2, u64 a3, u64 a4) { return syscall6(n, a1, a2, a3, a4, 0, 0); }
+static inline u64 syscall5(u64 n, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) { return syscall6(n, a1, a2, a3, a4, a5, 0); }
+#elif defined(__riscv)
+static inline u64 syscall6(u64 num, u64 arg1, u64 arg2, u64 arg3, u64 arg4, u64 arg5, u64 arg6) {
+    register u64 ra7 __asm__("a7") = num;
+    register u64 ra0 __asm__("a0") = arg1;
+    register u64 ra1 __asm__("a1") = arg2;
+    register u64 ra2 __asm__("a2") = arg3;
+    register u64 ra3 __asm__("a3") = arg4;
+    register u64 ra4 __asm__("a4") = arg5;
+    register u64 ra5 __asm__("a5") = arg6;
+    __asm__ volatile("ecall"
+                     : "+r"(ra0)
+                     : "r"(ra7), "r"(ra1), "r"(ra2), "r"(ra3), "r"(ra4), "r"(ra5)
+                     : "memory");
+    return ra0;
+}
+static inline u64 syscall0(u64 n) { return syscall6(n, 0, 0, 0, 0, 0, 0); }
+static inline u64 syscall1(u64 n, u64 a1) { return syscall6(n, a1, 0, 0, 0, 0, 0); }
+static inline u64 syscall2(u64 n, u64 a1, u64 a2) { return syscall6(n, a1, a2, 0, 0, 0, 0); }
+static inline u64 syscall3(u64 n, u64 a1, u64 a2, u64 a3) { return syscall6(n, a1, a2, a3, 0, 0, 0); }
+static inline u64 syscall4(u64 n, u64 a1, u64 a2, u64 a3, u64 a4) { return syscall6(n, a1, a2, a3, a4, 0, 0); }
+static inline u64 syscall5(u64 n, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5) { return syscall6(n, a1, a2, a3, a4, a5, 0); }
+#else
+#error "Unsupported architecture in syscall.h"
+#endif
 
 #endif

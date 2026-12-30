@@ -34,7 +34,7 @@ CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check \
           -frandom-seed=$(SOURCE_DATE_EPOCH) -fdebug-prefix-map=$(CURDIR)=. \
           -Isrc/include -Isrc
 
-KERNEL_CFLAGS := $(patsubst -fno-stack-protector,-fstack-protector-strong -mstack-protector-guard=global,$(CFLAGS)) -DYAM_KERNEL -DYAM_LOCKDEP \
+KERNEL_CFLAGS := $(patsubst -fno-stack-protector,-fstack-protector-strong -mstack-protector-guard=global,$(CFLAGS)) -fcf-protection=branch -DYAM_KERNEL -DYAM_LOCKDEP \
                  -DYAMOS_BUILD_STAMP='"$(YAMOS_BUILD_STAMP)"' \
                  -Ibuild/keys \
                  -Ithird_party/mbedtls/include \
@@ -92,7 +92,7 @@ YAMOS_APPICON_EMBED_OBJ := $(BUILD_DIR)/os/services/httpd/yamos_app_icon_png.o
 
 # Source files (Exclude OS-level apps, drivers, and userspace libs from kernel build; services are kept)
 # Multi-arch ports (src/arch/aarch64, src/arch/riscv64) are built by their own targets.
-C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/fixtures/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/arch/aarch64/*' -not -path '$(SRC_DIR)/arch/riscv64/*')
+C_SRCS := $(shell find $(SRC_DIR) -name '*.c' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/fixtures/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/arch/aarch64/*' -not -path '$(SRC_DIR)/arch/riscv64/*' -not -path '$(SRC_DIR)/arch/common/*')
 ASM_SRCS := $(shell find $(SRC_DIR) -name '*.asm' -type f -not -path '$(SRC_DIR)/os/apps/*' -not -path '$(SRC_DIR)/os/drivers/*' -not -path '$(SRC_DIR)/os/lib/*' -not -path '$(SRC_DIR)/os/ports/*' -not -path '$(SRC_DIR)/arch/aarch64/*' -not -path '$(SRC_DIR)/arch/riscv64/*')
 
 # Object files
@@ -139,8 +139,8 @@ DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
 SPID3R        ?= $(shell command -v spid3r 2>/dev/null || echo spid3r)
 SYSROOT_DIR   := $(BUILD_DIR)/sysroot
 PAL_DIR       := $(SRC_DIR)/os/lib/pal
-PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_p9.c $(PAL_DIR)/yam_pal_p10.c $(PAL_DIR)/yam_pal_p11.c $(PAL_DIR)/yam_pal_ssh.c $(PAL_DIR)/yam_pal_git.c $(PAL_DIR)/yam_pal_tar.c $(PAL_DIR)/yam_pal_curl.c $(PAL_DIR)/yam_pal_utils.c $(PAL_DIR)/yam_pal_edit.c src/os/lib/yamssh/ssh_client.c src/os/lib/yamssh/ssh_xfer.c src/os/lib/yamgit/yam_zlib.c src/os/lib/yamgit/yam_git_obj.c src/os/lib/yamgit/yam_git_pack.c src/os/lib/yamgit/yam_git_index.c src/os/lib/yamgit/yam_git_proto.c src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamarchive/yam_tar_gz.c src/os/lib/yamnet_cli/yam_curl.c src/os/lib/yamutils/yam_utils.c src/os/lib/yamedit/yam_edit.c src/os/services/dockerproxy/docker_policy.c src/os/lib/netp9/quic_h3.c src/os/lib/netp9/wasm_mini.c src/crypto/ed25519.c src/security/update_verify.c $(LIBC_DIR)/string.c
-PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_p9.o $(BUILD_DIR)/pal/yam_pal_p11.o $(BUILD_DIR)/pal/yam_pal_ssh.o $(BUILD_DIR)/pal/yam_pal_git.o $(BUILD_DIR)/pal/yam_pal_tar.o $(BUILD_DIR)/pal/yam_pal_curl.o $(BUILD_DIR)/pal/yam_pal_utils.o $(BUILD_DIR)/pal/yam_pal_edit.o $(BUILD_DIR)/pal/ssh_client.o $(BUILD_DIR)/pal/ssh_xfer.o $(BUILD_DIR)/pal/yam_zlib.o $(BUILD_DIR)/pal/yam_git_obj.o $(BUILD_DIR)/pal/yam_git_pack.o $(BUILD_DIR)/pal/yam_git_index.o $(BUILD_DIR)/pal/yam_git_proto.o $(BUILD_DIR)/pal/yam_git_cmd.o $(BUILD_DIR)/pal/yam_tar_gz.o $(BUILD_DIR)/pal/yam_curl.o $(BUILD_DIR)/pal/yam_utils.o $(BUILD_DIR)/pal/yam_edit.o $(BUILD_DIR)/pal/docker_policy.o $(BUILD_DIR)/pal/yam_pal_p10.o $(BUILD_DIR)/pal/quic_h3.o $(BUILD_DIR)/pal/wasm_mini.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/update_verify.o $(BUILD_DIR)/pal/libc_string.o
+PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_p9.c $(PAL_DIR)/yam_pal_p10.c $(PAL_DIR)/yam_pal_p11.c $(PAL_DIR)/yam_pal_ssh.c $(PAL_DIR)/yam_pal_git.c $(PAL_DIR)/yam_pal_tar.c $(PAL_DIR)/yam_pal_curl.c $(PAL_DIR)/yam_pal_utils.c $(PAL_DIR)/yam_pal_edit.c src/os/lib/yamssh/ssh_client.c src/os/lib/yamssh/ssh_xfer.c src/os/lib/yamgit/yam_zlib.c src/os/lib/yamgit/yam_git_obj.c src/os/lib/yamgit/yam_git_pack.c src/os/lib/yamgit/yam_git_index.c src/os/lib/yamgit/yam_git_proto.c src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamarchive/yam_tar_gz.c src/os/lib/yamnet_cli/yam_curl.c src/os/lib/yamutils/yam_utils.c src/os/lib/yamedit/yam_edit.c src/os/services/dockerproxy/docker_policy.c src/os/lib/netp9/quic_h3.c src/os/lib/netp9/wasm_mini.c src/crypto/ed25519.c src/crypto/x25519.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/ml_dsa65.c src/security/update_verify.c $(LIBC_DIR)/string.c
+PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_p9.o $(BUILD_DIR)/pal/yam_pal_p11.o $(BUILD_DIR)/pal/yam_pal_ssh.o $(BUILD_DIR)/pal/yam_pal_git.o $(BUILD_DIR)/pal/yam_pal_tar.o $(BUILD_DIR)/pal/yam_pal_curl.o $(BUILD_DIR)/pal/yam_pal_utils.o $(BUILD_DIR)/pal/yam_pal_edit.o $(BUILD_DIR)/pal/ssh_client.o $(BUILD_DIR)/pal/ssh_xfer.o $(BUILD_DIR)/pal/yam_zlib.o $(BUILD_DIR)/pal/yam_git_obj.o $(BUILD_DIR)/pal/yam_git_pack.o $(BUILD_DIR)/pal/yam_git_index.o $(BUILD_DIR)/pal/yam_git_proto.o $(BUILD_DIR)/pal/yam_git_cmd.o $(BUILD_DIR)/pal/yam_tar_gz.o $(BUILD_DIR)/pal/yam_curl.o $(BUILD_DIR)/pal/yam_utils.o $(BUILD_DIR)/pal/yam_edit.o $(BUILD_DIR)/pal/docker_policy.o $(BUILD_DIR)/pal/yam_pal_p10.o $(BUILD_DIR)/pal/quic_h3.o $(BUILD_DIR)/pal/wasm_mini.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/x25519.o $(BUILD_DIR)/pal/pqc_fips202.o $(BUILD_DIR)/pal/ml_kem768.o $(BUILD_DIR)/pal/ml_dsa65.o $(BUILD_DIR)/pal/update_verify.o $(BUILD_DIR)/pal/libc_string.o
 PAL_CRT0_OBJ  := $(SYSROOT_DIR)/lib/crt0.o
 PAL_LIB       := $(SYSROOT_DIR)/lib/libyam_pal.a
 PAL_LDSCRIPT  := $(SYSROOT_DIR)/lib/yamos.ld
@@ -174,6 +174,11 @@ YAMCURL_ELF         := $(BUILD_DIR)/yamcurl.elf
 YAMUTILS_ELF        := $(BUILD_DIR)/yamutils.elf
 YAMEDIT_ELF         := $(BUILD_DIR)/yamedit.elf
 MTLS_ADMIN_ELF      := $(BUILD_DIR)/mtls-admin.elf
+YAMNTPD_ELF         := $(BUILD_DIR)/yamntpd.elf
+YAMROUTED_ELF       := $(BUILD_DIR)/yamrouted.elf
+YAMDNSD_ELF         := $(BUILD_DIR)/yamdnsd.elf
+YAMATTESTD_ELF      := $(BUILD_DIR)/yamattestd.elf
+YAM_BMC_ELF         := $(BUILD_DIR)/yam-bmc.elf
 YAUDIT_ELF          := $(BUILD_DIR)/yaudit.elf
 P8_REDTEAM_ELF      := $(BUILD_DIR)/p8-redteam-test.elf
 P8_HW_TEST_ELF      := $(BUILD_DIR)/p8-hw-test.elf
@@ -189,6 +194,10 @@ YAMWEB_APP_ELF      := $(BUILD_DIR)/yamweb-app.elf
 SPID3R_P9_ELF       := $(BUILD_DIR)/spid3r-p9-test.elf
 YAMFSCTL_ELF        := $(BUILD_DIR)/yamfsctl.elf
 YAMDBCTL_ELF        := $(BUILD_DIR)/yamdbctl.elf
+YAMCLUSTERD_ELF     := $(BUILD_DIR)/yamclusterd.elf
+YAMFLEETD_ELF       := $(BUILD_DIR)/yamfleetd.elf
+YAMOBSD_ELF         := $(BUILD_DIR)/yamobsd.elf
+YAMPOD_SCHED_ELF    := $(BUILD_DIR)/yampod-sched.elf
 DB_POSIX_TEST_ELF   := $(BUILD_DIR)/db-posix-test.elf
 YAMD_ELF            := $(BUILD_DIR)/yamd.elf
 YAMSTACKD_ELF       := $(BUILD_DIR)/yamstackd.elf
@@ -228,7 +237,7 @@ endif
 
 # Geometry check for the persistent volume; python3 is required by the build
 # (sign_boot_modules.py), so never silently downgrade verification to `true`.
-VERIFY_FAT32 := python3 scripts/verify_fat32.py
+VERIFY_FAT32 := python3 scripts/build/verify_fat32.py
 
 # User-space OS services
 AUTHD_ELF   := $(BUILD_DIR)/authd.elf
@@ -279,7 +288,7 @@ USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only check-contracts check-vendor-lock check-secrets ensure-keys analyze verify-phase0 verify-spid3rweb verify-docker verify-tunnel verify-matrix verify-fuzz verify-all verify-log verify-tls verify-tls-virtio verify-irq verify-clock verify-clock-drift verify-smp verify-spid3r-pal verify-selfhost verify-mm verify-reclaim verify-storage verify-net verify-security verify-hw verify-web verify-net-scale verify-cloud-ops verify-cloud-gate verify-lts verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p8-hw verify-p9 verify-p9-gate verify-p10 verify-p11 verify-hcl verify-installer verify-vmware verify-cloud-publish verify-soak verify-arch verify-p10-gate verify-posix cloud-images vmware-ova sbom verify-reproducible soak-24h sysroot-pal debug iso setup
+.PHONY: all clean run run-vmware run-serial run-serial-only check-contracts check-vendor-lock check-secrets ensure-keys analyze verify-phase0 verify-spid3rweb verify-docker verify-tunnel verify-matrix verify-fuzz verify-all verify-log verify-tls verify-tls-virtio verify-irq verify-clock verify-clock-drift verify-smp verify-spid3r-pal verify-selfhost verify-mm verify-reclaim verify-storage verify-net verify-security verify-hw verify-web verify-net-scale verify-cloud-ops verify-cloud-gate verify-lts verify-p0 verify-p0-drift verify-p1 verify-p2 verify-p3 verify-p4 verify-p5 verify-p6 verify-p7 verify-p8 verify-p8-hw verify-p9 verify-p9-gate verify-p10 verify-p11 verify-hcl verify-installer verify-vmware verify-cloud-publish verify-soak verify-arch verify-p10-gate verify-posix verify-service-dag verify-nts verify-signing-production cloud-images vmware-ova sbom verify-reproducible soak-24h sysroot-pal debug iso setup arch-userland-aarch64 arch-userland-riscv64 arch-aarch64 arch-riscv64 multiarch-release
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -407,7 +416,7 @@ $(YAMOS_APPICON_EMBED_OBJ): $(YAMOS_APPICON_EMBED_SRC)
 # Phase 7 t2: materialise build-time trust anchors (external KMS/env keys or
 # ephemeral build/keys/ dev keys) and expose them to keyring.c / ypkg.c.
 ensure-keys:
-	@python3 scripts/ensure_signing_keys.py --emit-header $(BUILD_DIR)/keys/yamos_build_keys.h --quiet
+	@python3 scripts/signing/ensure_signing_keys.py --emit-header $(BUILD_DIR)/keys/yamos_build_keys.h --quiet
 
 $(BUILD_DIR)/keys/yamos_build_keys.h: ensure-keys ;
 
@@ -575,9 +584,9 @@ $(P7_NET_TEST_ELF): src/os/apps/p7_net_test.c src/os/apps/user.ld $(LIBC_OBJS)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/p7_net_test.c $(LIBC_OBJS)
 	@echo "[APP]  $@"
 
-$(TLS_WORKER_ELF): src/os/apps/tls_worker.c src/os/apps/user.ld $(LIBC_OBJS)
+$(TLS_WORKER_ELF): src/os/apps/tls_worker.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/x25519.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/tls_worker.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/tls_worker.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/x25519.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[APP]  $@"
 
 $(BUILD_DIR)/pal/spid3r_cli_entry.o: src/os/apps/spid3r_cli_entry.c
@@ -678,6 +687,26 @@ $(BUILD_DIR)/pal/yam_git_proto.o: src/os/lib/yamgit/yam_git_proto.c src/os/lib/y
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
 	@echo "[PAL]  $<"
 
+$(BUILD_DIR)/pal/x25519.o: src/crypto/x25519.c src/crypto/x25519.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/pqc_fips202.o: src/crypto/pqc_fips202.c src/crypto/pqc_fips202.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/ml_kem768.o: src/crypto/ml_kem768.c src/crypto/ml_kem768.h src/crypto/pqc_fips202.h src/crypto/x25519.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
+$(BUILD_DIR)/pal/ml_dsa65.o: src/crypto/ml_dsa65.c src/crypto/ml_dsa65.h src/crypto/pqc_fips202.h src/crypto/ed25519.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
 $(BUILD_DIR)/pal/yam_git_cmd.o: src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamgit/yam_git.h
 	@mkdir -p $(dir $@)
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
@@ -713,7 +742,7 @@ $(BUILD_DIR)/kernel/%.o: $(SRC_DIR)/kernel/%.matrix
 	elif [ -f "$@" ]; then \
 		echo "[SPID3R-R0] using host-built $@"; \
 	else \
-		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build_spid3r_host.ps1 on host)" >&2; exit 1; \
+		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build/build_spid3r_host.ps1 on host)" >&2; exit 1; \
 	fi
 
 $(BUILD_DIR)/kernel/%.o: $(SRC_DIR)/kernel/%.mt
@@ -723,7 +752,7 @@ $(BUILD_DIR)/kernel/%.o: $(SRC_DIR)/kernel/%.mt
 	elif [ -f "$@" ]; then \
 		echo "[SPID3R-R0] using host-built $@"; \
 	else \
-		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build_spid3r_host.ps1 on host)" >&2; exit 1; \
+		echo "error: $@ missing and '$(SPID3R)' not in PATH (run scripts/build/build_spid3r_host.ps1 on host)" >&2; exit 1; \
 	fi
 
 $(BUILD_DIR)/%.elf: $(SRC_DIR)/os/apps/%.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
@@ -733,7 +762,7 @@ $(BUILD_DIR)/%.elf: $(SRC_DIR)/os/apps/%.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL
 	elif [ -f "$@" ]; then \
 		echo "[SPID3R-R3] using host-built $@"; \
 	else \
-		echo "error: $@ missing and '$(SPID3R)'/sysroot not ready (run scripts/build_spid3r_host.ps1 on host)" >&2; exit 1; \
+		echo "error: $@ missing and '$(SPID3R)'/sysroot not ready (run scripts/build/build_spid3r_host.ps1 on host)" >&2; exit 1; \
 	fi
 
 $(SPID3R_HELLO_ELF): $(SRC_DIR)/os/apps/spid3r_hello.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
@@ -766,9 +795,34 @@ $(SPID3R_P7_TEST_ELF): $(SRC_DIR)/os/apps/spid3r_p7_test.matrix $(PAL_CRT0_OBJ) 
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
 
-$(MTLS_ADMIN_ELF): src/os/apps/mtls_admin.c src/os/apps/user.ld $(LIBC_OBJS)
+$(MTLS_ADMIN_ELF): src/os/apps/mtls_admin.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/x25519.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/mtls_admin.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/mtls_admin.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/x25519.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMNTPD_ELF): src/os/apps/yamntpd.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamntpd.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMROUTED_ELF): src/os/apps/yamrouted.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamrouted.c $(LIBC_OBJS) $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMDNSD_ELF): src/os/apps/yamdnsd.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamdnsd.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMATTESTD_ELF): src/os/apps/yamattestd.c src/os/lib/hsm/pkcs11_kmip.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/ml_dsa65.c src/crypto/x25519.c src/crypto/ed25519.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamattestd.c src/os/lib/hsm/pkcs11_kmip.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/ml_dsa65.c src/crypto/x25519.c src/crypto/ed25519.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAM_BMC_ELF): src/os/apps/yam_bmc.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yam_bmc.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[APP]  $@"
 
 $(P8_REDTEAM_ELF): src/os/apps/p8_redteam_test.c $(LIBC_SO) $(CRT1_OBJ)
@@ -788,9 +842,9 @@ $(P9_GATE_TEST_ELF): src/os/apps/p9_gate_test.c src/os/lib/netp9/quic_h3.c src/o
 	@echo "[APP]  $@"
 # Phase 10 t4: NIC Hardware Compatibility List probe (/bin/hcl-probe)
 # Phase 10 t1: disk installer (TUI + answer-file)
-$(YAMINSTALL_ELF): src/os/apps/yaminstall.c src/os/apps/user.ld $(LIBC_OBJS)
+$(YAMINSTALL_ELF): src/os/apps/yaminstall.c src/crypto/ed25519.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yaminstall.c $(LIBC_OBJS)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yaminstall.c src/crypto/ed25519.c $(LIBC_OBJS)
 	@echo "[INSTALLER] $@"
 
 $(HCL_PROBE_ELF): src/os/apps/hcl_probe.c src/os/apps/user.ld $(LIBC_OBJS)
@@ -840,15 +894,35 @@ $(VMWARE_PROBE_ELF): $(SRC_DIR)/os/apps/vmware_probe.matrix $(PAL_CRT0_OBJ) $(PA
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
 
-$(YAMFSCTL_ELF): src/os/apps/yamfsctl.c src/os/apps/user.ld $(LIBC_OBJS)
+$(YAMFSCTL_ELF): src/os/apps/yamfsctl.c src/crypto/ed25519.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamfsctl.c $(LIBC_OBJS)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamfsctl.c src/crypto/ed25519.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[APP]  $@"
 
-$(YAMDBCTL_ELF): src/os/apps/yamdbctl.c src/os/apps/user.ld $(LIBC_OBJS)
+$(YAMDBCTL_ELF): src/os/apps/yamdbctl.c src/crypto/ed25519.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamdbctl.c $(LIBC_OBJS) $(LIBGCC)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamdbctl.c src/crypto/ed25519.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
 	@echo "[DB]   $@"
+
+$(YAMCLUSTERD_ELF): src/os/apps/yamclusterd.c src/crypto/ed25519.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamclusterd.c src/crypto/ed25519.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMFLEETD_ELF): src/os/apps/yamfleetd.c src/os/lib/yamgit/yam_zlib.c src/crypto/ed25519.c src/crypto/pqc_fips202.c src/crypto/ml_dsa65.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamfleetd.c src/os/lib/yamgit/yam_zlib.c src/crypto/ed25519.c src/crypto/pqc_fips202.c src/crypto/ml_dsa65.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMOBSD_ELF): src/os/apps/yamobsd.c src/os/lib/yamgit/yam_zlib.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ithird_party/mbedtls/include -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yamobsd.c src/os/lib/yamgit/yam_zlib.c $(LIBC_OBJS) -Wl,--start-group $(MBEDTLS_LIBS) -Wl,--end-group $(LIBGCC)
+	@echo "[APP]  $@"
+
+$(YAMPOD_SCHED_ELF): src/os/apps/yampod_sched.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yampod_sched.c $(LIBC_OBJS) $(LIBGCC)
+	@echo "[APP]  $@"
 
 $(DB_POSIX_TEST_ELF): ports/db_posix_test.c $(LIBC_SO) $(CRT1_OBJ)
 	@mkdir -p $(dir $@) $(BUILD_DIR)/ports
@@ -927,9 +1001,9 @@ FUZZ_CORPUS_DIR := fuzz/corpus
 FUZZ_CORPUS_INC := $(BUILD_DIR)/fuzz/fuzz_corpus.inc
 FUZZ_CORPUS_SRCS := $(wildcard $(FUZZ_CORPUS_DIR)/*)
 
-$(FUZZ_CORPUS_INC): scripts/gen_fuzz_corpus.py $(FUZZ_CORPUS_SRCS)
+$(FUZZ_CORPUS_INC): scripts/build/generate_fuzz_corpus.py $(FUZZ_CORPUS_SRCS)
 	@mkdir -p $(dir $@)
-	@python3 scripts/gen_fuzz_corpus.py --corpus-dir $(FUZZ_CORPUS_DIR) --out $@
+	@python3 scripts/build/generate_fuzz_corpus.py --corpus-dir $(FUZZ_CORPUS_DIR) --out $@
 
 $(YAM_FUZZ_ELF): fuzz/yam_fuzz.c $(FUZZ_CORPUS_INC) src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
@@ -937,7 +1011,7 @@ $(YAM_FUZZ_ELF): fuzz/yam_fuzz.c $(FUZZ_CORPUS_INC) src/os/apps/user.ld $(LIBC_O
 	@echo "[FUZZ] $@"
 
 # Phase 10 t3: in-tree C soak workload (src/os/apps/cloud_soak.c). The legacy
-# Spid3r matrix (scripts/cloud_soak.matrix) remains as reference.
+# Spid3r matrix (scripts/build/cloud_soak_reference.matrix) remains as reference.
 $(CLOUD_SOAK_ELF): src/os/apps/cloud_soak.c src/os/apps/user.ld $(LIBC_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/cloud_soak.c $(LIBC_OBJS)
@@ -1074,7 +1148,7 @@ $(P2_CONF_DISK): $(BUILD_DIR)/p2_conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P4_FB_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(YAMSSH_CLI_ELF) $(YAMGIT_ELF) $(YAMTAR_ELF) $(YAMCURL_ELF) $(YAMUTILS_ELF) $(YAMEDIT_ELF) $(MTLS_ADMIN_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(P8_HW_TEST_ELF) $(P9_GATE_TEST_ELF) $(SPID3R_P8_ELF) $(YSBASED_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(SPID3RWEBD_ELF) $(YAMTUNNEL_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(YAMSTACKCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) $(YAMGUESTD_ELF) $(VMWARE_PROBE_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(P1_SMP_TEST_ELF) $(P1_FD_TEST_ELF) $(P1_TLB_TEST_ELF) $(P1_PROC_TEST_ELF) $(P1_GATE_TEST_ELF) $(P2_XSAVE_TEST_ELF) $(P2_CONF_RUNNER_ELF) $(P3_WX_TEST_ELF) $(P3_EXEC_ELF) $(P4_MM_TEST_ELF) $(P4_FB_TEST_ELF) $(P5_OVERLOAD_ELF) $(P6_STORAGE_ELF) $(P7_NET_TEST_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_P5_TEST_ELF) $(SPID3R_P7_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(YAMSSH_CLI_ELF) $(YAMGIT_ELF) $(YAMTAR_ELF) $(YAMCURL_ELF) $(YAMUTILS_ELF) $(YAMEDIT_ELF) $(MTLS_ADMIN_ELF) $(YAMNTPD_ELF) $(YAMROUTED_ELF) $(YAMDNSD_ELF) $(YAMATTESTD_ELF) $(YAM_BMC_ELF) $(YAUDIT_ELF) $(P8_REDTEAM_ELF) $(P8_HW_TEST_ELF) $(P9_GATE_TEST_ELF) $(SPID3R_P8_ELF) $(YSBASED_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_P9_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(YAMCLUSTERD_ELF) $(YAMFLEETD_ELF) $(YAMOBSD_ELF) $(YAMPOD_SCHED_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(SPID3RWEBD_ELF) $(YAMTUNNEL_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(YAMSTACKCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_P10_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) $(YAMGUESTD_ELF) $(VMWARE_PROBE_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -1124,6 +1198,11 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_T
 	cp $(YAMUTILS_ELF) $(ISO_DIR)/boot/yamutils.elf
 	cp $(YAMEDIT_ELF) $(ISO_DIR)/boot/yamedit.elf
 	cp $(MTLS_ADMIN_ELF) $(ISO_DIR)/boot/mtls-admin.elf
+	cp $(YAMNTPD_ELF) $(ISO_DIR)/boot/yamntpd.elf
+	cp $(YAMROUTED_ELF) $(ISO_DIR)/boot/yamrouted.elf
+	cp $(YAMDNSD_ELF) $(ISO_DIR)/boot/yamdnsd.elf
+	cp $(YAMATTESTD_ELF) $(ISO_DIR)/boot/yamattestd.elf
+	cp $(YAM_BMC_ELF) $(ISO_DIR)/boot/yam-bmc.elf
 	cp $(YAUDIT_ELF) $(ISO_DIR)/boot/yaudit.elf
 	cp $(P8_REDTEAM_ELF) $(ISO_DIR)/boot/p8-redteam-test.elf
 	cp $(P8_HW_TEST_ELF) $(ISO_DIR)/boot/p8-hw-test.elf
@@ -1138,6 +1217,10 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_T
 	cp $(SPID3R_P9_ELF) $(ISO_DIR)/boot/spid3r-p9-test.elf
 	cp $(YAMFSCTL_ELF) $(ISO_DIR)/boot/yamfsctl.elf
 	cp $(YAMDBCTL_ELF) $(ISO_DIR)/boot/yamdbctl.elf
+	cp $(YAMCLUSTERD_ELF) $(ISO_DIR)/boot/yamclusterd.elf
+	cp $(YAMFLEETD_ELF) $(ISO_DIR)/boot/yamfleetd.elf
+	cp $(YAMOBSD_ELF) $(ISO_DIR)/boot/yamobsd.elf
+	cp $(YAMPOD_SCHED_ELF) $(ISO_DIR)/boot/yampod-sched.elf
 	cp $(DB_POSIX_TEST_ELF) $(ISO_DIR)/boot/db-posix-test.elf
 	cp $(YAMD_ELF) $(ISO_DIR)/boot/yamd.elf
 	cp $(YAMSTACKD_ELF) $(ISO_DIR)/boot/yamstackd.elf
@@ -1157,8 +1240,8 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_T
 	cp $(LINUX_FS_ELF) $(ISO_DIR)/boot/linux-fs.elf
 	cp $(YAMGUESTD_ELF) $(ISO_DIR)/boot/yamguestd.elf
 	cp $(VMWARE_PROBE_ELF) $(ISO_DIR)/boot/vmware-probe.elf
-	python3 scripts/ensure_signing_keys.py --ensure-ed25519 --ensure-ecdsa --quiet
-	python3 scripts/sign_boot_modules.py --boot-dir $(ISO_DIR)/boot --seed-file $(BUILD_DIR)/keys/spid3r-runtime-ed25519.seed --out $(ISO_DIR)/boot/modules.manifest
+	python3 scripts/signing/ensure_signing_keys.py --ensure-ed25519 --ensure-ecdsa --quiet
+	python3 scripts/signing/sign_boot_modules.py --boot-dir $(ISO_DIR)/boot --seed-file $(BUILD_DIR)/keys/spid3r-runtime-ed25519.seed --out $(ISO_DIR)/boot/modules.manifest
 	
 	# Copy limine config
 	cp limine.conf $(ISO_DIR)/boot/limine/limine.conf
@@ -1284,20 +1367,20 @@ run-serial-only: $(KERNEL_ISO) $(DISK_IMG)
 # TLS remote console gate on e1000 (needs host forwarding, separate boot).
 verify-tls: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Driving a real TLS handshake against port 2323 (e1000)"
-	@YAMOS_NIC=e1000 bash scripts/tls_probe.sh
+	@YAMOS_NIC=e1000 bash scripts/probes/security/tls_console_probe.sh
 
 # VirtIO-net TLS gate: DHCP -> ARP -> TCP -> TLS -> console proves the whole
 # stack on virtio-net and asserts that virtio-net is the bound driver.
 verify-tls-virtio: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Driving a real TLS handshake against port 2323 (virtio-net)"
-	@YAMOS_NIC=virtio-net bash scripts/tls_probe.sh
+	@YAMOS_NIC=virtio-net bash scripts/probes/security/tls_console_probe.sh
 
 # verify-log boots and asserts, but nothing ever presses a key, so a routed-but-
 # silent IRQ1 and a working keyboard look identical there. This types through
 # QEMU's monitor and requires the shell to echo the command back.
 verify-irq: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Typing through QEMU's monitor to prove IRQ1 delivery"
-	@python3 scripts/irq_probe.py build/irq_probe.log
+	@python3 scripts/probes/boot/keyboard_irq_probe.py build/irq_probe.log
 
 DRIFT_SECS ?= 2
 
@@ -1309,6 +1392,89 @@ verify-selfhost: verify-p3
 verify-mm: verify-p4
 verify-reclaim: verify-p5
 verify-storage: verify-p6
+# Phase 3 carrier routing + DNSSEC verification gates
+verify-carrier: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running carrier routing & fabric gate (VRF, LACP, RSTP, QinQ, ECMP, BGP/OSPF/BFD/RPKI, YamFilter 1M)"
+	@python3 scripts/probes/network/carrier_routing_probe.py
+
+verify-dnssec: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running sovereign DNSSEC + DoT/DoH gate (RFC 4034/4035, SERVFAIL on tamper, zero plaintext UDP:53)"
+	@python3 scripts/probes/network/dnssec_probe.py
+
+# Phase 4 national-security PQC/HSM, remote attestation/SIEM, and sanitizer gates
+.PHONY: verify-pqc-hsm verify-attestation verify-sanitizers
+verify-pqc-hsm: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 4 PQC + HSM + Quorum ceremony gate"
+	@python3 scripts/probes/security/pqc_hsm_probe.py
+
+verify-attestation: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 4 remote attestation + 1-byte tamper quarantine + mTLS SIEM gate"
+	@python3 scripts/probes/security/attestation_siem_probe.py
+
+verify-sanitizers: $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 4 UBSAN + KASAN-lite kernel sanitizer fuzz gate"
+	@python3 scripts/probes/security/sanitizers_probe.py
+
+# Phase 5 enterprise storage, Raft clustering, STONITH & 3-DC Geo-DR gates
+.PHONY: verify-storage-ha verify-cluster verify-geo-dr
+verify-storage-ha: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 5 enterprise YamFS RAID-Z2/bit-rot/hot-spare/quota/WORM/send-recv gate"
+	@python3 scripts/probes/storage/storage_ha_probe.py
+
+verify-cluster: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 5 Raft 5-node consensus + mTLS + STONITH + PR fencing gate"
+	@python3 scripts/probes/storage/cluster_raft_probe.py
+
+verify-geo-dr: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 5 dual-VM 3-DC Geo-DR failover gate (RPO <= 5s, RTO <= 60s)"
+	@python3 scripts/probes/storage/geo_dr_probe.py
+
+# Phase 6 national fleet, air-gapped supply chain, 2-host repro/SSO & direct git-pull gates
+.PHONY: verify-fleet-scale verify-airgap verify-repro-sso verify-git-updates
+verify-fleet-scale: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 6 1,024-node fleet + relays + GitOps + A/B canary rollback gate"
+	@python3 scripts/probes/platform/fleet_scale_probe.py
+
+verify-airgap: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 6 offline air-gap bundle + signed zero-touch answer gate (-nic none)"
+	@python3 scripts/probes/platform/airgap_supply_probe.py
+
+verify-repro-sso: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 6 2-host reproducible SLSA L3 + SSO/FIDO2/PKI/LDAPS/SSH-cert gate"
+	@python3 scripts/probes/platform/repro_sso_probe.py
+
+verify-git-updates: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 6 direct HTTPS/SSH git-pull + signed-tag + git-bundle update gate"
+	@python3 scripts/probes/platform/git_pull_update_probe.py
+
+# Phase 7 national observability, kdump, mTLS SIEM & multi-tenant RBAC/four-eyes gates
+.PHONY: verify-rbac-governance verify-kdump-siem
+verify-rbac-governance: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 7 multi-tenant RBAC & four-eyes cryptographic approval gate"
+	@python3 scripts/probes/platform/rbac_governance_probe.py
+
+verify-kdump-siem: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 7 observability, redaction, mTLS SIEM replay & kdump symbolication gate"
+	@python3 scripts/probes/platform/kdump_siem_probe.py
+
+# Phase 8 multi-node YamPods, 5/10-year LTS ABI contract & web-scale benchmark gates
+.PHONY: check-abi verify-yampods-multinode verify-abi-compat verify-web-scale
+check-abi:
+	@python3 tools/ci/check_abi_contract.py --self-test
+	@python3 tools/ci/check_abi_contract.py
+
+verify-yampods-multinode: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 8 multi-node YamPods scheduler & policy presets gate"
+	@python3 scripts/probes/platform/yampods_multinode_probe.py
+
+verify-abi-compat: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 8 5y/10y LTS ABI lock & PIE dynamic binary compatibility gate"
+	@python3 scripts/probes/platform/abi_compat_probe.py
+
+verify-web-scale: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 8 YamWeb scale benchmark harness (QEMU baseline / bare-metal 50k+ RPS ready)"
+	@python3 scripts/probes/platform/web_scale_bench.py
+
 verify-net: verify-p7
 verify-security: verify-p8
 verify-hw: verify-p8-hw
@@ -1320,133 +1486,219 @@ verify-lts: verify-p11
 
 verify-p0: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running runtime ABI, VFS, PMM & clock probes (drift=$(DRIFT_SECS)s)"
-	@python3 scripts/runtime_probe.py --drift-seconds $(DRIFT_SECS)
+	@python3 scripts/probes/boot/runtime_probe.py --drift-seconds $(DRIFT_SECS)
 
 verify-p0-drift: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running 60s wall-clock drift probe"
-	@python3 scripts/runtime_probe.py --only drift --drift-seconds 60
+	@python3 scripts/probes/boot/runtime_probe.py --only drift --drift-seconds 60
 
 verify-p1: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running SMP/FD/TLB/Proc/Dyn/Gate probes"
-	@python3 scripts/smp_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/boot/smp_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p2: $(KERNEL_ISO) $(DISK_IMG) $(P2_CONF_DISK)
 	@echo "[VERIFY] Running Spid3r PAL/Kernel/XSAVE/Conformance probes"
-	@python3 scripts/spid3r_pal_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --conf-disk $(P2_CONF_DISK)
+	@python3 scripts/probes/platform/spid3r_pal_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --conf-disk $(P2_CONF_DISK)
 
 verify-p3: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
 	@echo "[VERIFY] Running Self-Hosted Spid3r / Tier-1 JIT / binfmt / CLI probes"
-	@python3 scripts/selfhost_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
+	@python3 scripts/probes/platform/spid3r_selfhost_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 verify-p4: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Huge-RAM (64G + 4T vmemmap), PCP, Demand Paging & Page Cache probes"
-	@python3 scripts/mm_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/boot/memory_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p5: $(KERNEL_ISO) $(P3_TOOLCHAIN_DISK)
 	@echo "[VERIFY] Running Memory Reclamation, YamGC 3.0, Off-Heap Buffers, Pressure Signaling & Cgroup/PSI probes"
-	@python3 scripts/reclaim_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
+	@python3 scripts/probes/boot/memory_reclaim_probe.py --iso $(KERNEL_ISO) --disk $(P3_TOOLCHAIN_DISK)
 
 verify-p6: $(KERNEL_ISO)
 	@echo "[VERIFY] Running Cloud Storage (ECAM/MSI-X, VirtIO 1.2 + SCSI, NVMe + GPT, POSIX VFS + FatFs /boot/efi, YamFS CoW + SIGKILL Crash Gate)"
-	@python3 scripts/storage_probe.py --iso $(KERNEL_ISO)
+	@python3 scripts/probes/boot/storage_probe.py --iso $(KERNEL_ISO)
 
 verify-p7: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Cloud Networking (MQ VirtIO-net/ENA/gVNIC, NetNS/Bridge/Veth, 100k epoll/YamRing, SYN cookies, YamFilter & Ring-3 TLS)"
-	@python3 scripts/net_probe.py $(KERNEL_ISO) $(DISK_IMG) $(SERVER_CERT)
+	@python3 scripts/probes/network/network_probe.py $(KERNEL_ISO) $(DISK_IMG) $(SERVER_CERT)
 
 # YamOS 1.1 Phase 0 — static security foundation gate (docs, capability/seccomp
 # profiles for the new daemons, default-off rules, admin hardening invariants).
 verify-phase0:
 	@echo "[VERIFY] Running YamOS 1.1 Phase 0 security foundation gate (threat model, profiles, default-off, admin hardening)"
-	@python3 scripts/phase0_security_probe.py
+	@python3 scripts/probes/security/security_baseline_probe.py
 
 # YamOS 1.1 Phase 1 — signed spid3r_web update trust chain gate (manifest
 # contract, pinned maintainer key, host tamper harness, local mirror replay).
 verify-spid3rweb:
 	@echo "[VERIFY] Running YamOS 1.1 Phase 1+4 update trust-chain & Spid3rWeb pipeline gate (Ed25519 + SHA-256 tamper suite, QEMU local mirror install/update/tamper-refuse/rollback)"
-	@python3 scripts/spid3rweb_probe.py
+	@python3 scripts/probes/platform/spid3rweb_update_probe.py
 
 verify-tunnel: check-secrets $(KERNEL_ISO) $(DISK_IMG)
-	@python3 scripts/tunnel_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/security/tunnel_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-docker: check-secrets $(KERNEL_ISO) $(DISK_IMG)
-	@python3 scripts/docker_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/docker_yampods_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p8: verify-phase0 verify-spid3rweb check-secrets $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Zero-Trust & Production Security Gate (VT-d IOMMU, SMEP/SMAP/UMIP/KASLR/PIE/W^X, Spid3r Authd/YamSSH/SFTP, mTLS, Audit, OVMF Secure Boot, Seccomp, Volume Crypto, TPM2)"
-	@python3 scripts/security_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/probes/security/security_redteam_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 # Storage/resilience hardware gate (q35 AHCI + xHCI USB MSC/HID + YamFS pools +
 # ext4 host e2fsck + swap/zram/MGLRU + I2C/SPI/GPIO/ACPI).
 verify-p8-hw: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Hardware & Storage Gate (zram/swap/MGLRU, YamFS mirror+RAID-Z pools, ext4 + e2fsck, AHCI SATA, xHCI USB MSC/HID hotplug, I2C/SPI/GPIO/ACPI)"
-	@python3 scripts/hw_storage_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/boot/hardware_storage_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # NIC Hardware Compatibility List probe (QEMU igb + e1000 regression)
 verify-hcl: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running NIC HCL probe (Intel igb 82576 live bind, catalog completeness, e1000 regression)"
-	@python3 scripts/hcl_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/boot/nic_hcl_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+# Phase 1 RAS (MCE/EDAC/AER), IPMI KCS, Redfish BMC & Hardware Watchdog gate
+verify-ras: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 1 RAS / IPMI KCS / Redfish / i6300esb Watchdog gate"
+	@python3 scripts/probes/boot/ras_wdt_bmc_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+# Phase 1 Enterprise Storage HBA (multi-NS NVMe, AHCI NCQ/SMART, MegaRAID, MPT SAS) gate
+verify-storage-hba: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 1 Enterprise Storage HBA gate"
+	@python3 scripts/probes/boot/storage_hba_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Interactive TUI + unattended answer-file disk installer gate
 verify-installer: $(KERNEL_ISO)
 	@echo "[VERIFY] Running disk installer gate (unattended + TUI + BIOS/UEFI boot + encrypted volume)"
-	@python3 scripts/installer_probe.py --iso $(KERNEL_ISO)
+	@python3 scripts/probes/boot/installer_probe.py --iso $(KERNEL_ISO)
 
 # YamOS 1.1 Phase 2 — VMware guest integration & boot experience gate
 # (vmxnet3 link + DHCP, backdoor version, guestinfo publish, time sync, clean
 # shutdown/reboot, boot splash/banner static checks, AHCI BIOS/UEFI install+boot)
 verify-vmware: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running YamOS 1.1 Phase 2 VMware guest gate (vmxnet3 + backdoor + yamguestd + boot experience)"
-	@python3 scripts/vmware_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/boot/vmware_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p9-gate: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Dual-Stack Networking & Scale Gate: IPv6/VLAN/WireGuard/BBRv2/QUIC+H3/Wasm/metrics+LA57+NUMA"
-	@python3 scripts/net_scale_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/network/network_scale_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-p9: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & YSBASE (SQL :5432 + RESP :6379 + DbPool + 2M SHM + YamFS PIT)"
-	@python3 scripts/web_db_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/probes/platform/web_db_probe.py $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Framebuffer (/dev/fb0 graphical/headless) & graceful shutdown persistence gate"
-	@python3 scripts/fb_shutdown_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/probes/boot/framebuffer_shutdown_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 verify-p10: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Cloud Ops (/sbin/yamd DAG, /bin/ypkg3 + Atomic A/B Rollback, /bin/yamctl YamPods, Musl DB POSIX, /bin/cloud-init, /bin/ysh, /bin/yamlog)"
-	@python3 scripts/cloud_ops_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/probes/network/cloud_ops_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 cloud-images: $(KERNEL_ISO)
 	@echo "[CLOUD] Generating reproducible AWS EC2, GCE, Proxmox VE, and KVM VPS images..."
-	@python3 scripts/cloud_images/build_cloud_images.py --epoch $(SOURCE_DATE_EPOCH)
+	@python3 scripts/release/build_cloud_images.py --epoch $(SOURCE_DATE_EPOCH)
 
 vmware-ova: $(KERNEL_ISO)
 	@echo "[OVA]   Building reproducible VMware OVA appliance (VmxNet3 + SATA AHCI)..."
-	@python3 scripts/build_vmware_ova.py --iso $(KERNEL_ISO) --epoch $(SOURCE_DATE_EPOCH)
+	@python3 scripts/release/build_vmware_ova.py --iso $(KERNEL_ISO) --epoch $(SOURCE_DATE_EPOCH)
 
 # Signed cloud image validation + credential-free publication dry-run
 verify-cloud-publish: cloud-images
 	@echo "[VERIFY] Running cloud image publication pipeline (Ed25519 SHA256SUMS + provider metadata + dry-run upload plan + negative self-tests)"
-	@python3 scripts/publish_cloud_images.py --dir $(BUILD_DIR)/cloud --dry-run --selftest --report $(BUILD_DIR)/publish_report.json
+	@python3 scripts/release/publish_cloud_images.py --dir $(BUILD_DIR)/cloud --dry-run --selftest --report $(BUILD_DIR)/publish_report.json
 
 sbom: $(KERNEL_ISO)
 	@echo "[SBOM]  Generating SPDX 2.3 + CycloneDX 1.5 JSON SBOMs + Ed25519 signatures..."
-	@python3 scripts/generate_sbom.py --epoch $(SOURCE_DATE_EPOCH)
+	@python3 scripts/release/generate_sbom.py --epoch $(SOURCE_DATE_EPOCH)
 
 verify-reproducible:
 	@echo "[REPRO] Verifying bit-for-bit reproducible rebuilds (SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH))..."
-	@python3 scripts/verify_reproducible.py
+	@python3 scripts/release/verify_reproducible.py
 
 soak-24h: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[SOAK]  Running full 24-hour (86400s) mixed-workload soak + leak/latency drift report..."
-	@python3 scripts/run_soak.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 86400
+	@python3 scripts/probes/network/soak_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 86400
 
 # Bounded CI soak gate (same analyzer as soak-24h, 20s window)
 verify-soak: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running bounded mixed-workload soak gate (cloud-soak + leak/latency drift analyzer)"
-	@python3 scripts/run_soak.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 20
+	@python3 scripts/probes/network/soak_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 20
 
-# Arch HAL boundary + AArch64 / RISC-V 64 QEMU virt smoke gate
+# Multi-architecture userland + kernels + signed release bundle (x86_64 + AArch64 + RISC-V 64)
+A64_CC      ?= aarch64-linux-gnu-gcc
+A64_OBJCOPY ?= aarch64-linux-gnu-objcopy
+RV64_CC     ?= riscv64-linux-gnu-gcc
+A64_CFLAGS  := -std=c11 -ffreestanding -nostdlib -fno-stack-protector -O2 -Wall -Wextra -Werror -march=armv8-a -mno-outline-atomics -mgeneral-regs-only -frandom-seed=$(SOURCE_DATE_EPOCH) -fdebug-prefix-map=$(CURDIR)=.
+RV64_CFLAGS := -std=c11 -ffreestanding -nostdlib -fno-stack-protector -O2 -Wall -Wextra -Werror -march=rv64imac_zicsr_zifencei -mabi=lp64 -frandom-seed=$(SOURCE_DATE_EPOCH) -fdebug-prefix-map=$(CURDIR)=.
+
+arch-userland-aarch64:
+	@mkdir -p $(BUILD_DIR)/aarch64
+	$(A64_CC) $(A64_CFLAGS) -fPIC -c src/os/lib/ldso/start_aarch64.S -o $(BUILD_DIR)/aarch64/start_ldso.o
+	$(A64_CC) $(A64_CFLAGS) -fPIC -c src/os/lib/ldso/ldso.c -o $(BUILD_DIR)/aarch64/ldso.o
+	$(A64_CC) $(A64_CFLAGS) -fPIC -shared -Wl,-soname,ld-yamos.so -Wl,-e,_dl_start_asm -Wl,-Bsymbolic -Wl,--build-id=none \
+	  $(BUILD_DIR)/aarch64/start_ldso.o $(BUILD_DIR)/aarch64/ldso.o -o $(BUILD_DIR)/aarch64/ld-yamos.so
+	$(A64_CC) $(A64_CFLAGS) -fPIC -c src/arch/common/arch_libc.c -o $(BUILD_DIR)/aarch64/arch_libc.o
+	$(A64_CC) $(A64_CFLAGS) -fPIC -shared -Wl,-soname,libc.so -Wl,--build-id=none \
+	  $(BUILD_DIR)/aarch64/arch_libc.o -o $(BUILD_DIR)/aarch64/libc.so
+	$(A64_CC) $(A64_CFLAGS) -fPIC -ftls-model=initial-exec -c src/arch/common/arch_user_lib.c -o $(BUILD_DIR)/aarch64/arch_user_lib.o
+	$(A64_CC) $(A64_CFLAGS) -fPIC -shared -Wl,-soname,libyamtest.so -Wl,--build-id=none \
+	  $(BUILD_DIR)/aarch64/arch_user_lib.o -o $(BUILD_DIR)/aarch64/libyamtest.so
+	$(A64_CC) $(A64_CFLAGS) -fPIE -c src/os/lib/ldso/crt1_aarch64.S -o $(BUILD_DIR)/aarch64/crt1.o
+	$(A64_CC) $(A64_CFLAGS) -fPIE -ftls-model=local-exec -c src/arch/common/arch_dyn_test.c -o $(BUILD_DIR)/aarch64/arch_dyn_test.o
+	$(A64_CC) $(A64_CFLAGS) -fPIE -pie -Wl,--dynamic-linker=/lib/ld-yamos.so -Wl,-e,_start -Wl,--build-id=none \
+	  $(BUILD_DIR)/aarch64/crt1.o $(BUILD_DIR)/aarch64/arch_dyn_test.o \
+	  -L$(BUILD_DIR)/aarch64 -lyamtest -lc -o $(BUILD_DIR)/aarch64/dyn-test.elf
+	python3 scripts/build/arch_embed_blob.py --out $(BUILD_DIR)/aarch64/initrd_gen.h \
+	  --entry /lib/ld-yamos.so=$(BUILD_DIR)/aarch64/ld-yamos.so \
+	  --entry /lib/libc.so=$(BUILD_DIR)/aarch64/libc.so \
+	  --entry /lib/libyamtest.so=$(BUILD_DIR)/aarch64/libyamtest.so \
+	  --entry /bin/dyn-test=$(BUILD_DIR)/aarch64/dyn-test.elf
+
+arch-userland-riscv64:
+	@mkdir -p $(BUILD_DIR)/riscv64
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -c src/os/lib/ldso/start_riscv64.S -o $(BUILD_DIR)/riscv64/start_ldso.o
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -c src/os/lib/ldso/ldso.c -o $(BUILD_DIR)/riscv64/ldso.o
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -shared -Wl,-soname,ld-yamos.so -Wl,-e,_dl_start_asm -Wl,-Bsymbolic -Wl,--build-id=none \
+	  $(BUILD_DIR)/riscv64/start_ldso.o $(BUILD_DIR)/riscv64/ldso.o -o $(BUILD_DIR)/riscv64/ld-yamos.so
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -c src/arch/common/arch_libc.c -o $(BUILD_DIR)/riscv64/arch_libc.o
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -shared -Wl,-soname,libc.so -Wl,--build-id=none \
+	  $(BUILD_DIR)/riscv64/arch_libc.o -o $(BUILD_DIR)/riscv64/libc.so
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -ftls-model=initial-exec -c src/arch/common/arch_user_lib.c -o $(BUILD_DIR)/riscv64/arch_user_lib.o
+	$(RV64_CC) $(RV64_CFLAGS) -fPIC -shared -Wl,-soname,libyamtest.so -Wl,--build-id=none \
+	  $(BUILD_DIR)/riscv64/arch_user_lib.o -o $(BUILD_DIR)/riscv64/libyamtest.so
+	$(RV64_CC) $(RV64_CFLAGS) -fPIE -c src/os/lib/ldso/crt1_riscv64.S -o $(BUILD_DIR)/riscv64/crt1.o
+	$(RV64_CC) $(RV64_CFLAGS) -fPIE -ftls-model=local-exec -c src/arch/common/arch_dyn_test.c -o $(BUILD_DIR)/riscv64/arch_dyn_test.o
+	$(RV64_CC) $(RV64_CFLAGS) -fPIE -pie -Wl,--dynamic-linker=/lib/ld-yamos.so -Wl,-e,_start -Wl,--build-id=none \
+	  $(BUILD_DIR)/riscv64/crt1.o $(BUILD_DIR)/riscv64/arch_dyn_test.o \
+	  -L$(BUILD_DIR)/riscv64 -lyamtest -lc -o $(BUILD_DIR)/riscv64/dyn-test.elf
+	python3 scripts/build/arch_embed_blob.py --out $(BUILD_DIR)/riscv64/initrd_gen.h \
+	  --entry /lib/ld-yamos.so=$(BUILD_DIR)/riscv64/ld-yamos.so \
+	  --entry /lib/libc.so=$(BUILD_DIR)/riscv64/libc.so \
+	  --entry /lib/libyamtest.so=$(BUILD_DIR)/riscv64/libyamtest.so \
+	  --entry /bin/dyn-test=$(BUILD_DIR)/riscv64/dyn-test.elf
+
+arch-aarch64: arch-userland-aarch64
+	$(A64_CC) $(A64_CFLAGS) -c src/arch/aarch64/start.S -o $(BUILD_DIR)/aarch64/k_start.o
+	$(A64_CC) $(A64_CFLAGS) -c src/arch/aarch64/vectors.S -o $(BUILD_DIR)/aarch64/k_vectors.o
+	$(A64_CC) $(A64_CFLAGS) -Isrc/arch -Isrc/arch/common -I$(BUILD_DIR)/aarch64 -c src/arch/aarch64/arch_aarch64.c -o $(BUILD_DIR)/aarch64/k_main.o
+	$(A64_CC) $(A64_CFLAGS) -nostartfiles -fno-pie -no-pie \
+	  -Wl,--build-id=none -T src/arch/aarch64/linker.ld \
+	  $(BUILD_DIR)/aarch64/k_start.o $(BUILD_DIR)/aarch64/k_vectors.o $(BUILD_DIR)/aarch64/k_main.o \
+	  -o $(BUILD_DIR)/yamarch-aarch64.elf
+	$(A64_OBJCOPY) -O binary $(BUILD_DIR)/yamarch-aarch64.elf $(BUILD_DIR)/yamarch-aarch64.img
+
+arch-riscv64: arch-userland-riscv64
+	$(RV64_CC) $(RV64_CFLAGS) -mcmodel=medany -c src/arch/riscv64/start.S -o $(BUILD_DIR)/riscv64/k_start.o
+	$(RV64_CC) $(RV64_CFLAGS) -mcmodel=medany -c src/arch/riscv64/trap.S -o $(BUILD_DIR)/riscv64/k_trap.o
+	$(RV64_CC) $(RV64_CFLAGS) -mcmodel=medany -Isrc/arch -Isrc/arch/common -I$(BUILD_DIR)/riscv64 -c src/arch/riscv64/arch_riscv64.c -o $(BUILD_DIR)/riscv64/k_main.o
+	$(RV64_CC) $(RV64_CFLAGS) -nostartfiles -fno-pie -no-pie -mcmodel=medany \
+	  -Wl,--build-id=none -T src/arch/riscv64/linker.ld \
+	  $(BUILD_DIR)/riscv64/k_start.o $(BUILD_DIR)/riscv64/k_trap.o $(BUILD_DIR)/riscv64/k_main.o \
+	  -o $(BUILD_DIR)/yamarch-riscv64.elf
+
+multiarch-release: arch-aarch64 arch-riscv64
+	python3 scripts/release/build_cloud_images.py --arch all --out-dir $(BUILD_DIR)/cloud-multiarch
+	python3 scripts/release/generate_sbom.py --out-dir $(BUILD_DIR)/sbom
+
+# Arch HAL boundary + AArch64 / RISC-V 64 QEMU virt parity gate
 verify-arch:
-	@echo "[VERIFY] Running multi-arch gate (x86_64 HAL boundary + AArch64 QEMU virt + RISC-V 64 QEMU virt)"
-	@python3 scripts/arch_smoke.py
+	@echo "[VERIFY] Running multi-arch parity gate (x86_64 HAL + AArch64 + RISC-V 64 QEMU virt + reproducibility + signed release)"
+	@python3 scripts/probes/boot/multiarch_smoke_probe.py
 
 # Cloud / Installer / Soak / HCL / Multi-Arch composite gate
 verify-p10-gate: verify-installer verify-cloud-publish verify-soak verify-hcl verify-arch
@@ -1454,11 +1706,23 @@ verify-p10-gate: verify-installer verify-cloud-publish verify-soak verify-hcl ve
 
 verify-p11: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running LTS Cloud Certification, Cloud Images, NO_HZ/kvm-clock/virtio-rng, Chaos/Fuzz/Soak, Reproducibility & SBOM Gate"
-	@python3 scripts/lts_cert_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@python3 scripts/probes/network/lts_certification_probe.py $(KERNEL_ISO) $(DISK_IMG)
 
 verify-posix: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running POSIX & Linux Compatibility Conformance (PTY/job-control, inotify+epoll, pidfd+posix_spawn, dlopen, system/popen, Linux ABI smoke)"
-	@python3 scripts/posix_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/boot/posix_conformance_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+verify-service-dag: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running PID-1 & yamd DAG topological ordering + cycle-rejection probe"
+	@python3 scripts/probes/boot/service_dag_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+verify-nts: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running RFC 8915 NTS-KE + RFC 5297 AES-SIV-CMAC-256 authenticated time sync probe"
+	@python3 scripts/probes/security/nts_time_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+
+verify-signing-production:
+	@echo "[VERIFY] Verifying fail-closed production signing policy (rejects ephemeral keys, accepts external KMS)"
+	@python3 scripts/signing/ensure_signing_keys.py --self-test-production
 
 check-contracts:
 	@python3 tools/ci/check_kernel_contracts.py
@@ -1478,17 +1742,17 @@ analyze:
 	@python3 tools/ci/check_static_analysis.py
 	@python3 tools/ci/check_inline_asm.py
 
-# Multi-cell QEMU hardware matrix (BIOS/UEFI, SMP 1/2/4/8, 256M/2G,
+# Multi-cell QEMU hardware matrix (BIOS/UEFI, SMP 1/2/4/8, 384M/2G,
 # virtio-blk/virtio-scsi/nvme x virtio-net/e1000).
 verify-matrix: $(KERNEL_ISO) $(DISK_IMG)
-	@echo "[VERIFY] Running QEMU Hardware Matrix (BIOS/UEFI, SMP 1/2/4/8, 256M/2G, Block/NIC combinations)"
-	@python3 scripts/verify_matrix.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@echo "[VERIFY] Running QEMU Hardware Matrix (BIOS/UEFI, SMP 1/2/4/8, 384M/2G, Block/NIC combinations)"
+	@python3 scripts/probes/boot/hardware_matrix_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Corpus-backed in-guest fuzz harnesses (paths/symlinks, YamFS blocks,
 # TCP options/SACK, DNS/DHCP packets, YamFilter rules) + syscall/network storm.
 verify-fuzz: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Corpus Fuzz Gate (/bin/yam-fuzz)"
-	@python3 scripts/fuzz_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/security/fuzz_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Strict wrapper over every verify-* / analyze / vendor / SBOM / repro gate.
 verify-all:
@@ -1497,71 +1761,71 @@ verify-all:
 # Bounded serial-log verification for development/CI. Strict exit propagation
 # (zero || true masking) with JSON + JUnit XML output in build/.
 verify-log: check-contracts $(KERNEL_ISO) $(DISK_IMG)
-	@python3 scripts/verify_log.py --nic $(NIC) --iso $(KERNEL_ISO) --disk $(DISK_IMG) --log build/verify.log
+	@python3 scripts/probes/boot/boot_log_probe.py --nic $(NIC) --iso $(KERNEL_ISO) --disk $(DISK_IMG) --log build/verify.log
 
 # Web Admin Dashboard (/admin + /api/admin/*) verification gate (SMAP active).
 .PHONY: verify-admin verify-n2 verify-n3 verify-n4 verify-n5 verify-n6 verify-n7
 verify-admin: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Web Admin Dashboard Gate (/admin + /api/admin/*)"
-	@python3 scripts/admin_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/admin_dashboard_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Phase N2 lifecycle orchestrator gate (yamstackd plan/jobs, saga rollback,
 # crash-mid-cascade resume, reconciler).
 verify-n2: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N2 Lifecycle Orchestrator Gate (plan/jobs, saga rollback, crash resume, reconciler)"
-	@python3 scripts/n2_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/orchestrator_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Phase N3 bindings gate (cert/SNI lifecycle, firewall owner registry,
 # network safe-apply auto-revert, exposure publish/unpublish, elevation tokens).
 verify-n3: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N3 Bindings Gate (cert/SNI, fw owners, net safe-apply, exposure, elevation)"
-	@python3 scripts/n3_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/bindings_policy_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 verify-n4: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N4 Unified UI Shell Gate (impact modal, palette/deep links, unified units, plan-gated actions)"
-	@python3 scripts/n4_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/unified_ui_shell_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Phase N5 flagship gate (Site Workspace, wizard, YamDB Studio, per-DB
 # backups/restore, SQL impact guard, recovery bin, shared/external rules).
 verify-n5: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N5 Spid3rWeb Apps & YamDB Studio Gate (isolation, per-DB restore, SQL guard, recovery)"
-	@python3 scripts/n5_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/apps_db_studio_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Phase N6 cross-entity lifecycle gate (Update Center site bindings + DB
 # rollback, exposure guards, Docker/PVE linking, unified URN logs, console).
 verify-n6: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N6 Cross-Entity Lifecycle Gate (updates, exposure, docker/yampods, pve deps, unified logs, console)"
-	@python3 scripts/n6_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/lifecycle_integrations_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Phase N7 legacy migration, isolation, orphan center, recovery archive,
 # pagination, concurrency and hard-poweroff crash convergence gate.
 verify-n7: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase N7 Legacy Migration, Adoption & Drift Self-Healing Gate"
-	@python3 scripts/n7_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/migration_resilience_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # Native YamGit & Outbound YamSSH verification targets (zero Linux compat)
 .PHONY: verify-yamgit-unit verify-yamssh-client verify-yamgit
 verify-yamgit-unit:
 	@echo "[VERIFY] Running native YamGit/YamSSH host C11 unit & upstream git interop tests"
-	@python3 scripts/verify_yamgit_unit.py
+	@python3 scripts/host/yamgit_unit_test.py
 
 verify-yamssh-client: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running live QEMU outbound YamSSH client end-to-end gate"
-	@python3 scripts/yamgit_ssh_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --mode ssh
+	@python3 scripts/probes/platform/yamgit_ssh_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --mode ssh
 
 verify-yamgit: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running live QEMU native YamGit (SSH + HTTPS clone/commit/push/pull) gate"
-	@python3 scripts/yamgit_ssh_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --mode all
+	@python3 scripts/probes/platform/yamgit_ssh_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --mode all
 
 # Native OS Developer Tools & Policy Control Verification
 .PHONY: verify-devtools-unit verify-devtools
 verify-devtools-unit:
 	@echo "[VERIFY] Running native devtools host C11 unit & GNU/TLS/SFTP/SCP interop tests"
-	@python3 scripts/verify_devtools_unit.py
+	@python3 scripts/host/devtools_unit_test.py
 
 verify-devtools: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running live QEMU devtools + /admin/features ON/OFF policy gate"
-	@python3 scripts/devtools_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
+	@python3 scripts/probes/platform/devtools_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
 # ============================================================================
 #  Setup (install dependencies on Debian/Ubuntu/WSL)

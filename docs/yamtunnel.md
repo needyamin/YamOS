@@ -218,8 +218,8 @@ the state machine to `disabled` (`reason=console_recovery`) and audits
 
 ## 12. Verification
 
-`make verify-tunnel` (`scripts/tunnel_probe.py`) and `make verify-docker`
-(`scripts/docker_probe.py`) run:
+`make verify-tunnel` (`scripts/probes/security/tunnel_probe.py`) and `make verify-docker`
+(`scripts/probes/platform/docker_yampods_probe.py`) run:
 
 - Host static wiring and default-off checks.
 - Native unit tests of `docker_policy.c` compiled with `-Werror`.

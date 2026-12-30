@@ -9,6 +9,8 @@
  * ============================================================================ */
 
 #include "metrics.h"
+#include "kdump.h"
+#include "nexus/mac.h"
 #include <nexus/types.h>
 #include <nexus/panic.h>
 #include <limine.h>
@@ -63,6 +65,14 @@
 #include "drivers/block/virtio_blk.h"
 #include "drivers/block/virtio_scsi.h"
 #include "drivers/block/nvme.h"
+#include "drivers/block/megaraid_sas.h"
+#include "drivers/block/mpt3sas.h"
+#include "drivers/block/nvme_tcp.h"
+#include "drivers/bmc/ipmi.h"
+#include "drivers/watchdog/wdt.h"
+#include "drivers/net/ice.h"
+#include "arch/x86_64/ras.h"
+#include "arch/x86_64/ucode.h"
 #include "drivers/block/ahci.h"
 #include "drivers/vmware/backdoor.h"
 #include "drivers/usb/xhci.h"
@@ -435,9 +445,10 @@ void kernel_main(void) {
     print_banner();
     {
         const arch_hal_t *hal = arch_hal();
-        kprintf_color(0xFF00FF88, "[ARCH] HAL active: %s (page=%u shift=%u phys_bits=%u virt_bits=%u)\n",
+        kprintf_color(0xFF00FF88, "[ARCH] HAL active: %s (page=%u shift=%u phys_bits=%u virt_bits=%u sec=0x%x)\n",
                       hal->name, hal->page_size, hal->page_shift,
-                      hal->phys_bits, hal->virt_bits);
+                      hal->phys_bits, hal->virt_bits,
+                      hal->security_features ? hal->security_features() : 0u);
     }
 
     /* ---- Phase 4: CPU Setup ---- */
@@ -449,6 +460,7 @@ void kernel_main(void) {
     KTRACE("INIT", "IDT OK");
     cpuid_init();
     KTRACE("INIT", "CPUID OK");
+    ucode_init(NULL, 0);
     tsc_init();
     KTRACE("INIT", "TSC OK");
     security_init();
@@ -552,9 +564,13 @@ void kernel_main(void) {
     pmm_self_test();
     reclaim_self_test();
     yamgraph_self_test();
+    mac_init();
+    if (mac_self_test() != 0) kpanic("[MAC] self-test failed");
     {
         extern void keyring_self_test(void);
+        extern int  keyring_pqc_self_test(void);
         keyring_self_test();
+        if (keyring_pqc_self_test() != 0) kpanic("[PQC] keyring PQC self-test failed");
     }
     security_exploit_self_test();
     ypkg_self_test();
@@ -594,8 +610,11 @@ void kernel_main(void) {
 
     if (!g_yamboot_safe) {
         pci_init();
+        ras_init();
         driver_manager_init();
         driver_bind_pci_inventory();
+        ipmi_init();
+        wdt_init();
         /* Phase 8 t5: low-speed bus frameworks + ext4 interop banner */
         i2c_init();
         spi_init();
@@ -612,14 +631,19 @@ void kernel_main(void) {
         virtio_blk_init_all();
         virtio_scsi_init_all();
         nvme_init_all();
-        /* Phase 8 t4: PCI AHCI SATA + USB 3.0 xHCI storage/HID */
+        /* Phase 8 t4: PCI AHCI SATA + USB 3.0 xHCI storage/HID + SAS/RAID/NVMe-TCP */
         ahci_init_all();
+        megaraid_sas_init_all();
+        mpt3sas_init_all();
+        nvme_tcp_init();
+        ice_selftest();
         xhci_init_all();
         /* Phase 8 t1: zram0 compressed swap device + swap core self-test */
         swap_init();
         zram_self_test();
         swap_self_test();
         block_dump();
+        kdump_init();
         bcache_init();
         vfs_init();
         ipc_init();

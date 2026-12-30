@@ -6,6 +6,7 @@
 #include "apic.h"
 #include "msr.h"
 #include "percpu.h"
+#include "ras.h"
 #include "../../drivers/video/framebuffer.h"
 #include "../../lib/kprintf.h"
 #include "../../lib/string.h"
@@ -159,6 +160,10 @@ static void pic_eoi(u8 irq) {
 
 /* Default exception handler */
 static void default_exception_handler(interrupt_frame_t *frame) {
+    if (frame->int_no == 18) {
+        ras_handle_mce(frame);
+        return;
+    }
     const char *name = "Unknown";
     if (frame->int_no < 22)
         name = exception_names[frame->int_no];
@@ -352,7 +357,7 @@ void idt_init(void) {
     };
 
     for (int i = 0; i < 48; i++) {
-        u8 ist = (i == 8 || i == 14) ? 1 : 0;  /* IST for double fault & page fault */
+        u8 ist = (i == 8 || i == 14 || i == 18) ? 1 : 0;  /* IST for #DF, #PF, #MC */
         idt_set_gate(i, isr_stubs[i], ist, 0x8E);
     }
 

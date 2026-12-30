@@ -1,0 +1,13 @@
+name=citizen-portal
+agency=health
+rev=v1
+replicas=3
+zone_spread=1
+anti_affinity=1
+cpu_pct=20
+mem_mb=128
+io_mbps=50
+net_mbps=100
+hpa_min=2
+hpa_max=6
+hpa_target_cpu=75

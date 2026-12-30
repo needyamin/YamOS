@@ -102,6 +102,68 @@ void security_init(void) {
     g_sec_status.umip = (read_cr4() & CR4_UMIP) != 0;
     g_sec_status.pcid = __atomic_load_n(&g_pcid_enabled, __ATOMIC_ACQUIRE);
     g_sec_status.ssp  = true;
+
+    /* ---- Phase 4: CET (IBT/SHSTK) & Side-Channel Mitigations ---- */
+    u32 a7 = 0, b7 = 0, c7 = 0, d7 = 0;
+    cpuid_raw(7, 0, &a7, &b7, &c7, &d7);
+    g_sec_status.cet_ss_supported  = (c7 & (1u << 7)) != 0;
+    g_sec_status.cet_ibt_supported = (d7 & (1u << 20)) != 0;
+    g_sec_status.md_clear          = (d7 & (1u << 10)) != 0;
+    g_sec_status.ibrs              = (d7 & (1u << 26)) != 0;
+    g_sec_status.ibpb              = (d7 & (1u << 26)) != 0;
+    g_sec_status.stibp             = (d7 & (1u << 27)) != 0;
+    g_sec_status.ssbd              = (d7 & (1u << 31)) != 0;
+
+    u32 a8 = 0, b8 = 0, c8 = 0, d8 = 0;
+    cpuid_raw(0x80000008u, 0, &a8, &b8, &c8, &d8);
+    if (b8 & (1u << 12)) g_sec_status.ibpb  = true;
+    if (b8 & (1u << 14)) g_sec_status.ibrs  = true;
+    if (b8 & (1u << 15)) g_sec_status.stibp = true;
+    if (b8 & (1u << 24)) g_sec_status.ssbd  = true;
+
+    u64 spec_val = 0;
+    if (g_sec_status.ibrs)  spec_val |= SPEC_CTRL_IBRS;
+    if (g_sec_status.stibp) spec_val |= SPEC_CTRL_STIBP;
+    if (g_sec_status.ssbd)  spec_val |= SPEC_CTRL_SSBD;
+    if (spec_val != 0) {
+        wrmsr(MSR_IA32_SPEC_CTRL, spec_val);
+    }
+
+    if (g_sec_status.cet_ibt_supported) {
+        write_cr4(read_cr4() | CR4_CET);
+        u64 scet = rdmsr(MSR_IA32_S_CET);
+        wrmsr(MSR_IA32_S_CET, scet | CET_ENDBR_EN);
+        g_sec_status.cet_ibt_enabled = true;
+    }
+#ifdef __CET__
+    g_sec_status.cfi_endbr = true;
+#else
+    g_sec_status.cfi_endbr = false;
+#endif
+    kprintf_color(0xFF00FF88,
+                  "[SEC] P4 hardening: CET_IBT=%u/%u CET_SS=%u IBRS=%u STIBP=%u IBPB=%u SSBD=%u MD_CLEAR=%u ENDBR=%u\n",
+                  g_sec_status.cet_ibt_supported ? 1u : 0u,
+                  g_sec_status.cet_ibt_enabled ? 1u : 0u,
+                  g_sec_status.cet_ss_supported ? 1u : 0u,
+                  g_sec_status.ibrs ? 1u : 0u,
+                  g_sec_status.stibp ? 1u : 0u,
+                  g_sec_status.ibpb ? 1u : 0u,
+                  g_sec_status.ssbd ? 1u : 0u,
+                  g_sec_status.md_clear ? 1u : 0u,
+                  g_sec_status.cfi_endbr ? 1u : 0u);
+}
+
+void security_issue_ibpb(void) {
+    if (g_sec_status.ibpb) {
+        wrmsr(MSR_IA32_PRED_CMD, PRED_CMD_IBPB);
+    }
+}
+
+void security_clear_mds_buffers(void) {
+    if (g_sec_status.md_clear) {
+        static const u16 ds_sel = 0x10u;
+        __asm__ volatile("verw %0" :: "m"(ds_sel) : "cc", "memory");
+    }
 }
 
 void security_exploit_self_test(void) {
@@ -156,10 +218,64 @@ void security_exploit_self_test(void) {
                   smap_req ? (g_sec_status.smap_fault_caught ? "PASS" : "FAIL") : "absent",
                   all_ok ? "PASS" : "FAIL");
 
+    vmm_harden_kernel_wx();
+    u64 rwx_k = 0, rwx_u = 0;
+    vmm_audit_zero_rwx(&rwx_k, &rwx_u);
+    g_sec_status.rwx_kernel_pages = rwx_k;
+    g_sec_status.rwx_user_pages = rwx_u;
+    kprintf_color((rwx_k == 0 && rwx_u == 0) ? 0xFF00FF88 : 0xFFFF3333,
+                  "[SEC-HARDEN] CET_IBT=%u/%u CET_SS=%u IBRS=%u STIBP=%u IBPB=%u SSBD=%u MD_CLEAR=%u ENDBR=%u RWX_K=%lu RWX_U=%lu %s\n",
+                  g_sec_status.cet_ibt_supported ? 1u : 0u,
+                  g_sec_status.cet_ibt_enabled ? 1u : 0u,
+                  g_sec_status.cet_ss_supported ? 1u : 0u,
+                  g_sec_status.ibrs ? 1u : 0u,
+                  g_sec_status.stibp ? 1u : 0u,
+                  g_sec_status.ibpb ? 1u : 0u,
+                  g_sec_status.ssbd ? 1u : 0u,
+                  g_sec_status.md_clear ? 1u : 0u,
+                  g_sec_status.cfi_endbr ? 1u : 0u,
+                  (unsigned long)rwx_k, (unsigned long)rwx_u,
+                  (rwx_k == 0 && rwx_u == 0) ? "PASS" : "FAIL");
+
     vmm_unmap_page(pml4, test_va);
     pmm_free_page(phys);
 }
 
 void security_get_status(security_status_t *out) {
     if (out) *out = g_sec_status;
+}
+
+extern u64 ubsan_hit_count(void);
+extern u64 kasan_hit_count(void);
+
+usize security_format_proc(char *buf, usize cap) {
+    if (!buf || cap == 0) return 0;
+    u64 rwx_k = 0, rwx_u = 0;
+    vmm_audit_zero_rwx(&rwx_k, &rwx_u);
+    int n = ksnprintf(buf, cap,
+                      "nx=%u wp=%u smep=%u smap=%u umip=%u pcid=%u ssp=%u "
+                      "cet_ibt_sup=%u cet_ibt_en=%u cet_ss_sup=%u cfi_endbr=%u "
+                      "ibrs=%u stibp=%u ibpb=%u ssbd=%u md_clear=%u "
+                      "rwx_kernel=%lu rwx_user=%lu ubsan_hits=%lu kasan_hits=%lu\n",
+                      g_sec_status.nx ? 1u : 0u,
+                      g_sec_status.wp ? 1u : 0u,
+                      g_sec_status.smep ? 1u : 0u,
+                      g_sec_status.smap ? 1u : 0u,
+                      g_sec_status.umip ? 1u : 0u,
+                      g_sec_status.pcid ? 1u : 0u,
+                      g_sec_status.ssp ? 1u : 0u,
+                      g_sec_status.cet_ibt_supported ? 1u : 0u,
+                      g_sec_status.cet_ibt_enabled ? 1u : 0u,
+                      g_sec_status.cet_ss_supported ? 1u : 0u,
+                      g_sec_status.cfi_endbr ? 1u : 0u,
+                      g_sec_status.ibrs ? 1u : 0u,
+                      g_sec_status.stibp ? 1u : 0u,
+                      g_sec_status.ibpb ? 1u : 0u,
+                      g_sec_status.ssbd ? 1u : 0u,
+                      g_sec_status.md_clear ? 1u : 0u,
+                      (unsigned long)rwx_k, (unsigned long)rwx_u,
+                      (unsigned long)ubsan_hit_count(),
+                      (unsigned long)kasan_hit_count());
+    if (n < 0) return 0;
+    return ((usize)n >= cap) ? (cap - 1) : (usize)n;
 }

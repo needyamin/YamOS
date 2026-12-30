@@ -10,7 +10,7 @@
 # public keys and refuses any package it cannot verify.
 #
 # Signing key handling: the ECDSA P-256 key and Ed25519 seed are resolved at
-# build time by scripts/ensure_signing_keys.py (YAMOS_SIGNING_ECDSA_KEY /
+# build time by scripts/signing/ensure_signing_keys.py (YAMOS_SIGNING_ECDSA_KEY /
 # YAMOS_SIGNING_SEED_ED25519 / YAMOS_KMS_DIR, else ephemeral build/keys/ dev
 # keys). A release build must inject keys from the signing host / KMS; the
 # kernel embeds the matching public halves via build/keys/yamos_build_keys.h.
@@ -34,9 +34,9 @@ REPO="$(cd "$HERE/../.." && pwd)"
 
 # Phase 7 t2: private keys are never committed. Resolve the active signing keys
 # (external env/KMS or ephemeral dev keys under build/keys/) on demand.
-python3 "$REPO/scripts/ensure_signing_keys.py" --ensure-ed25519 --ensure-ecdsa --quiet
-KEY="$(python3 "$REPO/scripts/ensure_signing_keys.py" --print-ecdsa-key --quiet)"
-ED_SEED="$(python3 "$REPO/scripts/ensure_signing_keys.py" --print-seed-file --quiet)"
+python3 "$REPO/scripts/signing/ensure_signing_keys.py" --ensure-ed25519 --ensure-ecdsa --quiet
+KEY="$(python3 "$REPO/scripts/signing/ensure_signing_keys.py" --print-ecdsa-key --quiet)"
+ED_SEED="$(python3 "$REPO/scripts/signing/ensure_signing_keys.py" --print-seed-file --quiet)"
 
 [ -f "$PAYLOAD" ] || { echo "no such payload: $PAYLOAD" >&2; exit 1; }
 [ -f "$KEY" ]     || { echo "no signing key: $KEY" >&2; exit 1; }
@@ -60,7 +60,7 @@ case "$PAYLOAD" in
         ;;
 esac
 
-ED_SEED="$(python3 "$REPO/scripts/ensure_signing_keys.py" --print-seed-file --quiet)"
+ED_SEED="$(python3 "$REPO/scripts/signing/ensure_signing_keys.py" --print-seed-file --quiet)"
 
 SHA=$(sha256sum "$PAYLOAD" | awk '{print $1}')
 SIG_FILE="$OUTDIR/.$NAME.sig"

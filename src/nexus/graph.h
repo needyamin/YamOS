@@ -22,7 +22,8 @@ typedef enum {
     YAM_CAP_MMIO   = 5,
     YAM_CAP_EXEC   = 6,
     YAM_CAP_AUDIT  = 7,
-    YAM_CAP_SLOT_COUNT = 8
+    YAM_CAP_TIME   = 8,
+    YAM_CAP_SLOT_COUNT = 9
 } yam_cap_slot_t;
 
 typedef enum {
@@ -39,7 +40,9 @@ typedef enum {
     YAM_PROFILE_GUEST      = 6, /* yamguestd: VMware backdoor guest agent, no net */
     YAM_PROFILE_UPDATER    = 7, /* spid3rwebd: verified updater, net + vfs + spawn */
     YAM_PROFILE_TUNNEL     = 8, /* yamtunnel: WireGuard + filtered gateway */
-    YAM_PROFILE_ORCHESTRATOR = 9 /* yamstackd: lifecycle orchestrator, vfs+net+spawn, no shadow/mmio */
+    YAM_PROFILE_ORCHESTRATOR = 9, /* yamstackd: lifecycle orchestrator, vfs+net+spawn, no shadow/mmio */
+    YAM_PROFILE_NTPD         = 10, /* yamntpd: NTS/NTP time sync, vfs+net+ipc+time, no shadow/mmio/exec */
+    YAM_PROFILE_BMC          = 11  /* yam-bmc: Redfish TLS + IPMI/WDT/RAS control (root-gated) */
 } yam_cap_profile_t;
 
 struct task;

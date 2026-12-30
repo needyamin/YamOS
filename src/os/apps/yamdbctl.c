@@ -30,6 +30,8 @@
 #undef PTRDIFF_MAX
 #include <stdint.h>
 #include "../../os/lib/libyam/syscall.h"
+#include "../../crypto/ed25519.h"
+#include "mbedtls/chachapoly.h"
 
 #define AF_INET_U          2
 #define SOCK_STREAM_U      1
@@ -48,6 +50,39 @@
 #define MAX_CELL_LEN       512
 #define MAX_TABLES         64
 #define MAX_DBS            64
+#define DR_STATE_DIR_DFLT  "/var/lib/yamos/dr"
+#define PITR_MAGIC         "YAMPITR1"
+
+typedef struct __attribute__((packed)) {
+    char magic[8];
+    u8   nonce[12];
+    u32  worm_days;
+    u32  plain_len;
+    u8   plain_sha256[32];
+    u8   tag[16];
+} pitr_hdr_t;
+
+void explicit_bzero(void *s, size_t n) {
+    volatile unsigned char *v = (volatile unsigned char *)s;
+    while (n--) *v++ = 0;
+}
+int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen) {
+    (void)data;
+    size_t got = 0;
+    int fd = open("/dev/urandom", 0);
+    if (fd >= 0) {
+        while (got < len) { isize r = read(fd, output + got, len - got); if (r <= 0) break; got += (size_t)r; }
+        close(fd);
+    }
+    while (got < len) {
+        u32 lo = 0, hi = 0; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+        u64 v = ((u64)hi << 32) | lo;
+        for (int b = 0; b < 8 && got < len; b++) output[got++] = (unsigned char)(v >> (b * 8));
+    }
+    if (olen) *olen = len;
+    return 0;
+}
+int rand(void) { unsigned int r = 0; size_t d = 0; mbedtls_hardware_poll(NULL, (unsigned char *)&r, sizeof(r), &d); return (int)(r & 0x7FFFFFFFu); }
 
 typedef struct __attribute__((packed)) {
     u16 sin_family;
@@ -1128,6 +1163,375 @@ static int cmd_db_verify(int argc, char **argv) {
     return ok ? 0 : 1;
 }
 
+
+/* ---- Phase 5: Sovereign YSBASE HA, Encrypted PITR & Geo-DR Orchestration ---- */
+
+static void sha256_hex(const u8 h[32], char out[65]) {
+    static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) {
+        out[i * 2]     = hx[(h[i] >> 4) & 0xF];
+        out[i * 2 + 1] = hx[h[i] & 0xF];
+    }
+    out[64] = '\0';
+}
+
+static void derive_pitr_key(const char *kf, u8 key_out[32]) {
+    u8 raw[512];
+    usize n = 0;
+    if (kf && kf[0]) {
+        int fd = open(kf, O_RDONLY);
+        if (fd >= 0) { isize r = read(fd, raw, sizeof(raw)); close(fd); if (r > 0) n = (usize)r; }
+    }
+    if (n == 0) {
+        const char *d = "yamos-default-pitr-key-v1";
+        n = strlen(d); memcpy(raw, d, n);
+    }
+    yam_sha256(raw, n, key_out);
+    explicit_bzero(raw, sizeof(raw));
+}
+
+static void ensure_dir_p(const char *dir) {
+    char tmp[256];
+    strncpy(tmp, dir, sizeof(tmp) - 1);
+    tmp[sizeof(tmp) - 1] = '\0';
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') { *p = '\0'; (void)syscall2(SYS_MKDIR, (u64)(uintptr_t)tmp, 0755); *p = '/'; }
+    }
+    (void)syscall2(SYS_MKDIR, (u64)(uintptr_t)tmp, 0755);
+}
+
+static int dump_db_to_sql_file(const conn_cfg_t *cfg, const char *name, const char *outf, u8 sha_out[32], u32 *len_out) {
+    int fd = open(outf, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    static const char hdr[] = "-- YSBASE plain-SQL dump v1\n";
+    (void)write_all_fd(fd, hdr, sizeof(hdr) - 1);
+
+    memset(g_tbl_names, 0, sizeof(g_tbl_names));
+    rctx_init(&g_rctx, 0);
+    g_rctx.collect_tables = 1;
+    if (pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password,
+                    "SELECT tablename, mode, live_rows, pk_column, index_count FROM ys_tables ORDER BY tablename",
+                    &g_rctx) != 0) {
+        close(fd);
+        return -1;
+    }
+    int tcount = g_rctx.row_count > MAX_TABLES ? MAX_TABLES : g_rctx.row_count;
+    for (int i = 0; i < tcount; i++) {
+        if (!ident_valid(g_tbl_names[i]) || strncmp(g_tbl_names[i], "ys_", 3) == 0) continue;
+        char dbuf[192];
+        usize dn = (usize)snprintf(dbuf, sizeof(dbuf), "DROP TABLE IF EXISTS \"%s\";\n", g_tbl_names[i]);
+        (void)write_all_fd(fd, dbuf, dn);
+    }
+    static res_ctx_t ddl_rc;
+    rctx_init(&ddl_rc, 0);
+    ddl_rc.dump_ddl_fd = fd;
+    (void)pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password,
+                      "SELECT ddl FROM ys_ddl ORDER BY seq", &ddl_rc);
+    for (int i = 0; i < tcount; i++) {
+        if (!ident_valid(g_tbl_names[i]) || strncmp(g_tbl_names[i], "ys_", 3) == 0) continue;
+        char qbuf[192];
+        snprintf(qbuf, sizeof(qbuf), "SELECT * FROM \"%s\"", g_tbl_names[i]);
+        rctx_init(&g_rctx, 0);
+        g_rctx.dump_fd = fd;
+        g_rctx.dump_table = g_tbl_names[i];
+        (void)pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password, qbuf, &g_rctx);
+    }
+    close(fd);
+    int n = read_sql_file(outf);
+    if (n <= 0) return -1;
+    yam_sha256((const u8 *)g_sql, (usize)n, sha_out);
+    if (len_out) *len_out = (u32)n;
+    return 0;
+}
+
+static int apply_sql_file_to_db(const conn_cfg_t *cfg, const char *name, const char *inf, int *applied_out) {
+    if (read_sql_file(inf) <= 0) return -1;
+    char csql[192];
+    snprintf(csql, sizeof(csql), "CREATE DATABASE IF NOT EXISTS %s", name);
+    rctx_init(&g_rctx, 0);
+    if (pg_exec_ctx(cfg->host, cfg->port, cfg->user, "ysbase", cfg->password, csql, &g_rctx) != 0) return -1;
+
+    memset(g_tbl_names, 0, sizeof(g_tbl_names));
+    rctx_init(&g_rctx, 0);
+    g_rctx.collect_tables = 1;
+    if (pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password,
+                    "SELECT tablename, mode, live_rows, pk_column, index_count FROM ys_tables ORDER BY tablename",
+                    &g_rctx) == 0) {
+        int tcount = g_rctx.row_count > MAX_TABLES ? MAX_TABLES : g_rctx.row_count;
+        for (int i = 0; i < tcount; i++) {
+            if (!ident_valid(g_tbl_names[i]) || strncmp(g_tbl_names[i], "ys_", 3) == 0) continue;
+            char dsql[192];
+            snprintf(dsql, sizeof(dsql), "DROP TABLE IF EXISTS \"%s\"", g_tbl_names[i]);
+            rctx_init(&g_rctx, 0);
+            (void)pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password, dsql, &g_rctx);
+        }
+    }
+    const char *p = g_sql;
+    int applied = 0;
+    while ((p = next_sql_stmt(p, g_one_stmt, sizeof(g_one_stmt))) != NULL) {
+        if (!g_one_stmt[0]) continue;
+        rctx_init(&g_rctx, 0);
+        if (pg_exec_ctx(cfg->host, cfg->port, cfg->user, name, cfg->password, g_one_stmt, &g_rctx) != 0) return -1;
+        applied++;
+    }
+    if (applied_out) *applied_out = applied;
+    return 0;
+}
+
+static u64 read_ha_epoch(const char *sdir, const char *db) {
+    char p[256];
+    snprintf(p, sizeof(p), "%s/%s.epoch", sdir, db);
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) return 0;
+    char buf[32]; memset(buf, 0, sizeof(buf));
+    isize r = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    return (r > 0) ? (u64)strtoul(buf, NULL, 10) : 0;
+}
+
+static void write_ha_state(const char *sdir, const char *db, const char *role, u64 epoch,
+                           int fenced, const char *sha_hex, const char *mode) {
+    ensure_dir_p(sdir);
+    char ep[256], jp[256];
+    snprintf(ep, sizeof(ep), "%s/%s.epoch", sdir, db);
+    int efd = open(ep, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (efd >= 0) {
+        char ebuf[32];
+        int n = snprintf(ebuf, sizeof(ebuf), "%lu\n", (unsigned long)epoch);
+        if (n > 0) (void)write_all_fd(efd, ebuf, (usize)n);
+        close(efd);
+    }
+    snprintf(jp, sizeof(jp), "%s/%s.ha.json", sdir, db);
+    int jfd = open(jp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (jfd >= 0) {
+        char jbuf[384];
+        int n = snprintf(jbuf, sizeof(jbuf),
+                         "{\"db\":\"%s\",\"role\":\"%s\",\"epoch\":%lu,\"fence_verified\":%s,\"mode\":\"%s\",\"sha256\":\"%s\"}\n",
+                         db, role, (unsigned long)epoch, fenced ? "true" : "false", mode, sha_hex);
+        if (n > 0) (void)write_all_fd(jfd, jbuf, (usize)n);
+        close(jfd);
+    }
+}
+
+static int cmd_ha(const conn_cfg_t *cfg, int argc, char **argv) {
+    if (argc < 3) return out_error("usage: yamdbctl ha status|sync-replicate|promote ...");
+    const char *sub = argv[2];
+    const char *sdir = flag_val(argc, argv, "--state-dir", DR_STATE_DIR_DFLT);
+    const char *db = flag_val(argc, argv, "--db", cfg->database);
+
+    if (strcmp(sub, "status") == 0) {
+        char jp[256];
+        snprintf(jp, sizeof(jp), "%s/%s.ha.json", sdir, db);
+        int fd = open(jp, O_RDONLY);
+        if (fd >= 0) {
+            char buf[512]; memset(buf, 0, sizeof(buf));
+            isize r = read(fd, buf, sizeof(buf) - 1);
+            close(fd);
+            if (r > 0) {
+                g_out_len = 0; jb_raw("{\"ok\":true,\"state\":"); jb_raw(buf); jb_raw("}"); flush_out();
+                return 0;
+            }
+        }
+        g_out_len = 0;
+        jb_raw("{\"ok\":true,\"db\":"); jb_esc(db);
+        jb_raw(",\"role\":\"unconfigured\",\"epoch\":0,\"fence_verified\":false}");
+        flush_out();
+        return 0;
+    }
+
+    if (strcmp(sub, "promote") == 0) {
+        if (!ident_valid(db)) return out_error("invalid --db");
+        u64 epoch = (u64)strtoul(flag_val(argc, argv, "--epoch", "0"), NULL, 10);
+        int fence = parse_int_arg(flag_val(argc, argv, "--fence-verified", "0"), 0);
+        u64 cur_epoch = read_ha_epoch(sdir, db);
+        if (fence != 1) {
+            (void)syscall3(SYS_AUDIT_LOG, 0, (u64)(uintptr_t)"HA_PROMOTE_DENY",
+                           (u64)(uintptr_t)"refused promotion without STONITH fence verification");
+            return out_error("promotion_refused_fence_not_verified");
+        }
+        if (epoch <= cur_epoch) {
+            return out_error("promotion_refused_stale_epoch");
+        }
+        write_ha_state(sdir, db, "primary", epoch, 1, "", "promoted");
+        (void)syscall3(SYS_AUDIT_LOG, 0, (u64)(uintptr_t)"HA_PROMOTE",
+                       (u64)(uintptr_t)"fenced primary promotion completed");
+        g_out_len = 0;
+        jb_raw("{\"ok\":true,\"db\":"); jb_esc(db);
+        jb_raw(",\"role\":\"primary\",\"epoch\":"); jb_i64((i64)epoch);
+        jb_raw(",\"fence_verified\":true}");
+        flush_out();
+        return 0;
+    }
+
+    if (strcmp(sub, "sync-replicate") == 0) {
+        const char *dst_db = flag_val(argc, argv, "--dst-db", db);
+        const char *mode = flag_val(argc, argv, "--mode", "sync");
+        u64 epoch = (u64)strtoul(flag_val(argc, argv, "--epoch", "1"), NULL, 10);
+        if (!ident_valid(db) || !ident_valid(dst_db)) return out_error("invalid db name");
+        conn_cfg_t dcfg = *cfg;
+        dcfg.host = flag_val(argc, argv, "--dst-host", cfg->host);
+        dcfg.port = (u16)parse_int_arg(flag_val(argc, argv, "--dst-port", "5432"), (int)cfg->port);
+        const char *tmp1 = "/tmp/.yamdb_ha_src.sql";
+        const char *tmp2 = "/tmp/.yamdb_ha_dst.sql";
+        u8 h1[32], h2[32]; u32 l1 = 0, l2 = 0;
+        if (dump_db_to_sql_file(cfg, db, tmp1, h1, &l1) != 0) return out_error("source dump failed");
+        int applied = 0;
+        if (apply_sql_file_to_db(&dcfg, dst_db, tmp1, &applied) != 0) return out_error("replica apply failed");
+        if (dump_db_to_sql_file(&dcfg, dst_db, tmp2, h2, &l2) != 0) return out_error("replica verify dump failed");
+        char hex1[65], hex2[65];
+        sha256_hex(h1, hex1); sha256_hex(h2, hex2);
+        int match = (memcmp(h1, h2, 32) == 0);
+        write_ha_state(sdir, dst_db, "replica", epoch, 1, hex2, mode);
+        g_out_len = 0;
+        jb_raw("{\"ok\":"); jb_bool(match);
+        jb_raw(",\"src_db\":"); jb_esc(db);
+        jb_raw(",\"dst_db\":"); jb_esc(dst_db);
+        jb_raw(",\"mode\":"); jb_esc(mode);
+        jb_raw(",\"statements\":"); jb_i64((i64)applied);
+        jb_raw(",\"sha256_match\":"); jb_bool(match);
+        jb_raw(",\"sha256\":"); jb_esc(hex1);
+        jb_ch('}');
+        flush_out();
+        return match ? 0 : 1;
+    }
+    return out_error("unknown ha subcommand");
+}
+
+static int cmd_pitr(const conn_cfg_t *cfg, int argc, char **argv) {
+    if (argc < 3) return out_error("usage: yamdbctl pitr archive|restore-verify ...");
+    const char *sub = argv[2];
+    const char *vault = flag_val(argc, argv, "--vault", "/var/lib/yamos/pitr");
+    const char *kf = flag_val(argc, argv, "--key-file", "");
+
+    if (strcmp(sub, "archive") == 0) {
+        const char *db = flag_val(argc, argv, "--db", cfg->database);
+        u32 worm_days = (u32)strtoul(flag_val(argc, argv, "--worm-days", "30"), NULL, 10);
+        if (!ident_valid(db)) return out_error("invalid --db");
+        ensure_dir_p(vault);
+        const char *tmp_sql = "/tmp/.yamdb_pitr.sql";
+        u8 plain_h[32]; u32 plain_len = 0;
+        if (dump_db_to_sql_file(cfg, db, tmp_sql, plain_h, &plain_len) != 0)
+            return out_error("pitr dump failed");
+        char hex[65]; sha256_hex(plain_h, hex);
+        u8 key[32]; derive_pitr_key(kf, key);
+        pitr_hdr_t ph;
+        memset(&ph, 0, sizeof(ph));
+        memcpy(ph.magic, PITR_MAGIC, 8);
+        size_t d = 0; (void)mbedtls_hardware_poll(NULL, ph.nonce, 12, &d);
+        ph.worm_days = worm_days;
+        ph.plain_len = plain_len;
+        memcpy(ph.plain_sha256, plain_h, 32);
+
+        static u8 ct_buf[SQL_CAP + 1];
+        mbedtls_chachapoly_context cp;
+        mbedtls_chachapoly_init(&cp);
+        (void)mbedtls_chachapoly_setkey(&cp, key);
+        int cr = mbedtls_chachapoly_encrypt_and_tag(&cp, plain_len, ph.nonce,
+                                                    (const u8 *)ph.magic, 8,
+                                                    (const u8 *)g_sql, ct_buf, ph.tag);
+        mbedtls_chachapoly_free(&cp);
+        explicit_bzero(key, 32);
+        if (cr != 0) return out_error("pitr encrypt failed");
+
+        char outp[256];
+        snprintf(outp, sizeof(outp), "%s/%s.pitr", vault, db);
+        int fd = open(outp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0) return out_error("cannot write pitr archive");
+        int w_ok = (write_all_fd(fd, (const char *)&ph, sizeof(ph)) == 0 &&
+                    write_all_fd(fd, (const char *)ct_buf, plain_len) == 0);
+        close(fd);
+        (void)syscall2(SYS_CHMOD, (u64)(uintptr_t)outp, 0444);
+        if (!w_ok) return out_error("pitr write failed");
+
+        char idxp[256];
+        snprintf(idxp, sizeof(idxp), "%s/index.jsonl", vault);
+        int ifd = open(idxp, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (ifd >= 0) {
+            char line[256];
+            int ln = snprintf(line, sizeof(line),
+                              "{\"db\":\"%s\",\"archive\":\"%s\",\"sha256\":\"%s\",\"worm_days\":%u,\"bytes\":%u}\n",
+                              db, outp, hex, worm_days, (unsigned)(sizeof(ph) + plain_len));
+            if (ln > 0) (void)write_all_fd(ifd, line, (usize)ln);
+            close(ifd);
+        }
+        g_out_len = 0;
+        jb_raw("{\"ok\":true,\"db\":"); jb_esc(db);
+        jb_raw(",\"archive\":"); jb_esc(outp);
+        jb_raw(",\"sha256\":"); jb_esc(hex);
+        jb_raw(",\"encrypted\":true,\"worm_days\":"); jb_i64((i64)worm_days);
+        jb_raw(",\"size_bytes\":"); jb_i64((i64)(sizeof(ph) + plain_len));
+        jb_ch('}');
+        flush_out();
+        return 0;
+    }
+
+    if (strcmp(sub, "restore-verify") == 0) {
+        const char *arch = flag_val(argc, argv, "--archive", "");
+        const char *tdb = flag_val(argc, argv, "--target-db", cfg->database);
+        if (!arch[0] || !ident_valid(tdb)) return out_error("--archive and valid --target-db required");
+        int fd = open(arch, O_RDONLY);
+        if (fd < 0) return out_error("cannot open pitr archive");
+        pitr_hdr_t ph;
+        if (read(fd, &ph, sizeof(ph)) != (isize)sizeof(ph) || memcmp(ph.magic, PITR_MAGIC, 8) != 0 ||
+            ph.plain_len == 0 || ph.plain_len > SQL_CAP) {
+            close(fd);
+            return out_error("invalid_pitr_header");
+        }
+        static u8 ct_buf[SQL_CAP + 1];
+        usize got = 0;
+        while (got < ph.plain_len) {
+            isize r = read(fd, ct_buf + got, ph.plain_len - got);
+            if (r <= 0) break;
+            got += (usize)r;
+        }
+        close(fd);
+        if (got != ph.plain_len) return out_error("truncated_pitr_archive");
+
+        u8 key[32]; derive_pitr_key(kf, key);
+        mbedtls_chachapoly_context cp;
+        mbedtls_chachapoly_init(&cp);
+        (void)mbedtls_chachapoly_setkey(&cp, key);
+        int dr = mbedtls_chachapoly_auth_decrypt(&cp, ph.plain_len, ph.nonce,
+                                                 (const u8 *)ph.magic, 8, ph.tag,
+                                                 ct_buf, (u8 *)g_sql);
+        mbedtls_chachapoly_free(&cp);
+        explicit_bzero(key, 32);
+        if (dr != 0) return out_error("pitr_aead_tamper_rejected");
+        g_sql[ph.plain_len] = '\0';
+
+        u8 dec_h[32]; yam_sha256((const u8 *)g_sql, ph.plain_len, dec_h);
+        if (memcmp(dec_h, ph.plain_sha256, 32) != 0) return out_error("pitr_sha256_mismatch");
+
+        const char *tmp_in = "/tmp/.yamdb_pitr_restore.sql";
+        int wfd = open(tmp_in, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (wfd < 0 || write_all_fd(wfd, g_sql, ph.plain_len) != 0) { if (wfd >= 0) close(wfd); return out_error("stage_write_failed"); }
+        close(wfd);
+
+        int applied = 0;
+        if (apply_sql_file_to_db(cfg, tdb, tmp_in, &applied) != 0) return out_error("pitr_restore_apply_failed");
+
+        u8 post_h[32]; u32 post_len = 0;
+        int dump_ok = (dump_db_to_sql_file(cfg, tdb, "/tmp/.yamdb_pitr_check.sql", post_h, &post_len) == 0);
+        char want_hex[65], got_hex[65];
+        sha256_hex(ph.plain_sha256, want_hex);
+        sha256_hex(post_h, got_hex);
+        int match = (dump_ok && memcmp(ph.plain_sha256, post_h, 32) == 0);
+
+        g_out_len = 0;
+        jb_raw("{\"ok\":"); jb_bool(match);
+        jb_raw(",\"target_db\":"); jb_esc(tdb);
+        jb_raw(",\"statements\":"); jb_i64((i64)applied);
+        jb_raw(",\"sha256_match\":"); jb_bool(match);
+        jb_raw(",\"expected_sha256\":"); jb_esc(want_hex);
+        jb_raw(",\"restored_sha256\":"); jb_esc(got_hex);
+        jb_raw(",\"integrity_ok\":"); jb_bool(match);
+        jb_ch('}');
+        flush_out();
+        return match ? 0 : 1;
+    }
+    return out_error("unknown pitr subcommand");
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return out_error("usage: yamdbctl status|init|tables|browse|query|db ...");
     const char *eng = flag_val(argc, argv, "--engine", "ysbase");
@@ -1154,6 +1558,8 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "tables") == 0) return cmd_tables(&cfg);
     if (strcmp(cmd, "browse") == 0) return cmd_browse(&cfg, argc, argv);
     if (strcmp(cmd, "query") == 0)  return cmd_query(&cfg, argc, argv);
+    if (strcmp(cmd, "ha") == 0)     return cmd_ha(&cfg, argc, argv);
+    if (strcmp(cmd, "pitr") == 0)   return cmd_pitr(&cfg, argc, argv);
     if (strcmp(cmd, "db") == 0 && argc >= 3) {
         const char *sub = argv[2];
         if (strcmp(sub, "list") == 0)       return cmd_db_list(&cfg, argc, argv);

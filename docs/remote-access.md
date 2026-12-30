@@ -113,9 +113,9 @@ The certificate is generated per build tree, so `-CAfile` points at the one this
 image actually serves; `make clean` replaces it. `nc localhost 2323` will now
 fail on purpose — the listener wants a handshake.
 
-`scripts/tls_probe.sh` (via `make verify-tls`) automates exactly this and asserts
+`scripts/probes/security/tls_console_probe.sh` (via `make verify-tls`) automates exactly this and asserts
 the negotiated protocol, the verified subject, a console reply, and that a
-plaintext client is refused. `scripts/admin_probe.py` (via `make verify-admin`)
+plaintext client is refused. `scripts/probes/platform/admin_dashboard_probe.py` (via `make verify-admin`)
 covers the HTTP `/`, `/status`, `/admin`, and `/api/admin/*` surface. See
 [probes.md](probes.md).
 

@@ -10,6 +10,7 @@
  *   - AF_INET6 transport dispatch into tcp.c / udp.c.
  * ============================================================================ */
 #include "ipv6.h"
+#include "yamfilter/yamfilter.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
@@ -1117,6 +1118,11 @@ void ipv6_receive_if(net_if_t *nif, const void *buf, usize len) {
     usize total = IPV6_HLEN + payload_len;
     if (total > len) total = len;
 
+    /* Early RX-ring IPv6 DDoS scrub before filter/transport */
+    if (yamfilter_rx_scrub(nif, 6, raw, total) == NET_FILTER_DROP) {
+        if (nif) nif->rx_drops++;
+        return;
+    }
     net_filter_hook6_t hook6 = net_get_filter_hook6();
     u8 stack_buf[768];
     if (hook6) {

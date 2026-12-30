@@ -1,5 +1,5 @@
 /* Host unit tests for YamTunnel connector allowlist policies (Phase 5).
- * Compiled with -Wall -Wextra -Werror by scripts/tunnel_probe.py against the
+ * Compiled with -Wall -Wextra -Werror by scripts/probes/security/tunnel_probe.py against the
  * exact C sources linked into yamtunnel's PAL (no mock policy code).
  */
 #include <stdio.h>

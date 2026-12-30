@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="/assets/yamos-app-icon.png">
 <script>(function(){try{var t=localStorage.getItem('yam_admin_theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 <style>
-/* Brand tokens mirror assets/branding/tokens.css (parity checked by scripts/admin_probe.py) */
+/* Brand tokens mirror assets/branding/tokens.css (parity checked by scripts/probes/platform/admin_dashboard_probe.py) */
 :root{
   --bg:#090d14;--bg2:#0d1320;--panel:#111827;--panel2:#162033;--panel3:#1c2940;
   --border:#233046;--border2:#2e3f5c;--text:#f1f5f9;--muted:#94a3b8;--dim:#64748b;
@@ -630,10 +630,15 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
 .detail-body{flex:1;overflow:auto;padding:14px 16px;font-size:13px}
 .detail-row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border)}
 .detail-row b{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.skip-link{position:fixed;left:-9999px;top:8px;z-index:300;background:var(--accent);color:#fff;padding:8px 14px;border-radius:8px;font-weight:600;text-decoration:none}
+.skip-link:focus{left:8px;outline:var(--focus-ring);outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(max-width:680px){.impact-groups{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
+<a href="#viewRoot" class="skip-link">Skip to main content</a>
+<div id="a11yLive" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <div id="bootSplash" aria-live="polite">
   <div class="splash-logo">
@@ -680,7 +685,7 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
       </div>
       <div><b>YamOS Admin</b><span id="sideVer" class="muted mono" style="font-size:11px">1.0.0-LTS</span></div>
     </div>
-    <nav class="nav" id="nav">
+    <nav class="nav" id="nav" aria-label="Primary navigation">
       <div class="nav-label">Start here</div>
       <button data-tab="onboarding" id="navOnboarding" aria-label="Getting Started and first-run onboarding"><svg class="ic" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Getting Started<span id="navOnboardCount" class="nav-badge hidden"></span></button>
       <div class="nav-label">Monitor</div>
@@ -711,7 +716,7 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
   </aside>
 
   <div class="main">
-    <header class="topbar">
+    <header class="topbar" role="banner">
       <div class="topbar-l">
         <button id="menuBtn" class="icon-btn" type="button" aria-label="Open menu">
           <svg class="ic" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
@@ -723,6 +728,11 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
         <button id="globalSearchBtn" class="sm" type="button" aria-label="Search (Ctrl+K)" title="Search (Ctrl+K)"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span class="hide-sm">Search</span><kbd class="kbd hide-sm">Ctrl K</kbd></button>
         <button id="orphansBtn" class="sm" type="button" aria-label="Open Orphans and Adoption Center"><span class="hide-sm">Needs attention</span><span id="orphansCount" class="nav-badge hidden">0</span></button>
         <button id="jobsBtn" class="sm" type="button" aria-label="Open Jobs drawer"><svg class="ic" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3" cy="6" r="1"/><circle cx="3" cy="12" r="1"/><circle cx="3" cy="18" r="1"/></svg><span class="hide-sm">Jobs</span><span id="jobsCount" class="nav-badge hidden">0</span></button>
+        <select id="langSel" aria-label="Interface language">
+          <option value="en">EN</option>
+          <option value="bn">বাংলা</option>
+          <option value="ar">العربية</option>
+        </select>
         <select id="refreshSel" aria-label="Auto refresh interval">
           <option value="2000">2s</option>
           <option value="5000" selected>5s</option>
@@ -734,7 +744,7 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
       </div>
     </header>
     <div id="globalBanners" class="global-banners" aria-live="polite"></div>
-    <main class="content" id="viewRoot"></main>
+    <main class="content" id="viewRoot" role="main" tabindex="-1"></main>
   </div>
 </div>
 
@@ -2904,7 +2914,21 @@ async function loadUsers(){
         '<div class="field"><label>Password (min 4 chars)</label><input id="uPass" type="password" required minlength="4"></div>' +
         '<div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="uAdmin" type="checkbox" style="width:auto">Administrator</label></div>' +
         '<button class="primary sm" type="submit">Create User</button></form></div>' +
+    '</div>' +
+    '<div class="grid g2" style="margin-top:14px">' +
+      '<div class="card" id="rbacPanel"><div class="card-h"><h3>Multi-Tenant RBAC Bindings</h3></div><div id="rbacBody" class="muted" style="font-size:12.5px">Loading RBAC scope bindings...</div></div>' +
+      '<div class="card" id="govApprovalsPanel"><div class="card-h"><h3>Four-Eyes Governance Approvals</h3></div><div id="govBody" class="muted" style="font-size:12.5px">Loading dual-approval queue...</div></div>' +
     '</div>';
+  api('/api/admin/rbac/roles').then(function(rd){
+    var el=$('rbacBody'); if(!el) return;
+    var rs=rd.roles||[];
+    el.innerHTML=rs.length?rs.map(function(r){ return '<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">'+esc(r.user)+' &middot; '+esc(r.role)+' &middot; '+esc(r.ministry)+'/'+esc(r.agency)+'</div>'; }).join(''):'Default super_admin active; assign scoped roles via /api/admin/rbac/roles.';
+  }).catch(function(){});
+  api('/api/admin/governance/approvals').then(function(gd){
+    var el=$('govBody'); if(!el) return;
+    var ap=gd.approvals||[];
+    el.innerHTML=ap.length?ap.map(function(t){ return '<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">'+esc(t.id)+' '+esc(t.action)+' ['+esc(t.status)+'] ('+esc(t.agency)+')</div>'; }).join(''):'No pending four-eyes approval tickets.';
+  }).catch(function(){});
   $('uForm').onsubmit=async function(e){
     e.preventDefault();
     try{ await api('/api/admin/users',{method:'POST',body:{action:'create',user:$('uName').value,password:$('uPass').value,admin:$('uAdmin').checked}}); toast('User created'); loadUsers(); }catch(err){ toast(err.message,true); }
@@ -3197,7 +3221,8 @@ async function loadLogs(silent){
         '<pre id="uniDetail" class="term hidden" style="height:120px;margin-top:8px"></pre>'+
       '</div>'+
       '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 id="klogTitle"></h3><div class="row"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear kernel ring</button></div></div><pre id="klogPre" class="term"></pre></div>' +
-      '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+') — append-only, never cleared from the UI</h3></div><pre id="audPre" class="term" style="height:240px"></pre></div>';
+      '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+') — append-only, never cleared from the UI</h3></div><pre id="audPre" class="term" style="height:240px"></pre></div>' +
+      '<div class="card" id="obsSocCard" style="margin-top:14px"><div class="card-h"><h3>National SOC Telemetry, Exporters &amp; Kdump</h3></div><p class="muted" style="font-size:12.5px;margin:0">Live Prometheus remote-write, OTLP metrics, centralized secret/PII log redaction, mTLS SIEM streaming, and CRC32C crash minidumps are served by <code>/bin/yamobsd</code> and <code>/proc/metrics</code>.</p></div>';
     $('lFilt').oninput=function(){ S.logFilter=this.value; renderKlogText(); };
     $('lFlush').onclick=async function(){ try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); } };
     $('lClr').onclick=async function(){ try{ await api('/api/admin/logs',{method:'POST',body:{action:'clear'}}); toast('Kernel log ring cleared (audit chain untouched)'); loadLogs(false); }catch(e){ toast(e.message,true); } };
@@ -5524,6 +5549,20 @@ async function loadUpdates(silent){
         '<pre id="updUpOut" class="ds-log hidden" style="margin-top:8px"></pre>' +
       '</div>' +
     '</details>' +
+    '<div class="ds-card"><div class="ds-card-h"><h3>Direct Git Pull &amp; Air-Gapped Bundle</h3><span class="badge b-ok">no .json manifest</span></div>' +
+      '<div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">' +
+        '<input id="gitRepoUrl" placeholder="https://github.com/org/repo.git or ssh://git@mirror/repo.git" style="flex:2;min-width:240px">' +
+        '<input id="gitBranch" value="main" placeholder="branch" style="width:110px">' +
+        '<label style="font-size:12px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="gitReqSig" checked> Require signed tag</label>' +
+        '<button type="button" class="primary sm" id="gitPullBtn">Pull now</button>' +
+        '<button type="button" class="sm" id="gitRbBtn">Rollback commit</button>' +
+      '</div>' +
+      '<div class="row" style="flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">' +
+        '<input id="gitBundlePath" placeholder="/var/lib/yamos/airgap/demo-app.bundle" style="flex:2;min-width:240px">' +
+        '<button type="button" class="sm" id="gitBundleBtn">Apply .bundle</button>' +
+      '</div>' +
+      '<pre id="gitOut" class="mono hidden" style="margin-top:8px;font-size:11.5px;max-height:120px;overflow:auto"></pre>' +
+    '</div>' +
     '<div class="ds-card"><div class="ds-card-h"><h3>Per-site Release Bindings</h3><span class="badge b-info">'+esc(String(sites.length))+' site(s)</span></div>' +
       '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>Site</th><th>Binary</th><th>Policy</th><th>Pin</th><th>DB</th><th>Change</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>' +
     '</div>' +
@@ -5595,6 +5634,24 @@ async function loadUpdates(silent){
     updAct('update', 'Update', {}, 'Install the latest signed Spid3rWeb revision? '+fwCount+' framework site(s) will be repointed; custom and pinned sites are never touched. A YamFS snapshot and per-DB migration snapshots are taken first and health is verified before switching.');
   };
   $('updRollback').onclick = function(){ updAct('rollback', 'Rollback code only', {mode:'code_only'}, 'Roll back Spid3rWeb code only (databases are NOT restored)?'); };
+  if($('gitPullBtn')) $('gitPullBtn').onclick = function(){
+    var out=$('gitOut'); out.classList.remove('hidden'); out.textContent='Pulling from Git...';
+    api('/api/admin/updates/git-pull',{method:'POST',body:{repo:($('gitRepoUrl').value||'').trim(),branch:($('gitBranch').value||'main').trim(),require_signed:!!$('gitReqSig').checked}}).then(function(r){
+      out.textContent=(r.output||JSON.stringify(r)).trim().slice(0,1200); toast(r.ok?'Git pull applied':'Git pull rejected/failed',!r.ok);
+    }).catch(function(e){ out.textContent=e.message; toast(e.message,true); });
+  };
+  if($('gitRbBtn')) $('gitRbBtn').onclick = function(){
+    var out=$('gitOut'); out.classList.remove('hidden'); out.textContent='Rolling back commit...';
+    api('/api/admin/updates/git-rollback',{method:'POST',body:{mode:'code_only'}}).then(function(r){
+      out.textContent=(r.output||JSON.stringify(r)).trim().slice(0,1200); toast(r.ok?'Rolled back to previous commit':'Rollback failed',!r.ok);
+    }).catch(function(e){ out.textContent=e.message; toast(e.message,true); });
+  };
+  if($('gitBundleBtn')) $('gitBundleBtn').onclick = function(){
+    var out=$('gitOut'); out.classList.remove('hidden'); out.textContent='Applying offline git bundle...';
+    api('/api/admin/updates/git-bundle',{method:'POST',body:{bundle:($('gitBundlePath').value||'').trim()}}).then(function(r){
+      out.textContent=(r.output||JSON.stringify(r)).trim().slice(0,1200); toast(r.ok?'Offline bundle applied':'Bundle rejected/failed',!r.ok);
+    }).catch(function(e){ out.textContent=e.message; toast(e.message,true); });
+  };
   $('updRollbackDb').onclick = function(){
     openImpact({action:'updates.rollback', target_urn:'urn:yamos:update:spid3rweb', title:'Roll back Spid3rWeb code + databases',
       extra:{mode:'code_and_db'}, runLabel:'Roll back code + DB',
@@ -6402,6 +6459,34 @@ $('setupForm').onsubmit=async function(e){
     showApp(d);
   }catch(err){ $('authErr').textContent=err.message; $('authErr').classList.remove('hidden'); }
 };
+
+/* Phase 7: UTF-8 national-language i18n (EN / বাংলা / العربية RTL) + Intl formatters */
+var I18N = {
+  en: { dir:'ltr', lang:'en', refresh:'Refresh', logout:'Logout', search:'Search', skip:'Skip to main content' },
+  bn: { dir:'ltr', lang:'bn', refresh:'রিফ্রেশ', logout:'লগআউট', search:'অনুসন্ধান', skip:'মূল বিষয়বস্তুতে যান' },
+  ar: { dir:'rtl', lang:'ar', refresh:'تحديث', logout:'تسجيل الخروج', search:'بحث', skip:'انتقل إلى المحتوى الرئيسي' }
+};
+function fmtNum(v, code){ try{ return new Intl.NumberFormat(code||'en').format(v); }catch(e){ return String(v); } }
+function fmtDate(d, code){ try{ return new Intl.DateTimeFormat(code||'en',{dateStyle:'medium',timeStyle:'short'}).format(d); }catch(e){ return String(d); } }
+function applyLocale(code){
+  var pack = I18N[code] || I18N.en;
+  document.documentElement.lang = pack.lang;
+  document.documentElement.dir = pack.dir;
+  var sk = document.querySelector('.skip-link'); if(sk) sk.textContent = pack.skip;
+  var rb = $('refreshBtn'); if(rb){ var s=rb.querySelector('span'); if(s) s.textContent=pack.refresh; }
+  var lb = $('logoutBtn'); if(lb){ var s2=lb.querySelector('span'); if(s2) s2.textContent=pack.logout; }
+  var sb = $('globalSearchBtn'); if(sb){ var s3=sb.querySelector('span'); if(s3) s3.textContent=pack.search; }
+  var live = $('a11yLive'); if(live) live.textContent = 'Language: ' + pack.lang;
+  try{ localStorage.setItem('yam_admin_lang', pack.lang); }catch(e){}
+}
+var langSel = $('langSel');
+if(langSel){
+  var savedLang = 'en';
+  try{ savedLang = localStorage.getItem('yam_admin_lang') || 'en'; }catch(e){}
+  langSel.value = I18N[savedLang] ? savedLang : 'en';
+  applyLocale(langSel.value);
+  langSel.onchange = function(){ applyLocale(langSel.value); };
+}
 
 api('/api/admin/session').then(function(s){
   if(s.version) $('sideVer').textContent=s.version;

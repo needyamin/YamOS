@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamOS brand tokens — canonical source for the /admin dashboard, docs and
  * first-run surfaces. `src/os/services/httpd/admin_ui.html` embeds the same
- * declarations (it is a self-contained page); `scripts/admin_probe.py`
+ * declarations (it is a self-contained page); `scripts/probes/platform/admin_dashboard_probe.py`
  * verifies token parity so the two can never drift.
  *
  * Accessibility contract (also mirrored in admin_ui.html):

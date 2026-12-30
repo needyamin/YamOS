@@ -168,6 +168,9 @@ int    sys_setxattr(const char *pathname, const char *name, const void *val, usi
 isize  sys_getxattr(const char *pathname, const char *name, void *val, usize size);
 isize  sys_listxattr(const char *pathname, char *list, usize size);
 int    sys_removexattr(const char *pathname, const char *name);
+int    sys_statvfs(const char *pathname, yam_statvfs_t *out);
+int    sys_utimensat(int dirfd, const char *pathname, const yam_timespec_t times[2], int flags);
+int    sys_mkfifo(const char *pathname, u32 mode);
 i64    sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len);
 /* Phase 10 t1: installer partition format/mount helpers */
 i64    vfs_installer_mkfs(const char *devname, u64 start_lba, u64 sectors,

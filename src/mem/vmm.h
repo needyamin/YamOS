@@ -239,4 +239,8 @@ bool  vmm_clone_task_vmas(struct task *dst, const struct task *src);
 u64   vmm_map_shared_phys(mm_struct_t *mm, u64 phys_base, usize pages);
 u64   vmm_map_shm_pages(mm_struct_t *mm, const u64 *phys_list, usize chunk_count, bool hugepage, u32 prot);
 
+/* Phase 4: Kernel W^X hardening & zero-RWX audit */
+void  vmm_harden_kernel_wx(void);
+void  vmm_audit_zero_rwx(u64 *out_kern_rwx, u64 *out_user_rwx);
+
 #endif /* _MEM_VMM_H */

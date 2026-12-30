@@ -193,7 +193,7 @@ void keyboard_init(void) {
      * way to tell. Now there is: if the entry is armed, the path exists.
      *
      * Whether a keystroke actually arrives is proven out of band by
-     * scripts/irq_probe.py, which types through QEMU's monitor. */
+     * scripts/probes/boot/keyboard_irq_probe.py, which types through QEMU's monitor. */
     if (ioapic_isa_irq_routed(1))
         kprintf_color(0xFF00FF88, "[KBD] PS/2 keyboard ready: IRQ1 -> GSI %u, vector 33\n",
                       ioapic_gsi_for_isa(1));

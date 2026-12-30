@@ -692,6 +692,12 @@ static void wg_udp_rx_cb(u32 src_ip, u16 src_port, const void *data, usize len) 
             usize inner_len = 0;
             int rc = wg_transport_open(&p->hs, p, msg, len, inner, &inner_len);
             if (rc == 0) {
+                /* Authenticated roaming: update peer endpoint ONLY after AEAD passes. */
+                if (src_ip != 0 && src_port != 0 &&
+                    (p->endpoint_ip != src_ip || p->endpoint_port != src_port)) {
+                    p->endpoint_ip = src_ip;
+                    p->endpoint_port = src_port;
+                }
                 p->last_rx_ms = wg_now_ms();
                 p->rx_packets++;
                 p->rx_bytes += inner_len;
@@ -773,6 +779,7 @@ int wireguard_ctl_config(const u8 privkey[32], u16 listen_port, u32 ip,
         t.ip_addr = ip;
         t.netmask = prefix ? (prefix >= 32 ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - prefix))) : 0;
         t.mtu = 1420;
+        t.vrf_id = ns_id;
         t.send_fn = wg_send_fn;
         t.link_up_fn = wg_link_up;
         int id = net_if_register(&t);
@@ -894,6 +901,25 @@ int wireguard_ctl_handshake(const u8 pubkey[32], u64 *out_local_idx, u64 *out_re
     spin_unlock_irqrestore(&g_wg_lock, flags);
     wireguard_flush_tx();
     return est ? 0 : -EINPROGRESS;
+}
+
+/* Explicit peer key rotation: volatile zeroize old session keys and trigger fresh Noise_IKpsk2 handshake */
+int wireguard_ctl_rekey(const u8 pubkey[32]) {
+    if (!pubkey) return -EINVAL;
+    u64 flags = spin_lock_irqsave(&g_wg_lock);
+    wg_peer_t *p = wg_find_peer(pubkey);
+    if (!p || !g_wg_enabled) {
+        spin_unlock_irqrestore(&g_wg_lock, flags);
+        return -ENOENT;
+    }
+    volatile u8 *sk = (volatile u8 *)p->hs.send_key;
+    volatile u8 *rk = (volatile u8 *)p->hs.recv_key;
+    for (usize i = 0; i < 32; i++) { sk[i] = 0; rk[i] = 0; }
+    p->established = false;
+    wg_start_handshake_locked(p);
+    spin_unlock_irqrestore(&g_wg_lock, flags);
+    wireguard_flush_tx();
+    return 0;
 }
 
 void wireguard_ctl_stats(u64 *enabled, u64 *peers, u64 *tx_pkts, u64 *rx_pkts,
@@ -1181,4 +1207,64 @@ int wireguard_selftest(u64 *out_mask, u64 *out_x25519, u64 *out_blake2s,
     memset(&A, 0, sizeof(A));
     memset(&B, 0, sizeof(B));
     return (mask == 0x7FULL) ? 0 : -1;
+}
+
+#include "../crypto/pqc_fips202.h"
+#include "../crypto/ml_kem768.h"
+
+int wireguard_pqc_hybrid_selftest(void) {
+    u8 *buf = (u8 *)kmalloc(MLKEM768_EK_BYTES + MLKEM768_DK_BYTES + MLKEM768_CT_BYTES);
+    if (!buf) return -1;
+    u8 *ek = buf;
+    u8 *dk = buf + MLKEM768_EK_BYTES;
+    u8 *ct = buf + MLKEM768_EK_BYTES + MLKEM768_DK_BYTES;
+
+    u8 seed[64], m[32], ss_e[32], ss_d[32], a_priv[32], b_priv[32], a_pub[32], b_pub[32];
+    u8 x_ab[32], x_ba[32], psk_a[32], psk_b[32];
+    for (int i = 0; i < 64; i++) seed[i] = (u8)(0x31 ^ (i * 7));
+    for (int i = 0; i < 32; i++) {
+        m[i] = (u8)(0x6D + i * 5);
+        a_priv[i] = (u8)(0x23 + i * 3);
+        b_priv[i] = (u8)(0x89 + i * 11);
+    }
+    int rc = 0;
+    if (mlkem768_keygen(seed, ek, dk) != 0 ||
+        mlkem768_encaps(ek, m, ct, ss_e) != 0 ||
+        mlkem768_decaps(dk, ct, ss_d) != 0) {
+        rc = -2;
+    } else {
+        yam_x25519_base(a_pub, a_priv);
+        yam_x25519_base(b_pub, b_priv);
+        yam_x25519(x_ab, a_priv, b_pub);
+        yam_x25519(x_ba, b_priv, a_pub);
+        pqc_hybrid_kex_combine(ss_e, x_ab, ct, ek, psk_a);
+        pqc_hybrid_kex_combine(ss_d, x_ba, ct, ek, psk_b);
+        if (pqc_ct_memcmp(psk_a, psk_b, 32) != 0) rc = -3;
+        /* Verify downgrade rejection when YAM_WG_FLAG_PQC_REQUIRED is set */
+        if (pqc_kex_policy_check(0, 1) == 0) rc = -4;
+        /* Feed hybrid PSK into full Noise_IKpsk2 handshake */
+        if (rc == 0) {
+            wg_hs_t A, B;
+            memset(&A, 0, sizeof(A));
+            memset(&B, 0, sizeof(B));
+            memcpy(A.s_priv, a_priv, 32); memcpy(A.s_pub, a_pub, 32);
+            memcpy(A.remote_pub, b_pub, 32); memcpy(A.psk, psk_a, 32);
+            memcpy(B.s_priv, b_priv, 32); memcpy(B.s_pub, b_pub, 32);
+            memcpy(B.psk, psk_b, 32);
+            u8 init[WG_HANDSHAKE_INIT_LEN], resp[WG_HANDSHAKE_RESP_LEN];
+            if (wg_hs_create_init(&A, init) != 0 ||
+                wg_hs_consume_init(&B, init, resp) != 0 ||
+                wg_hs_consume_resp(&A, resp) != 0 ||
+                pqc_ct_memcmp(A.send_key, B.recv_key, 32) != 0) {
+                rc = -5;
+            }
+            pqc_zeroize(&A, sizeof(A));
+            pqc_zeroize(&B, sizeof(B));
+        }
+    }
+    pqc_zeroize(psk_a, sizeof(psk_a));
+    pqc_zeroize(psk_b, sizeof(psk_b));
+    pqc_zeroize(buf, MLKEM768_EK_BYTES + MLKEM768_DK_BYTES + MLKEM768_CT_BYTES);
+    kfree(buf);
+    return rc;
 }

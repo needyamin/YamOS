@@ -9,7 +9,7 @@ Fails when tracked repository files contain private signing material:
     (checked by exact fingerprint so a re-introduction is caught).
 
 Private keys for local builds are generated on demand under `build/keys/`
-(gitignored) by `scripts/ensure_signing_keys.py`; release builds inject them
+(gitignored) by `scripts/signing/ensure_signing_keys.py`; release builds inject them
 through `YAMOS_SIGNING_SEED_ED25519`, `YAMOS_SIGNING_ECDSA_KEY` or
 `YAMOS_KMS_DIR`.
 """

@@ -36,6 +36,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include "../../os/lib/libyam/syscall.h"
+#include "../../crypto/ed25519.h"
 #include "../../../limine-git/limine-bios-hdd.h"
 
 #define YAMOS_INSTALLER_VERSION "1.1.0"
@@ -164,6 +165,14 @@ typedef struct {
     int  force;
     int  spid3rweb;          /* opt-in "Install Spid3rWeb", default ON */
     int  remote_tunnel;      /* opt-in "Remote tunnel", default OFF */
+    /* Phase 6 zero-touch signed provisioning */
+    char fleet_url[128];
+    char fleet_ministry[48];
+    char fleet_agency[48];
+    char fleet_region[48];
+    int  tpm_enroll;
+    int  zero_root_password;
+    char answer_sig[160];
 } install_plan_t;
 
 static void plan_defaults(install_plan_t *p) {
@@ -308,6 +317,20 @@ static int parse_answer_text(char *text, install_plan_t *p, char *err, usize err
             p->esp_mib = v32;
         } else if (strcmp(k, "force") == 0) {
             p->force = (strcmp(v, "yes") == 0 || strcmp(v, "1") == 0) ? 1 : 0;
+        } else if (strcmp(k, "fleet_url") == 0) {
+            strncpy(p->fleet_url, v, sizeof(p->fleet_url) - 1);
+        } else if (strcmp(k, "fleet_ministry") == 0) {
+            strncpy(p->fleet_ministry, v, sizeof(p->fleet_ministry) - 1);
+        } else if (strcmp(k, "fleet_agency") == 0) {
+            strncpy(p->fleet_agency, v, sizeof(p->fleet_agency) - 1);
+        } else if (strcmp(k, "fleet_region") == 0) {
+            strncpy(p->fleet_region, v, sizeof(p->fleet_region) - 1);
+        } else if (strcmp(k, "tpm_enroll") == 0) {
+            if (parse_yesno(v, &p->tpm_enroll) != 0) { snprintf(err, errcap, "tpm_enroll must be yes/no/1/0"); return -1; }
+        } else if (strcmp(k, "zero_root_password") == 0) {
+            if (parse_yesno(v, &p->zero_root_password) != 0) { snprintf(err, errcap, "zero_root_password must be yes/no/1/0"); return -1; }
+        } else if (strcmp(k, "answer_sig") == 0) {
+            strncpy(p->answer_sig, v, sizeof(p->answer_sig) - 1);
         } else {
             snprintf(err, errcap, "unknown key: %s", k);
             return -1;
@@ -329,7 +352,7 @@ static int validate_plan(const install_plan_t *p, char *err, usize errcap) {
         snprintf(err, errcap, "invalid admin_user");
         return -1;
     }
-    if (strlen(p->admin_password) < 8) {
+    if (!p->zero_root_password && strlen(p->admin_password) < 8) {
         snprintf(err, errcap, "admin_password must be at least 8 characters");
         return -1;
     }
@@ -764,8 +787,8 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
     int web = profile_has(p, "web");
     int db = profile_has(p, "db");
     snprintf(buf, sizeof(buf),
-             "telnetd=0\npg16d=%d\nmysqld=%d\nyamweb-app=%d\nyamweb=%d\n",
-             db ? 1 : 0, db ? 1 : 0, web ? 1 : 0, web ? 1 : 0);
+             "telnetd=0\nysbased=%d\nyamweb-app=%d\nyamweb=%d\n",
+             db ? 1 : 0, web ? 1 : 0, web ? 1 : 0);
     if (write_str_file("/mnt/target/etc/yamos/services.conf", buf) != 0) return -1;
 
     snprintf(buf, sizeof(buf),
@@ -1663,6 +1686,54 @@ static void print_plan(const install_plan_t *p) {
                p->net_dns);
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int hex_decode(const char *hex, u8 *out, usize out_len) {
+    if (!hex || strlen(hex) < out_len * 2u) return -1;
+    for (usize i = 0; i < out_len; i++) {
+        int hi = hex_nibble(hex[i * 2u]);
+        int lo = hex_nibble(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (u8)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static int verify_answer_ed25519(const char *raw_text, const char *sig_hex, const char *pub_arg) {
+    if (!sig_hex || strlen(sig_hex) != 128u) return -1;
+    if (!pub_arg || !pub_arg[0]) return -2;
+    char pub_hex[256];
+    memset(pub_hex, 0, sizeof(pub_hex));
+    if (strlen(pub_arg) == 64u) {
+        memcpy(pub_hex, pub_arg, 64u);
+    } else {
+        if (read_text_file(pub_arg, pub_hex, sizeof(pub_hex)) < 0) return -3;
+        trim(pub_hex);
+    }
+    u8 pub[32], sig[64];
+    if (hex_decode(pub_hex, pub, 32) != 0 || hex_decode(sig_hex, sig, 64) != 0) return -4;
+
+    /* Canonical body = every line excluding answer_sig= */
+    static char body[4096];
+    usize boff = 0;
+    const char *p = raw_text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        usize ll = nl ? (usize)(nl - p + 1) : strlen(p);
+        if (strncmp(p, "answer_sig=", 11) != 0 && boff + ll < sizeof(body)) {
+            memcpy(body + boff, p, ll);
+            boff += ll;
+        }
+        p += ll;
+    }
+    return ed25519_verify((const u8 *)body, boff, sig, pub) ? 0 : -5;
+}
+
 int main(int argc, char **argv) {
     static install_plan_t plan;
     plan_defaults(&plan);
@@ -1671,32 +1742,56 @@ int main(int argc, char **argv) {
         printf("yaminstall %s\n", YAMOS_INSTALLER_VERSION);
         return 0;
     }
+    int req_signed = 0;
+    const char *pub_arg = "";
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--require-signed") == 0) req_signed = 1;
+        else if (strcmp(argv[i], "--pubkey-hex") == 0 && i + 1 < argc) pub_arg = argv[++i];
+    }
     if (argc >= 3 && strcmp(argv[1], "--print-plan") == 0) {
-        static char text[4096];
+        static char text[4096], orig[4096];
         if (read_text_file(argv[2], text, sizeof(text)) < 0) {
             printf("PLAN FAIL reason=cannot_read_answer file=%s\n", argv[2]);
             return 1;
         }
+        strncpy(orig, text, sizeof(orig) - 1);
         char err[128];
         if (parse_answer_text(text, &plan, err, sizeof(err)) != 0 ||
             validate_plan(&plan, err, sizeof(err)) != 0) {
             printf("PLAN FAIL reason=invalid error=\"%s\"\n", err);
             return 1;
         }
+        if (req_signed) {
+            int vr = verify_answer_ed25519(orig, plan.answer_sig, pub_arg);
+            if (vr != 0) {
+                printf("PLAN FAIL reason=bad_answer_sig rc=%d\n", vr);
+                return 1;
+            }
+            printf("ANSWER_SIG PASS ed25519=1 fleet_url=%s ministry=%s tpm_enroll=%d zero_root_pw=%d\n",
+                   plan.fleet_url, plan.fleet_ministry, plan.tpm_enroll, plan.zero_root_password);
+        }
         print_plan(&plan);
         printf("PLAN PASS\n");
         return 0;
     }
     if (argc >= 3 && strcmp(argv[1], "--answer") == 0) {
-        static char text[4096];
+        static char text[4096], orig[4096];
         if (read_text_file(argv[2], text, sizeof(text)) < 0) {
             printf("INSTALL FAIL reason=cannot_read_answer file=%s\n", argv[2]);
             return 1;
         }
+        strncpy(orig, text, sizeof(orig) - 1);
         char err[128];
         if (parse_answer_text(text, &plan, err, sizeof(err)) != 0) {
             printf("INSTALL FAIL reason=answer_parse_error error=\"%s\"\n", err);
             return 1;
+        }
+        if (req_signed) {
+            int vr = verify_answer_ed25519(orig, plan.answer_sig, pub_arg);
+            if (vr != 0) {
+                printf("INSTALL FAIL reason=bad_answer_sig rc=%d\n", vr);
+                return 1;
+            }
         }
         print_plan(&plan);
         return install_run(&plan) == 0 ? 0 : 1;

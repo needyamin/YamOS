@@ -85,11 +85,31 @@ void pci_write_ext_32(u8 bus, u8 slot, u8 func, u16 offset, u32 value) {
 }
 
 void pci_write_ext_16(u8 bus, u8 slot, u8 func, u16 offset, u16 value) {
-    u32 dword = pci_read_ext_32(bus, slot, func, offset);
-    u32 shift = (offset & 2u) * 8u;
-    u32 mask = ~(0xFFFFu << shift);
-    dword = (dword & mask) | ((u32)value << shift);
-    pci_write_ext_32(bus, slot, func, offset, dword);
+    if (offset >= 4096) return;
+    volatile u8 *ecam = pci_ecam_fn_ptr(bus, slot, func, offset);
+    if (ecam) {
+        *(volatile u16 *)(ecam + (offset & 2u)) = value;
+        return;
+    }
+    if (offset >= 0x100) return;
+    u32 address = (u32)((1U << 31) | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (offset & 0xFCu));
+    u16 data_port = (u16)(0xCFCu + (offset & 2u));
+    __asm__ volatile ("outl %0, %1" : : "a"(address), "d"(0xCF8));
+    __asm__ volatile ("outw %0, %1" : : "a"(value), "d"(data_port));
+}
+
+void pci_write_ext_8(u8 bus, u8 slot, u8 func, u16 offset, u8 value) {
+    if (offset >= 4096) return;
+    volatile u8 *ecam = pci_ecam_fn_ptr(bus, slot, func, offset);
+    if (ecam) {
+        *(volatile u8 *)(ecam + (offset & 3u)) = value;
+        return;
+    }
+    if (offset >= 0x100) return;
+    u32 address = (u32)((1U << 31) | ((u32)bus << 16) | ((u32)slot << 11) | ((u32)func << 8) | (offset & 0xFCu));
+    u16 data_port = (u16)(0xCFCu + (offset & 3u));
+    __asm__ volatile ("outl %0, %1" : : "a"(address), "d"(0xCF8));
+    __asm__ volatile ("outb %0, %1" : : "a"(value), "d"(data_port));
 }
 
 /* Legacy 0..255 helpers delegate to ECAM-aware accessors */
@@ -111,6 +131,10 @@ void pci_write_32(u8 bus, u8 slot, u8 func, u8 offset, u32 value) {
 
 void pci_write_16(u8 bus, u8 slot, u8 func, u8 offset, u16 value) {
     pci_write_ext_16(bus, slot, func, (u16)offset, value);
+}
+
+void pci_write_8(u8 bus, u8 slot, u8 func, u8 offset, u8 value) {
+    pci_write_ext_8(bus, slot, func, (u16)offset, value);
 }
 
 u16 pci_command(pci_device_t *dev) {
@@ -502,6 +526,66 @@ u32 pci_device_count(void) {
 pci_device_t *pci_device_at(u32 index) {
     if (index >= pci_dev_count) return NULL;
     return &pci_devices[index];
+}
+
+/* ---- SR-IOV VF Provisioning (PCIe Extended Cap 0x0010) ---- */
+#define PCIE_EXT_CAP_SRIOV    0x0010u
+#define SRIOV_REG_CTRL        0x08u
+#define SRIOV_REG_INIT_VFS    0x0Cu
+#define SRIOV_REG_TOTAL_VFS   0x0Eu
+#define SRIOV_REG_NUM_VFS     0x10u
+#define SRIOV_REG_VF_OFFSET   0x14u
+#define SRIOV_REG_VF_STRIDE   0x16u
+#define SRIOV_REG_VF_DEV_ID   0x1Au
+#define SRIOV_CTRL_VFE        (1u << 0)
+#define SRIOV_CTRL_MSE        (1u << 3)
+#define SRIOV_CTRL_ARI        (1u << 4)
+
+bool pci_sriov_query(pci_device_t *dev, pci_sriov_info_t *out) {
+    if (!dev || !out || !dev->has_ecam) return false;
+    u16 cap = pci_find_ext_capability(dev, PCIE_EXT_CAP_SRIOV);
+    if (!cap) return false;
+    memset(out, 0, sizeof(*out));
+    out->cap_off      = cap;
+    u16 ctrl          = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_CTRL));
+    out->initial_vfs  = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_INIT_VFS));
+    out->total_vfs    = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_TOTAL_VFS));
+    out->num_vfs      = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_NUM_VFS));
+    out->vf_offset    = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_VF_OFFSET));
+    out->vf_stride    = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_VF_STRIDE));
+    out->vf_device_id = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func, (u16)(cap + SRIOV_REG_VF_DEV_ID));
+    out->enabled      = (ctrl & SRIOV_CTRL_VFE) != 0;
+    return out->total_vfs > 0;
+}
+
+int pci_sriov_enable(pci_device_t *dev, u16 num_vfs) {
+    pci_sriov_info_t info;
+    if (!pci_sriov_query(dev, &info)) return -1;
+    if (num_vfs == 0 || num_vfs > info.total_vfs) return -1;
+    pci_write_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func,
+                     (u16)(info.cap_off + SRIOV_REG_NUM_VFS), num_vfs);
+    u16 ctrl = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func,
+                               (u16)(info.cap_off + SRIOV_REG_CTRL));
+    ctrl |= SRIOV_CTRL_VFE | SRIOV_CTRL_MSE | SRIOV_CTRL_ARI;
+    pci_write_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func,
+                     (u16)(info.cap_off + SRIOV_REG_CTRL), ctrl);
+    kprintf("[SRIOV] enabled %u/%u VFs on %02x:%02x.%u (vf_dev=0x%04x)\n",
+            (unsigned)num_vfs, (unsigned)info.total_vfs,
+            dev->bus, dev->slot, dev->func, (unsigned)info.vf_device_id);
+    return 0;
+}
+
+int pci_sriov_disable(pci_device_t *dev) {
+    pci_sriov_info_t info;
+    if (!pci_sriov_query(dev, &info)) return -1;
+    u16 ctrl = pci_read_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func,
+                               (u16)(info.cap_off + SRIOV_REG_CTRL));
+    ctrl &= ~(u16)SRIOV_CTRL_VFE;
+    pci_write_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func,
+                     (u16)(info.cap_off + SRIOV_REG_CTRL), ctrl);
+    pci_write_ext_16((u8)dev->bus, (u8)dev->slot, (u8)dev->func,
+                     (u16)(info.cap_off + SRIOV_REG_NUM_VFS), 0u);
+    return 0;
 }
 
 void pci_dump(void) {

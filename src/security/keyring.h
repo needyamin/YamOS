@@ -66,4 +66,15 @@ u32  keyring_volume_key_zeroize_count(void);
 const u8 *keyring_spid3r_pubkey(void);
 void keyring_self_test(void);
 
+/* Phase 4 PQC dual-signature trust anchor (ML-DSA-65 / FIPS 204 + Ed25519). */
+#define YAM_KEYRING_MLDSA65_PK_BYTES 1952u
+#define YAM_KEYRING_MLDSA65_SIG_BYTES 3309u
+
+int  keyring_set_pqc_pubkey(u32 key_id, const u8 mldsa_pk[YAM_KEYRING_MLDSA65_PK_BYTES]);
+int  keyring_get_pqc_pubkey(u32 *out_key_id, u8 mldsa_pk_out[YAM_KEYRING_MLDSA65_PK_BYTES]);
+bool keyring_verify_dual_pqc(u32 ed_key_id, const u8 *msg, usize msg_len,
+                             const u8 ed_sig[ED25519_SIG_BYTES],
+                             const u8 mldsa_sig[YAM_KEYRING_MLDSA65_SIG_BYTES]);
+int  keyring_pqc_self_test(void);
+
 #endif /* _SECURITY_KEYRING_H */

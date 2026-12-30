@@ -1,8 +1,8 @@
-/* YamOS AArch64 exception vector table + IRQ/sync context save (Phase 10 t5) */
+/* YamOS AArch64 exception vector table (EL1 + EL0 SVC/IRQ/CoW abort) */
     .section .text.vectors, "ax"
 
 .macro SAVE_CONTEXT
-    sub     sp, sp, #272
+    sub     sp, sp, #288
     stp     x0,  x1,  [sp, #0]
     stp     x2,  x3,  [sp, #16]
     stp     x4,  x5,  [sp, #32]
@@ -22,9 +22,13 @@
     mrs     x0, elr_el1
     mrs     x1, spsr_el1
     stp     x0, x1,   [sp, #248]
+    mrs     x0, sp_el0
+    str     x0,       [sp, #264]
 .endm
 
 .macro RESTORE_CONTEXT
+    ldr     x0,       [sp, #264]
+    msr     sp_el0, x0
     ldp     x0, x1,   [sp, #248]
     msr     elr_el1, x0
     msr     spsr_el1, x1
@@ -44,7 +48,7 @@
     ldp     x4,  x5,  [sp, #32]
     ldp     x2,  x3,  [sp, #16]
     ldp     x0,  x1,  [sp, #0]
-    add     sp, sp, #272
+    add     sp, sp, #288
 .endm
 
     .balign 2048
@@ -68,11 +72,11 @@ aarch64_vectors:
     b       exc_unhandled
     .balign 0x80
     b       exc_unhandled
-    /* Lower EL using AArch64 */
+    /* Lower EL using AArch64 (EL0 Ring-3!) */
     .balign 0x80
-    b       exc_unhandled
+    b       el0_sync
     .balign 0x80
-    b       exc_unhandled
+    b       el0_irq
     .balign 0x80
     b       exc_unhandled
     .balign 0x80
@@ -98,7 +102,27 @@ exc_sync:
     mrs     x0, esr_el1
     mrs     x1, elr_el1
     mrs     x2, far_el1
+    mov     x3, sp
     bl      aarch64_sync_handler
+    RESTORE_CONTEXT
+    eret
+
+el0_sync:
+    SAVE_CONTEXT
+    mrs     x0, esr_el1
+    mrs     x1, elr_el1
+    mrs     x2, far_el1
+    mov     x3, sp
+    bl      aarch64_el0_sync_handler
+    cbnz    x0, .Lel0_exit
+    RESTORE_CONTEXT
+    eret
+.Lel0_exit:
+    b       aarch64_el0_exit_trampoline
+
+el0_irq:
+    SAVE_CONTEXT
+    bl      aarch64_irq_handler
     RESTORE_CONTEXT
     eret
 

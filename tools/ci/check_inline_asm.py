@@ -24,8 +24,8 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO, "scripts"))
-from test_report import write_reports  # noqa: E402
+sys.path.insert(0, REPO)
+from scripts.lib.test_report import write_reports  # noqa: E402
 
 ASM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(__asm__|__asm|asm)(?![A-Za-z0-9_])")
 SIDE_EFFECT_RE = re.compile(

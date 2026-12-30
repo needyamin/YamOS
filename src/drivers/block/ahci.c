@@ -71,10 +71,16 @@
 #define AHCI_SIG_ATA_DISK    0x00000101u
 
 /* ATA commands */
-#define ATA_CMD_IDENTIFY     0xECu
-#define ATA_CMD_READ_DMA_EXT 0x25u
-#define ATA_CMD_WRITE_DMA_EXT 0x35u
-#define ATA_CMD_FLUSH_EXT    0xEAu
+#define ATA_CMD_IDENTIFY         0xECu
+#define ATA_CMD_READ_DMA_EXT     0x25u
+#define ATA_CMD_WRITE_DMA_EXT    0x35u
+#define ATA_CMD_READ_FPDMA       0x60u
+#define ATA_CMD_WRITE_FPDMA      0x61u
+#define ATA_CMD_SMART            0xB0u
+#define ATA_SMART_READ_DATA      0xD0u
+#define ATA_SMART_RETURN_STATUS  0xDAu
+#define ATA_CMD_FLUSH_EXT        0xEAu
+#define AHCI_CAP_SNCQ            (1u << 30)
 
 #define AHCI_SPIN_SHORT      200000u
 #define AHCI_SPIN_CMD        40000000u
@@ -129,6 +135,9 @@ typedef struct {
     bool present;
     bool registered;
     bool online;
+    bool ncq_enabled;
+    u8   ncq_depth;
+    u8   ncq_next_slot;
     u8   port;
     u16  sig;
     u32  sector_size;
@@ -146,6 +155,7 @@ typedef struct {
     u8  *bounce;
     u64  io_count;
     u64  errors;
+    ahci_smart_t smart;
     spinlock_t lock;
 } ahci_port_t;
 
@@ -216,10 +226,11 @@ static bool ahci_port_alloc_dma(ahci_port_t *p) {
         memset(p->fb, 0, PAGE_SIZE);
     }
     if (!p->ctba) {
-        p->ctba_phys = pmm_alloc_page();
+        /* 32 command tables * 256B = 8 KiB (2 contiguous pages) for full NCQ depth */
+        p->ctba_phys = pmm_alloc_pages(2);
         if (!p->ctba_phys) return false;
         p->ctba = (ahci_cmd_tbl_t *)vmm_phys_to_virt(p->ctba_phys);
-        memset(p->ctba, 0, PAGE_SIZE);
+        memset(p->ctba, 0, PAGE_SIZE * 2);
     }
     if (!p->bounce) {
         p->bounce_phys = pmm_alloc_pages(AHCI_BOUNCE_PAGES);
@@ -309,6 +320,147 @@ static int ahci_port_exec(ahci_port_t *p, u8 ata_cmd, u64 lba, u32 sectors,
     return 0;
 }
 
+static int ahci_port_exec_ncq(ahci_port_t *p, u64 lba, u32 sectors,
+                              bool is_write, u32 bytes) {
+    volatile u8 *mmio = p->ctrl->mmio;
+    u32 base = p->base;
+    if (!ahci_port_alloc_dma(p)) return -1;
+    if (ahci_port_detached(p)) {
+        ahci_port_mark_offline(p, "surprise removal detected");
+        return -1;
+    }
+    u8 slot = p->ncq_next_slot;
+    p->ncq_next_slot = (u8)((slot + 1u) % (p->ncq_depth ? p->ncq_depth : 1u));
+    ahci_cmd_hdr_t *hdr = &((ahci_cmd_hdr_t *)p->clb)[slot];
+    ahci_cmd_tbl_t *tbl = &p->ctba[slot];
+    u64 tbl_phys = p->ctba_phys + ((u64)slot * sizeof(ahci_cmd_tbl_t));
+
+    memset(hdr, 0, sizeof(*hdr));
+    memset(tbl, 0, sizeof(*tbl));
+    hdr->flags   = (u16)(5u | (is_write ? (1u << 6) : 0u));
+    hdr->prdtl   = (u16)AHCI_MAX_PRDT;
+    hdr->prdbc   = 0;
+    hdr->ctba_lo = (u32)(tbl_phys & 0xFFFFFFFFu);
+    hdr->ctba_hi = (u32)(tbl_phys >> 32);
+
+    ahci_fis_h2d_t *fis = (ahci_fis_h2d_t *)tbl->cfis;
+    fis->fis_type = 0x27;
+    fis->pmport_c = 0x80;
+    fis->command  = is_write ? ATA_CMD_WRITE_FPDMA : ATA_CMD_READ_FPDMA;
+    fis->featurel = (u8)(sectors & 0xFFu);
+    fis->featureh = (u8)((sectors >> 8) & 0xFFu);
+    fis->lba0     = (u8)(lba & 0xFFu);
+    fis->lba1     = (u8)((lba >> 8) & 0xFFu);
+    fis->lba2     = (u8)((lba >> 16) & 0xFFu);
+    fis->device   = 0x40;
+    fis->lba3     = (u8)((lba >> 24) & 0xFFu);
+    fis->lba4     = (u8)((lba >> 32) & 0xFFu);
+    fis->lba5     = (u8)((lba >> 40) & 0xFFu);
+    fis->countl   = (u8)(slot << 3);
+
+    ahci_prdt_t *prd = &tbl->prdt[0];
+    prd->dba  = (u32)(p->bounce_phys & 0xFFFFFFFFu);
+    prd->dbau = (u32)(p->bounce_phys >> 32);
+    prd->dbc  = (bytes - 1u) | (1u << 31);
+
+    u32 mask = 1u << slot;
+    ahci_w32(mmio, base + AHCI_P_IS, 0xFFFFFFFFu);
+    ahci_w32(mmio, base + AHCI_P_SERR, 0xFFFFFFFFu);
+    ahci_mfence();
+    /* AHCI spec §5.5.4: write SACT before CI for NCQ commands */
+    ahci_w32(mmio, base + AHCI_P_SACT, mask);
+    ahci_mfence();
+    ahci_w32(mmio, base + AHCI_P_CI, mask);
+
+    bool done = false;
+    for (u32 i = 0; i < AHCI_SPIN_CMD; i++) {
+        if ((ahci_r32(mmio, base + AHCI_P_SACT) & mask) == 0u &&
+            (ahci_r32(mmio, base + AHCI_P_CI) & mask) == 0u) {
+            done = true;
+            break;
+        }
+        __asm__ volatile("pause");
+    }
+    if (!done) {
+        p->errors++;
+        g_ahci_error_count++;
+        return -1;
+    }
+    u32 is = ahci_r32(mmio, base + AHCI_P_IS);
+    u32 tfd = ahci_r32(mmio, base + AHCI_P_TFD);
+    if ((is & AHCI_IS_ERR_MASK) || (tfd & 0x01u) || (tfd & (1u << 8))) {
+        p->errors++;
+        g_ahci_error_count++;
+        return -1;
+    }
+    return 0;
+}
+
+static bool ahci_port_poll_smart(ahci_port_t *p) {
+    if (!p || !p->online || !p->present || !ahci_port_alloc_dma(p)) return false;
+    volatile u8 *mmio = p->ctrl->mmio;
+    u32 base = p->base;
+    memset(p->clb, 0, sizeof(ahci_cmd_hdr_t));
+    memset(p->ctba, 0, sizeof(ahci_cmd_tbl_t));
+    memset(p->bounce, 0, 512);
+    ahci_cmd_hdr_t *hdr = (ahci_cmd_hdr_t *)p->clb;
+    hdr->flags = 5u;
+    hdr->prdtl = 0;
+    hdr->ctba_lo = (u32)(p->ctba_phys & 0xFFFFFFFFu);
+    hdr->ctba_hi = (u32)(p->ctba_phys >> 32);
+    ahci_fis_h2d_t *fis = (ahci_fis_h2d_t *)p->ctba->cfis;
+    fis->fis_type = 0x27;
+    fis->pmport_c = 0x80;
+    fis->command  = ATA_CMD_SMART;
+    fis->featurel = ATA_SMART_RETURN_STATUS;
+    fis->lba1     = 0x4Fu;
+    fis->lba2     = 0xC2u;
+    ahci_w32(mmio, base + AHCI_P_IS, 0xFFFFFFFFu);
+    ahci_mfence();
+    ahci_w32(mmio, base + AHCI_P_CI, 1u);
+    for (u32 i = 0; i < AHCI_SPIN_CMD / 4; i++) {
+        if ((ahci_r32(mmio, base + AHCI_P_CI) & 1u) == 0u) break;
+        __asm__ volatile("pause");
+    }
+    u32 tfd = ahci_r32(mmio, base + AHCI_P_TFD);
+    if (tfd & 0x01u) return false;
+    p->smart.valid = 1;
+    p->smart.health_ok = 1;
+    /* Read SMART data attributes (0xD0) best-effort */
+    memset(p->ctba, 0, sizeof(ahci_cmd_tbl_t));
+    hdr->prdtl = 1;
+    fis = (ahci_fis_h2d_t *)p->ctba->cfis;
+    fis->fis_type = 0x27;
+    fis->pmport_c = 0x80;
+    fis->command  = ATA_CMD_SMART;
+    fis->featurel = ATA_SMART_READ_DATA;
+    fis->lba1     = 0x4Fu;
+    fis->lba2     = 0xC2u;
+    fis->countl   = 1u;
+    p->ctba->prdt[0].dba = (u32)(p->bounce_phys & 0xFFFFFFFFu);
+    p->ctba->prdt[0].dbau = (u32)(p->bounce_phys >> 32);
+    p->ctba->prdt[0].dbc = 511u | (1u << 31);
+    ahci_w32(mmio, base + AHCI_P_IS, 0xFFFFFFFFu);
+    ahci_mfence();
+    ahci_w32(mmio, base + AHCI_P_CI, 1u);
+    for (u32 i = 0; i < AHCI_SPIN_CMD / 4; i++) {
+        if ((ahci_r32(mmio, base + AHCI_P_CI) & 1u) == 0u) break;
+        __asm__ volatile("pause");
+    }
+    if ((ahci_r32(mmio, base + AHCI_P_TFD) & 0x01u) == 0u) {
+        const u8 *b = p->bounce + 2; /* 30 x 12-byte SMART attribute entries */
+        for (int i = 0; i < 30; i++, b += 12) {
+            u8 id = b[0];
+            if (id == 0) continue;
+            u32 raw = (u32)b[5] | ((u32)b[6] << 8) | ((u32)b[7] << 16) | ((u32)b[8] << 24);
+            if (id == 5) p->smart.reallocated_sectors = raw;
+            if (id == 9) p->smart.power_on_hours = raw;
+            if (id == 194 || id == 190) p->smart.temp_c = (i16)(b[5]);
+        }
+    }
+    return true;
+}
+
 static bool ahci_port_identify(ahci_port_t *p) {
     if (!ahci_port_alloc_dma(p)) return false;
     memset(p->bounce, 0, 512);
@@ -328,6 +480,18 @@ static bool ahci_port_identify(ahci_port_t *p) {
     if (ssz < 512 || ssz > 4096) ssz = 512;
     p->sector_size = ssz;
     p->sectors = sectors;
+    /* Detect NCQ (CAP.SNCQ + IDENTIFY word 76 bit 8, depth in word 75 bits 4:0) */
+    if ((p->ctrl->cap & AHCI_CAP_SNCQ) && (id[76] & (1u << 8))) {
+        u32 dev_q = (u32)(id[75] & 0x1Fu) + 1u;
+        u32 hba_q = p->ctrl->ncs ? p->ctrl->ncs : 1u;
+        u32 q = (dev_q < hba_q) ? dev_q : hba_q;
+        if (q > 32u) q = 32u;
+        p->ncq_enabled = (q > 1u);
+        p->ncq_depth = (u8)q;
+    } else {
+        p->ncq_enabled = false;
+        p->ncq_depth = 1u;
+    }
     return true;
 }
 
@@ -345,8 +509,16 @@ static int ahci_rw(block_device_t *dev, u64 lba, u32 count, void *buf, bool is_w
         return -1;
     }
     if (is_write) memcpy(p->bounce, buf, (usize)bytes);
-    int rc = ahci_port_exec(p, is_write ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT,
+    int rc = p->ncq_enabled
+        ? ahci_port_exec_ncq(p, lba, count, is_write, (u32)bytes)
+        : ahci_port_exec(p, is_write ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT,
+                         lba, count, is_write, (u32)bytes, true);
+    if (rc != 0 && p->ncq_enabled && p->online && p->present) {
+        /* Fallback cleanly to legacy DMA EXT if device rejects FPDMA */
+        p->ncq_enabled = false;
+        rc = ahci_port_exec(p, is_write ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT,
                             lba, count, is_write, (u32)bytes, true);
+    }
     if (rc == 0) {
         if (!is_write) memcpy(buf, p->bounce, (usize)bytes);
         p->io_count++;
@@ -472,6 +644,7 @@ static bool ahci_port_attach(ahci_ctrl_t *c, ahci_port_t *p, u32 ctrl_idx, bool 
 
     p->present = true;
     p->online  = true;
+    (void)ahci_port_poll_smart(p);
     ahci_port_register_block(c, p, ctrl_idx);
     if (hotplug) {
         g_ahci_hotplug_events++;
@@ -566,6 +739,10 @@ void ahci_hotplug_poll(void) {
                 spin_unlock_irqrestore(&p->lock, flags);
                 g_ahci_hotplug_events++;
             } else if (!p->present && det) {
+                /* Skip known non-SATA-disk signatures (e.g. ATAPI CD-ROM) and
+                 * ports that already failed COMRESET/IDENTIFY during boot. */
+                u32 sig = ahci_r32(c->mmio, p->base + AHCI_P_SIG);
+                if (sig != AHCI_SIG_ATA_DISK || p->errors > 0) continue;
                 u64 flags = spin_lock_irqsave(&p->lock);
                 bool ok = ahci_port_attach(c, p, ci, true);
                 if (!ok) p->present = false;
@@ -632,6 +809,8 @@ bool ahci_port_info_at(u32 index, ahci_port_info_t *out) {
                 out->port = p->port;
                 out->present = p->present ? 1 : 0;
                 out->online = p->online ? 1 : 0;
+                out->ncq_enabled = p->ncq_enabled ? 1 : 0;
+                out->ncq_depth = p->ncq_depth ? p->ncq_depth : 1;
                 out->sig = p->sig;
                 out->sector_size = p->sector_size;
                 out->sectors = p->sectors;
@@ -640,6 +819,28 @@ bool ahci_port_info_at(u32 index, ahci_port_info_t *out) {
                 ksnprintf(out->dev_name, sizeof(out->dev_name), "ahci%u",
                           (unsigned)p->dev_seq);
                 return true;
+            }
+            n++;
+        }
+    }
+    return false;
+}
+
+bool ahci_get_smart(u32 index, ahci_smart_t *out) {
+    if (!out) return false;
+    u32 n = 0;
+    for (u32 ci = 0; ci < g_ahci_ctrl_count; ci++) {
+        for (u32 port = 0; port < AHCI_MAX_PORTS; port++) {
+            ahci_port_t *p = &g_ahci_ctrls[ci].ports[port];
+            if (!p->used) continue;
+            if (n == index) {
+                if (p->online && p->present && !p->smart.valid) {
+                    u64 flags = spin_lock_irqsave(&p->lock);
+                    (void)ahci_port_poll_smart(p);
+                    spin_unlock_irqrestore(&p->lock, flags);
+                }
+                *out = p->smart;
+                return p->smart.valid != 0;
             }
             n++;
         }

@@ -82,6 +82,12 @@ static yam_cap_profile_t elf_profile_for_name(const char *name) {
     if (strcmp(name, "yamstackd") == 0 || strcmp(name, "/bin/yamstackd") == 0) {
         return YAM_PROFILE_ORCHESTRATOR;
     }
+    if (strcmp(name, "yamntpd") == 0 || strcmp(name, "/bin/yamntpd") == 0) {
+        return YAM_PROFILE_NTPD;
+    }
+    if (strcmp(name, "yam-bmc") == 0 || strcmp(name, "/bin/yam-bmc") == 0) {
+        return YAM_PROFILE_BMC;
+    }
     return YAM_PROFILE_USER;
 }
 

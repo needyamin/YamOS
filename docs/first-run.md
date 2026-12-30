@@ -157,7 +157,7 @@ Timezone is stored as a preference; the kernel RTC remains UTC.
 ## 4. Brand & accessibility
 
 - `assets/branding/tokens.css` is the canonical token source; `admin_ui.html`
-  embeds the same declarations and `scripts/admin_probe.py` checks parity.
+  embeds the same declarations and `scripts/probes/platform/admin_dashboard_probe.py` checks parity.
 - Visible `:focus-visible` ring on every interactive control.
 - `@media (prefers-reduced-motion: reduce)` disables animations/transitions.
 - Installer TUI: keyboard-only path, ASCII-only 80×24 frames, text labels next

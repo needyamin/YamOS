@@ -1,0 +1,5 @@
+# Malformed WireGuard handshake/transport packet corpus
+01000000deadbeef
+02000000cafebabe
+040000000102030405060708090a0b0c
+09000000ffffffff

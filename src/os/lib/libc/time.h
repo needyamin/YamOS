@@ -2,6 +2,7 @@
 #define _LIBC_TIME_H
 
 #include <nexus/types.h>
+#include "../libyam/syscall.h"
 
 typedef unsigned long size_t;
 typedef long time_t;
@@ -51,6 +52,7 @@ clock_t times(struct tms *buf);
 int clock_gettime(int clk_id, struct timespec *tp);
 int clock_getres(int clk_id, struct timespec *tp);
 int clock_settime(int clk_id, const struct timespec *tp);
+int adjtimex(yam_timex_t *tx);
 int clock_nanosleep(clockid_t clock_id, int flags, const struct timespec *request, struct timespec *remain);
 struct tm *localtime(const time_t *timep);
 struct tm *localtime_r(const time_t *timep, struct tm *result);

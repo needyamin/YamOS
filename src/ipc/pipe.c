@@ -237,3 +237,308 @@ int sys_pipe(int fds[2]) {
     fds[1] = wfd;
     return 0;
 }
+
+/* ---- Named FIFOs (mkfifo) ---- */
+#define MAX_NAMED_FIFOS 64
+#define FIFO_O_ACCMODE  3u
+#define FIFO_O_RDONLY   0u
+#define FIFO_O_WRONLY   1u
+#define FIFO_O_RDWR     2u
+#define FIFO_O_NONBLOCK 0x0800u
+
+typedef struct {
+    bool   used;
+    bool   unlinked;
+    char   path[256];
+    u32    mode;
+    u32    uid;
+    u32    gid;
+    u64    ino;
+    u32    refs;
+    pipe_t *pipe;
+} named_fifo_t;
+
+static named_fifo_t g_fifos[MAX_NAMED_FIFOS];
+static spinlock_t   g_fifo_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_PIPE, "fifo");
+static u64          g_fifo_next_ino = 0xF1F00001ULL;
+
+static int fifo_close_rd(file_t *file) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf) return 0;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    pipe_t *p = nf->pipe;
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+
+    if (p) {
+        u64 pf = spin_lock_irqsave(&p->lock);
+        if (p->readers_open > 0) p->readers_open--;
+        spin_unlock_irqrestore(&p->lock, pf);
+        wq_wake_all(&p->writers);
+    }
+
+    pipe_t *free_p = NULL;
+    fl = spin_lock_irqsave(&g_fifo_lock);
+    if (nf->refs > 0) nf->refs--;
+    if (nf->unlinked && nf->refs == 0) {
+        free_p = nf->pipe;
+        memset(nf, 0, sizeof(*nf));
+    }
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    if (free_p) pipe_free_obj(free_p);
+    return 0;
+}
+
+static int fifo_close_wr(file_t *file) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf) return 0;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    pipe_t *p = nf->pipe;
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+
+    if (p) {
+        u64 pf = spin_lock_irqsave(&p->lock);
+        if (p->writers_open > 0) p->writers_open--;
+        spin_unlock_irqrestore(&p->lock, pf);
+        wq_wake_all(&p->readers);
+    }
+
+    pipe_t *free_p = NULL;
+    fl = spin_lock_irqsave(&g_fifo_lock);
+    if (nf->refs > 0) nf->refs--;
+    if (nf->unlinked && nf->refs == 0) {
+        free_p = nf->pipe;
+        memset(nf, 0, sizeof(*nf));
+    }
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    if (free_p) pipe_free_obj(free_p);
+    return 0;
+}
+
+static int fifo_close_rw(file_t *file) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf) return 0;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    pipe_t *p = nf->pipe;
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+
+    if (p) {
+        u64 pf = spin_lock_irqsave(&p->lock);
+        if (p->readers_open > 0) p->readers_open--;
+        if (p->writers_open > 0) p->writers_open--;
+        spin_unlock_irqrestore(&p->lock, pf);
+        wq_wake_all(&p->readers);
+        wq_wake_all(&p->writers);
+    }
+
+    pipe_t *free_p = NULL;
+    fl = spin_lock_irqsave(&g_fifo_lock);
+    if (nf->refs > 0) nf->refs--;
+    if (nf->unlinked && nf->refs == 0) {
+        free_p = nf->pipe;
+        memset(nf, 0, sizeof(*nf));
+    }
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    if (free_p) pipe_free_obj(free_p);
+    return 0;
+}
+
+static isize fifo_read_op(file_t *file, void *buf, usize count) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf || !nf->pipe) return -EPIPE;
+    file_t tmp = *file;
+    tmp.private_data = nf->pipe;
+    if (file->flags & FIFO_O_NONBLOCK) {
+        pipe_t *p = nf->pipe;
+        u64 pf = spin_lock_irqsave(&p->lock);
+        usize avail = p->count;
+        u32 wr = p->writers_open;
+        spin_unlock_irqrestore(&p->lock, pf);
+        if (avail == 0) return (wr == 0) ? 0 : -EAGAIN;
+    }
+    return pipe_read(&tmp, buf, count);
+}
+
+static isize fifo_write_op(file_t *file, const void *buf, usize count) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf || !nf->pipe) return -EPIPE;
+    file_t tmp = *file;
+    tmp.private_data = nf->pipe;
+    if (file->flags & FIFO_O_NONBLOCK) {
+        pipe_t *p = nf->pipe;
+        u64 pf = spin_lock_irqsave(&p->lock);
+        usize cnt = p->count;
+        u32 rd = p->readers_open;
+        spin_unlock_irqrestore(&p->lock, pf);
+        if (rd == 0) return -EPIPE;
+        if (cnt >= PIPE_BUF_SIZE) return -EAGAIN;
+    }
+    return pipe_write(&tmp, buf, count);
+}
+
+static int fifo_poll_rd(file_t *file) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf || !nf->pipe) return 0;
+    file_t tmp = *file;
+    tmp.private_data = nf->pipe;
+    return pipe_poll_read(&tmp);
+}
+
+static int fifo_poll_wr(file_t *file) {
+    named_fifo_t *nf = (named_fifo_t *)file->private_data;
+    if (!nf || !nf->pipe) return 0;
+    file_t tmp = *file;
+    tmp.private_data = nf->pipe;
+    return pipe_poll_write(&tmp);
+}
+
+static int fifo_poll_rw(file_t *file) {
+    return fifo_poll_rd(file) | fifo_poll_wr(file);
+}
+
+static file_operations_t fifo_rd_fops = { .read = fifo_read_op, .write = NULL, .mmap = NULL, .poll = fifo_poll_rd, .close = fifo_close_rd };
+static file_operations_t fifo_wr_fops = { .read = NULL, .write = fifo_write_op, .mmap = NULL, .poll = fifo_poll_wr, .close = fifo_close_wr };
+static file_operations_t fifo_rw_fops = { .read = fifo_read_op, .write = fifo_write_op, .mmap = NULL, .poll = fifo_poll_rw, .close = fifo_close_rw };
+
+int fifo_create(const char *canon_path, u32 mode, u32 uid, u32 gid) {
+    if (!canon_path || !canon_path[0]) return -EINVAL;
+    usize plen = strlen(canon_path);
+    if (plen >= sizeof(g_fifos[0].path)) return -ENAMETOOLONG;
+    pipe_t *p = pipe_alloc_obj();
+    if (!p) return -ENOMEM;
+    memset(p, 0, sizeof(*p));
+    spin_init_ranked(&p->lock, LOCK_RANK_PIPE, "fifo_pipe");
+    wq_init(&p->readers);
+    wq_init(&p->writers);
+
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    int free_idx = -1;
+    for (int i = 0; i < MAX_NAMED_FIFOS; i++) {
+        if (g_fifos[i].used && !g_fifos[i].unlinked && strcmp(g_fifos[i].path, canon_path) == 0) {
+            spin_unlock_irqrestore(&g_fifo_lock, fl);
+            pipe_free_obj(p);
+            return -EEXIST;
+        }
+        if (!g_fifos[i].used && free_idx < 0) free_idx = i;
+    }
+    if (free_idx < 0) {
+        spin_unlock_irqrestore(&g_fifo_lock, fl);
+        pipe_free_obj(p);
+        return -ENOSPC;
+    }
+    named_fifo_t *nf = &g_fifos[free_idx];
+    nf->used = true;
+    nf->unlinked = false;
+    memcpy(nf->path, canon_path, plen + 1);
+    nf->mode = (mode & 0777u) ? (mode & 0777u) : 0644u;
+    nf->uid = uid;
+    nf->gid = gid;
+    nf->ino = g_fifo_next_ino++;
+    nf->refs = 0;
+    nf->pipe = p;
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    return 0;
+}
+
+bool fifo_exists(const char *canon_path) {
+    if (!canon_path) return false;
+    bool found = false;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    for (int i = 0; i < MAX_NAMED_FIFOS; i++) {
+        if (g_fifos[i].used && !g_fifos[i].unlinked && strcmp(g_fifos[i].path, canon_path) == 0) {
+            found = true;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    return found;
+}
+
+bool fifo_stat(const char *canon_path, u32 *mode_out, u32 *uid_out, u32 *gid_out, u64 *ino_out) {
+    if (!canon_path) return false;
+    bool found = false;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    for (int i = 0; i < MAX_NAMED_FIFOS; i++) {
+        if (g_fifos[i].used && !g_fifos[i].unlinked && strcmp(g_fifos[i].path, canon_path) == 0) {
+            if (mode_out) *mode_out = YAM_S_IFIFO | (g_fifos[i].mode & 0777u);
+            if (uid_out) *uid_out = g_fifos[i].uid;
+            if (gid_out) *gid_out = g_fifos[i].gid;
+            if (ino_out) *ino_out = g_fifos[i].ino;
+            found = true;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    return found;
+}
+
+int fifo_open(const char *canon_path, u32 open_flags) {
+    if (!canon_path) return -ENOENT;
+    u32 acc = open_flags & FIFO_O_ACCMODE;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    named_fifo_t *nf = NULL;
+    for (int i = 0; i < MAX_NAMED_FIFOS; i++) {
+        if (g_fifos[i].used && !g_fifos[i].unlinked && strcmp(g_fifos[i].path, canon_path) == 0) {
+            nf = &g_fifos[i];
+            break;
+        }
+    }
+    if (!nf || !nf->pipe) {
+        spin_unlock_irqrestore(&g_fifo_lock, fl);
+        return -ENOENT;
+    }
+    nf->refs++;
+    pipe_t *p = nf->pipe;
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+
+    /* nf->refs keeps nf and p alive while updating p->*_open without nesting LOCK_RANK_PIPE. */
+    u64 pf = spin_lock_irqsave(&p->lock);
+    if (acc == FIFO_O_RDONLY || acc == FIFO_O_RDWR) p->readers_open++;
+    if (acc == FIFO_O_WRONLY || acc == FIFO_O_RDWR) p->writers_open++;
+    spin_unlock_irqrestore(&p->lock, pf);
+
+    file_t *f = vfs_file_alloc();
+    if (!f) {
+        file_t dummy;
+        dummy.private_data = nf;
+        if (acc == FIFO_O_RDONLY) fifo_close_rd(&dummy);
+        else if (acc == FIFO_O_WRONLY) fifo_close_wr(&dummy);
+        else fifo_close_rw(&dummy);
+        return -ENOMEM;
+    }
+    f->fops = (acc == FIFO_O_RDONLY) ? &fifo_rd_fops :
+              (acc == FIFO_O_WRONLY) ? &fifo_wr_fops : &fifo_rw_fops;
+    f->private_data = nf;
+    f->ref_count = 1;
+    f->mount_idx = -1;
+    f->flags = open_flags;
+    strncpy(f->path, canon_path, sizeof(f->path) - 1);
+    f->path[sizeof(f->path) - 1] = 0;
+
+    int fd = fd_alloc(f);
+    if (fd < 0) {
+        vfs_file_release(f);
+        return -EMFILE;
+    }
+    return fd;
+}
+
+int fifo_unlink(const char *canon_path) {
+    if (!canon_path) return -ENOENT;
+    pipe_t *free_p = NULL;
+    bool found = false;
+    u64 fl = spin_lock_irqsave(&g_fifo_lock);
+    for (int i = 0; i < MAX_NAMED_FIFOS; i++) {
+        if (g_fifos[i].used && !g_fifos[i].unlinked && strcmp(g_fifos[i].path, canon_path) == 0) {
+            found = true;
+            g_fifos[i].unlinked = true;
+            if (g_fifos[i].refs == 0) {
+                free_p = g_fifos[i].pipe;
+                memset(&g_fifos[i], 0, sizeof(g_fifos[i]));
+            }
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_fifo_lock, fl);
+    if (free_p) pipe_free_obj(free_p);
+    return found ? 0 : -ENOENT;
+}

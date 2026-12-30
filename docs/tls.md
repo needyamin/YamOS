@@ -94,7 +94,7 @@ still runs (the machine must stay reachable) but logs
 make verify-tls          # inside the build container
 ```
 
-`scripts/tls_probe.sh` boots with `hostfwd=tcp::2323-:2323`, drives a real
+`scripts/probes/security/tls_console_probe.sh` boots with `hostfwd=tcp::2323-:2323`, drives a real
 `openssl s_client` handshake against the built certificate, and asserts five
 things: the peer verifies, the subject is the expected one, a TLS 1.3 suite is
 negotiated, the console answers `ver` through the tunnel, and a plaintext client

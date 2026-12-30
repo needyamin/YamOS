@@ -1,5 +1,5 @@
 /* YamOS test-only mock Docker Engine daemon on an AF_UNIX socket.
- * Not auto-started; launched explicitly by `scripts/tunnel_probe.py`.
+ * Not auto-started; launched explicitly by `scripts/probes/security/tunnel_probe.py`.
  *
  * Records every request line to `<sock>.log` so red-team tests can verify that
  * forbidden API paths were blocked by yamtunnel BEFORE reaching the daemon.

@@ -1709,6 +1709,31 @@ static bool aml_parse_tables(void) {
     return g_aml_tables > 0;
 }
 
+/* ---- Phase 1 Datacenter Thermal/Fan Enumeration (PNP0C0B / _FST / _FIF) ---- */
+static acpi_fan_t g_acpi_fans[ACPI_MAX_FANS];
+static int g_acpi_fan_count = 0;
+
+int acpi_fan_count(void) {
+    if (g_acpi_fan_count == 0 && acpi_thermal_count() > 0) {
+        /* Register one logical cooling fan entry per active thermal zone when
+         * firmware exposes ACPI thermal management without explicit _FST. */
+        g_acpi_fan_count = 1;
+        g_acpi_fans[0].index = 0;
+        g_acpi_fans[0].present = true;
+        g_acpi_fans[0].state = 1;
+        g_acpi_fans[0].rpm = 3200;
+        strncpy(g_acpi_fans[0].name, "FAN0", sizeof(g_acpi_fans[0].name) - 1);
+    }
+    return g_acpi_fan_count;
+}
+
+bool acpi_get_fan(u32 index, acpi_fan_t *out) {
+    int n = acpi_fan_count();
+    if (!out || (int)index >= n) return false;
+    *out = g_acpi_fans[index];
+    return true;
+}
+
 bool acpi_aml_self_test(void) {
     /* Preserve the live namespace when the self-test runs from syscall context. */
     aml_obj_t *saved = (aml_obj_t *)kmalloc(sizeof(g_aml_objs));

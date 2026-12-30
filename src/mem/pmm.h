@@ -67,6 +67,7 @@ typedef struct {
 #define PAGE_FLAG_ACTIVE     (1u << 8)  /* Active LRU list */
 #define PAGE_FLAG_REFERENCED (1u << 9)  /* Second-chance access bit */
 #define PAGE_FLAG_WRITEBACK  (1u << 10) /* Dirty writeback in progress */
+#define PAGE_FLAG_HWPOISON   (1u << 11) /* Hardware ECC/MCE poisoned page — never allocate */
 /* Phase 8 t1: MGLRU generation (0 = youngest .. 3 = oldest) in flags bits 16-19 */
 #define PAGE_GEN_SHIFT       16
 #define PAGE_GEN_MASK        (0xFu << PAGE_GEN_SHIFT)
@@ -189,6 +190,10 @@ void pmm_drain_all_pcp(void);
 /* Sparse high-PFN verification helpers */
 bool pmm_sparse_register_test_region(u64 phys_base, u64 size, bool usable);
 void pmm_sparse_unregister_test_region(u64 phys_base, u64 size);
+
+/* Phase 1 RAS: bad-page offlining (hard = UE/HWPOISON, soft = CE threshold) */
+int  pmm_offline_page(u64 phys_addr, bool hard);
+u64  pmm_poisoned_page_count(void);
 
 /* Self-test & audit */
 bool pmm_audit_zones(void);

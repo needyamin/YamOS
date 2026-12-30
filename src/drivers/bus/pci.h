@@ -69,6 +69,7 @@ u16 pci_read_16(u8 bus, u8 slot, u8 func, u8 offset);
 u8  pci_read_8(u8 bus, u8 slot, u8 func, u8 offset);
 void pci_write_32(u8 bus, u8 slot, u8 func, u8 offset, u32 value);
 void pci_write_16(u8 bus, u8 slot, u8 func, u8 offset, u16 value);
+void pci_write_8(u8 bus, u8 slot, u8 func, u8 offset, u8 value);
 
 /* Extended PCIe configuration space access (0..4095 via ECAM when available) */
 bool pci_ecam_active(void);
@@ -78,6 +79,7 @@ u16  pci_read_ext_16(u8 bus, u8 slot, u8 func, u16 offset);
 u8   pci_read_ext_8(u8 bus, u8 slot, u8 func, u16 offset);
 void pci_write_ext_32(u8 bus, u8 slot, u8 func, u16 offset, u32 value);
 void pci_write_ext_16(u8 bus, u8 slot, u8 func, u16 offset, u16 value);
+void pci_write_ext_8(u8 bus, u8 slot, u8 func, u16 offset, u8 value);
 u16  pci_find_ext_capability(pci_device_t *dev, u16 cap_id);
 
 /* Device enablement helpers used by real drivers */
@@ -98,6 +100,22 @@ bool pci_has_msix(pci_device_t *dev);
 u16  pci_msix_table_size(pci_device_t *dev);
 bool pci_enable_msix(pci_device_t *dev, u16 count, const u8 *vectors, const u32 *lapic_ids);
 bool pci_enable_msi(pci_device_t *dev, u8 vector, u32 lapic_id);
+
+/* SR-IOV (PCIe Extended Capability 0x0010) */
+typedef struct {
+    u16 cap_off;
+    u16 total_vfs;
+    u16 initial_vfs;
+    u16 num_vfs;
+    u16 vf_offset;
+    u16 vf_stride;
+    u16 vf_device_id;
+    bool enabled;
+} pci_sriov_info_t;
+
+bool pci_sriov_query(pci_device_t *dev, pci_sriov_info_t *out);
+int  pci_sriov_enable(pci_device_t *dev, u16 num_vfs);
+int  pci_sriov_disable(pci_device_t *dev);
 
 /* BAR decoder. Returns false when the BAR is absent or invalid. */
 bool pci_read_bar(pci_device_t *dev, u8 bar_index, pci_bar_t *out);

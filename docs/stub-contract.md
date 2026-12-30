@@ -12,8 +12,8 @@ documented compatibility no-ops (listed separately below) return `0`.
 
 ## Kernel Syscalls (`src/kernel/api/syscall.h`, `src/cpu/syscall.c`)
 
-`SYS_MAX = 169` (`0..168`): `147` implemented syscall handlers, `4` explicit
-`-ENOSYS` entries, and `18` reserved/retired slots (`0`, `20–23`, `35–39`,
+`SYS_MAX = 177` (`0..176`): `154` implemented syscall handlers, `4` explicit
+`-ENOSYS` entries, and `19` reserved/retired slots (`0`, `20–23`, `35–39`,
 `48–55`, `59`, `167`). Unknown numbers hit `default: return -ENOSYS;`.
 
 Seven implemented syscalls occupy the `152..158` range:
@@ -24,6 +24,10 @@ Nine implemented syscalls occupy the `159..168` range:
 `SYS_SWAP_CTL` (`162`), `SYS_BUS_CTL` (`163`), `SYS_ACPI_CTL` (`164`),
 `SYS_EXT4_CTL` (`165`), `SYS_METRICS_CTL` (`166`), and `SYS_INSTALLER_CTL` (`168`)
 (slot `167` reserved; all dispatched in `src/cpu/syscall.c`).
+`SYS_GUEST_CTL` occupies `169`. Seven implemented syscalls occupy `170..176`:
+`SYS_CLOCK_SETTIME` (`170`), `SYS_STATVFS` (`171`), `SYS_UTIMENSAT` (`172`),
+`SYS_MKFIFO` (`173`), `SYS_WAITID` (`174`), `SYS_COPY_FILE_RANGE` (`175`), and
+`SYS_SPLICE` (`176`).
 
 | Syscall / Location | Current Return | Errno | Classification | Status / Scope |
 | --- | --- | --- | --- | --- |
@@ -44,9 +48,10 @@ Verified on every boot by `syscall_abi_selftest()` (`[ABI] Syscall -ENOSYS contr
 
 ## Userspace libc (`src/os/lib/libc/`)
 
-| File | Symbol | Current Return | Errno | Classification | Status / Scope |
-| --- | --- | --- | --- | --- | --- |
-| `src/os/lib/libc/time.c:63` | `clock_settime()` | `-1` | `ENOSYS` | Stub | Post-1.0 privileged RTC/NTP |
+No active libc syscall stubs remain in this inventory.
+`clock_settime()` and `adjtimex()` (`src/os/lib/libc/time.c`) are wired to
+`SYS_CLOCK_SETTIME` (`170`) with `uid == 0` + `YAM_CAP_TIME` enforcement and
+audit logging (`CLOCK_SET_OK`, `CLOCK_SET_DENY`, `NTP_DRIFT_ALERT`).
 
 `system()` and `popen()` are implemented via `/bin/ysh -c` using
 `fork`/`execve`/`waitpid`; they are no longer stubs.
@@ -55,21 +60,20 @@ Verified on every boot by `syscall_abi_selftest()` (`[ABI] Syscall -ENOSYS contr
 
 | File | Symbol | Current Return | Errno | Classification | Status / Scope |
 | --- | --- | --- | --- | --- | --- |
-| `src/os/lib/pal/yam_pal_net.c` | `waitid()` | `-1` | `ENOSYS` | Stub | Post-1.0 full `siginfo_t` wait ABI |
 | `src/os/lib/pal/yam_pal_net.c` | `dlopen()`, `dlsym()`, `dlclose()` | `NULL` / `-1` | `ENOSYS` | PAL fallback only; overridden by strong `ld-yamos.so` `dlopen`/`dlsym`/`dlclose` | Overridden by dynamic linker runtime `dlopen` |
-| `src/os/lib/pal/yam_pal_vfs.c` | `mkfifo()` | `-1` | `ENOSYS` | Stub | Post-1.0 POSIX FIFO |
-| `src/os/lib/pal/yam_pal_vfs.c` | `copy_file_range()`, `splice()` | `-1` | `ENOSYS` | Stub | Post-1.0 zero-copy VFS |
 | `src/os/lib/pal/yam_pal_thread.c` | `syscall(LINUX_SYS_statx / unknown)` | `-1` | `ENOSYS` | Stub (Rust `std` syscall wrapper) | Post-1.0 Rust `std` statx |
 
-Implemented and no longer stubs: `inotify_init1()`/`inotify_init()`/
-`inotify_add_watch()`/`inotify_rm_watch()`, `pidfd_open()`/`pidfd_send_signal()`/
-`pidfd_getpid()`, `posix_spawn()`/`posix_spawnp()`/`pidfd_spawn()`/`pidfd_spawnp()`,
+Implemented and no longer stubs (`src/os/lib/pal/yam_pal_vfs.c`,
+`src/os/lib/pal/yam_pal_net.c`): `statvfs()`, `futimens()`, `utimensat()`,
+`mkfifo()`, `waitid()`, `copy_file_range()`, `splice()`,
+`inotify_init1()`/`inotify_init()`/`inotify_add_watch()`/`inotify_rm_watch()`,
+`pidfd_open()`/`pidfd_send_signal()`/`pidfd_getpid()`,
+`posix_spawn()`/`posix_spawnp()`/`pidfd_spawn()`/`pidfd_spawnp()`,
 `posix_spawn_file_actions_addopen/_addclose/_adddup2/_addchdir/_addchdir_np()`,
 `posix_openpt()`/`grantpt()`/`unlockpt()`/`ptsname()`/`ptsname_r()`,
 `tcgetattr()`/`tcsetattr()`/`tcgetpgrp()`/`tcsetpgrp()`, `setpgid()`/`getpgrp()`/
-`getpgid()`/`setsid()`/`getsid()`, `fork()`/`waitpid()`/`execvp()`/`kill()`
-(`src/os/lib/pal/yam_pal_net.c`), and `ioctl()` termios/winsize routing
-(`src/os/lib/pal/yam_pal_vfs.c`).
+`getpgid()`/`setsid()`/`getsid()`, `fork()`/`waitpid()`/`execvp()`/`kill()`,
+and `ioctl()` termios/winsize routing.
 
 ## Intentional Compatibility No-Op Shims
 
@@ -80,5 +84,3 @@ runtimes stay link- and boot-compatible until full kernel support lands:
 | --- | --- | --- | --- |
 | `src/os/lib/libc/stdlib.c` | `atexit()` | `0` | Process exit runs kernel FD/MM teardown directly |
 | `src/os/lib/pal/yam_pal_net.c` | `posix_spawnattr_*()`, `posix_spawn_file_actions_{init,destroy,adddup2,addopen,addclose,addchdir}()` | `0` | Attribute/action setup helpers backed by real `posix_spawn()`/`posix_spawnp()` |
-| `src/os/lib/pal/yam_pal_vfs.c` | `futimens()`, `utimensat()` | `0` | Timestamp updates ignored by FAT32/RAMFS shims |
-| `src/os/lib/pal/yam_pal_vfs.c` | `statvfs()` | `0` (zeroed struct) | Allows Rust `std` / SQLite probes without crashing |

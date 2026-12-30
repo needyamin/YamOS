@@ -24,6 +24,14 @@ static const yam_feature_info_t g_features[YAM_FEAT_COUNT] = {
     ((1ULL << YAM_FEAT_DEV_ARCHIVE) | (1ULL << YAM_FEAT_DEV_EDITOR) | \
      (1ULL << YAM_FEAT_DEV_COREUTILS) | (1ULL << YAM_FEAT_DEV_DNS_LOOKUP))
 
+#define YAM_FEAT_STAGING_MASK \
+    (YAM_FEAT_LOCKDOWN_MASK | (1ULL << YAM_FEAT_DEV_GIT) | \
+     (1ULL << YAM_FEAT_DEV_HTTP_CLIENT))
+
+#define YAM_FEAT_AIRGAP_DEV_MASK \
+    ((1ULL << YAM_FEAT_DEV_ARCHIVE) | (1ULL << YAM_FEAT_DEV_EDITOR) | \
+     (1ULL << YAM_FEAT_DEV_COREUTILS) | (1ULL << YAM_FEAT_DEV_GIT))
+
 #define YAM_FEAT_DEVMODE_MASK ((1ULL << YAM_FEAT_COUNT) - 1ULL)
 
 static volatile u64 g_feature_mask = YAM_FEAT_LOCKDOWN_MASK;
@@ -142,6 +150,8 @@ const yam_feature_info_t *feature_policy_info(yam_feature_id_t id) {
 const char *feature_policy_preset_name(void) {
     u64 m = feature_policy_get_mask();
     if (m == YAM_FEAT_LOCKDOWN_MASK) return "production";
+    if (m == YAM_FEAT_STAGING_MASK) return "staging";
+    if (m == YAM_FEAT_AIRGAP_DEV_MASK) return "airgap_dev";
     if (m == YAM_FEAT_DEVMODE_MASK) return "developer";
     return "custom";
 }
@@ -165,6 +175,10 @@ int feature_policy_apply_preset(const char *preset, u64 actor_pid, u32 actor_uid
     u64 mask = 0;
     if (strcmp(preset, "production") == 0) {
         mask = YAM_FEAT_LOCKDOWN_MASK;
+    } else if (strcmp(preset, "staging") == 0) {
+        mask = YAM_FEAT_STAGING_MASK;
+    } else if (strcmp(preset, "airgap_dev") == 0) {
+        mask = YAM_FEAT_AIRGAP_DEV_MASK;
     } else if (strcmp(preset, "developer") == 0) {
         mask = YAM_FEAT_DEVMODE_MASK;
     } else {

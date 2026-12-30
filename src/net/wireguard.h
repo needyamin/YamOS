@@ -10,6 +10,7 @@
 #include "net.h"
 
 #define YAM_WG_FLAG_OUTBOUND_ONLY 0x1u
+#define YAM_WG_FLAG_PQC_REQUIRED  0x2u
 
 void wireguard_init(void);
 void wireguard_poll(void);
@@ -26,6 +27,7 @@ int  wireguard_ctl_add_peer(const u8 pubkey[32], const u8 psk[32],
                             u32 endpoint_ip, u16 endpoint_port, u32 keepalive_s);
 int  wireguard_ctl_handshake(const u8 pubkey[32], u64 *out_local_idx,
                              u64 *out_remote_idx);
+int  wireguard_ctl_rekey(const u8 pubkey[32]);
 int  wireguard_ctl_peer_status(const u8 pubkey[32]);
 u64  wireguard_ctl_peer_last_hs_age(const u8 pubkey[32]);
 void wireguard_ctl_stats(u64 *enabled, u64 *peers, u64 *tx_pkts, u64 *rx_pkts,
@@ -33,5 +35,6 @@ void wireguard_ctl_stats(u64 *enabled, u64 *peers, u64 *tx_pkts, u64 *rx_pkts,
                          u64 *handshakes);
 int  wireguard_selftest(u64 *out_mask, u64 *out_x25519, u64 *out_blake2s,
                         u64 *out_hs, u64 *out_transport, u64 *out_replay);
+int  wireguard_pqc_hybrid_selftest(void);
 
 #endif

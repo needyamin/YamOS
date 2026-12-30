@@ -10,8 +10,20 @@
 #include "../../cpu/apic.h"
 #include "../../cpu/cpuid.h"
 #include "../../drivers/crypto/virtio_rng.h"
+#include "../../drivers/block/nvme.h"
+#include "../../drivers/block/ahci.h"
+#include "../../drivers/block/megaraid_sas.h"
+#include "../../drivers/block/mpt3sas.h"
+#include "../../drivers/block/nvme_tcp.h"
+#include "../../drivers/bmc/ipmi.h"
+#include "../../drivers/watchdog/wdt.h"
+#include "../../arch/x86_64/acpi.h"
+#include "../../arch/x86_64/ras.h"
+#include "../../arch/x86_64/ucode.h"
 #include "../../fs/vfs.h"
 #include "../../net/net.h"
+#include "../../net/mbuf.h"
+#include "../../net/fabric.h"
 #include "../../mem/pmm.h"
 #include "../../mem/heap.h"
 #include "../../mem/slab.h"
@@ -21,6 +33,9 @@
 #include "../../sched/cgroup.h"
 #include "../../ipc/pipe.h"
 #include "../../nexus/graph.h"
+#include "../../nexus/mac.h"
+#include "../../security/audit.h"
+#include "../../arch/x86_64/security.h"
 #include "../../cpu/idt.h"
 #include "../bin/service_manager.h"
 #include <nexus/types.h>
@@ -36,13 +51,19 @@ extern void  devfs_rng_get_stats(u64 *reseeds, u64 *virtio_b, u64 *rdrand_b, u64
 static isize procfs_cpuinfo(void *buf, usize count) {
     char tmp[512];
     u32 ncpus = smp_cpu_count();
+    ucode_info_t ui;
+    memset(&ui, 0, sizeof(ui));
+    ucode_get_info(&ui);
     int len = ksnprintf(tmp, sizeof(tmp),
         "processor\t: 0-%u\n"
-        "vendor_id\t: YamKernel x86_64\n"
+        "vendor_id\t: %s\n"
         "cpu cores\t: %u\n"
         "architecture\t: x86_64\n"
-        "flags\t\t: sse sse2 avx avx2 xsave nx lm\n",
-        ncpus > 0 ? (ncpus - 1) : 0, ncpus);
+        "microcode\t: 0x%x\n"
+        "flags\t\t: sse sse2 avx avx2 xsave nx lm mce mca\n",
+        ncpus > 0 ? (ncpus - 1) : 0,
+        ui.vendor[0] ? ui.vendor : "YamKernel x86_64",
+        ncpus, ui.current_rev);
     if (len < 0) len = 0;
     if ((usize)len > count) len = (int)count;
     memcpy(buf, tmp, (usize)len);
@@ -260,6 +281,16 @@ static isize procfs_timer_stats(void *buf, usize count) {
         if (m <= 0) break;
         pos += m;
     }
+    u32 nsync = 0, nstrat = 16, nleap = 3;
+    i64 noff = 0, nppm = 0;
+    u64 ndrift = 0;
+    clock_ntp_get_state(&nsync, &nstrat, &noff, &nppm, &nleap, &ndrift);
+    if ((usize)pos + 128 < sizeof(tmp)) {
+        int m = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "ntp_synced=%u ntp_stratum=%u ntp_offset_us=%ld ntp_slew_ppm=%ld ntp_leap=%u ntp_drift_alerts=%lu\n",
+            nsync, nstrat, (long)noff, (long)nppm, nleap, (unsigned long)ndrift);
+        if (m > 0) pos += m;
+    }
     if ((usize)pos > count) pos = (int)count;
     memcpy(buf, tmp, (usize)pos);
     return pos;
@@ -399,6 +430,149 @@ static isize procfs_services(void *buf, usize count) {
     return pos;
 }
 
+static isize procfs_ras(void *buf, usize count) {
+    char tmp[768];
+    ras_stats_t rs;
+    ras_get_stats(&rs);
+    int len = ksnprintf(tmp, sizeof(tmp),
+        "mce_supported=%u mca_supported=%u banks=%u mce_total=%lu "
+        "edac_ce=%lu edac_ue=%lu pages_offlined=%lu last_poison_phys=0x%lx "
+        "aer_devices=%u aer_corr=%lu aer_uncorr=%lu aer_resets=%lu\n",
+        rs.mce_supported ? 1u : 0u, rs.mca_supported ? 1u : 0u, rs.bank_count,
+        (unsigned long)rs.mce_total, (unsigned long)rs.edac_ce_count,
+        (unsigned long)rs.edac_ue_count, (unsigned long)rs.pages_offlined,
+        (unsigned long)rs.last_poison_phys, rs.aer_devices,
+        (unsigned long)rs.aer_correctable, (unsigned long)rs.aer_uncorrectable,
+        (unsigned long)rs.aer_resets);
+    if (len < 0) len = 0;
+    if ((usize)len > count) len = (int)count;
+    memcpy(buf, tmp, (usize)len);
+    return len;
+}
+
+static isize procfs_bmc(void *buf, usize count) {
+    char tmp[512];
+    ipmi_info_t bi;
+    ipmi_get_info(&bi);
+    int len = ksnprintf(tmp, sizeof(tmp),
+        "present=%u io_base=0x%x dev_id=0x%02x fw=%u.%02x ipmi=%u.%u "
+        "self_test=0x%02x wdt_active=%u\n",
+        bi.present ? 1u : 0u, bi.io_base, bi.device_id,
+        bi.fw_major, bi.fw_minor,
+        (bi.ipmi_ver & 0x0Fu), (bi.ipmi_ver >> 4) & 0x0Fu,
+        bi.self_test_result, bi.wdt_active ? 1u : 0u);
+    if (len < 0) len = 0;
+    if ((usize)len > count) len = (int)count;
+    memcpy(buf, tmp, (usize)len);
+    return len;
+}
+
+static isize procfs_watchdog(void *buf, usize count) {
+    char tmp[256];
+    wdt_info_t wi;
+    wdt_get_info(&wi);
+    int len = ksnprintf(tmp, sizeof(tmp),
+        "present=%u armed=%u backend=%s timeout_sec=%u pets=%lu\n",
+        wi.present ? 1u : 0u, wi.armed ? 1u : 0u,
+        wi.backend[0] ? wi.backend : "none",
+        wi.timeout_sec, (unsigned long)wi.pets);
+    if (len < 0) len = 0;
+    if ((usize)len > count) len = (int)count;
+    memcpy(buf, tmp, (usize)len);
+    return len;
+}
+
+static isize procfs_thermal(void *buf, usize count) {
+    char tmp[512];
+    int pos = 0;
+    int tc = acpi_thermal_count();
+    for (int i = 0; i < tc && (usize)pos + 96 < sizeof(tmp); i++) {
+        acpi_sensor_t s;
+        if (!acpi_get_thermal((u32)i, &s)) continue;
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+                          "zone=%s temp_mc=%d crit_mc=%d\n",
+                          s.name, s.temp_mc, s.critical_mc);
+        if (w > 0) pos += w;
+    }
+    int fc = acpi_fan_count();
+    for (int i = 0; i < fc && (usize)pos + 64 < sizeof(tmp); i++) {
+        acpi_fan_t f;
+        if (!acpi_get_fan((u32)i, &f)) continue;
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+                          "fan=%s state=%u rpm=%u\n",
+                          f.name, f.state, f.rpm);
+        if (w > 0) pos += w;
+    }
+    if (pos == 0) {
+        pos = ksnprintf(tmp, sizeof(tmp), "zones=0 fans=0\n");
+    }
+    if (pos < 0) pos = 0;
+    if ((usize)pos > count) pos = (int)count;
+    memcpy(buf, tmp, (usize)pos);
+    return pos;
+}
+
+static isize procfs_storage_health(void *buf, usize count) {
+    char tmp[2048];
+    int pos = 0;
+    u32 n_nvme = nvme_controller_count();
+    for (u32 i = 0; i < n_nvme && (usize)pos + 160 < sizeof(tmp); i++) {
+        nvme_smart_t sm;
+        memset(&sm, 0, sizeof(sm));
+        (void)nvme_get_smart(i, &sm);
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "nvme%u online=%u ns=%u queues=%u irqs=%lu vwc=%u smart=%u "
+            "temp_c=%d spare=%u%% wear=%u%% crit=0x%02x media_err=%lu\n",
+            i, nvme_ctrl_online(i) ? 1u : 0u, nvme_namespace_count(i),
+            nvme_queue_count(i), (unsigned long)nvme_irq_count(i),
+            nvme_ctrl_has_vwc(i) ? 1u : 0u, sm.valid,
+            (int)sm.temp_c, (unsigned)sm.avail_spare, (unsigned)sm.percent_used,
+            sm.critical_warning, (unsigned long)sm.media_errors);
+        if (w > 0) pos += w;
+    }
+    u32 n_ahci = ahci_port_info_count();
+    for (u32 i = 0; i < n_ahci && (usize)pos + 128 < sizeof(tmp); i++) {
+        ahci_port_info_t pi;
+        if (!ahci_port_info_at(i, &pi)) continue;
+        ahci_smart_t sm;
+        memset(&sm, 0, sizeof(sm));
+        (void)ahci_get_smart(i, &sm);
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "%s online=%u ncq=%u depth=%u smart=%s temp_c=%d io=%lu err=%lu\n",
+            pi.dev_name, pi.online, pi.ncq_enabled, pi.ncq_depth,
+            sm.valid ? (sm.health_ok ? "OK" : "FAIL") : "N/A",
+            (int)sm.temp_c, (unsigned long)pi.io_count, (unsigned long)pi.errors);
+        if (w > 0) pos += w;
+    }
+    u32 n_mr = megaraid_ld_count();
+    for (u32 i = 0; i < n_mr && (usize)pos + 96 < sizeof(tmp); i++) {
+        char nm[32]; u32 fw = 0; u64 ok = 0, er = 0;
+        if (!megaraid_get_info(i, nm, sizeof(nm), &fw, &ok, &er)) continue;
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "%s kind=megaraid fw=0x%x io=%lu err=%lu\n",
+            nm, fw, (unsigned long)ok, (unsigned long)er);
+        if (w > 0) pos += w;
+    }
+    u32 n_mpt = mpt3sas_device_count();
+    for (u32 i = 0; i < n_mpt && (usize)pos + 96 < sizeof(tmp); i++) {
+        char nm[32]; u16 did = 0; u64 ok = 0, er = 0;
+        if (!mpt3sas_get_info(i, nm, sizeof(nm), &did, &ok, &er)) continue;
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "%s kind=mpt3sas dev=0x%04x io=%lu err=%lu\n",
+            nm, did, (unsigned long)ok, (unsigned long)er);
+        if (w > 0) pos += w;
+    }
+    if ((usize)pos + 64 < sizeof(tmp)) {
+        int w = ksnprintf(tmp + pos, sizeof(tmp) - (usize)pos,
+            "nvme_tcp_sessions=%u\n", nvme_tcp_session_count());
+        if (w > 0) pos += w;
+    }
+    if (pos < 0) pos = 0;
+    if ((usize)pos > count) pos = (int)count;
+    memcpy(buf, tmp, (usize)pos);
+    return pos;
+}
+
 isize procfs_read(const char *path, void *buf, usize count) {
     if (!path || !buf) return -1;
     if (path[0] == '/') path++;
@@ -416,9 +590,71 @@ isize procfs_read(const char *path, void *buf, usize count) {
     if (strcmp(path, "services") == 0) return procfs_services(buf, count);
     if (strcmp(path, "kstats")   == 0) return procfs_kstats(buf, count);
     if (strcmp(path, "metrics")  == 0) return procfs_metrics(buf, count);
+    if (strcmp(path, "ras")      == 0) return procfs_ras(buf, count);
+    if (strcmp(path, "bmc")      == 0) return procfs_bmc(buf, count);
+    if (strcmp(path, "watchdog") == 0) return procfs_watchdog(buf, count);
+    if (strcmp(path, "thermal")  == 0) return procfs_thermal(buf, count);
+    if (strcmp(path, "storage_health") == 0) return procfs_storage_health(buf, count);
+    if (strcmp(path, "net_datapath") == 0) {
+        net_datapath_stats_t ds;
+        net_datapath_get_stats(&ds);
+        net_fabric_stats_t fs;
+        net_fabric_get_stats(&fs);
+        char tmp[1024];
+        int n = ksnprintf(tmp, sizeof(tmp),
+            "pool_cap=%u pool_used=%u max_mtu=%u rx_allocs=%lu rx_frees=%lu alloc_fails=%lu\n"
+            "rps_enqueued=%lu rps_drained=%lu rps_drops=%lu backpressure_drops=%lu\n"
+            "gso_segs=%lu gro_merges=%lu jumbo_frames=%lu csum_tx=%lu csum_rx=%lu\n"
+            "vrfs=%u bonds=%u pbr=%u ecmp=%u cross_vrf_drops=%lu lacp_tx=%lu lacp_rx=%lu "
+            "bond_failovers=%lu rstp_tx=%lu rstp_rx=%lu qinq_tx=%lu qinq_rx=%lu pbr_hits=%lu ecmp_hits=%lu\n",
+            ds.pool_cap, ds.pool_used, ds.max_mtu,
+            (unsigned long)ds.rx_allocs, (unsigned long)ds.rx_frees, (unsigned long)ds.alloc_fails,
+            (unsigned long)ds.rps_enqueued, (unsigned long)ds.rps_drained, (unsigned long)ds.rps_drops,
+            (unsigned long)ds.backpressure_drops,
+            (unsigned long)ds.gso_segs, (unsigned long)ds.gro_merges, (unsigned long)ds.jumbo_frames,
+            (unsigned long)ds.csum_offload_tx, (unsigned long)ds.csum_offload_rx,
+            fs.vrf_count, fs.bond_count, fs.pbr_count, fs.ecmp_count,
+            (unsigned long)fs.cross_vrf_drops, (unsigned long)fs.lacp_tx, (unsigned long)fs.lacp_rx,
+            (unsigned long)fs.bond_failovers, (unsigned long)fs.rstp_bpdu_tx, (unsigned long)fs.rstp_bpdu_rx,
+            (unsigned long)fs.qinq_tx, (unsigned long)fs.qinq_rx,
+            (unsigned long)fs.pbr_hits, (unsigned long)fs.ecmp_hits);
+        if (n < 0) n = 0;
+        if ((usize)n > count) n = (int)count;
+        memcpy(buf, tmp, (usize)n);
+        return n;
+    }
     if (strcmp(path, "pressure/cpu")    == 0) return procfs_pressure(PSI_KIND_CPU, buf, count);
     if (strcmp(path, "pressure/memory") == 0) return procfs_pressure(PSI_KIND_MEMORY, buf, count);
     if (strcmp(path, "pressure/io")     == 0) return procfs_pressure(PSI_KIND_IO, buf, count);
+    if (strcmp(path, "mac_policy") == 0) {
+        char tmp[512];
+        usize n = mac_format_proc(tmp, sizeof(tmp));
+        if (n > count) n = count;
+        memcpy(buf, tmp, n);
+        return (isize)n;
+    }
+    if (strcmp(path, "audit_merkle") == 0) {
+        char tmp[512];
+        usize n = audit_format_merkle_proc(tmp, sizeof(tmp));
+        if (n > count) n = count;
+        memcpy(buf, tmp, n);
+        return (isize)n;
+    }
+    if (strcmp(path, "sec_hardening") == 0) {
+        char tmp[512];
+        usize n = security_format_proc(tmp, sizeof(tmp));
+        if (n > count) n = count;
+        memcpy(buf, tmp, n);
+        return (isize)n;
+    }
+    if (strcmp(path, "yamfs_pools") == 0) {
+        extern usize vfs_format_yamfs_pools_proc(char *buf, usize cap);
+        char tmp[512];
+        usize n = vfs_format_yamfs_pools_proc(tmp, sizeof(tmp));
+        if (n > count) n = count;
+        memcpy(buf, tmp, n);
+        return (isize)n;
+    }
     return -1;
 }
 

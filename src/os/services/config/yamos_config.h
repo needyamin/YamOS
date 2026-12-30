@@ -25,7 +25,9 @@
 #define YAM_CFG_SHADOW    "/etc/yamos/shadow"
 #define YAM_CFG_SERVICES  "/etc/yamos/services.conf"
 #define YAM_CFG_NET       "/etc/yamos/net.conf"
+#define YAM_CFG_NODE      "/etc/yamos/node.conf"
 #define YAM_CFG_TEST_SEED "/etc/yamos/test-seed"
+#define YAM_CFG_SCHEMA_V1 "# schema=yamos.config/v1\n"
 
 #define YAM_ACCOUNT_NAME_MAX 32
 #define YAM_ACCOUNT_HOME_MAX 96
@@ -85,3 +87,14 @@ typedef struct {
  * which case the caller should fall back to DHCP. */
 bool yam_net_cfg_load(yam_net_cfg_t *out);
 bool yam_net_cfg_save(const yam_net_cfg_t *cfg);
+
+/* ---- Node identity configuration (/etc/yamos/node.conf) ---- */
+typedef struct {
+    char node_id[64];
+    char cluster_domain[96];
+    char role[32];
+} yam_node_cfg_t;
+
+bool yam_node_cfg_load(yam_node_cfg_t *out);
+bool yam_node_cfg_save(const yam_node_cfg_t *cfg);
+bool yam_cfg_valid_schema(const char *buf, usize len);

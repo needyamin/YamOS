@@ -19,7 +19,7 @@ contract for the three 1.1 features before any of them ships:
 
 Security is not a doc-only promise here. The invariants below are checked mechanically:
 
-- `make verify-phase0` (`scripts/phase0_security_probe.py`) runs on every `make verify-security`
+- `make verify-phase0` (`scripts/probes/security/security_baseline_probe.py`) runs on every `make verify-security`
   and fails if any profile mapping, default-off rule or admin hardening invariant is missing.
 - `make verify-security` (Phase 8 red-team gate) boots QEMU and exercises the admin API,
   seccomp profiles, capability attenuation and the audit chain live.

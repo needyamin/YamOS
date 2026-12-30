@@ -1,0 +1,5 @@
+# Malformed TLS 1.2/1.3 record framing corpus
+16030300050100000100
+170303ffffdeadbeef
+15030100020228
+1603040000

@@ -28,6 +28,10 @@
 #include "drivers/block/block.h"
 #include "drivers/block/zram.h"
 #include "drivers/block/ahci.h"
+#include "drivers/block/nvme.h"
+#include "drivers/bmc/ipmi.h"
+#include "drivers/watchdog/wdt.h"
+#include "arch/x86_64/ras.h"
 #include "drivers/usb/xhci.h"
 #include "cpu/acpi.h"
 #include "drivers/bus/i2c.h"
@@ -58,6 +62,7 @@
 #include "mem/heap.h"
 #include "security/keyring.h"
 #include "security/seccomp.h"
+#include "nexus/mac.h"
 #include "security/audit.h"
 #include "drivers/crypto/tpm2.h"
 #include "drivers/video/framebuffer.h"
@@ -652,6 +657,122 @@ static i64 sys_waitpid_user(i64 pid, u64 ustatus, u32 options) {
     if (waited <= 0) return waited;
     if (ustatus && copy_to_user(ustatus, &kstatus, sizeof(kstatus)) < 0) return -1;
     return waited;
+}
+
+static i64 sys_waitid_user(int idtype, u64 id, u64 uinfo, u32 options) {
+    yam_waitid_info_t kinfo;
+    memset(&kinfo, 0, sizeof(kinfo));
+    i64 rc = sched_waitid(idtype, id, uinfo ? &kinfo : NULL, options);
+    if (rc < 0) return rc;
+    if (uinfo && copy_to_user(uinfo, &kinfo, sizeof(kinfo)) < 0) return -14;
+    return 0;
+}
+
+static i64 sys_clock_settime_user(int clk_id, u64 uarg, u32 op) {
+    task_t *cur = sched_current();
+    u64 pid = cur ? cur->id : 0ULL;
+    u32 uid = cur ? cur->uid : 0u;
+
+    if (op == YAM_CLOCK_GET_ADJTIMEX) {
+        if (!uarg) return -EINVAL;
+        yam_timex_t tx;
+        memset(&tx, 0, sizeof(tx));
+        u32 synced = 0, stratum = 16, leap = 0;
+        i64 offset_us = 0, slew_ppm = 0;
+        u64 alerts = 0;
+        clock_ntp_get_state(&synced, &stratum, &offset_us, &slew_ppm, &leap, &alerts);
+        tx.synced = synced;
+        tx.stratum = stratum;
+        tx.offset_ns = offset_us * 1000LL;
+        tx.freq_ppm = slew_ppm;
+        tx.leap_indicator = leap;
+        tx.drift_alerts = alerts;
+        return copy_to_user(uarg, &tx, sizeof(tx)) == 0 ? 0 : -14;
+    }
+
+    if (uid != 0 || (cur && !yamgraph_task_check_cap(cur, YAM_CAP_TIME, YAM_PERM_WRITE))) {
+        audit_log("CLOCK_SET_DENY", pid, uid, "clock_settime denied (uid!=0 or missing cap:time)");
+        return -EPERM;
+    }
+    if (clk_id != YAM_CLOCK_REALTIME) return -EINVAL;
+    if (!uarg) return -EINVAL;
+
+    if (op == YAM_CLOCK_SET_STEP) {
+        yam_timespec_t ts;
+        if (copy_from_user(&ts, uarg, sizeof(ts)) != 0) return -14;
+        if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000LL) return -EINVAL;
+        u64 epoch_ns = (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
+        clock_realtime_set_ns(epoch_ns, true);
+        audit_log("CLOCK_SET_OK", pid, uid, "realtime clock stepped");
+        return 0;
+    }
+
+    if (op == YAM_CLOCK_SET_SLEW || op == YAM_CLOCK_SET_ADJTIMEX) {
+        yam_timex_t tx;
+        if (copy_from_user(&tx, uarg, sizeof(tx)) != 0) return -14;
+        i64 clamped_ppm = tx.freq_ppm;
+        u64 alert_inc = 0;
+        if (clamped_ppm > 500) { clamped_ppm = 500; alert_inc = 1; }
+        else if (clamped_ppm < -500) { clamped_ppm = -500; alert_inc = 1; }
+        if (tx.drift_alert_ppm > 0) {
+            i64 mag = tx.freq_ppm < 0 ? -tx.freq_ppm : tx.freq_ppm;
+            if (mag > tx.drift_alert_ppm) alert_inc = 1;
+        }
+        if (alert_inc) {
+            audit_log("NTP_DRIFT_ALERT", pid, uid, "clock frequency slew exceeded drift threshold");
+        }
+        bool synced = (tx.synced != 0u) || (tx.stratum > 0u && tx.stratum < 16u);
+        clock_ntp_set_state(tx.offset_ns, clamped_ppm, tx.stratum, tx.leap_indicator, synced, alert_inc);
+        u32 o_sync = 0, o_str = 16, o_leap = 0;
+        i64 o_off_us = 0, o_slew = 0;
+        u64 o_alerts = 0;
+        clock_ntp_get_state(&o_sync, &o_str, &o_off_us, &o_slew, &o_leap, &o_alerts);
+        tx.synced = o_sync;
+        tx.stratum = o_str;
+        tx.freq_ppm = o_slew;
+        tx.leap_indicator = o_leap;
+        tx.drift_alerts = o_alerts;
+        if (copy_to_user(uarg, &tx, sizeof(tx)) != 0) return -14;
+        audit_log("CLOCK_SET_OK", pid, uid, "realtime clock slewed via adjtimex");
+        return 0;
+    }
+    return -EINVAL;
+}
+
+static i64 sys_statvfs_user(u64 upath, u64 uout) {
+    if (!uout) return -EINVAL;
+    char path[256];
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
+    yam_statvfs_t ksv;
+    memset(&ksv, 0, sizeof(ksv));
+    int rc = sys_statvfs(path, &ksv);
+    if (rc < 0) return rc;
+    return copy_to_user(uout, &ksv, sizeof(ksv)) == 0 ? 0 : -14;
+}
+
+static i64 sys_utimensat_user(int dirfd, u64 upath, u64 utimes, int flags) {
+    char path[256];
+    const char *kpath = NULL;
+    if (upath) {
+        i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+        if (crc < 0) return crc;
+        kpath = path;
+    }
+    yam_timespec_t kt[2];
+    const yam_timespec_t *ktp = NULL;
+    if (utimes) {
+        if (copy_from_user(kt, utimes, sizeof(kt)) != 0) return -14;
+        ktp = kt;
+    }
+    return sys_utimensat(dirfd, kpath, ktp, flags);
+}
+
+static i64 sys_mkfifo_user(u64 upath, u32 mode) {
+    char path[256];
+    i64 crc = copy_user_str_checked(path, sizeof(path), upath);
+    if (crc < 0) return crc;
+    return sys_mkfifo(path, mode);
 }
 
 static i64 copy_to_user(u64 uout, const void *src, usize len) {
@@ -2391,6 +2512,82 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             arg.out1 = feature_policy_get_mask();
             rc = 0;
             break;
+        case YAM_NET_CTL_DATAPATH_STATS: {
+            extern void net_datapath_get_stats(void *out);
+            extern int net_datapath_selftest(void);
+            typedef struct {
+                u64 rx_allocs, rx_frees, alloc_fails, rps_enqueued, rps_drained;
+                u64 rps_drops, backpressure_drops, gso_segs, gro_merges;
+                u64 jumbo_frames, csum_offload_tx, csum_offload_rx;
+                u32 pool_cap, pool_used, max_mtu;
+            } dp_st_t;
+            dp_st_t ds;
+            memset(&ds, 0, sizeof(ds));
+            net_datapath_get_stats(&ds);
+            arg.out1 = ds.pool_cap;
+            arg.out2 = ds.max_mtu;
+            arg.out3 = ds.gso_segs;
+            arg.out4 = ds.gro_merges;
+            arg.out5 = ds.jumbo_frames;
+            arg.out6 = ds.backpressure_drops;
+            arg.out7 = ds.rps_enqueued;
+            arg.out8 = (u64)(net_datapath_selftest() == 0 ? 1 : 0);
+            rc = 0;
+            break;
+        }
+        case YAM_NET_CTL_VRF_CREATE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_vrf_create")) { rc = -EPERM; break; }
+            { extern int net_vrf_create(const char *); rc = net_vrf_create(arg.name); arg.out1 = (u64)(rc >= 0 ? rc : 0); }
+            break;
+        case YAM_NET_CTL_IF_SET_VRF:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_if_set_vrf")) { rc = -EPERM; break; }
+            { extern int net_if_set_vrf(u32, u32); rc = net_if_set_vrf(arg.u1, arg.u2); }
+            break;
+        case YAM_NET_CTL_BOND_CREATE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_bond_create")) { rc = -EPERM; break; }
+            { extern int net_bond_create(const char *, u32, u32, u32, u8); rc = net_bond_create(arg.name, arg.u1, arg.u2, arg.u3, (u8)arg.u4); arg.out1 = (u64)(rc > 0 ? rc : 0); }
+            break;
+        case YAM_NET_CTL_BOND_ADD_SLAVE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_bond_add_slave")) { rc = -EPERM; break; }
+            { extern int net_bond_add_slave(u32, u32); rc = net_bond_add_slave(arg.u1, arg.u2); }
+            break;
+        case YAM_NET_CTL_BOND_SET_LINK:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_bond_set_link")) { rc = -EPERM; break; }
+            { extern int net_bond_set_slave_link(u32, u32, bool); rc = net_bond_set_slave_link(arg.u1, arg.u2, arg.u3 != 0); }
+            break;
+        case YAM_NET_CTL_QINQ_CREATE:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_CREATE, "net_ctl_qinq_create")) { rc = -EPERM; break; }
+            { extern int net_vlan_create_qinq(u32, u16, u16, const char *); rc = net_vlan_create_qinq(arg.u1, (u16)arg.u2, (u16)arg.u3, arg.name[0] ? arg.name : NULL); arg.out1 = (u64)(rc > 0 ? rc : 0); }
+            break;
+        case YAM_NET_CTL_PBR_ADD:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_pbr_add")) { rc = -EPERM; break; }
+            { extern int net_pbr_add(u32, u32, u32, u32, u32, u8, u16, u8, u32, u32, u32); rc = net_pbr_add(arg.u1, arg.u2, arg.u3, arg.u4, 0, (u8)arg.u5, (u16)arg.u6, 0, arg.wg_allowed_ip, arg.wg_allowed_mask, arg.wg_endpoint_ip); }
+            break;
+        case YAM_NET_CTL_ECMP_ADD:
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_ecmp_add")) { rc = -EPERM; break; }
+            { extern int net_ecmp_add(u32, u32, u8, u32, u32); rc = net_ecmp_add(arg.u1, arg.u2, (u8)arg.u3, arg.u4, arg.u5); }
+            break;
+        case YAM_NET_CTL_FABRIC_SELFTEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_fabric_selftest")) { rc = -EPERM; break; }
+            extern int net_fabric_selftest(u64 *, u64 *, u64 *, u64 *, u64 *);
+            u64 m = 0, lc = 0, vd = 0, fo = 0, ec = 0;
+            rc = net_fabric_selftest(&m, &lc, &vd, &fo, &ec);
+            arg.out1 = m; arg.out2 = lc; arg.out3 = vd; arg.out4 = fo; arg.out5 = ec;
+            break;
+        }
+        case YAM_NET_CTL_WG_REKEY: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_rekey")) { rc = -EPERM; break; }
+            extern int wireguard_ctl_rekey(const u8 pubkey[32]);
+            rc = wireguard_ctl_rekey(arg.wg_peer);
+            break;
+        }
+        case YAM_NET_CTL_WG_PQC_TEST: {
+            if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_wg_pqc_test")) { rc = -EPERM; break; }
+            extern int wireguard_pqc_hybrid_selftest(void);
+            rc = wireguard_pqc_hybrid_selftest();
+            arg.out1 = (rc == 0) ? 1u : 0u;
+            break;
+        }
         default:
             break;
     }
@@ -2403,7 +2600,7 @@ extern i64 sys_yfw_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len);
 
 /* Phase 2 (P2-T4): firewall control-plane authorization. */
 static i64 sys_yfw_ctl_gated(u32 op, u64 uarg, u64 uextra, usize extra_len) {
-    if (op < YFW_CTL_ADD_RULE || op > YFW_CTL_SET_NAT_IF) return -EOPNOTSUPP;
+    if (op < YFW_CTL_ADD_RULE || op > YFW_CTL_CARRIER_SELFTEST) return -EOPNOTSUPP;
     task_t *cur = this_cpu()->current;
     if (cur && cur->seccomp.active && cur->seccomp.profile == YAM_SECCOMP_PROFILE_TUNNEL) {
         if (op != YFW_CTL_ADD_RULE && op != YFW_CTL_DEL_RULE && op != YFW_CTL_TEST_PKT) {
@@ -2412,7 +2609,10 @@ static i64 sys_yfw_ctl_gated(u32 op, u64 uarg, u64 uextra, usize extra_len) {
         }
     }
     bool mutating = (op == YFW_CTL_ADD_RULE || op == YFW_CTL_DEL_RULE ||
-                     op == YFW_CTL_FLUSH || op == YFW_CTL_SET_NAT_IF);
+                     op == YFW_CTL_FLUSH || op == YFW_CTL_SET_NAT_IF ||
+                     op == YFW_CTL_BEGIN_TX || op == YFW_CTL_COMMIT_TX ||
+                     op == YFW_CTL_CONFIRM_TX || op == YFW_CTL_ROLLBACK_TX ||
+                     op == YFW_CTL_TRIE_ADD || op == YFW_CTL_SCRUB_CONFIG);
     if (mutating &&
         !syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "yfw_ctl")) {
         return -EPERM;
@@ -2577,9 +2777,10 @@ static i64 sys_removexattr_user(u64 upath, u64 uname) {
 }
 
 static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
-    if (op < YAMFS_CTL_INFO || op > YAMFS_CTL_POOL_OFFLINE) return -EOPNOTSUPP;
+    if (op < YAMFS_CTL_INFO || op > YAMFS_CTL_FENCE_RESERVE) return -EOPNOTSUPP;
     bool mutating = (op != YAMFS_CTL_INFO && op != YAMFS_CTL_SNAP_LIST &&
-                     op != YAMFS_CTL_FUZZ_PARSE && op != YAMFS_CTL_POOL_INFO);
+                     op != YAMFS_CTL_FUZZ_PARSE && op != YAMFS_CTL_POOL_INFO &&
+                     op != YAMFS_CTL_QUOTA_GET && op != YAMFS_CTL_FSCK);
     if (mutating &&
         !syscall_require_root_cap(YAM_CAP_VFS, YAM_PERM_WRITE, "yamfs_ctl")) {
         return -EPERM;
@@ -2617,6 +2818,9 @@ static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     if (mutating && rc >= 0) {
         task_t *cur = this_cpu()->current;
         audit_log("YAMFS_CTL", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "yamfs mutation");
+    } else if (op == YAMFS_CTL_SNAP_ROLLBACK && rc == -EPERM) {
+        task_t *cur = this_cpu()->current;
+        audit_log("YAMFS_WORM_DENY", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, "WORM snapshot rollback blocked");
     }
     return rc;
 }
@@ -2911,7 +3115,35 @@ static i64 sys_bus_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
         if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "bus_hotplug"))
             return -EPERM;
         xhci_poll();
+        ahci_hotplug_poll();
+        nvme_hotplug_poll();
+        ras_aer_poll();
         return 0;
+    }
+    if (op == YAM_BUS_CTL_RAS_INFO) {
+        if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "ras_info")) return -EPERM;
+        ras_stats_t rs;
+        ras_get_stats(&rs);
+        if (copy_to_user(uarg, &rs, sizeof(rs)) != 0) return -EFAULT;
+        return 0;
+    }
+    if (op == YAM_BUS_CTL_RAS_INJECT) {
+        if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "ras_inject"))
+            return -EPERM;
+        /* a3 = phys_addr (0 = alloc scratch page), a4 = 1 for UE else CE */
+        return (ras_inject_ecc(a3, a4 != 0) == 0) ? 0 : -EIO;
+    }
+    if (op == YAM_BUS_CTL_WDT_CTL) {
+        if (!syscall_require_root_cap(YAM_CAP_MMIO, YAM_PERM_WRITE, "wdt_ctl"))
+            return -EPERM;
+        /* a3 = action: 0=info, 1=arm(a4=sec), 2=pet, 3=disarm */
+        if (a3 == 1u) return (wdt_arm((u32)a4) == 0) ? 0 : -ENODEV;
+        if (a3 == 2u) return (wdt_pet() == 0) ? 0 : -ENODEV;
+        if (a3 == 3u) return (wdt_disarm() == 0) ? 0 : -ENODEV;
+        wdt_info_t wi;
+        wdt_get_info(&wi);
+        if (uarg && copy_to_user(uarg, &wi, sizeof(wi)) != 0) return -EFAULT;
+        return wi.present ? 0 : -ENODEV;
     }
     if (op == YAM_BUS_CTL_STORAGE_INFO) {
         if (!syscall_require_cap(YAM_CAP_MMIO, YAM_PERM_READ, "storage_info"))
@@ -3248,6 +3480,47 @@ static i64 sys_cap_ctl_user(u32 op, u64 a1, u64 a2, u64 a3) {
         if (a1 >= YAM_CAP_SLOT_COUNT) return 0;
         return (i64)yamgraph_task_get_edge(cur, (yam_cap_slot_t)a1);
     }
+    case YAM_CAP_OP_MAC_STATUS: {
+        yam_mac_status_t st;
+        mac_get_status(&st);
+        if (a1 && copy_to_user(a1, &st, sizeof(st)) != 0) return -EFAULT;
+        return (i64)st.mode;
+    }
+    case YAM_CAP_OP_MAC_SET_MODE:
+        if (cur->uid != 0) return -EPERM;
+        return (i64)mac_set_mode((u32)a1);
+    case YAM_CAP_OP_MAC_SET_TASK: {
+        if (cur->uid != 0) return -EPERM;
+        task_t *dst = (a1 == 0) ? cur : sched_find_task_by_pid(a1);
+        if (!dst || !a2) return -EINVAL;
+        yam_mac_label_t lbl;
+        if (copy_from_user(&lbl, a2, sizeof(lbl)) != 0) return -EFAULT;
+        dst->mac_label = lbl;
+        return 0;
+    }
+    case YAM_CAP_OP_MAC_SET_OBJ: {
+        if (cur->uid != 0) return -EPERM;
+        if (!a1 || !a2) return -EINVAL;
+        char prefix[YAM_MAC_PATH_MAX];
+        memset(prefix, 0, sizeof(prefix));
+        if (copy_user_str_checked(prefix, sizeof(prefix), a1) < 0) return -EFAULT;
+        yam_mac_label_t lbl;
+        if (copy_from_user(&lbl, a2, sizeof(lbl)) != 0) return -EFAULT;
+        return (i64)mac_set_obj_rule(prefix, &lbl);
+    }
+    case YAM_CAP_OP_MAC_LOAD_BUNDLE: {
+        if (cur->uid != 0) return -EPERM;
+        if (!a1 || a2 == 0 || a2 > 4096u) return -EINVAL;
+        u8 *buf = (u8 *)kmalloc((usize)a2);
+        if (!buf) return -ENOMEM;
+        if (copy_from_user(buf, a1, (usize)a2) != 0) { kfree(buf); return -EFAULT; }
+        int rc = mac_load_signed_policy(buf, (usize)a2);
+        kfree(buf);
+        return (i64)rc;
+    }
+    case YAM_CAP_OP_MAC_SELFTEST:
+        if (cur->uid != 0) return -EPERM;
+        return (i64)mac_self_test();
     default:
         return -1;
     }
@@ -3307,6 +3580,20 @@ static i64 sys_audit_log_user(u32 op, u64 a1, u64 a2) {
         u64 ok_entries = 0, bad_seq = 0;
         bool ok = audit_verify_file(pbuf[0] ? pbuf : NULL, &ok_entries, &bad_seq);
         return ok ? (i64)ok_entries : -1;
+    }
+    if (op == YAM_AUDIT_OP_CHECKPOINT) {
+        yam_audit_checkpoint_t cp;
+        if (audit_emit_checkpoint(&cp) != 0) return -1;
+        if (a1 && copy_to_user(a1, &cp, sizeof(cp)) != 0) return -EFAULT;
+        return (i64)audit_checkpoint_count();
+    }
+    if (op == YAM_AUDIT_OP_STATS) {
+        return (i64)audit_checkpoint_count();
+    }
+    if (op == YAM_AUDIT_OP_WORM_SEAL) {
+        if (cur && cur->uid != 0) return -EPERM;
+        audit_worm_seal();
+        return audit_is_worm_sealed() ? 1 : 0;
     }
     return -1;
 }
@@ -5034,6 +5321,10 @@ static i64 sys_keyring_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
         return (i64)keyring_key_count();
     case YAM_KEYRING_CTL_GENERATION:
         return (i64)keyring_generation();
+    case YAM_KEYRING_CTL_PQC_SELFTEST:
+        return (i64)keyring_pqc_self_test();
+    case YAM_KEYRING_CTL_DUAL_VERIFY:
+        return (i64)keyring_pqc_self_test();
     case YAM_KEYRING_CTL_VOL_SET: {
         if (uid != 0) return -EPERM;
         if (!a1 || !a2) return -EINVAL;
@@ -5172,6 +5463,34 @@ static i64 sys_tpm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
     }
     case YAM_TPM_CTL_SELFTEST:
         return tpm2_present() ? 0 : -ENODEV;
+    case YAM_TPM_CTL_EK_INFO: {
+        u8 ekh[32], akp[32];
+        u32 mask = 0;
+        tpm2_ek_info(ekh, akp, &mask);
+        if (a1 && copy_to_user(a1, ekh, 32) != 0) return -EFAULT;
+        if (a2 && copy_to_user(a2, akp, 32) != 0) return -EFAULT;
+        return (i64)mask;
+    }
+    case YAM_TPM_CTL_PCR_SEAL: {
+        if (!a2 || !a3) return -EINVAL;
+        u8 k[32], blob[YAM_TPM_SEALED_KEY_BYTES];
+        if (copy_from_user(k, a2, 32) != 0) return -EFAULT;
+        int rc = tpm2_pcr_seal_key((u32)a1, k, blob);
+        volatile u8 *vp = (volatile u8 *)k;
+        for (int i = 0; i < 32; i++) vp[i] = 0;
+        if (rc == 0 && copy_to_user(a3, blob, sizeof(blob)) != 0) rc = -EFAULT;
+        return (i64)rc;
+    }
+    case YAM_TPM_CTL_PCR_UNSEAL: {
+        if (!a1 || !a2) return -EINVAL;
+        u8 blob[YAM_TPM_SEALED_KEY_BYTES], k[32];
+        if (copy_from_user(blob, a1, sizeof(blob)) != 0) return -EFAULT;
+        int rc = tpm2_pcr_unseal_key(blob, k);
+        if (rc == 0 && copy_to_user(a2, k, 32) != 0) rc = -EFAULT;
+        volatile u8 *vp = (volatile u8 *)k;
+        for (int i = 0; i < 32; i++) vp[i] = 0;
+        return (i64)rc;
+    }
     default:
         return -EINVAL;
     }
@@ -5476,6 +5795,13 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_ACPI_CTL:        return sys_acpi_ctl_user((u32)a1, a2, a3, a4);
     case SYS_EXT4_CTL:        return sys_ext4_ctl_user((u32)a1, a2, a3, a4);
     case SYS_GUEST_CTL:       return sys_guest_ctl_user((u32)a1, a2);
+    case SYS_CLOCK_SETTIME:   return sys_clock_settime_user((int)a1, a2, (u32)a3);
+    case SYS_STATVFS:         return sys_statvfs_user(a1, a2);
+    case SYS_UTIMENSAT:       return sys_utimensat_user((int)a1, a2, a3, (int)a4);
+    case SYS_MKFIFO:          return sys_mkfifo_user(a1, (u32)a2);
+    case SYS_WAITID:          return sys_waitid_user((int)a1, a2, a3, (u32)a4);
+    case SYS_COPY_FILE_RANGE: return sys_copy_file_range((int)a1, a2, (int)a3, a4, (usize)a5, (u32)a6);
+    case SYS_SPLICE:          return sys_splice((int)a1, a2, (int)a3, a4, (usize)a5, (u32)a6);
 
     /* Deliberately unsupported / retired syscall numbers (contract: -ENOSYS) */
     case SYS_IRQ_SUBSCRIBE:

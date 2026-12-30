@@ -96,6 +96,10 @@ typedef struct {
     u64  last_ms;
     char cwd[128];
     char context_site[96];
+    char role[24];
+    char ministry[32];
+    char agency[32];
+    char cluster[32];
 } admin_session_t;
 
 typedef struct {
@@ -877,6 +881,10 @@ static admin_session_t *session_create(const char *user, u32 uid, u32 client_ip)
     s->client_ip = client_ip;
     s->created_ms = now;
     s->last_ms = now;
+    strncpy(s->role, "super_admin", sizeof(s->role) - 1);
+    strncpy(s->ministry, "*", sizeof(s->ministry) - 1);
+    strncpy(s->agency, "*", sizeof(s->agency) - 1);
+    strncpy(s->cluster, "*", sizeof(s->cluster) - 1);
     s->active = true;
     admin_sessions_export();
     return s;
@@ -1285,6 +1293,14 @@ static void handle_session(int fd, admin_session_t *sess) {
         jb_u64(&jb, sess->uid);
         jb_raw(&jb, ",\"csrf\":");
         jb_esc(&jb, sess->csrf);
+        jb_raw(&jb, ",\"role\":");
+        jb_esc(&jb, sess->role[0] ? sess->role : "super_admin");
+        jb_raw(&jb, ",\"ministry\":");
+        jb_esc(&jb, sess->ministry[0] ? sess->ministry : "*");
+        jb_raw(&jb, ",\"agency\":");
+        jb_esc(&jb, sess->agency[0] ? sess->agency : "*");
+        jb_raw(&jb, ",\"cluster\":");
+        jb_esc(&jb, sess->cluster[0] ? sess->cluster : "*");
     }
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
@@ -1331,6 +1347,8 @@ static void handle_setup(int fd, const httpd_req_t *req) {
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", cookie, jb.buf, jb.len);
 }
+
+static void rbac_apply_session(admin_session_t *s);
 
 static void handle_login(int fd, const httpd_req_t *req) {
     u64 now = pit_uptime_ms();
@@ -1379,8 +1397,10 @@ static void handle_login(int fd, const httpd_req_t *req) {
     /* Invalidate any pre-existing session cookie to prevent session fixation */
     session_destroy_sid(req->cookie_sid);
     admin_session_t *s = session_create(acct.name, acct.uid, req->client_ip);
+    rbac_apply_session(s);
     audit_log("ADMIN_LOGIN", 0, s->uid, s->user);
-    klog_event("[ADMIN]", "login ok user=%s uid=%u", s->user, (unsigned)s->uid);
+    klog_event("[ADMIN]", "login ok user=%s uid=%u role=%s agency=%s",
+               s->user, (unsigned)s->uid, s->role, s->agency);
 
     static char cookie[192];
     ksnprintf(cookie, sizeof(cookie),
@@ -1393,6 +1413,14 @@ static void handle_login(int fd, const httpd_req_t *req) {
     jb_u64(&jb, s->uid);
     jb_raw(&jb, ",\"csrf\":");
     jb_esc(&jb, s->csrf);
+    jb_raw(&jb, ",\"role\":");
+    jb_esc(&jb, s->role);
+    jb_raw(&jb, ",\"ministry\":");
+    jb_esc(&jb, s->ministry);
+    jb_raw(&jb, ",\"agency\":");
+    jb_esc(&jb, s->agency);
+    jb_raw(&jb, ",\"cluster\":");
+    jb_esc(&jb, s->cluster);
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", cookie, jb.buf, jb.len);
 }
@@ -1412,6 +1440,8 @@ static void handle_logout(int fd, admin_session_t *sess) {
 static void handle_overview(int fd) {
     char host[96] = "yamos";
     (void)yam_hostname_get(host, sizeof(host));
+    yam_node_cfg_t ncfg;
+    (void)yam_node_cfg_load(&ncfg);
     u64 up_ms = pit_uptime_ms();
     u64 total_b = pmm_total_memory();
     u64 free_b = pmm_free_memory();
@@ -1450,6 +1480,9 @@ static void handle_overview(int fd) {
     jb_raw(&jb, ",\"arch\":"); jb_esc(&jb, YAMOS_ARCH);
     jb_raw(&jb, ",\"model\":"); jb_esc(&jb, YAMOS_MODEL);
     jb_raw(&jb, ",\"hostname\":"); jb_esc(&jb, host);
+    jb_raw(&jb, ",\"node_id\":"); jb_esc(&jb, ncfg.node_id);
+    jb_raw(&jb, ",\"cluster_domain\":"); jb_esc(&jb, ncfg.cluster_domain);
+    jb_raw(&jb, ",\"role\":"); jb_esc(&jb, ncfg.role);
     jb_raw(&jb, ",\"uptime_ms\":"); jb_u64(&jb, up_ms);
     jb_raw(&jb, ",\"cpus\":"); jb_u64(&jb, si.schedulable_cpus ? si.schedulable_cpus : si.detected_cpus);
     jb_raw(&jb, ",\"tasks_total\":"); jb_u64(&jb, si.total_tasks);
@@ -1632,7 +1665,7 @@ static void handle_features_post(int fd, admin_session_t *sess, const httpd_req_
     if (json_get_str(req->body, "preset", preset, sizeof(preset)) && preset[0]) {
         int rc = feature_policy_apply_preset(preset, 0, sess->uid);
         if (rc < 0) {
-            reply_err(fd, "400 Bad Request", "preset must be 'production' or 'developer'");
+            reply_err(fd, "400 Bad Request", "preset must be 'production', 'staging', 'airgap_dev', or 'developer'");
             return;
         }
         handle_features_write_json(fd, "200 OK");
@@ -7010,6 +7043,183 @@ static void s3w_reply_update(int fd, admin_session_t *sess) {
     s3w_reply_action_to(fd, sess, "update", NULL, "ADMIN_SPID3RWEB_UPDATE", 120000ULL);
 }
 
+/* ---- Phase 6: Direct Native Git-Pull & Air-Gapped Bundle Update API ---- */
+#define ADMIN_GIT_UPDATES_CONF "/etc/yamos/git-updates.conf"
+
+static bool git_url_valid(const char *s) {
+    if (!s || !s[0]) return false;
+    usize n = strlen(s);
+    if (n > 255) return false;
+    if (!(strncmp(s, "https://", 8) == 0 || strncmp(s, "ssh://", 6) == 0)) return false;
+    for (usize i = 0; i < n; i++) {
+        if ((u8)s[i] < 0x21 || (u8)s[i] > 0x7e) return false;
+    }
+    return true;
+}
+
+static bool git_token_valid(const char *s) {
+    if (!s || !s[0]) return true;
+    usize n = strlen(s);
+    if (n > 63) return false;
+    for (usize i = 0; i < n; i++) {
+        char c = s[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static void handle_updates_git_status(int fd) {
+    char buf[1024];
+    usize n = read_small_file(ADMIN_GIT_UPDATES_CONF, buf, sizeof(buf));
+    char repo[260], branch[64], tag[64], cur_sha[64], prev_sha[64];
+    int req_sig = 1;
+    repo[0] = branch[0] = tag[0] = cur_sha[0] = prev_sha[0] = '\0';
+    strcpy(branch, "main");
+    if (n > 0) {
+        char *p = buf;
+        while (*p) {
+            char *eol = p;
+            while (*eol && *eol != '\n' && *eol != '\r') eol++;
+            if (*eol) *eol++ = '\0';
+            if (strncmp(p, "repo=", 5) == 0) strncpy(repo, p + 5, sizeof(repo) - 1);
+            else if (strncmp(p, "branch=", 7) == 0) strncpy(branch, p + 7, sizeof(branch) - 1);
+            else if (strncmp(p, "tag=", 4) == 0) strncpy(tag, p + 4, sizeof(tag) - 1);
+            else if (strncmp(p, "require_signed=", 15) == 0) req_sig = (p[15] == '0') ? 0 : 1;
+            p = eol;
+            while (*p == '\n' || *p == '\r') p++;
+        }
+    }
+    (void)read_small_file("/var/www/default/current.sha", cur_sha, sizeof(cur_sha));
+    (void)read_small_file("/var/www/default/prev.sha", prev_sha, sizeof(prev_sha));
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"mode\":\"git\",\"manifest_required\":false,\"repo\":");
+    jb_esc(&jb, repo);
+    jb_raw(&jb, ",\"branch\":"); jb_esc(&jb, branch);
+    jb_raw(&jb, ",\"tag\":"); jb_esc(&jb, tag);
+    jb_raw(&jb, ",\"require_signed\":"); jb_bool(&jb, req_sig != 0);
+    jb_raw(&jb, ",\"current_sha\":"); jb_esc(&jb, cur_sha);
+    jb_raw(&jb, ",\"prev_sha\":"); jb_esc(&jb, prev_sha);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_updates_git_config(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char repo[260], branch[64], tag[64];
+    bool req_sig = true;
+    repo[0] = branch[0] = tag[0] = '\0';
+    (void)json_get_str(req->body, "repo", repo, sizeof(repo));
+    if (!json_get_str(req->body, "branch", branch, sizeof(branch)) || !branch[0]) strcpy(branch, "main");
+    (void)json_get_str(req->body, "tag", tag, sizeof(tag));
+    (void)json_get_bool(req->body, "require_signed", &req_sig);
+    if (!git_url_valid(repo) || !git_token_valid(branch) || !git_token_valid(tag)) {
+        reply_err(fd, "400 Bad Request", "Invalid Git repository URL (https:// or ssh://), branch, or tag");
+        return;
+    }
+    char out[512];
+    int o = ksnprintf(out, sizeof(out), "repo=%s\nbranch=%s\ntag=%s\nrequire_signed=%d\n",
+                      repo, branch, tag, req_sig ? 1 : 0);
+    if (o <= 0 || !write_whole_file(ADMIN_GIT_UPDATES_CONF, out, (usize)o)) {
+        reply_err(fd, "500 Internal Server Error", "Failed to save git-updates.conf");
+        return;
+    }
+    audit_log("ADMIN_GIT_CONFIG", 0, sess->uid, repo);
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"repo\":"); jb_esc(&jb, repo);
+    jb_raw(&jb, ",\"branch\":"); jb_esc(&jb, branch);
+    jb_raw(&jb, ",\"require_signed\":"); jb_bool(&jb, req_sig);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_updates_git_pull(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char repo[260], branch[64], tag[64], site[64];
+    repo[0] = branch[0] = tag[0] = site[0] = '\0';
+    (void)json_get_str(req->body, "repo", repo, sizeof(repo));
+    if (!json_get_str(req->body, "branch", branch, sizeof(branch)) || !branch[0]) strcpy(branch, "main");
+    (void)json_get_str(req->body, "tag", tag, sizeof(tag));
+    if (!json_get_str(req->body, "site", site, sizeof(site)) || !site[0]) strcpy(site, "default");
+    if (!git_url_valid(repo) || !git_token_valid(branch) || !git_token_valid(tag) || !git_token_valid(site)) {
+        reply_err(fd, "400 Bad Request", "Invalid Git pull parameters");
+        return;
+    }
+    bool req_sig = true;
+    (void)json_get_bool(req->body, "require_signed", &req_sig);
+    const char *argv[16]; int argc = 0;
+    argv[argc++] = "yamfleetd";
+    argv[argc++] = "git-pull";
+    argv[argc++] = "--site"; argv[argc++] = site;
+    argv[argc++] = "--repo"; argv[argc++] = repo;
+    argv[argc++] = "--branch"; argv[argc++] = branch;
+    if (tag[0]) { argv[argc++] = "--tag"; argv[argc++] = tag; }
+    argv[argc++] = "--require-signed"; argv[argc++] = req_sig ? "1" : "0";
+    argv[argc] = NULL;
+    bool to = false;
+    i32 ec = run_bin_capture("yamfleetd", argc, argv, ADMIN_DB_OUT_PATH,
+                             g_db_out, sizeof(g_db_out), 120000ULL, &to);
+    bool rej = (strstr(g_db_out, "REJECT") != NULL);
+    audit_log("ADMIN_GIT_PULL", (u64)ec, sess->uid, rej ? "rejected" : (ec == 0 ? "ok" : "failed"));
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":"); jb_bool(&jb, ec == 0 && !to && !rej);
+    jb_raw(&jb, ",\"rejected\":"); jb_bool(&jb, rej);
+    jb_raw(&jb, ",\"exit_code\":"); jb_i64(&jb, ec);
+    jb_raw(&jb, ",\"output\":"); jb_esc(&jb, g_db_out);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_updates_git_rollback(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char site[64], mode[24];
+    site[0] = mode[0] = '\0';
+    if (!json_get_str(req->body, "site", site, sizeof(site)) || !site[0]) strcpy(site, "default");
+    if (!json_get_str(req->body, "mode", mode, sizeof(mode)) || !mode[0]) strcpy(mode, "code_only");
+    if (!git_token_valid(site) || !(strcmp(mode, "code_only") == 0 || strcmp(mode, "code_and_db") == 0)) {
+        reply_err(fd, "400 Bad Request", "Invalid rollback parameters");
+        return;
+    }
+    const char *argv[] = { "yamfleetd", "git-rollback", "--site", site, "--mode", mode, NULL };
+    bool to = false;
+    i32 ec = run_bin_capture("yamfleetd", 6, argv, ADMIN_DB_OUT_PATH,
+                             g_db_out, sizeof(g_db_out), 60000ULL, &to);
+    audit_log("ADMIN_GIT_ROLLBACK", (u64)ec, sess->uid, mode);
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":"); jb_bool(&jb, ec == 0 && !to);
+    jb_raw(&jb, ",\"exit_code\":"); jb_i64(&jb, ec);
+    jb_raw(&jb, ",\"output\":"); jb_esc(&jb, g_db_out);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_updates_git_bundle(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char site[64], bundle[192];
+    site[0] = bundle[0] = '\0';
+    if (!json_get_str(req->body, "site", site, sizeof(site)) || !site[0]) strcpy(site, "default");
+    (void)json_get_str(req->body, "bundle", bundle, sizeof(bundle));
+    if (!git_token_valid(site) || !bundle[0] || bundle[0] != '/' || strstr(bundle, "..") != NULL) {
+        reply_err(fd, "400 Bad Request", "Invalid bundle path");
+        return;
+    }
+    const char *argv[] = { "yamfleetd", "git-bundle-apply", "--site", site, "--bundle", bundle, "--require-signed", "1", NULL };
+    bool to = false;
+    i32 ec = run_bin_capture("yamfleetd", 8, argv, ADMIN_DB_OUT_PATH,
+                             g_db_out, sizeof(g_db_out), 60000ULL, &to);
+    bool rej = (strstr(g_db_out, "REJECT") != NULL);
+    audit_log("ADMIN_GIT_BUNDLE", (u64)ec, sess->uid, rej ? "rejected" : (ec == 0 ? "ok" : "failed"));
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":"); jb_bool(&jb, ec == 0 && !to && !rej);
+    jb_raw(&jb, ",\"rejected\":"); jb_bool(&jb, rej);
+    jb_raw(&jb, ",\"exit_code\":"); jb_i64(&jb, ec);
+    jb_raw(&jb, ",\"output\":"); jb_esc(&jb, g_db_out);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
 static void handle_updates_rollback_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
     char mode[24];
     mode[0] = 0;
@@ -9060,6 +9270,562 @@ static void handle_sites_isolate_post(int fd, admin_session_t *sess, const httpd
     admin_stack_proxy(fd, "job.submit", sess->user, sess->uid, extra, req->body, 8000);
 }
 
+/* ---- Phase 7: Multi-Tenant RBAC & Four-Eyes Cryptographic Approval ---- */
+
+#define RBAC_CONF_PATH     "/etc/yamos/rbac.conf"
+#define GOV_APPROVALS_PATH "/var/lib/yamos/governance-approvals.json"
+#define RBAC_MAX_ENTRIES   32
+#define GOV_MAX_TICKETS    32
+
+typedef struct {
+    bool active;
+    char user[YAM_ACCOUNT_NAME_MAX];
+    char role[24];
+    char ministry[32];
+    char agency[32];
+    char cluster[32];
+    char pubkey_hex[65];
+} rbac_entry_t;
+
+typedef struct {
+    bool active;
+    char id[20];
+    char action[32];
+    char target[64];
+    char agency[32];
+    char reason[96];
+    char proposer[YAM_ACCOUNT_NAME_MAX];
+    char approver[YAM_ACCOUNT_NAME_MAX];
+    char payload_sha256[65];
+    char status[16]; /* pending | approved | executed */
+    u64  created_ms;
+} gov_ticket_t;
+
+static rbac_entry_t g_rbac[RBAC_MAX_ENTRIES];
+static bool g_rbac_loaded = false;
+static gov_ticket_t g_gov[GOV_MAX_TICKETS];
+static u32 g_gov_seq = 1;
+
+static int p7_hex_nib(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool p7_hex_decode(const char *hex, u8 *out, usize out_len) {
+    if (!hex || strlen(hex) < out_len * 2u) return false;
+    for (usize i = 0; i < out_len; i++) {
+        int hi = p7_hex_nib(hex[i * 2u]);
+        int lo = p7_hex_nib(hex[i * 2u + 1u]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = (u8)((hi << 4) | lo);
+    }
+    return true;
+}
+
+static bool rbac_valid_role(const char *r) {
+    return r && (strcmp(r, "super_admin") == 0 ||
+                 strcmp(r, "security_auditor") == 0 ||
+                 strcmp(r, "regional_operator") == 0 ||
+                 strcmp(r, "network_admin") == 0 ||
+                 strcmp(r, "db_admin") == 0 ||
+                 strcmp(r, "app_deployer") == 0);
+}
+
+static bool rbac_valid_ident(const char *s) {
+    if (!s || !s[0]) return false;
+    for (const char *p = s; *p; p++) {
+        char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '*';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static void rbac_load(void) {
+    if (g_rbac_loaded) return;
+    g_rbac_loaded = true;
+    memset(g_rbac, 0, sizeof(g_rbac));
+    int fd = sys_open(RBAC_CONF_PATH, VFS_O_RDONLY);
+    if (fd < 0) return;
+    static char rbuf[4096];
+    isize n = sys_read(fd, rbuf, sizeof(rbuf) - 1);
+    sys_close(fd);
+    if (n <= 0) return;
+    rbuf[n] = '\0';
+    int cnt = 0;
+    char *p = rbuf;
+    while (*p && cnt < RBAC_MAX_ENTRIES) {
+        while (*p == '\r' || *p == '\n' || *p == ' ') p++;
+        if (!*p) break;
+        if (*p == '#') { while (*p && *p != '\n') p++; continue; }
+        char *le = p;
+        while (*le && *le != '\n' && *le != '\r') le++;
+        char saved = *le; *le = '\0';
+        char *fields[6] = {0}; int nf = 0;
+        char *fp = p;
+        fields[nf++] = fp;
+        while (*fp && nf < 6) {
+            if (*fp == ':') { *fp = '\0'; fields[nf++] = fp + 1; }
+            fp++;
+        }
+        if (nf >= 5 && fields[0][0] && rbac_valid_role(fields[1])) {
+            rbac_entry_t *e = &g_rbac[cnt++];
+            e->active = true;
+            strncpy(e->user, fields[0], sizeof(e->user) - 1);
+            strncpy(e->role, fields[1], sizeof(e->role) - 1);
+            strncpy(e->ministry, fields[2][0] ? fields[2] : "*", sizeof(e->ministry) - 1);
+            strncpy(e->agency, fields[3][0] ? fields[3] : "*", sizeof(e->agency) - 1);
+            strncpy(e->cluster, fields[4][0] ? fields[4] : "*", sizeof(e->cluster) - 1);
+            if (nf >= 6 && fields[5][0]) strncpy(e->pubkey_hex, fields[5], sizeof(e->pubkey_hex) - 1);
+        }
+        p = saved ? (le + 1) : le;
+    }
+}
+
+static void rbac_save(void) {
+    static char out[4096];
+    int pos = ksnprintf(out, sizeof(out), "# user:role:ministry:agency:cluster:ed25519_pub_hex\n");
+    if (pos < 0) pos = 0;
+    for (int i = 0; i < RBAC_MAX_ENTRIES && (usize)pos + 256 < sizeof(out); i++) {
+        if (!g_rbac[i].active) continue;
+        int n = ksnprintf(out + pos, sizeof(out) - (usize)pos, "%s:%s:%s:%s:%s:%s\n",
+                          g_rbac[i].user, g_rbac[i].role, g_rbac[i].ministry,
+                          g_rbac[i].agency, g_rbac[i].cluster, g_rbac[i].pubkey_hex);
+        if (n > 0) pos += n;
+    }
+    (void)write_whole_file(RBAC_CONF_PATH, out, (usize)pos);
+}
+
+static rbac_entry_t *rbac_find(const char *user) {
+    rbac_load();
+    if (!user || !user[0]) return NULL;
+    for (int i = 0; i < RBAC_MAX_ENTRIES; i++) {
+        if (g_rbac[i].active && strcmp(g_rbac[i].user, user) == 0) return &g_rbac[i];
+    }
+    return NULL;
+}
+
+static void rbac_apply_session(admin_session_t *s) {
+    if (!s) return;
+    rbac_entry_t *e = rbac_find(s->user);
+    if (e) {
+        memset(s->role, 0, sizeof(s->role));
+        memset(s->ministry, 0, sizeof(s->ministry));
+        memset(s->agency, 0, sizeof(s->agency));
+        memset(s->cluster, 0, sizeof(s->cluster));
+        strncpy(s->role, e->role, sizeof(s->role) - 1);
+        strncpy(s->ministry, e->ministry, sizeof(s->ministry) - 1);
+        strncpy(s->agency, e->agency, sizeof(s->agency) - 1);
+        strncpy(s->cluster, e->cluster, sizeof(s->cluster) - 1);
+    } else {
+        strncpy(s->role, "super_admin", sizeof(s->role) - 1);
+        strncpy(s->ministry, "*", sizeof(s->ministry) - 1);
+        strncpy(s->agency, "*", sizeof(s->agency) - 1);
+        strncpy(s->cluster, "*", sizeof(s->cluster) - 1);
+    }
+}
+
+static bool p7_starts_with(const char *s, const char *pfx) {
+    usize n = strlen(pfx);
+    return strncmp(s, pfx, n) == 0;
+}
+
+static bool rbac_enforce(int fd, admin_session_t *sess, const httpd_req_t *req,
+                         const char *path, bool is_post) {
+    const char *role = sess->role[0] ? sess->role : "super_admin";
+    const char *my_agency = sess->agency[0] ? sess->agency : "*";
+
+    /* Always permit session identity & logout; governance routes do their own checks. */
+    if (strcmp(path, "/api/admin/logout") == 0 ||
+        strcmp(path, "/api/admin/session") == 0 ||
+        strcmp(path, "/api/admin/rbac/me") == 0 ||
+        p7_starts_with(path, "/api/admin/governance/")) {
+        return true;
+    }
+
+    /* Super Admin has full national scope. */
+    if (strcmp(role, "super_admin") == 0) return true;
+
+    /* Security Auditor is strictly read-only across all routes. */
+    if (strcmp(role, "security_auditor") == 0) {
+        if (is_post) {
+            audit_log("RBAC_READONLY_DENY", 0, sess->uid, path);
+            reply_err(fd, "403 Forbidden", "RBAC: security_auditor is read-only");
+            return false;
+        }
+        return true;
+    }
+
+    /* Cross-agency tenant isolation for scoped roles. */
+    if (strcmp(my_agency, "*") != 0) {
+        char q_ag[32] = {0}, b_ag[32] = {0};
+        (void)query_get_param(req->query, "agency", q_ag, sizeof(q_ag));
+        if (is_post && req->body && req->body[0]) {
+            (void)json_get_str(req->body, "agency", b_ag, sizeof(b_ag));
+        }
+        const char *tgt = q_ag[0] ? q_ag : (b_ag[0] ? b_ag : "");
+        if (tgt[0] && strcmp(tgt, my_agency) != 0) {
+            audit_log("RBAC_CROSS_AGENCY_DENY", 0, sess->uid, tgt);
+            reply_err(fd, "403 Forbidden", "RBAC: cross-agency access denied");
+            return false;
+        }
+    }
+
+    if (!is_post) return true;
+
+    if (strcmp(role, "network_admin") == 0) {
+        if (p7_starts_with(path, "/api/admin/net") ||
+            p7_starts_with(path, "/api/admin/firewall") ||
+            p7_starts_with(path, "/api/admin/exposure") ||
+            p7_starts_with(path, "/api/admin/tunnel") ||
+            p7_starts_with(path, "/api/admin/reauth")) return true;
+        audit_log("RBAC_ROLE_DENY", 0, sess->uid, path);
+        reply_err(fd, "403 Forbidden", "RBAC: network_admin cannot modify this resource");
+        return false;
+    }
+    if (strcmp(role, "db_admin") == 0) {
+        if (p7_starts_with(path, "/api/admin/db/") ||
+            p7_starts_with(path, "/api/admin/reauth")) return true;
+        audit_log("RBAC_ROLE_DENY", 0, sess->uid, path);
+        reply_err(fd, "403 Forbidden", "RBAC: db_admin cannot modify this resource");
+        return false;
+    }
+    if (strcmp(role, "app_deployer") == 0) {
+        if (p7_starts_with(path, "/api/admin/apps") ||
+            p7_starts_with(path, "/api/admin/sites") ||
+            p7_starts_with(path, "/api/admin/updates") ||
+            p7_starts_with(path, "/api/admin/reauth")) return true;
+        audit_log("RBAC_ROLE_DENY", 0, sess->uid, path);
+        reply_err(fd, "403 Forbidden", "RBAC: app_deployer cannot modify this resource");
+        return false;
+    }
+    if (strcmp(role, "regional_operator") == 0) {
+        if (strcmp(path, "/api/admin/users") == 0 ||
+            strcmp(path, "/api/admin/rbac/roles") == 0 ||
+            strcmp(path, "/api/admin/features") == 0 ||
+            strcmp(path, "/api/admin/power") == 0) {
+            audit_log("RBAC_ROLE_DENY", 0, sess->uid, path);
+            reply_err(fd, "403 Forbidden", "RBAC: regional_operator denied global admin route");
+            return false;
+        }
+        return true;
+    }
+    audit_log("RBAC_ROLE_DENY", 0, sess->uid, path);
+    reply_err(fd, "403 Forbidden", "RBAC: access denied");
+    return false;
+}
+
+static void handle_rbac_me(int fd, admin_session_t *sess) {
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"user\":"); jb_esc(&jb, sess->user);
+    jb_raw(&jb, ",\"role\":"); jb_esc(&jb, sess->role[0] ? sess->role : "super_admin");
+    jb_raw(&jb, ",\"ministry\":"); jb_esc(&jb, sess->ministry[0] ? sess->ministry : "*");
+    jb_raw(&jb, ",\"agency\":"); jb_esc(&jb, sess->agency[0] ? sess->agency : "*");
+    jb_raw(&jb, ",\"cluster\":"); jb_esc(&jb, sess->cluster[0] ? sess->cluster : "*");
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_rbac_roles_get(int fd) {
+    rbac_load();
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"roles\":[");
+    bool first = true;
+    for (int i = 0; i < RBAC_MAX_ENTRIES; i++) {
+        if (!g_rbac[i].active) continue;
+        if (!first) jb_ch(&jb, ',');
+        first = false;
+        jb_raw(&jb, "{\"user\":"); jb_esc(&jb, g_rbac[i].user);
+        jb_raw(&jb, ",\"role\":"); jb_esc(&jb, g_rbac[i].role);
+        jb_raw(&jb, ",\"ministry\":"); jb_esc(&jb, g_rbac[i].ministry);
+        jb_raw(&jb, ",\"agency\":"); jb_esc(&jb, g_rbac[i].agency);
+        jb_raw(&jb, ",\"cluster\":"); jb_esc(&jb, g_rbac[i].cluster);
+        jb_raw(&jb, ",\"has_pubkey\":"); jb_bool(&jb, g_rbac[i].pubkey_hex[0] != '\0');
+        jb_ch(&jb, '}');
+    }
+    jb_raw(&jb, "]}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_rbac_roles_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (strcmp(sess->role[0] ? sess->role : "super_admin", "super_admin") != 0) {
+        reply_err(fd, "403 Forbidden", "Only super_admin can modify RBAC bindings");
+        return;
+    }
+    rbac_load();
+    char act[16] = "set", user[YAM_ACCOUNT_NAME_MAX] = {0}, role[24] = {0};
+    char ministry[32] = "*", agency[32] = "*", cluster[32] = "*", pub[80] = {0};
+    (void)json_get_str(req->body, "action", act, sizeof(act));
+    (void)json_get_str(req->body, "user", user, sizeof(user));
+    (void)json_get_str(req->body, "role", role, sizeof(role));
+    (void)json_get_str(req->body, "ministry", ministry, sizeof(ministry));
+    (void)json_get_str(req->body, "agency", agency, sizeof(agency));
+    (void)json_get_str(req->body, "cluster", cluster, sizeof(cluster));
+    (void)json_get_str(req->body, "pubkey_hex", pub, sizeof(pub));
+    if (!rbac_valid_ident(user)) { reply_err(fd, "400 Bad Request", "Invalid user"); return; }
+
+    if (strcmp(act, "delete") == 0) {
+        rbac_entry_t *e = rbac_find(user);
+        if (e) { memset(e, 0, sizeof(*e)); rbac_save(); }
+        audit_log("RBAC_ROLE_DELETE", 0, sess->uid, user);
+        static const char ok[] = "{\"ok\":true}\n";
+        httpd_reply_json(fd, "200 OK", "", ok, sizeof(ok) - 1);
+        return;
+    }
+    if (!rbac_valid_role(role) || !rbac_valid_ident(ministry) ||
+        !rbac_valid_ident(agency) || !rbac_valid_ident(cluster)) {
+        reply_err(fd, "400 Bad Request", "Invalid role or tenant scope");
+        return;
+    }
+    if (pub[0]) {
+        u8 tmp_pk[32];
+        if (!p7_hex_decode(pub, tmp_pk, 32)) {
+            reply_err(fd, "400 Bad Request", "pubkey_hex must be 64 hex chars");
+            return;
+        }
+    }
+    rbac_entry_t *e = rbac_find(user);
+    if (!e) {
+        for (int i = 0; i < RBAC_MAX_ENTRIES; i++) {
+            if (!g_rbac[i].active) { e = &g_rbac[i]; break; }
+        }
+    }
+    if (!e) { reply_err(fd, "507 Insufficient Storage", "RBAC table full"); return; }
+    memset(e, 0, sizeof(*e));
+    e->active = true;
+    strncpy(e->user, user, sizeof(e->user) - 1);
+    strncpy(e->role, role, sizeof(e->role) - 1);
+    strncpy(e->ministry, ministry, sizeof(e->ministry) - 1);
+    strncpy(e->agency, agency, sizeof(e->agency) - 1);
+    strncpy(e->cluster, cluster, sizeof(e->cluster) - 1);
+    if (pub[0]) strncpy(e->pubkey_hex, pub, sizeof(e->pubkey_hex) - 1);
+    rbac_save();
+    audit_log("RBAC_ROLE_SET", 0, sess->uid, user);
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"user\":"); jb_esc(&jb, e->user);
+    jb_raw(&jb, ",\"role\":"); jb_esc(&jb, e->role);
+    jb_raw(&jb, ",\"agency\":"); jb_esc(&jb, e->agency);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static bool gov_valid_action(const char *a) {
+    return a && (strcmp(a, "fleet.rollout") == 0 ||
+                 strcmp(a, "pki.root_ca_rotate") == 0 ||
+                 strcmp(a, "cluster.fence_destroy") == 0 ||
+                 strcmp(a, "fw.global_flush") == 0 ||
+                 strcmp(a, "db.national_drop") == 0 ||
+                 strcmp(a, "audit.export_bundle") == 0);
+}
+
+static void gov_save_approvals(void) {
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"approvals\":[");
+    bool first = true;
+    for (int i = 0; i < GOV_MAX_TICKETS; i++) {
+        if (!g_gov[i].active) continue;
+        if (!first) jb_ch(&jb, ',');
+        first = false;
+        jb_raw(&jb, "{\"id\":"); jb_esc(&jb, g_gov[i].id);
+        jb_raw(&jb, ",\"action\":"); jb_esc(&jb, g_gov[i].action);
+        jb_raw(&jb, ",\"target\":"); jb_esc(&jb, g_gov[i].target);
+        jb_raw(&jb, ",\"agency\":"); jb_esc(&jb, g_gov[i].agency);
+        jb_raw(&jb, ",\"proposer\":"); jb_esc(&jb, g_gov[i].proposer);
+        jb_raw(&jb, ",\"approver\":"); jb_esc(&jb, g_gov[i].approver);
+        jb_raw(&jb, ",\"payload_sha256\":"); jb_esc(&jb, g_gov[i].payload_sha256);
+        jb_raw(&jb, ",\"status\":"); jb_esc(&jb, g_gov[i].status);
+        jb_ch(&jb, '}');
+    }
+    jb_raw(&jb, "]}\n");
+    (void)write_whole_file(GOV_APPROVALS_PATH, jb.buf, jb.len);
+}
+
+static gov_ticket_t *gov_find(const char *id) {
+    if (!id || !id[0]) return NULL;
+    for (int i = 0; i < GOV_MAX_TICKETS; i++) {
+        if (g_gov[i].active && strcmp(g_gov[i].id, id) == 0) return &g_gov[i];
+    }
+    return NULL;
+}
+
+static void handle_gov_list(int fd, admin_session_t *sess) {
+    const char *role = sess->role[0] ? sess->role : "super_admin";
+    const char *ag = sess->agency[0] ? sess->agency : "*";
+    bool see_all = (strcmp(role, "super_admin") == 0 || strcmp(role, "security_auditor") == 0 || strcmp(ag, "*") == 0);
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"approvals\":[");
+    bool first = true;
+    for (int i = 0; i < GOV_MAX_TICKETS; i++) {
+        if (!g_gov[i].active) continue;
+        if (!see_all && strcmp(g_gov[i].agency, ag) != 0) continue;
+        if (!first) jb_ch(&jb, ',');
+        first = false;
+        jb_raw(&jb, "{\"id\":"); jb_esc(&jb, g_gov[i].id);
+        jb_raw(&jb, ",\"action\":"); jb_esc(&jb, g_gov[i].action);
+        jb_raw(&jb, ",\"target\":"); jb_esc(&jb, g_gov[i].target);
+        jb_raw(&jb, ",\"agency\":"); jb_esc(&jb, g_gov[i].agency);
+        jb_raw(&jb, ",\"reason\":"); jb_esc(&jb, g_gov[i].reason);
+        jb_raw(&jb, ",\"proposer\":"); jb_esc(&jb, g_gov[i].proposer);
+        jb_raw(&jb, ",\"approver\":"); jb_esc(&jb, g_gov[i].approver);
+        jb_raw(&jb, ",\"payload_sha256\":"); jb_esc(&jb, g_gov[i].payload_sha256);
+        jb_raw(&jb, ",\"status\":"); jb_esc(&jb, g_gov[i].status);
+        jb_ch(&jb, '}');
+    }
+    jb_raw(&jb, "]}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_gov_propose(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char act[32] = {0}, target[64] = {0}, agency[32] = {0}, reason[96] = {0};
+    (void)json_get_str(req->body, "action", act, sizeof(act));
+    (void)json_get_str(req->body, "target", target, sizeof(target));
+    (void)json_get_str(req->body, "agency", agency, sizeof(agency));
+    (void)json_get_str(req->body, "reason", reason, sizeof(reason));
+    if (!gov_valid_action(act) || !target[0]) {
+        reply_err(fd, "400 Bad Request", "Invalid governance action or target");
+        return;
+    }
+    const char *role = sess->role[0] ? sess->role : "super_admin";
+    const char *my_ag = sess->agency[0] ? sess->agency : "*";
+    if (!agency[0]) strncpy(agency, my_ag, sizeof(agency) - 1);
+    if (strcmp(role, "security_auditor") == 0 && strcmp(act, "audit.export_bundle") != 0) {
+        audit_log("RBAC_READONLY_DENY", 0, sess->uid, act);
+        reply_err(fd, "403 Forbidden", "RBAC: security_auditor cannot propose destructive actions");
+        return;
+    }
+    if (strcmp(role, "super_admin") != 0 && strcmp(my_ag, "*") != 0 && strcmp(agency, my_ag) != 0) {
+        audit_log("RBAC_CROSS_AGENCY_DENY", 0, sess->uid, agency);
+        reply_err(fd, "403 Forbidden", "RBAC: cross-agency propose denied");
+        return;
+    }
+    int slot = -1;
+    for (int i = 0; i < GOV_MAX_TICKETS; i++) {
+        if (!g_gov[i].active) { slot = i; break; }
+    }
+    if (slot < 0) slot = 0;
+    gov_ticket_t *t = &g_gov[slot];
+    memset(t, 0, sizeof(*t));
+    t->active = true;
+    ksnprintf(t->id, sizeof(t->id), "GOV-%04u", (unsigned)(g_gov_seq++));
+    strncpy(t->action, act, sizeof(t->action) - 1);
+    strncpy(t->target, target, sizeof(t->target) - 1);
+    strncpy(t->agency, agency, sizeof(t->agency) - 1);
+    strncpy(t->reason, reason, sizeof(t->reason) - 1);
+    strncpy(t->proposer, sess->user, sizeof(t->proposer) - 1);
+    strncpy(t->status, "pending", sizeof(t->status) - 1);
+    t->created_ms = pit_uptime_ms();
+
+    char pbuf[256];
+    int pn = ksnprintf(pbuf, sizeof(pbuf), "%s|%s|%s|%s", t->action, t->target, t->agency, t->proposer);
+    u8 digest[32];
+    yam_sha256((const u8 *)pbuf, (pn > 0) ? (usize)pn : 0, digest);
+    bytes_to_hex(digest, 32, t->payload_sha256);
+
+    gov_save_approvals();
+    audit_log("FOUR_EYES_PROPOSED", 0, sess->uid, t->id);
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"id\":"); jb_esc(&jb, t->id);
+    jb_raw(&jb, ",\"action\":"); jb_esc(&jb, t->action);
+    jb_raw(&jb, ",\"agency\":"); jb_esc(&jb, t->agency);
+    jb_raw(&jb, ",\"payload_sha256\":"); jb_esc(&jb, t->payload_sha256);
+    jb_raw(&jb, ",\"status\":\"pending\"}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_gov_approve(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char id[24] = {0}, sig_hex[144] = {0};
+    (void)json_get_str(req->body, "id", id, sizeof(id));
+    (void)json_get_str(req->body, "signature_hex", sig_hex, sizeof(sig_hex));
+    gov_ticket_t *t = gov_find(id);
+    if (!t) { reply_err(fd, "404 Not Found", "Governance ticket not found"); return; }
+    if (strcmp(t->status, "pending") != 0) {
+        reply_err(fd, "409 Conflict", "Ticket is not pending");
+        return;
+    }
+    if (strcmp(t->proposer, sess->user) == 0) {
+        audit_log("FOUR_EYES_SELF_DENY", 0, sess->uid, t->id);
+        reply_err(fd, "403 Forbidden", "four_eyes_self_approve_denied");
+        return;
+    }
+    const char *role = sess->role[0] ? sess->role : "super_admin";
+    const char *my_ag = sess->agency[0] ? sess->agency : "*";
+    if (strcmp(role, "security_auditor") == 0 && strcmp(t->action, "audit.export_bundle") != 0) {
+        audit_log("RBAC_READONLY_DENY", 0, sess->uid, t->id);
+        reply_err(fd, "403 Forbidden", "security_auditor cannot approve destructive actions");
+        return;
+    }
+    if (strcmp(role, "super_admin") != 0 && strcmp(my_ag, "*") != 0 && strcmp(t->agency, my_ag) != 0) {
+        audit_log("RBAC_CROSS_AGENCY_DENY", 0, sess->uid, t->agency);
+        reply_err(fd, "403 Forbidden", "cross-agency approval denied");
+        return;
+    }
+    rbac_entry_t *ent = rbac_find(sess->user);
+    if (!ent || !ent->pubkey_hex[0]) {
+        audit_log("FOUR_EYES_SIG_DENY", 0, sess->uid, t->id);
+        reply_err(fd, "403 Forbidden", "approver Ed25519 pubkey not registered");
+        return;
+    }
+    u8 pk[32], sig[64];
+    if (!p7_hex_decode(ent->pubkey_hex, pk, 32) || !p7_hex_decode(sig_hex, sig, 64)) {
+        audit_log("FOUR_EYES_SIG_DENY", 0, sess->uid, t->id);
+        reply_err(fd, "403 Forbidden", "bad_approver_signature");
+        return;
+    }
+    char canon[256];
+    int cn = ksnprintf(canon, sizeof(canon), "%s|%s|%s|%s",
+                       t->id, t->action, t->target, t->payload_sha256);
+    if (cn <= 0 || !ed25519_verify((const u8 *)canon, (usize)cn, sig, pk)) {
+        audit_log("FOUR_EYES_SIG_DENY", 0, sess->uid, t->id);
+        reply_err(fd, "403 Forbidden", "bad_approver_signature");
+        return;
+    }
+    strncpy(t->approver, sess->user, sizeof(t->approver) - 1);
+    strncpy(t->status, "approved", sizeof(t->status) - 1);
+    gov_save_approvals();
+    audit_log("FOUR_EYES_APPROVED", 0, sess->uid, t->id);
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"id\":"); jb_esc(&jb, t->id);
+    jb_raw(&jb, ",\"approver\":"); jb_esc(&jb, t->approver);
+    jb_raw(&jb, ",\"status\":\"approved\"}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_gov_execute(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    char id[24] = {0};
+    (void)json_get_str(req->body, "id", id, sizeof(id));
+    gov_ticket_t *t = gov_find(id);
+    if (!t) { reply_err(fd, "404 Not Found", "Governance ticket not found"); return; }
+    const char *role = sess->role[0] ? sess->role : "super_admin";
+    const char *my_ag = sess->agency[0] ? sess->agency : "*";
+    if (strcmp(role, "super_admin") != 0 && strcmp(my_ag, "*") != 0 && strcmp(t->agency, my_ag) != 0) {
+        audit_log("RBAC_CROSS_AGENCY_DENY", 0, sess->uid, t->agency);
+        reply_err(fd, "403 Forbidden", "cross-agency execute denied");
+        return;
+    }
+    if (strcmp(t->status, "executed") == 0) {
+        reply_err(fd, "409 Conflict", "already_executed");
+        return;
+    }
+    if (strcmp(t->status, "approved") != 0 || !t->approver[0] || strcmp(t->approver, t->proposer) == 0) {
+        audit_log("FOUR_EYES_REQUIRED", 0, sess->uid, t->id);
+        reply_err(fd, "403 Forbidden", "four_eyes_required");
+        return;
+    }
+    strncpy(t->status, "executed", sizeof(t->status) - 1);
+    gov_save_approvals();
+    audit_log("FOUR_EYES_EXECUTED", 0, sess->uid, t->id);
+    jbuf_t jb; jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"id\":"); jb_esc(&jb, t->id);
+    jb_raw(&jb, ",\"action\":"); jb_esc(&jb, t->action);
+    jb_raw(&jb, ",\"proposer\":"); jb_esc(&jb, t->proposer);
+    jb_raw(&jb, ",\"approver\":"); jb_esc(&jb, t->approver);
+    jb_raw(&jb, ",\"status\":\"executed\"}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
 static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
     const char *path = req->path;
     bool is_get  = strcmp(req->method, "GET") == 0;
@@ -9109,7 +9875,19 @@ static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
         return;
     }
 
+    /* Phase 7: multi-tenant RBAC gate (read-only auditor, agency isolation, role matrix) */
+    if (!rbac_enforce(fd, sess, req, path, is_post)) {
+        return;
+    }
+
     if (strcmp(path, "/api/admin/logout") == 0 && is_post)      handle_logout(fd, sess);
+    else if (strcmp(path, "/api/admin/rbac/me") == 0 && is_get) handle_rbac_me(fd, sess);
+    else if (strcmp(path, "/api/admin/rbac/roles") == 0 && is_get) handle_rbac_roles_get(fd);
+    else if (strcmp(path, "/api/admin/rbac/roles") == 0 && is_post) handle_rbac_roles_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/governance/approvals") == 0 && is_get) handle_gov_list(fd, sess);
+    else if (strcmp(path, "/api/admin/governance/propose") == 0 && is_post) handle_gov_propose(fd, sess, req);
+    else if (strcmp(path, "/api/admin/governance/approve") == 0 && is_post) handle_gov_approve(fd, sess, req);
+    else if (strcmp(path, "/api/admin/governance/execute") == 0 && is_post) handle_gov_execute(fd, sess, req);
     else if (strcmp(path, "/api/admin/overview") == 0 && is_get) handle_overview(fd);
     else if (strcmp(path, "/api/admin/hostname") == 0 && is_post) handle_hostname_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/power") == 0 && is_post)   handle_power_post(fd, sess, req);
@@ -9201,6 +9979,11 @@ static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
         handle_updates_rollback_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/updates/upload") == 0 && is_post)
         handle_updates_upload_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/updates/git-status") == 0 && is_get) handle_updates_git_status(fd);
+    else if (strcmp(path, "/api/admin/updates/git-config") == 0 && is_post) handle_updates_git_config(fd, sess, req);
+    else if (strcmp(path, "/api/admin/updates/git-pull") == 0 && is_post) handle_updates_git_pull(fd, sess, req);
+    else if (strcmp(path, "/api/admin/updates/git-rollback") == 0 && is_post) handle_updates_git_rollback(fd, sess, req);
+    else if (strcmp(path, "/api/admin/updates/git-bundle") == 0 && is_post) handle_updates_git_bundle(fd, sess, req);
     else if (strcmp(path, "/api/admin/connectors/docker/info") == 0 && is_get) handle_connector_docker_info(fd, req);
     else if (strcmp(path, "/api/admin/connectors/docker/images") == 0 && is_get) handle_connector_docker_images(fd, req);
     else if (strcmp(path, "/api/admin/connectors/docker/containers") == 0 && is_get) handle_connector_docker_list(fd, req);

@@ -3,6 +3,7 @@
 #define _LIB_SPINLOCK_H
 
 #include <nexus/types.h>
+#include "../arch/arch.h"
 #include "../cpu/percpu.h"
 
 /* Strict ascending lock acquisition hierarchy (lower rank must be acquired first) */
@@ -17,8 +18,11 @@
 #define LOCK_RANK_CGROUP      35
 #define LOCK_RANK_TASK_TREE   40
 #define LOCK_RANK_NET         42
+#define LOCK_RANK_NET_SUB     43
 #define LOCK_RANK_TCP         44
 #define LOCK_RANK_YFW         46
+#define LOCK_RANK_YFW_CT      47
+#define LOCK_RANK_YFW_TRIE    48
 #define LOCK_RANK_FUTEX       50
 #define LOCK_RANK_PIPE        55
 #define LOCK_RANK_EPOLL       58
@@ -33,6 +37,7 @@
 #define LOCK_RANK_HEAP        80
 #define LOCK_RANK_VMALLOC     82
 #define LOCK_RANK_PMM         85
+#define LOCK_RANK_MAC         87
 #define LOCK_RANK_GRAPH       88
 #define LOCK_RANK_IOMMU       89
 #define LOCK_RANK_BCACHE      90
@@ -68,27 +73,25 @@ ALWAYS_INLINE void spin_init_ranked(spinlock_t *s, u8 rank, const char *name) {
 }
 
 ALWAYS_INLINE u64 spin_lock_irqsave(spinlock_t *s) {
-    u64 flags;
-    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    u64 flags = arch_irq_save_flags();
 #ifdef YAM_LOCKDEP
     lockdep_on_acquire(s->rank, s->name, false);
 #endif
     while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
         vmm_service_tlb_shootdown_ipi();
-        __asm__ volatile ("pause");
+        arch_cpu_relax();
     }
     return flags;
 }
 
 ALWAYS_INLINE u64 spin_lock_irqsave_nested(spinlock_t *s) {
-    u64 flags;
-    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    u64 flags = arch_irq_save_flags();
 #ifdef YAM_LOCKDEP
     lockdep_on_acquire(s->rank, s->name, true);
 #endif
     while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
         vmm_service_tlb_shootdown_ipi();
-        __asm__ volatile ("pause");
+        arch_cpu_relax();
     }
     return flags;
 }
@@ -98,7 +101,7 @@ ALWAYS_INLINE void spin_unlock_irqrestore(spinlock_t *s, u64 flags) {
 #ifdef YAM_LOCKDEP
     lockdep_on_release(s->rank, s->name);
 #endif
-    if (flags & 0x200) __asm__ volatile ("sti" ::: "memory");
+    arch_irq_restore_flags(flags);
 }
 
 ALWAYS_INLINE void spin_lock(spinlock_t *s) {
@@ -107,7 +110,7 @@ ALWAYS_INLINE void spin_lock(spinlock_t *s) {
 #endif
     while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
         vmm_service_tlb_shootdown_ipi();
-        __asm__ volatile ("pause");
+        arch_cpu_relax();
     }
 }
 
@@ -117,7 +120,7 @@ ALWAYS_INLINE void spin_lock_nested(spinlock_t *s) {
 #endif
     while (__atomic_test_and_set(&s->locked, __ATOMIC_ACQUIRE)) {
         vmm_service_tlb_shootdown_ipi();
-        __asm__ volatile ("pause");
+        arch_cpu_relax();
     }
 }
 

@@ -199,7 +199,81 @@
 
 /* YamOS 1.1 Phase 2: VMware guest agent control plane (bounded backdoor) */
 #define SYS_GUEST_CTL         169
-#define SYS_MAX               170
+
+/* National-Scale Sovereign Foundation syscalls (time, VFS, POSIX completeness) */
+#define SYS_CLOCK_SETTIME     170
+#define SYS_STATVFS           171
+#define SYS_UTIMENSAT         172
+#define SYS_MKFIFO            173
+#define SYS_WAITID            174
+#define SYS_COPY_FILE_RANGE   175
+#define SYS_SPLICE            176
+#define SYS_MAX               177
+
+#ifndef YAM_PHASE0_ABI_DEFINED
+#define YAM_PHASE0_ABI_DEFINED
+#define YAM_CLOCK_SET_STEP         0u
+#define YAM_CLOCK_SET_SLEW         1u
+#define YAM_CLOCK_SET_ADJTIMEX     2u
+#define YAM_CLOCK_GET_ADJTIMEX     3u
+
+typedef struct {
+    u32 modes;
+    u32 status;
+    i64 offset_ns;
+    i64 freq_ppm;
+    i64 max_error_us;
+    i64 est_error_us;
+    u32 stratum;
+    u32 leap_indicator;
+    i64 drift_alert_ppm;
+    u32 synced;
+    u32 _pad;
+    u64 drift_alerts;
+} yam_timex_t;
+
+typedef struct {
+    u64 f_bsize;
+    u64 f_frsize;
+    u64 f_blocks;
+    u64 f_bfree;
+    u64 f_bavail;
+    u64 f_files;
+    u64 f_ffree;
+    u64 f_favail;
+    u64 f_fsid;
+    u64 f_flag;
+    u64 f_namemax;
+    u64 _reserved[6];
+} yam_statvfs_t;
+
+#define YAM_P_ALL          0
+#define YAM_P_PID          1
+#define YAM_P_PGID         2
+#define YAM_WNOHANG        1u
+#define YAM_WEXITED        4u
+#define YAM_WNOWAIT        0x01000000u
+#define YAM_CLD_EXITED     1
+#define YAM_CLD_KILLED     2
+
+typedef struct {
+    i32 si_signo;
+    i32 si_errno;
+    i32 si_code;
+    i32 _pad0;
+    i64 si_pid;
+    u32 si_uid;
+    i32 si_status;
+    u64 _pad[4];
+} yam_waitid_info_t;
+
+#define YAM_AT_FDCWD       (-100)
+#define YAM_UTIME_NOW      ((i64)0x3fffffffL)
+#define YAM_UTIME_OMIT     ((i64)0x3ffffffeL)
+#ifndef YAM_S_IFIFO
+#define YAM_S_IFIFO        0010000u
+#endif
+#endif
 
 #ifndef YAM_INSTALLER_CTL_ABI_DEFINED
 #define YAM_INSTALLER_CTL_ABI_DEFINED
@@ -429,6 +503,16 @@ typedef struct {
 #define YAM_CAP_OP_REVOKE     3u
 #define YAM_CAP_OP_LIST       4u
 #define YAM_CAP_OP_GET_EDGE   5u
+/* Phase 4: YamGraph MAC control plane (BLP/Biba + signed policy bundles) */
+#define YAM_CAP_OP_MAC_STATUS      10u
+#define YAM_CAP_OP_MAC_SET_MODE    11u
+#define YAM_CAP_OP_MAC_SET_TASK    12u
+#define YAM_CAP_OP_MAC_SET_OBJ     13u
+#define YAM_CAP_OP_MAC_LOAD_BUNDLE 14u
+#define YAM_CAP_OP_MAC_SELFTEST    15u
+#define YAM_AUDIT_OP_CHECKPOINT    5u
+#define YAM_AUDIT_OP_STATS         6u
+#define YAM_AUDIT_OP_WORM_SEAL     7u
 #define YAM_NODE_SERVICE_ANY  0xFFFFFFFFu
 
 #ifndef YAM_MADV_OPS_DEFINED
@@ -908,10 +992,24 @@ typedef struct {
 #define YAMFS_CTL_POOL_SCRUB     13u
 #define YAMFS_CTL_POOL_REBUILD   14u
 #define YAMFS_CTL_POOL_INFO      15u
-#define YAMFS_CTL_POOL_OFFLINE   16u
-#define YAMFS_CTL_POOL_MAX_DEVS  4u
-#define YAMFS_POOL_MODE_MIRROR   1u
-#define YAMFS_POOL_MODE_RAIDZ    2u
+#define YAMFS_CTL_POOL_OFFLINE     16u
+/* Phase 5: enterprise RAID-Z2/Z3/RAID-10, bit-rot inject, hot-spare, quotas,
+ * online fsck, WORM snapshot locks, and block PR fencing.
+ * ABI rule: keep YAMFS_CTL_POOL_MAX_DEVS=4u so sizeof(yamfs_ctl_arg_t) is
+ * unchanged for prebuilt Spid3r ELFs; members 4..7 pass via `extra` (128 B). */
+#define YAMFS_CTL_POOL_CORRUPT_RAW 17u
+#define YAMFS_CTL_POOL_SPARE       18u
+#define YAMFS_CTL_QUOTA_SET        19u
+#define YAMFS_CTL_QUOTA_GET        20u
+#define YAMFS_CTL_FSCK             21u
+#define YAMFS_CTL_SNAP_WORM        22u
+#define YAMFS_CTL_FENCE_RESERVE    23u
+#define YAMFS_CTL_POOL_MAX_DEVS    4u
+#define YAMFS_POOL_MODE_MIRROR     1u
+#define YAMFS_POOL_MODE_RAIDZ      2u
+#define YAMFS_POOL_MODE_RAIDZ2     3u
+#define YAMFS_POOL_MODE_RAIDZ3     4u
+#define YAMFS_POOL_MODE_RAID10     5u
 
 typedef struct {
     char volume[64];
@@ -1086,6 +1184,18 @@ typedef struct {
 #define YAM_NET_CTL_WG_LOOPBACK_TEST 42u
 #define YAM_NET_CTL_DNS_RESOLVE      43u
 #define YAM_NET_CTL_FEATURE_GET      44u
+#define YAM_NET_CTL_DATAPATH_STATS   45u   /* Phase 3: mbuf/RPS/GSO/GRO/jumbo */
+#define YAM_NET_CTL_VRF_CREATE       46u
+#define YAM_NET_CTL_IF_SET_VRF       47u
+#define YAM_NET_CTL_BOND_CREATE      48u
+#define YAM_NET_CTL_BOND_ADD_SLAVE   49u
+#define YAM_NET_CTL_BOND_SET_LINK    50u
+#define YAM_NET_CTL_QINQ_CREATE      51u
+#define YAM_NET_CTL_PBR_ADD          52u
+#define YAM_NET_CTL_ECMP_ADD         53u
+#define YAM_NET_CTL_FABRIC_SELFTEST  54u
+#define YAM_NET_CTL_WG_REKEY         55u
+#define YAM_NET_CTL_WG_PQC_TEST      56u
 #define YAM_WG_FLAG_OUTBOUND_ONLY     0x1u
 #define YAM_NET_CTL_HCL_COUNT        37u   /* Phase 10 t4: NIC HCL catalog */
 #define YAM_NET_CTL_HCL_GET          38u
@@ -1157,8 +1267,16 @@ typedef struct {
 #define YFW_CTL_FLUSH         3u
 #define YFW_CTL_GET_STATS     4u
 #define YFW_CTL_LIST_RULES    5u
-#define YFW_CTL_TEST_PKT      6u
-#define YFW_CTL_SET_NAT_IF    7u
+#define YFW_CTL_TEST_PKT          6u
+#define YFW_CTL_SET_NAT_IF        7u
+#define YFW_CTL_BEGIN_TX          8u
+#define YFW_CTL_COMMIT_TX         9u
+#define YFW_CTL_CONFIRM_TX        10u
+#define YFW_CTL_ROLLBACK_TX       11u
+#define YFW_CTL_TRIE_ADD          12u
+#define YFW_CTL_SCRUB_CONFIG      13u
+#define YFW_CTL_CT_SYNC_TEST      14u
+#define YFW_CTL_CARRIER_SELFTEST  15u
 
 typedef struct {
     u32 id;
@@ -1377,6 +1495,7 @@ typedef struct {
 #define YAM_SECCOMP_PROFILE_UPDATER    7u
 #define YAM_SECCOMP_PROFILE_TUNNEL     8u
 #define YAM_SECCOMP_PROFILE_ORCHESTRATOR 9u
+#define YAM_SECCOMP_PROFILE_NTPD         10u
 
 typedef struct {
     u32 nr;
@@ -1412,6 +1531,8 @@ typedef struct {
 #define YAM_KEYRING_CTL_VOL_ZEROIZE 9u
 #define YAM_KEYRING_CTL_VOL_STATUS  10u
 #define YAM_KEYRING_CTL_GENERATION  11u
+#define YAM_KEYRING_CTL_PQC_SELFTEST 12u
+#define YAM_KEYRING_CTL_DUAL_VERIFY  13u
 
 #define YAM_KEYRING_KEYNAME_MAX     24
 
@@ -1433,6 +1554,9 @@ typedef struct {
 #define YAM_TPM_CTL_EVENT_LOG     4u
 #define YAM_TPM_CTL_ATTEST_VERIFY 5u
 #define YAM_TPM_CTL_SELFTEST      6u
+#define YAM_TPM_CTL_EK_INFO       7u
+#define YAM_TPM_CTL_PCR_SEAL      8u
+#define YAM_TPM_CTL_PCR_UNSEAL    9u
 
 #define YAM_TPM_MAX_PCRS          24
 #define YAM_TPM_EVENT_MAX         32
@@ -1528,6 +1652,9 @@ typedef struct {
 /* Phase 8 t4: AHCI/xHCI hotplug scan + storage/HID telemetry */
 #define YAM_BUS_CTL_HOTPLUG_POLL   7u
 #define YAM_BUS_CTL_STORAGE_INFO   8u
+#define YAM_BUS_CTL_RAS_INFO       9u
+#define YAM_BUS_CTL_RAS_INJECT     10u
+#define YAM_BUS_CTL_WDT_CTL        11u
 
 /* Capability-gated /dev/i2c0, /dev/spi0, /dev/gpio0, /dev/acpi ioctl commands */
 #define YAM_BUSIO_INFO             0x4201u
@@ -1675,12 +1802,15 @@ typedef struct {
 #define YAM_GUEST_KEY_MAX        48u
 #define YAM_GUEST_VAL_MAX        512u
 
+#ifndef YAM_GUEST_ARG_T_DEFINED
+#define YAM_GUEST_ARG_T_DEFINED
 typedef struct {
     char key[YAM_GUEST_KEY_MAX];
     char value[YAM_GUEST_VAL_MAX];
     u64  aux;
     i64  result;
 } yam_guest_arg_t;
+#endif
 
 typedef struct syscall_frame {
     u64 r10;

@@ -2,14 +2,21 @@
  * YamKernel — /proc/metrics latency histograms + bounded trace ring
  * ============================================================================ */
 #include "metrics.h"
+#include "kdump.h"
 #include "../lib/string.h"
 #include "../lib/kprintf.h"
 #include "../lib/spinlock.h"
 #include "../cpu/percpu.h"
 #include "../cpu/tsc.h"
 #include "../cpu/acpi.h"
+#include "../arch/x86_64/ras.h"
+#include "../drivers/block/block.h"
+#include "../drivers/block/nvme.h"
 #include "../mem/pmm.h"
 #include "../mem/vmm.h"
+#include "../net/net.h"
+#include "../net/yamfilter/yamfilter.h"
+#include "../sched/cgroup.h"
 #include "../sched/sched.h"
 
 static spinlock_t g_metrics_lock = SPINLOCK_INIT;
@@ -131,6 +138,46 @@ int metrics_format_proc(char *buf, usize cap) {
                    (unsigned long)bchk, (unsigned long)bmig);
     if (n < 0) n = 0;
     if ((usize)n >= cap) n = (int)cap - 1;
+
+    /* Phase 7 national observability telemetry lines */
+    u64 pmm_tot = pmm_total_memory();
+    u64 pmm_free = pmm_free_memory();
+    u64 pmm_used = (pmm_tot > pmm_free) ? (pmm_tot - pmm_free) : 0;
+    yam_psi_info_t psi;
+    psi_get_info(&psi);
+    ras_stats_t rs;
+    ras_get_stats(&rs);
+    tcp_stats_t ts;
+    tcp_get_stats(&ts);
+    yfw_scrub_stats_t yfws;
+    yamfilter_get_scrub_stats(&yfws);
+    nvme_smart_t nsm;
+    memset(&nsm, 0, sizeof(nsm));
+    bool nsm_ok = nvme_get_smart(0, &nsm);
+    bool kd_ready = false;
+    char kd_dev[32];
+    kdump_get_info(&kd_ready, kd_dev, sizeof(kd_dev));
+    if ((usize)n + 384 < cap) {
+        n += ksnprintf(buf + n, cap - (usize)n,
+            "pmm total_bytes=%lu free_bytes=%lu used_bytes=%lu\n"
+            "psi cpu_some_us=%lu mem_some_us=%lu io_some_us=%lu\n"
+            "ras mce_total=%lu ecc_ce=%lu ecc_ue=%lu pages_offlined=%lu aer_ce=%lu aer_ue=%lu\n"
+            "tcp active=%lu established=%lu syncookies=%lu retrans=%lu rst=%lu\n"
+            "yamfilter syn_drops=%lu udp_drops=%lu icmp_drops=%lu trie_drops=%lu\n"
+            "storage devices=%u nvme_smart_valid=%u nvme_temp_c=%d nvme_wear_pct=%u nvme_media_err=%lu\n"
+            "kdump ready=%u dev=%s\n",
+            (unsigned long)pmm_tot, (unsigned long)pmm_free, (unsigned long)pmm_used,
+            (unsigned long)psi.cpu_some_us, (unsigned long)psi.mem_some_us, (unsigned long)psi.io_some_us,
+            (unsigned long)rs.mce_total, (unsigned long)rs.edac_ce_count, (unsigned long)rs.edac_ue_count,
+            (unsigned long)rs.pages_offlined, (unsigned long)rs.aer_correctable, (unsigned long)rs.aer_uncorrectable,
+            (unsigned long)ts.active_sockets, (unsigned long)ts.established_sockets,
+            (unsigned long)ts.syncookies_sent, (unsigned long)ts.sack_retransmits, (unsigned long)ts.rst_sent,
+            (unsigned long)yfws.syn_flood_drops, (unsigned long)yfws.udp_amp_drops,
+            (unsigned long)yfws.icmp_flood_drops, (unsigned long)yfws.trie_drops,
+            (unsigned)block_device_count(), (unsigned)(nsm_ok && nsm.valid ? 1u : 0u),
+            (int)nsm.temp_c, (unsigned)nsm.percent_used, (unsigned long)nsm.media_errors,
+            (unsigned)(kd_ready ? 1u : 0u), kd_dev);
+    }
 
     /* Bucket histogram lines */
     static const char *names[3] = { "syscall", "vm_fault", "irq" };

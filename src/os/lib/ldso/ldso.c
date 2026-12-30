@@ -86,15 +86,42 @@ typedef size_t   usize;
 #define ELF64_R_SYM(i)  ((u32)((i) >> 32))
 #define ELF64_R_TYPE(i) ((u32)(i))
 
-#define R_X86_64_NONE       0
-#define R_X86_64_64         1
-#define R_X86_64_COPY       5
-#define R_X86_64_GLOB_DAT   6
-#define R_X86_64_JUMP_SLOT  7
-#define R_X86_64_RELATIVE   8
-#define R_X86_64_DTPMOD64   16
-#define R_X86_64_DTPOFF64   17
-#define R_X86_64_TPOFF64    18
+#if defined(__x86_64__)
+#define LDSO_EM_MACHINE     0x3Eu
+#define R_LDSO_NONE         0
+#define R_LDSO_ABS64        1
+#define R_LDSO_COPY         5
+#define R_LDSO_GLOB_DAT     6
+#define R_LDSO_JUMP_SLOT    7
+#define R_LDSO_RELATIVE     8
+#define R_LDSO_DTPMOD64     16
+#define R_LDSO_DTPOFF64     17
+#define R_LDSO_TPOFF64      18
+#elif defined(__aarch64__)
+#define LDSO_EM_MACHINE     0xB7u
+#define R_LDSO_NONE         0
+#define R_LDSO_ABS64        257
+#define R_LDSO_COPY         1024
+#define R_LDSO_GLOB_DAT     1025
+#define R_LDSO_JUMP_SLOT    1026
+#define R_LDSO_RELATIVE     1027
+#define R_LDSO_DTPMOD64     1028
+#define R_LDSO_DTPOFF64     1029
+#define R_LDSO_TPOFF64      1030
+#elif defined(__riscv)
+#define LDSO_EM_MACHINE     0xF3u
+#define R_LDSO_NONE         0
+#define R_LDSO_ABS64        2
+#define R_LDSO_RELATIVE     3
+#define R_LDSO_COPY         4
+#define R_LDSO_JUMP_SLOT    5
+#define R_LDSO_GLOB_DAT     0xFFFFFFFFu /* RISC-V uses R_RISCV_64 */
+#define R_LDSO_DTPMOD64     7
+#define R_LDSO_DTPOFF64     9
+#define R_LDSO_TPOFF64      11
+#else
+#error "Unsupported architecture in ldso.c"
+#endif
 
 #define RTLD_GLOBAL         0x100
 #define RTLD_DEFAULT        ((void *)0)
@@ -160,6 +187,7 @@ typedef struct {
 
 /* ---- Raw inline syscalls (freestanding, zero libc dependency) ---- */
 
+#if defined(__x86_64__)
 static inline i64 raw_sys1(u64 nr, u64 a1) {
     i64 ret;
     __asm__ volatile("syscall" : "=a"(ret) : "a"(nr), "D"(a1) : "rcx", "r11", "memory");
@@ -189,6 +217,43 @@ static inline i64 raw_sys6(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a
                      : "rcx", "r11", "memory");
     return ret;
 }
+#elif defined(__aarch64__)
+static inline i64 raw_sys6(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
+    register u64 x8 __asm__("x8") = nr;
+    register u64 x0 __asm__("x0") = a1;
+    register u64 x1 __asm__("x1") = a2;
+    register u64 x2 __asm__("x2") = a3;
+    register u64 x3 __asm__("x3") = a4;
+    register u64 x4 __asm__("x4") = a5;
+    register u64 x5 __asm__("x5") = a6;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5)
+                     : "memory");
+    return (i64)x0;
+}
+static inline i64 raw_sys1(u64 nr, u64 a1) { return raw_sys6(nr, a1, 0, 0, 0, 0, 0); }
+static inline i64 raw_sys2(u64 nr, u64 a1, u64 a2) { return raw_sys6(nr, a1, a2, 0, 0, 0, 0); }
+static inline i64 raw_sys3(u64 nr, u64 a1, u64 a2, u64 a3) { return raw_sys6(nr, a1, a2, a3, 0, 0, 0); }
+#elif defined(__riscv)
+static inline i64 raw_sys6(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6) {
+    register u64 ra7 __asm__("a7") = nr;
+    register u64 ra0 __asm__("a0") = a1;
+    register u64 ra1 __asm__("a1") = a2;
+    register u64 ra2 __asm__("a2") = a3;
+    register u64 ra3 __asm__("a3") = a4;
+    register u64 ra4 __asm__("a4") = a5;
+    register u64 ra5 __asm__("a5") = a6;
+    __asm__ volatile("ecall"
+                     : "+r"(ra0)
+                     : "r"(ra7), "r"(ra1), "r"(ra2), "r"(ra3), "r"(ra4), "r"(ra5)
+                     : "memory");
+    return (i64)ra0;
+}
+static inline i64 raw_sys1(u64 nr, u64 a1) { return raw_sys6(nr, a1, 0, 0, 0, 0, 0); }
+static inline i64 raw_sys2(u64 nr, u64 a1, u64 a2) { return raw_sys6(nr, a1, a2, 0, 0, 0, 0); }
+static inline i64 raw_sys3(u64 nr, u64 a1, u64 a2, u64 a3) { return raw_sys6(nr, a1, a2, a3, 0, 0, 0); }
+#endif
 
 static void ld_memset(void *dst, u8 val, usize n) {
     u8 *p = (u8 *)dst;
@@ -238,12 +303,22 @@ static void ld_puts(const char *s) {
     raw_sys3(SYS_WRITE, 1, (u64)s, ld_strlen(s));
 }
 
+static inline void ldso_cpu_relax(void) {
+#if defined(__x86_64__)
+    __asm__ volatile("pause");
+#elif defined(__aarch64__)
+    __asm__ volatile("yield");
+#elif defined(__riscv)
+    __asm__ volatile(".insn i 0x0f, 0, x0, x0, 0x010");
+#endif
+}
+
 static void ld_die(const char *msg) {
     ld_puts("[ld-yamos.so] FATAL: ");
     ld_puts(msg);
     ld_puts("\n");
     raw_sys1(SYS_EXIT_GROUP, 127);
-    for (;;) __asm__ volatile("pause");
+    for (;;) ldso_cpu_relax();
 }
 
 static u64 align_up(u64 v, u64 a) {
@@ -267,7 +342,12 @@ static void *ld_mmap_anon_eager(usize size) {
 #define LDSO_MAX_PHDRS  16
 #define LDSO_MAX_DEPS   16
 #define LDSO_DTV_SLOTS  128  /* Slots 1..127 for module TLS pointers, 128..255 for tls_gen */
+#if defined(__x86_64__)
 #define LDSO_TCB_RESERVE 2048ULL
+#else
+/* Variant I ABI (AArch64 / RISC-V 64): TCB header is exactly 16 bytes (dtv + pad). */
+#define LDSO_TCB_RESERVE 16ULL
+#endif
 
 typedef struct so_obj {
     int                 in_use;
@@ -328,7 +408,7 @@ static int      g_dlerror_pending = 0;
 
 static void ldso_lock(void) {
     while (__atomic_test_and_set(&g_ldso_lock, __ATOMIC_ACQUIRE)) {
-        __asm__ volatile("pause");
+        ldso_cpu_relax();
     }
 }
 
@@ -627,7 +707,7 @@ static so_obj_t *map_so_object(const char *path, int global, int startup_pinned)
 
     elf64_ehdr_t eh;
     if (read_exact_at(fd, 0, &eh, sizeof(eh)) < 0 || eh.e_magic != ELF_MAGIC ||
-        eh.e_class != 2 || eh.e_machine != 0x3E || eh.e_type != ET_DYN ||
+        eh.e_class != 2 || eh.e_machine != LDSO_EM_MACHINE || eh.e_type != ET_DYN ||
         eh.e_phnum == 0 || eh.e_phnum > LDSO_MAX_PHDRS ||
         eh.e_phentsize != sizeof(elf64_phdr_t)) {
         raw_sys1(SYS_CLOSE, (u64)fd);
@@ -741,8 +821,8 @@ static int apply_rela_table(so_obj_t *obj, const elf64_rela_t *tbl, usize bytes)
         u32 sym_idx = ELF64_R_SYM(r->r_info);
         u64 loc = obj->bias + r->r_offset;
 
-        if (type == R_X86_64_NONE) continue;
-        if (type == R_X86_64_RELATIVE) {
+        if (type == R_LDSO_NONE) continue;
+        if (type == R_LDSO_RELATIVE) {
             *(u64 *)loc = obj->bias + (u64)r->r_addend;
             continue;
         }
@@ -760,7 +840,7 @@ static int apply_rela_table(so_obj_t *obj, const elf64_rela_t *tbl, usize bytes)
                 def_obj = obj;
                 sym_addr = obj->bias + rsym->st_value;
             } else {
-                const so_obj_t *skip = (type == R_X86_64_COPY) ? obj : NULL;
+                const so_obj_t *skip = (type == R_LDSO_COPY) ? obj : NULL;
                 if (!resolve_symbol_global(sname, skip, obj, &def_sym, &def_obj, &sym_addr)) {
                     if (rsym && ELF64_ST_BIND(rsym->st_info) == STB_WEAK) {
                         sym_addr = 0;
@@ -774,31 +854,23 @@ static int apply_rela_table(so_obj_t *obj, const elf64_rela_t *tbl, usize bytes)
             }
         }
 
-        switch (type) {
-        case R_X86_64_64:
+        if (type == R_LDSO_ABS64) {
             *(u64 *)loc = sym_addr + (u64)r->r_addend;
-            break;
-        case R_X86_64_GLOB_DAT:
-        case R_X86_64_JUMP_SLOT:
+        } else if (type == R_LDSO_GLOB_DAT || type == R_LDSO_JUMP_SLOT) {
             *(u64 *)loc = sym_addr;
-            break;
-        case R_X86_64_COPY:
+        } else if (type == R_LDSO_COPY) {
             if (def_sym && sym_addr && def_sym->st_size > 0) {
                 ld_memcpy((void *)loc, (const void *)sym_addr, (usize)def_sym->st_size);
             }
-            break;
-        case R_X86_64_TPOFF64:
+        } else if (type == R_LDSO_TPOFF64) {
             *(i64 *)loc = (def_obj ? def_obj->tls_offset : 0) +
                           (i64)(def_sym ? def_sym->st_value : 0) + r->r_addend;
-            break;
-        case R_X86_64_DTPMOD64:
+        } else if (type == R_LDSO_DTPMOD64) {
             *(u64 *)loc = def_obj ? def_obj->modid : obj->modid;
-            break;
-        case R_X86_64_DTPOFF64:
+        } else if (type == R_LDSO_DTPOFF64) {
             *(u64 *)loc = (def_sym ? def_sym->st_value : 0) + (u64)r->r_addend;
-            break;
-        default:
-            set_dlerror("unsupported x86_64 relocation type");
+        } else {
+            set_dlerror("unsupported ELF relocation type");
             return -1;
         }
     }
@@ -856,10 +928,11 @@ static void run_obj_fini(so_obj_t *obj) {
     if (obj->fini_fn) obj->fini_fn();
 }
 
-/* ---- Variant II TLS + DTV management ---- */
+/* ---- TLS + DTV management (Variant II on x86_64, Variant I on AArch64/RISC-V) ---- */
 
 static void init_thread_tls_region(u8 *mem, usize static_sz, usize tcb_sz,
                                    void **out_tcb, void ***out_dtv) {
+#if defined(__x86_64__)
     u8 *tcb = mem + static_sz;
     void **dtv = (void **)(tcb + tcb_sz);
     dtv[0] = (void *)(uintptr_t)LDSO_DTV_SLOTS;
@@ -879,6 +952,41 @@ static void init_thread_tls_region(u8 *mem, usize static_sz, usize tcb_sz,
     *(u64 *)(tcb + 8) = (u64)dtv;
     *out_tcb = tcb;
     *out_dtv = dtv;
+#else
+    /* Variant I: TCB sits immediately before positive-offset static TLS blocks.
+     * On AArch64: TPIDR_EL0 = tcb (blocks at tcb + 16 + ...).
+     * On RISC-V 64: tp = tcb + tcb_sz (blocks at tp + 0 + ..., DTV at tp - tcb_sz). */
+    u8 *tcb = mem;
+    u8 *tls_base = mem + tcb_sz;
+    void **dtv = (void **)(tls_base + static_sz);
+    dtv[0] = (void *)(uintptr_t)LDSO_DTV_SLOTS;
+
+    for (int i = 0; i < g_obj_count; i++) {
+        so_obj_t *o = &g_objs[i];
+        if (!o->in_use || o->tls_memsz == 0) continue;
+#if defined(__riscv)
+        if (o->tls_offset < 0) continue;
+        u8 *block = tls_base + o->tls_offset;
+#else
+        if (o->tls_offset <= 0) continue;
+        u8 *block = tcb + o->tls_offset;
+#endif
+        if (o->tls_filesz > 0 && o->tls_initimage) {
+            ld_memcpy(block, (const void *)o->tls_initimage, o->tls_filesz);
+        }
+        dtv[o->modid] = block;
+        dtv[LDSO_DTV_SLOTS + o->modid] = (void *)o->tls_gen;
+    }
+
+    *(u64 *)(tcb + 0) = (u64)dtv;
+    *(u64 *)(tcb + 8) = (u64)0;
+#if defined(__riscv)
+    *out_tcb = tls_base;
+#else
+    *out_tcb = tcb;
+#endif
+    *out_dtv = dtv;
+#endif
 }
 
 void *__yam_ldso_alloc_thread_tls(usize tcb_size, void **out_alloc, usize *out_alloc_sz) {
@@ -901,9 +1009,14 @@ void __yam_ldso_free_thread_tls(void *alloc, usize alloc_sz) {
     if (!alloc || !alloc_sz) return;
     u64 lo = (u64)alloc;
     u64 hi = lo + alloc_sz;
+#if defined(__x86_64__)
     usize static_sz = (usize)align_up(g_static_tls_size, g_static_tls_align);
     u8 *tcb = (u8 *)alloc + static_sz;
     void **dtv = *(void ***)(tcb + 8);
+#else
+    u8 *tcb = (u8 *)alloc;
+    void **dtv = *(void ***)(tcb + 0);
+#endif
     if (dtv) {
         for (usize m = 1; m < LDSO_DTV_SLOTS; m++) {
             u64 p = (u64)dtv[m];
@@ -917,9 +1030,19 @@ void __yam_ldso_free_thread_tls(void *alloc, usize alloc_sz) {
 }
 
 void *__tls_get_addr(tls_index_t *ti) {
+#if defined(__x86_64__)
     u8 *tcb;
     __asm__ volatile("movq %%fs:0, %0" : "=r"(tcb));
     void **dtv = *(void ***)(tcb + 8);
+#elif defined(__aarch64__)
+    u8 *tcb;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tcb));
+    void **dtv = *(void ***)(tcb + 0);
+#elif defined(__riscv)
+    u8 *tp;
+    __asm__ volatile("mv %0, tp" : "=r"(tp));
+    void **dtv = *(void ***)(tp - 16);
+#endif
     u64 modid = ti->ti_module;
     if (modid == 0 || modid >= LDSO_DTV_SLOTS) return NULL;
 
@@ -1224,7 +1347,7 @@ u64 _dl_start(u64 *sp) {
             if (lrela) {
                 for (usize off = 0; off + sizeof(elf64_rela_t) <= lrelasz; off += lrelaent) {
                     const elf64_rela_t *r = (const elf64_rela_t *)((const u8 *)lrela + off);
-                    if (ELF64_R_TYPE(r->r_info) == R_X86_64_RELATIVE) {
+                    if (ELF64_R_TYPE(r->r_info) == R_LDSO_RELATIVE) {
                         *(u64 *)(lbias + r->r_offset) = lbias + (u64)r->r_addend;
                     }
                 }
@@ -1274,7 +1397,8 @@ u64 _dl_start(u64 *sp) {
         ld_die(g_dlerror_pending ? g_dlerror_buf : "failed loading DT_NEEDED dependency");
     }
 
-    /* Assign Variant II static TLS offsets (negative from FS_BASE). */
+    /* Assign static TLS offsets: Variant II (negative from FS) on x86_64,
+     * Variant I (positive from TCB/TP) on AArch64 and RISC-V 64. */
     g_static_tls_size = 0;
     g_static_tls_align = 16;
     for (int i = 0; i < g_obj_count; i++) {
@@ -1282,9 +1406,21 @@ u64 _dl_start(u64 *sp) {
         if (!o->in_use || o->tls_memsz == 0) continue;
         usize al = o->tls_align < 16 ? 16 : o->tls_align;
         if (al > g_static_tls_align) g_static_tls_align = al;
+#if defined(__x86_64__)
         usize end_off = (usize)align_up(g_static_tls_size + o->tls_memsz, al);
         o->tls_offset = -(i64)end_off;
         g_static_tls_size = end_off;
+#elif defined(__aarch64__)
+        usize start_off = (usize)align_up(g_static_tls_size, al);
+        o->tls_offset = (i64)(LDSO_TCB_RESERVE + start_off);
+        g_static_tls_size = start_off + o->tls_memsz;
+#elif defined(__riscv)
+        usize start_off = (usize)align_up(g_static_tls_size, al);
+        /* On RISC-V 64, tp = tcb + LDSO_TCB_RESERVE; tls_offset stores offset
+         * from tcb for init_thread_tls_region, while TPOFF64 uses offset from tp. */
+        o->tls_offset = (i64)start_off;
+        g_static_tls_size = start_off + o->tls_memsz;
+#endif
     }
 
     /* Relocate dependencies first, then main executable. */
@@ -1296,11 +1432,14 @@ u64 _dl_start(u64 *sp) {
         }
     }
 
-    /* Allocate main thread TLS + TCB and install MSR_FS_BASE. */
+    /* Allocate main thread TLS + TCB and install thread pointer. */
     void *main_alloc = NULL;
     usize main_alloc_sz = 0;
     void *main_tcb = __yam_ldso_alloc_thread_tls(LDSO_TCB_RESERVE, &main_alloc, &main_alloc_sz);
     if (!main_tcb) ld_die("failed to allocate main thread TLS/TCB");
+#if defined(__riscv)
+    __asm__ volatile("mv tp, %0" :: "r"(main_tcb) : "memory");
+#endif
     if (raw_sys2(SYS_ARCH_PRCTL, YAM_ARCH_SET_FS, (u64)main_tcb) < 0) {
         ld_die("arch_prctl(YAM_ARCH_SET_FS) failed");
     }

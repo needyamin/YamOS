@@ -1,0 +1,4 @@
+# Malformed PQC ML-KEM-768 / ML-DSA-65 decoder input corpus
+00010203040506070809
+ffffffffffffffffffffffffffffffff
+deadbeefcafebabe0102030405060708090a0b0c0d0e0f1011121314

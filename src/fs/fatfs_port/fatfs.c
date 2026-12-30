@@ -176,6 +176,50 @@ void fatfs_unmount(fatfs_vol_t *vol) {
 
 /* ---- Metadata ---------------------------------------------------------- */
 
+static i64 fat_datetime_to_epoch(WORD fdate, WORD ftime) {
+    if (fdate == 0) return 0;
+    i64 year = (i64)((fdate >> 9) & 0x7Fu) + 1980;
+    i64 month = (i64)((fdate >> 5) & 0x0Fu);
+    i64 day = (i64)(fdate & 0x1Fu);
+    if (month < 1 || month > 12) month = 1;
+    if (day < 1 || day > 31) day = 1;
+    i64 hour = (i64)((ftime >> 11) & 0x1Fu);
+    i64 min = (i64)((ftime >> 5) & 0x3Fu);
+    i64 sec = (i64)((ftime & 0x1Fu) * 2u);
+    i64 y = year - (month <= 2 ? 1 : 0);
+    i64 era = (y >= 0 ? y : y - 399) / 400;
+    i64 yoe = y - era * 400;
+    i64 mp = month + (month > 2 ? -3 : 9);
+    i64 doy = (153 * mp + 2) / 5 + day - 1;
+    i64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    i64 days = era * 146097 + doe - 719468;
+    return days * 86400 + hour * 3600 + min * 60 + sec;
+}
+
+static void epoch_to_fat_datetime(i64 epoch, WORD *fdate_out, WORD *ftime_out) {
+    if (epoch < 315532800LL) epoch = 315532800LL; /* 1980-01-01 */
+    i64 days = epoch / 86400;
+    i64 rem = epoch % 86400;
+    if (rem < 0) { rem += 86400; days -= 1; }
+    i64 hour = rem / 3600;
+    i64 min = (rem % 3600) / 60;
+    i64 sec = rem % 60;
+    i64 z = days + 719468;
+    i64 era = (z >= 0 ? z : z - 146096) / 146097;
+    i64 doe = z - era * 146097;
+    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    i64 y = yoe + era * 400;
+    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    i64 mp = (5 * doy + 2) / 153;
+    i64 d = doy - (153 * mp + 2) / 5 + 1;
+    i64 m = mp + (mp < 10 ? 3 : -9);
+    y += (m <= 2);
+    if (y < 1980) { y = 1980; m = 1; d = 1; }
+    if (y > 2107) { y = 2107; m = 12; d = 31; }
+    *fdate_out = (WORD)(((y - 1980) << 9) | (m << 5) | d);
+    *ftime_out = (WORD)((hour << 11) | (min << 5) | (sec / 2));
+}
+
 bool fatfs_lookup(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *info) {
     char fpath[300];
     FILINFO fno;
@@ -190,6 +234,7 @@ bool fatfs_lookup(fatfs_vol_t *vol, const char *path, fatfs_fileinfo_t *info) {
 
     info->first_cluster = inode_from_path(path);
     info->file_size = (u32)fno.fsize;
+    info->mtime = fat_datetime_to_epoch(fno.fdate, fno.ftime);
     info->is_dir = (fno.fattrib & AM_DIR) != 0;
     base_name(path, info->name, sizeof(info->name));
     return true;
@@ -535,6 +580,45 @@ bool fatfs_rename(fatfs_vol_t *vol, const char *oldpath, const char *newpath) {
     u64 lf = spin_lock_irqsave(&g_fatfs_lock);
     fatfs_rcache_invalidate_locked();
     FRESULT fr = f_rename(fold, fnew);
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
+    return fr == FR_OK;
+}
+
+bool fatfs_statvfs(fatfs_vol_t *vol, u64 *bsize_out, u64 *blocks_out, u64 *bfree_out) {
+    if (!vol || !vol->mounted) return false;
+    char root[8];
+    root[0] = (char)('0' + (vol->pdrv % 10));
+    root[1] = ':';
+    root[2] = '/';
+    root[3] = 0;
+    DWORD free_clust = 0;
+    FATFS *fs_ptr = NULL;
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
+    FRESULT fr = f_getfree(root, &free_clust, &fs_ptr);
+    u64 bsize = 512, total = 0, bfree = 0;
+    if (fr == FR_OK && fs_ptr) {
+        u64 csize = (u64)fs_ptr->csize;
+        if (csize == 0) csize = 1;
+        bsize = csize * 512ULL;
+        total = (fs_ptr->n_fatent >= 2) ? (u64)(fs_ptr->n_fatent - 2) : 0ULL;
+        bfree = (u64)free_clust;
+    }
+    spin_unlock_irqrestore(&g_fatfs_lock, lf);
+    if (fr != FR_OK || !fs_ptr) return false;
+    if (bsize_out) *bsize_out = bsize;
+    if (blocks_out) *blocks_out = total;
+    if (bfree_out) *bfree_out = bfree;
+    return true;
+}
+
+bool fatfs_utimens(fatfs_vol_t *vol, const char *path, i64 mtime_sec) {
+    char fpath[300];
+    if (!build_path(vol, path, fpath, sizeof(fpath))) return false;
+    FILINFO fno;
+    memset(&fno, 0, sizeof(fno));
+    epoch_to_fat_datetime(mtime_sec, &fno.fdate, &fno.ftime);
+    u64 lf = spin_lock_irqsave(&g_fatfs_lock);
+    FRESULT fr = f_utime(fpath, &fno);
     spin_unlock_irqrestore(&g_fatfs_lock, lf);
     return fr == FR_OK;
 }

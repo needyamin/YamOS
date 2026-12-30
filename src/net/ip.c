@@ -4,6 +4,8 @@
  * Toeplitz TX queue selection, and YamFilter hook integration.
  * ============================================================================ */
 #include "net.h"
+#include "fabric.h"
+#include "yamfilter/yamfilter.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../mem/heap.h"
@@ -108,9 +110,33 @@ static void ip_deliver_local(net_if_t *nif, const ip_hdr_t *hdr, usize ip_total)
 static void ip_forward_packet(net_if_t *in_if, ip_hdr_t *ip, usize ip_total) {
     if (ip->ttl <= 1) return;
     u32 dst_ip = ntohl(ip->dst_ip);
+    u32 src_ip = ntohl(ip->src_ip);
+    u32 vrf_id = in_if ? in_if->vrf_id : 0u;
+    usize ihl = (usize)(ip->ihl_ver & 0x0Fu) * 4u;
+    u16 src_port = 0, dst_port = 0;
+    if ((ip->protocol == IP_PROTO_TCP || ip->protocol == IP_PROTO_UDP) && ip_total >= ihl + 4u) {
+        const u16 *ports = (const u16 *)((const u8 *)ip + ihl);
+        src_port = ntohs(ports[0]);
+        dst_port = ntohs(ports[1]);
+    }
     net_if_t *out_if = NULL;
     u32 next_hop = dst_ip;
-    if (!net_route_lookup(0u, dst_ip, &out_if, &next_hop) || !out_if) return;
+    u32 target_vrf = vrf_id;
+    u32 hash = net_rss_hash_ipv4(src_ip, dst_ip, src_port, dst_port, ip->protocol);
+    if (!net_pbr_lookup(vrf_id, src_ip, dst_ip, ip->protocol, dst_port,
+                        (u8)(ip->dscp_ecn >> 2), &target_vrf, &out_if, &next_hop)) {
+        if (!net_ecmp_lookup(vrf_id, dst_ip, hash, &out_if, &next_hop)) {
+            if (!net_route_lookup_vrf(0u, vrf_id, dst_ip, &out_if, &next_hop) || !out_if) {
+                if (vrf_id != 0u) net_fabric_record_vrf_drop();
+                return;
+            }
+        }
+    }
+    if (!out_if) return;
+    if (target_vrf == vrf_id && out_if->vrf_id != vrf_id) {
+        net_fabric_record_vrf_drop();
+        return;
+    }
     if (in_if && out_if->id == in_if->id) return;
 
     if (g_filter_hook) {
@@ -275,6 +301,12 @@ void ip_receive_if(net_if_t *nif, const ip_hdr_t *hdr, usize total_len) {
 
     usize ip_total = ntohs(hdr->total_len);
     if (ip_total < hdr_len || ip_total > total_len) return;
+
+    /* Early RX-ring DDoS scrub before conntrack/TCP allocation */
+    if (yamfilter_rx_scrub(nif, 4, hdr, ip_total) == NET_FILTER_DROP) {
+        if (nif) nif->rx_drops++;
+        return;
+    }
 
     if (g_filter_hook) {
         /* Copy only if mutable NAT/filter needs to rewrite header/L4 in-place */

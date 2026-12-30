@@ -13,16 +13,29 @@
 #include "../crypto/ed25519.h"
 
 #define AUDIT_LINE_MAX   384
-#define AUDIT_PEND_CAP   512
+#define AUDIT_PEND_CAP   1024
+#define AUDIT_LEAF_CAP   128
 
 static spinlock_t g_audit_lock = SPINLOCK_NAMED_INIT(LOCK_RANK_AUDIT, "audit");
 static volatile u32 g_audit_flush_busy = 0;
 static u64  g_audit_seq = 0;
+static u64  g_audit_cp_start_seq = 1;
 static char g_audit_tip[65];
 static char g_audit_pend[AUDIT_PEND_CAP][AUDIT_LINE_MAX];
 static u32  g_audit_pend_head = 0;
 static u32  g_audit_pend_count = 0;
 static bool g_audit_init_done = false;
+static bool g_audit_worm_sealed = false;
+static u32  g_audit_bp_policy = AUDIT_BP_FLUSH;
+static u64  g_audit_hwm_hits = 0;
+static u64  g_audit_bp_flushes = 0;
+static u64  g_audit_dropped = 0;
+static u8   g_audit_leaves[AUDIT_LEAF_CAP][32];
+static u32  g_audit_leaf_count = 0;
+static yam_audit_checkpoint_t g_audit_cps[AUDIT_MAX_CHECKPOINTS];
+static u32  g_audit_cp_count = 0;
+static u8   g_audit_sign_seed[32];
+static u8   g_audit_sign_pub[32];
 
 static void audit_hex_lower(const u8 bin[32], char out[65]) {
     static const char xd[] = "0123456789abcdef";
@@ -66,6 +79,16 @@ void audit_init(void) {
     g_audit_seq = 0;
     g_audit_pend_head = 0;
     g_audit_pend_count = 0;
+    g_audit_cp_start_seq = 1;
+    g_audit_leaf_count = 0;
+    g_audit_cp_count = 0;
+    g_audit_worm_sealed = false;
+    g_audit_bp_policy = AUDIT_BP_FLUSH;
+    g_audit_hwm_hits = 0;
+    g_audit_bp_flushes = 0;
+    g_audit_dropped = 0;
+    for (u32 i = 0; i < 32; i++) g_audit_sign_seed[i] = (u8)(0xA7u ^ (i * 19u + 3u));
+    ed25519_pubkey(g_audit_sign_seed, g_audit_sign_pub);
     g_audit_init_done = true;
     spin_unlock_irqrestore(&g_audit_lock, fl);
 
@@ -96,9 +119,24 @@ void audit_log(const char *cat, u64 pid, u32 uid, const char *msg) {
             line[AUDIT_LINE_MAX - 2] = '\n';
             line[AUDIT_LINE_MAX - 1] = 0;
         }
+        /* Record leaf digest for Merkle checkpointing */
+        u8 leaf[32];
+        yam_sha256(next_hash, 64, leaf);
+        if (g_audit_leaf_count < AUDIT_LEAF_CAP) {
+            memcpy(g_audit_leaves[g_audit_leaf_count++], leaf, 32);
+        }
+        if (g_audit_pend_count >= (AUDIT_PEND_CAP * 3u) / 4u) {
+            g_audit_hwm_hits++;
+        }
         u32 slot = (g_audit_pend_head + g_audit_pend_count) % AUDIT_PEND_CAP;
         if (g_audit_pend_count == AUDIT_PEND_CAP) {
+            if (g_audit_bp_policy == AUDIT_BP_DROP) {
+                g_audit_dropped++;
+                spin_unlock_irqrestore(&g_audit_lock, fl);
+                return;
+            }
             g_audit_pend_head = (g_audit_pend_head + 1) % AUDIT_PEND_CAP;
+            g_audit_bp_flushes++;
         } else {
             g_audit_pend_count++;
         }
@@ -330,5 +368,139 @@ void audit_self_test(void) {
         extern void kpanic(const char *msg);
         kpanic("[AUDIT] Hash-chain self-test failed");
     }
-    kprintf_color(0xFF00FF88, "[AUDIT] SHA-256 hash-chain self-test: PASS (tamper caught at seq=2)\n");
+    yam_audit_checkpoint_t cp;
+    if (audit_emit_checkpoint(&cp) != 0) {
+        extern void kpanic(const char *msg);
+        kpanic("[AUDIT] Merkle checkpoint emit failed");
+    }
+    u8 sig_msg[8 + 8 + 8 + 32];
+    memcpy(sig_msg, &cp.start_seq, 8);
+    memcpy(sig_msg + 8, &cp.end_seq, 8);
+    memcpy(sig_msg + 16, &cp.ts_ns, 8);
+    memcpy(sig_msg + 24, cp.merkle_root, 32);
+    if (!ed25519_verify(sig_msg, sizeof(sig_msg), cp.ed25519_sig, cp.pubkey)) {
+        extern void kpanic(const char *msg);
+        kpanic("[AUDIT] Merkle checkpoint signature verify failed");
+    }
+    kprintf_color(0xFF00FF88,
+                  "[AUDIT] SHA-256 hash-chain + signed Merkle checkpoint self-test: PASS (tamper caught at seq=2, checkpoints=%u)\n",
+                  audit_checkpoint_count());
+}
+
+void audit_worm_seal(void) {
+    __atomic_store_n(&g_audit_worm_sealed, true, __ATOMIC_RELEASE);
+}
+
+bool audit_is_worm_sealed(void) {
+    return __atomic_load_n(&g_audit_worm_sealed, __ATOMIC_ACQUIRE);
+}
+
+void audit_set_backpressure_policy(u32 policy) {
+    if (policy <= AUDIT_BP_DROP) {
+        __atomic_store_n(&g_audit_bp_policy, policy, __ATOMIC_RELEASE);
+    }
+}
+
+static void audit_merkle_root_locked(u8 out_root[32]) {
+    if (g_audit_leaf_count == 0) {
+        yam_sha256(g_audit_tip, 64, out_root);
+        return;
+    }
+    u8 cur[AUDIT_LEAF_CAP][32];
+    u32 n = g_audit_leaf_count;
+    memcpy(cur, g_audit_leaves, (usize)n * 32u);
+    while (n > 1u) {
+        u32 next_n = 0;
+        for (u32 i = 0; i < n; i += 2u) {
+            u8 pair[64];
+            memcpy(pair, cur[i], 32);
+            memcpy(pair + 32, (i + 1u < n) ? cur[i + 1u] : cur[i], 32);
+            yam_sha256(pair, 64, cur[next_n++]);
+        }
+        n = next_n;
+    }
+    memcpy(out_root, cur[0], 32);
+}
+
+int audit_emit_checkpoint(yam_audit_checkpoint_t *out) {
+    if (!g_audit_init_done) return -1;
+    yam_audit_checkpoint_t cp;
+    memset(&cp, 0, sizeof(cp));
+    u64 ts = clock_monotonic_ns();
+    u64 fl = spin_lock_irqsave(&g_audit_lock);
+    cp.start_seq = g_audit_cp_start_seq;
+    cp.end_seq = g_audit_seq;
+    cp.ts_ns = ts;
+    audit_merkle_root_locked(cp.merkle_root);
+    g_audit_cp_start_seq = g_audit_seq + 1u;
+    g_audit_leaf_count = 0;
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+
+    /* Simulated RFC 3161 TST hash binding merkle_root || ts_ns */
+    u8 tst_in[40];
+    memcpy(tst_in, cp.merkle_root, 32);
+    memcpy(tst_in + 32, &cp.ts_ns, 8);
+    yam_sha256(tst_in, sizeof(tst_in), cp.rfc3161_hash);
+
+    u8 sig_msg[8 + 8 + 8 + 32];
+    memcpy(sig_msg, &cp.start_seq, 8);
+    memcpy(sig_msg + 8, &cp.end_seq, 8);
+    memcpy(sig_msg + 16, &cp.ts_ns, 8);
+    memcpy(sig_msg + 24, cp.merkle_root, 32);
+    ed25519_sign(g_audit_sign_seed, sig_msg, sizeof(sig_msg), cp.ed25519_sig);
+    memcpy(cp.pubkey, g_audit_sign_pub, 32);
+    cp.key_id = 0x41554431u; /* "AUD1" */
+
+    fl = spin_lock_irqsave(&g_audit_lock);
+    u32 idx = g_audit_cp_count % AUDIT_MAX_CHECKPOINTS;
+    g_audit_cps[idx] = cp;
+    g_audit_cp_count++;
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+
+    if (out) *out = cp;
+    return 0;
+}
+
+u32 audit_checkpoint_count(void) {
+    u64 fl = spin_lock_irqsave(&g_audit_lock);
+    u32 c = g_audit_cp_count;
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+    return c;
+}
+
+bool audit_checkpoint_get(u32 index, yam_audit_checkpoint_t *out) {
+    if (!out) return false;
+    u64 fl = spin_lock_irqsave(&g_audit_lock);
+    if (index >= g_audit_cp_count || index >= AUDIT_MAX_CHECKPOINTS) {
+        spin_unlock_irqrestore(&g_audit_lock, fl);
+        return false;
+    }
+    *out = g_audit_cps[index];
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+    return true;
+}
+
+usize audit_format_merkle_proc(char *buf, usize cap) {
+    if (!buf || cap == 0) return 0;
+    u64 fl = spin_lock_irqsave(&g_audit_lock);
+    u64 seq = g_audit_seq;
+    u32 cps = g_audit_cp_count;
+    u64 hwm = g_audit_hwm_hits;
+    u64 bpf = g_audit_bp_flushes;
+    u64 drp = g_audit_dropped;
+    u32 bp = g_audit_bp_policy;
+    char root_hex[65];
+    memset(root_hex, '0', 64);
+    root_hex[64] = '\0';
+    if (cps > 0) {
+        audit_hex_lower(g_audit_cps[(cps - 1u) % AUDIT_MAX_CHECKPOINTS].merkle_root, root_hex);
+    }
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+    int n = ksnprintf(buf, cap,
+                      "worm_sealed=%u seq=%lu checkpoints=%u bp_policy=%u hwm_hits=%lu bp_flushes=%lu dropped=%lu latest_merkle=%s\n",
+                      audit_is_worm_sealed() ? 1u : 0u,
+                      (unsigned long)seq, cps, bp,
+                      (unsigned long)hwm, (unsigned long)bpf, (unsigned long)drp, root_hex);
+    if (n < 0) return 0;
+    return ((usize)n >= cap) ? (cap - 1) : (usize)n;
 }

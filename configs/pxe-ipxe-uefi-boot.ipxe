@@ -1,0 +1,19 @@
+#!ipxe
+# YamOS Sovereign Zero-Touch Provisioning (PXE / iPXE / UEFI HTTP-Boot)
+# Fetches signed kernel/ISO and signed unattended answer file over HTTPS.
+
+set fleet_url https://fleet.gov.local
+set answer_url ${fleet_url}/provision/answer/${net0/mac}.conf
+set iso_url ${fleet_url}/images/yamos-1.1.0-lts.iso
+set key_url ${fleet_url}/keys/provision-ed25519.pub
+
+echo [YamOS] Zero-touch UEFI HTTP/iPXE boot
+echo [YamOS] MAC=${net0/mac} IP=${net0/ip} FLEET=${fleet_url}
+
+imgfree
+sanboot --no-describe --keep ${iso_url} || goto failed
+
+:failed
+echo [YamOS] Zero-touch boot failed; retrying in 10s...
+sleep 10
+chain ${fleet_url}/boot/pxe-ipxe-uefi-boot.ipxe

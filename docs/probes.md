@@ -13,7 +13,7 @@ Boots the ISO with a serial socket, waits for the REPL banner, drives commands,
 and writes the transcript.
 
 ```bash
-python3 scripts/console_probe.py build/probe.log \
+python3 scripts/probes/boot/console_probe.py build/probe.log \
     --cmd "ls /home" --cmd "ip addr" --cmd "service list"
 ```
 
@@ -40,14 +40,14 @@ python3 scripts/console_probe.py build/probe.log \
 `--cmd`. `setup <host> <user> <pw>` and `useradd <name> <pw>` take their
 arguments inline and **can** be driven.
 
-## `admin_probe.py`
+## `admin_dashboard_probe.py`
 
 Boots the ISO with host forwards to `:80` and `:8080`, then verifies `/`,
 `/status`, the `/admin` dashboard, brand assets, YamDB Studio, Spid3rWeb Apps
 (`yamweb` + `yamweb-app`), CSRF/auth hardening, and rate limiting via
 `make verify-admin`.
 
-## `fb_shutdown_probe.py`
+## `framebuffer_shutdown_probe.py`
 
 Verifies `/dev/fb0` graphical/headless behavior and graceful ACPI S5 poweroff
 persistence (via `make verify-fb`).
@@ -58,7 +58,7 @@ No QEMU. Reads a disk image's BPB and fails if the geometry is not a genuine
 FAT32.
 
 ```bash
-python3 scripts/verify_fat32.py build/yamos-fat32.disk
+python3 scripts/build/verify_fat32.py build/yamos-fat32.disk
 ```
 
 It checks: boot signature, jump byte, power-of-two sector and cluster sizes,
@@ -71,7 +71,7 @@ It runs automatically as part of the `$(DISK_IMG)` make rule, so a bad image
 fails the build rather than the boot. Full background in
 [filesystem.md](filesystem.md#why-the-volume-is-40-mib).
 
-## `tls_probe.sh`
+## `tls_console_probe.sh`
 
 The one probe that cannot live inside `verify-log`, because `verify-log` boots
 without host forwarding and nothing would ever reach port 2323.
@@ -109,7 +109,7 @@ a second source of truth. This assertion also used to look for the retired
 `YamKernel` brand and failed on **both** NICs for that reason alone while the
 console was answering correctly.
 
-## `irq_probe.py`
+## `keyboard_irq_probe.py`
 
 The only probe that presses a key, and the only way to test an interrupt.
 
@@ -140,7 +140,7 @@ Two details that matter:
 
 ## Adding a probe
 
-Follow the shape of `admin_probe.py` or `fb_shutdown_probe.py`:
+Follow the shape of `admin_dashboard_probe.py` or `framebuffer_shutdown_probe.py`:
 
 1. Boot QEMU with a serial socket or `-serial file:`, never an interactive
    terminal.
@@ -156,20 +156,20 @@ Follow the shape of `admin_probe.py` or `fb_shutdown_probe.py`:
 | Script | Checks |
 | --- | --- |
 | `console_probe.py` | Boot + arbitrary console commands |
-| `admin_probe.py` | HTTP `/`, `/status`, Web Admin Dashboard, brand assets, YamDB Studio & Spid3rWeb Apps |
-| `n2_probe.py` | Phase N2 `yamstackd` orchestrator: plan/job enqueue latency, saga fault rollback, crash-mid-cascade resume, reconciler graph match |
-| `n3_probe.py` | Phase N3 bindings: cert/SNI lifecycle + alias refcount, site delete unpublishes route, firewall owner registry + backup/restore, net safe-apply auto-revert + boot-id revert, exposure cache, elevation tokens/revoke/lockout |
-| `n4_probe.py` | Phase N4 unified UI shell: 16 nav items, jobs drawer/palette/impact modal static markers, brand token parity, no-CDN, unified init+yamd services, Stop != Disable, live `plan_hash`/`confirm_text` 409 gating for every destructive action, atomic `expect_mtime` saves, graph/jobs summary endpoints |
-| `n5_probe.py` | Phase N5 flagship: Site Workspace aggregate + wizard-style provisioning (sqlite + pg16), unified DB catalog (`/api/admin/databases` `databases[]` with ownership + site links), cross-engine row isolation, per-DB backups (`db_backup`/`backups list`), sandbox restore, overwrite restore gated by elevation + `plan_hash` + typed confirm with pre-restore safety snapshot, destructive SQL impact guard (`409 impact_required`, `app_table`/`owner_site`) + pre-DDL snapshot, default cascade delete cleanup + recovery bin restore, shared/external DB protections, relink detach/unlink, coordinated role password rotation with health gate, env protected-key rejection + save&amp;apply restart, idempotent double-submit and fault rollback |
-| `tls_probe.sh` | Port 2323 completes a verified TLS handshake and refuses plaintext |
-| `irq_probe.py` | PS/2 keyboard delivers IRQ1 — types `ver` via `sendkey` |
-| `fb_shutdown_probe.py` | `/dev/fb0` and ACPI S5 shutdown persistence |
+| `admin_dashboard_probe.py` | HTTP `/`, `/status`, Web Admin Dashboard, brand assets, YamDB Studio & Spid3rWeb Apps |
+| `orchestrator_probe.py` | Phase N2 `yamstackd` orchestrator: plan/job enqueue latency, saga fault rollback, crash-mid-cascade resume, reconciler graph match |
+| `bindings_policy_probe.py` | Phase N3 bindings: cert/SNI lifecycle + alias refcount, site delete unpublishes route, firewall owner registry + backup/restore, net safe-apply auto-revert + boot-id revert, exposure cache, elevation tokens/revoke/lockout |
+| `unified_ui_shell_probe.py` | Phase N4 unified UI shell: 16 nav items, jobs drawer/palette/impact modal static markers, brand token parity, no-CDN, unified init+yamd services, Stop != Disable, live `plan_hash`/`confirm_text` 409 gating for every destructive action, atomic `expect_mtime` saves, graph/jobs summary endpoints |
+| `apps_db_studio_probe.py` | Phase N5 flagship: Site Workspace aggregate + wizard-style provisioning (sqlite + pg16), unified DB catalog (`/api/admin/databases` `databases[]` with ownership + site links), cross-engine row isolation, per-DB backups (`db_backup`/`backups list`), sandbox restore, overwrite restore gated by elevation + `plan_hash` + typed confirm with pre-restore safety snapshot, destructive SQL impact guard (`409 impact_required`, `app_table`/`owner_site`) + pre-DDL snapshot, default cascade delete cleanup + recovery bin restore, shared/external DB protections, relink detach/unlink, coordinated role password rotation with health gate, env protected-key rejection + save&amp;apply restart, idempotent double-submit and fault rollback |
+| `tls_console_probe.sh` | Port 2323 completes a verified TLS handshake and refuses plaintext |
+| `keyboard_irq_probe.py` | PS/2 keyboard delivers IRQ1 — types `ver` via `sendkey` |
+| `framebuffer_shutdown_probe.py` | `/dev/fb0` and ACPI S5 shutdown persistence |
 | `verify_fat32.py` | Disk image is a real FAT32 |
-| `runtime_probe.py` .. `lts_cert_probe.py` | Full subsystem QEMU verification gates wired in `Makefile` |
+| `runtime_probe.py` .. `lts_certification_probe.py` | Full subsystem QEMU verification gates wired in `Makefile` |
 
 ## Phase N4 unified UI shell gate
 
-Run `make verify-n4` (or `python3 scripts/n4_probe.py`) after building
+Run `make verify-n4` (or `python3 scripts/probes/platform/unified_ui_shell_probe.py`) after building
 `build/yamkernel.iso`. The probe checks the static shell invariants of
 `src/os/services/httpd/admin_ui.html` (16 `<nav>` buttons, `#jobsBtn`/`#jobsDrawer`,
 `#globalSearchBtn`/`#cmdPalette`, `#impactModal` + `openImpact(...)`, token parity
@@ -198,7 +198,7 @@ with `assets/branding/tokens.css`, no CDN links, `:focus-visible` and
 
 ## Phase N5 Spid3rWeb Apps & YamDB Studio gate
 
-Run `make verify-n5` (or `python3 scripts/n5_probe.py`) after building
+Run `make verify-n5` (or `python3 scripts/probes/platform/apps_db_studio_probe.py`) after building
 `build/yamkernel.iso`. The probe first checks static markers in
 `src/os/services/httpd/admin_ui.html` (Site Workspace `loadSiteWorkspace`/`data-wsv`,
 `#wsEnvBody`/`#wsSaveEnv`, New Website wizard `renderSiteWizard`/`#wizHost`/`#wizCreate`/`idem_key`,
@@ -240,7 +240,7 @@ QEMU and verifies:
 
 ## Phase N6 — Cross-entity lifecycle (`make verify-n6`)
 
-Run `make verify-n6` (or `python3 scripts/n6_probe.py`) after building `build/yamkernel.iso`.
+Run `make verify-n6` (or `python3 scripts/probes/platform/lifecycle_integrations_probe.py`) after building `build/yamkernel.iso`.
 The probe first checks static markers in `admin_ui.html` (unified timeline, console context
 selector/read-only guard, exposure table, Docker inspect/links/YamPods,
 release-policy buttons, `yamstackctl` chips, 15 nav items preserved, no CDN) and in `yamstackctl.c`, then boots QEMU and verifies:
@@ -298,7 +298,7 @@ release-policy buttons, `yamstackctl` chips, 15 nav items preserved, no CDN) and
 
 ## Phase N7 — Legacy migration, adoption & drift self-healing (`make verify-n7`)
 
-Run `make verify-n7` (or `python3 scripts/n7_probe.py`). The probe injects legacy site
+Run `make verify-n7` (or `python3 scripts/probes/platform/migration_resilience_probe.py`). The probe injects legacy site
 manifests/databases (per-site SQLite file, shared PG `yamos`, YSBase, shared SQLite file used
 by two sites, missing DB file) into a fresh FAT32 disk copy before boot and verifies:
 

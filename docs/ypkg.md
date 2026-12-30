@@ -75,7 +75,7 @@ tools/ypkg/make-package.sh <payload> <name> <version> <payload_url> <outdir>
 ```
 
 No private signing key is committed to the repository. `make ensure-keys`
-(`scripts/ensure_signing_keys.py`) resolves the active key from environment/KMS
+(`scripts/signing/ensure_signing_keys.py`) resolves the active key from environment/KMS
 (`YAMOS_SIGNING_ECDSA_KEY`, `YAMOS_KMS_DIR`) or generates an ephemeral
 development key under `build/keys/dev-signing-key.pem` (gitignored) so the flow
 stays reproducible in CI. A release build must inject a KMS-held key whose
@@ -107,4 +107,4 @@ verified, binary present and runnable after reboot.
 | `packages/yamtool.ypkg` | Reference manifest |
 | `packages/payload/` | Reference payload |
 | `tools/ypkg/make-package.sh` | Package builder and signer |
-| `scripts/ensure_signing_keys.py` | Resolves KMS/env keys or materialises ephemeral dev keys under `build/keys/` (gitignored) |
+| `scripts/signing/ensure_signing_keys.py` | Resolves KMS/env keys or materialises ephemeral dev keys under `build/keys/` (gitignored) |

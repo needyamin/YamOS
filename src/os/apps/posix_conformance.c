@@ -635,7 +635,127 @@ static int check_linux_abi(void) {
     return check_end(1, "");
 }
 
-/* ---- 7. zero-leak counters ---- */
+/* ---- 7. Phase 0 Sovereign Foundation POSIX & Time Guard checks ---- */
+
+static int check_sovereign_posix(void) {
+    check_begin("sovereign_posix");
+
+    /* (a) statvfs returns real non-zero filesystem capacity on / and /tmp */
+    yam_statvfs_t sv;
+    memset(&sv, 0, sizeof(sv));
+    if ((long)syscall2(SYS_STATVFS, (u64)(usize)"/", (u64)(usize)&sv) != 0 ||
+        sv.f_bsize == 0 || sv.f_blocks == 0)
+        return check_end(0, "sovereign_posix:statvfs");
+
+    /* (b) utimensat + futimens update mtime and persist in stat() */
+    const char *tf = "/tmp/p0_utime.txt";
+    unlink(tf);
+    int fd = open(tf, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return check_end(0, "sovereign_posix:utime_open");
+    write(fd, "ts", 2);
+    yam_timespec_t times[2];
+    times[0].tv_sec = 1700000000LL;
+    times[0].tv_nsec = 0;
+    times[1].tv_sec = 1700000120LL;
+    times[1].tv_nsec = 0;
+    if ((long)syscall4(SYS_UTIMENSAT, (u64)(i64)fd, 0, (u64)(usize)times, 0) != 0) {
+        close(fd);
+        return check_end(0, "sovereign_posix:futimens");
+    }
+    close(fd);
+    yam_stat_t st;
+    memset(&st, 0, sizeof(st));
+    if ((long)syscall2(SYS_STAT, (u64)(usize)tf, (u64)(usize)&st) != 0 ||
+        (i64)st.mtime != 1700000120LL)
+        return check_end(0, "sovereign_posix:futimens_stat");
+
+    /* (c) mkfifo create + stat(S_IFIFO) + read/write + unlink */
+    const char *fp = "/tmp/p0_fifo";
+    unlink(fp);
+    if ((long)syscall2(SYS_MKFIFO, (u64)(usize)fp, 0644) != 0)
+        return check_end(0, "sovereign_posix:mkfifo");
+    memset(&st, 0, sizeof(st));
+    if ((long)syscall2(SYS_STAT, (u64)(usize)fp, (u64)(usize)&st) != 0 ||
+        (st.mode & YAM_S_IFMT) != YAM_S_IFIFO)
+        return check_end(0, "sovereign_posix:mkfifo_stat");
+    int ffd = open(fp, O_RDWR);
+    if (ffd < 0) return check_end(0, "sovereign_posix:mkfifo_open");
+    if (write(ffd, "FIFO_OK", 7) != 7) { close(ffd); return check_end(0, "sovereign_posix:mkfifo_write"); }
+    char fbuf[16];
+    memset(fbuf, 0, sizeof(fbuf));
+    if (read(ffd, fbuf, 7) != 7 || strcmp(fbuf, "FIFO_OK") != 0) {
+        close(ffd);
+        return check_end(0, "sovereign_posix:mkfifo_read");
+    }
+    close(ffd);
+    unlink(fp);
+
+    /* (d) copy_file_range + splice */
+    const char *srcp = "/tmp/p0_cfr_src";
+    const char *dstp = "/tmp/p0_cfr_dst";
+    unlink(srcp);
+    unlink(dstp);
+    int sfd = open(srcp, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    int dfd = open(dstp, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (sfd < 0 || dfd < 0) return check_end(0, "sovereign_posix:cfr_open");
+    write(sfd, "CFR_DATA_0123456789", 19);
+    i64 off_in = 0, off_out = 0;
+    long copied = (long)syscall6(SYS_COPY_FILE_RANGE, (u64)sfd, (u64)(usize)&off_in,
+                                 (u64)dfd, (u64)(usize)&off_out, 19, 0);
+    if (copied != 19 || off_in != 19 || off_out != 19) {
+        close(sfd); close(dfd);
+        return check_end(0, "sovereign_posix:copy_file_range");
+    }
+    int pfd[2] = {-1, -1};
+    if ((long)syscall1(SYS_PIPE, (u64)(usize)pfd) != 0) { close(sfd); close(dfd); return check_end(0, "sovereign_posix:splice_pipe"); }
+    i64 sp_off = 0;
+    long sp1 = (long)syscall6(SYS_SPLICE, (u64)sfd, (u64)(usize)&sp_off, (u64)pfd[1], 0, 19, 0);
+    char sbuf[32];
+    memset(sbuf, 0, sizeof(sbuf));
+    if (sp1 != 19 || read(pfd[0], sbuf, 19) != 19 || strcmp(sbuf, "CFR_DATA_0123456789") != 0) {
+        close(pfd[0]); close(pfd[1]); close(sfd); close(dfd);
+        return check_end(0, "sovereign_posix:splice");
+    }
+    /* Negative check: splice between two regular files must return -EINVAL */
+    long sp_bad = (long)syscall6(SYS_SPLICE, (u64)sfd, 0, (u64)dfd, 0, 4, 0);
+    close(pfd[0]); close(pfd[1]); close(sfd); close(dfd);
+    unlink(srcp);
+    unlink(dstp);
+    unlink(tf);
+    if (sp_bad >= 0) return check_end(0, "sovereign_posix:splice_rejects_reg_reg");
+
+    /* (e) waitid WNOWAIT + WEXITED */
+    int wpid = fork();
+    if (wpid < 0) return check_end(0, "sovereign_posix:waitid_fork");
+    if (wpid == 0) _exit(37);
+    yam_waitid_info_t wi;
+    memset(&wi, 0, sizeof(wi));
+    if ((long)syscall4(SYS_WAITID, YAM_P_PID, (u64)wpid, (u64)(usize)&wi, YAM_WEXITED | YAM_WNOWAIT) != 0 ||
+        wi.si_pid != wpid || wi.si_status != 37 || wi.si_code != YAM_CLD_EXITED)
+        return check_end(0, "sovereign_posix:waitid_nowait");
+    memset(&wi, 0, sizeof(wi));
+    if ((long)syscall4(SYS_WAITID, YAM_P_PID, (u64)wpid, (u64)(usize)&wi, YAM_WEXITED) != 0 ||
+        wi.si_pid != wpid || wi.si_status != 37)
+        return check_end(0, "sovereign_posix:waitid_reap");
+
+    /* (f) unprivileged clock_settime must return -1 / EPERM */
+    int cpid = fork();
+    if (cpid < 0) return check_end(0, "sovereign_posix:clock_fork");
+    if (cpid == 0) {
+        (void)syscall2(SYS_SETUID, 1000u, (u64)-1);
+        yam_timespec_t cts;
+        cts.tv_sec = 1700000000LL;
+        cts.tv_nsec = 0;
+        long r = (long)syscall3(SYS_CLOCK_SETTIME, 0, (u64)(usize)&cts, YAM_CLOCK_SET_STEP);
+        _exit((r == -EPERM) ? 0 : 1);
+    }
+    if (wait_child_exit(cpid, 3000) != 0)
+        return check_end(0, "sovereign_posix:clock_settime_eperm");
+
+    return check_end(1, "");
+}
+
+/* ---- 8. zero-leak counters ---- */
 
 static int check_leaks(unsigned long c0, unsigned long r0, unsigned long f0,
                        unsigned long pa0, unsigned long pf0) {
@@ -676,6 +796,7 @@ int main(int argc, char **argv) {
     check_dlopen_cycle();
     check_system_popen();
     check_linux_abi();
+    check_sovereign_posix();
     check_leaks(c0, r0, f0, pa0, pf0);
 
     if (g_pass == g_total) {

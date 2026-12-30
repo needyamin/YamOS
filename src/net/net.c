@@ -4,6 +4,8 @@
  * L2 software bridges with MAC FDB, container veth pairs, NAPI & Toeplitz RSS.
  * ============================================================================ */
 #include "net.h"
+#include "mbuf.h"
+#include "fabric.h"
 #include "ipv6.h"
 #include "../drivers/net/virtio_net.h"
 #include "../drivers/net/vmxnet3.h"
@@ -11,6 +13,9 @@
 #include "../drivers/net/igb.h"
 #include "../drivers/net/ixgbe.h"
 #include "../drivers/net/ice.h"
+#include "../drivers/net/mlx5.h"
+#include "../drivers/net/bnxt.h"
+#include "../drivers/net/r8169.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../lib/spinlock.h"
@@ -48,7 +53,10 @@ static const nic_driver_t g_nics[] = {
     { "e1000",      e1000_init,      0x8086, "100e,100f,1004",    1000,   1, 0 },
     { "igb",        igb_init,        0x8086, "10c9,10e6,10e7,10e8,150e,1521,1533,1539", 1000, 8, 0 },
     { "ixgbe",      ixgbe_init,      0x8086, "10b6,10db,10fb,10fc,1528,1563,15ac,15ad,15ae", 10000, 64, 0 },
-    { "ice",        ice_init,        0x8086, "1592,1593,159b,1889", 100000, 256, 1 },
+    { "ice",        ice_init,        0x8086, "1592,1593,159b,1889", 100000, 256, 0 },
+    { "mlx5",       mlx5_init,       0x15B3, "1017,1019,101b,101d,101f,1021", 200000, 128, 0 },
+    { "bnxt",       bnxt_init,       0x14E4, "16d7,16d8,16de,1750,1751", 100000, 64, 0 },
+    { "r8169",      r8169_init,      0x10EC, "8168,8169,8125,8126,8136", 2500, 4, 0 },
 };
 
 static const char *g_bound_nic = NULL;
@@ -77,9 +85,17 @@ int net_hcl_get(u32 idx, net_hcl_info_t *out) {
         if (strcmp(d->name, "virtio-net") == 0 && virtio_net_is_ready()) {
             q = virtio_net_queue_pairs();
         } else if (strcmp(d->name, "igb") == 0 && igb_is_ready()) {
-            q = igb_queue_pairs();
+            q = igb_active_queues();
         } else if (strcmp(d->name, "ixgbe") == 0 && ixgbe_is_ready()) {
-            q = ixgbe_queue_pairs();
+            q = ixgbe_active_queues();
+        } else if (strcmp(d->name, "ice") == 0 && ice_is_ready()) {
+            q = ice_active_queues();
+        } else if (strcmp(d->name, "mlx5") == 0 && mlx5_is_ready()) {
+            q = mlx5_active_queues();
+        } else if (strcmp(d->name, "bnxt") == 0 && bnxt_is_ready()) {
+            q = bnxt_active_queues();
+        } else if (strcmp(d->name, "r8169") == 0 && r8169_is_ready()) {
+            q = r8169_queue_pairs();
         }
         out->rx_queues = q ? q : 1;
         out->tx_queues = q ? q : 1;
@@ -207,11 +223,35 @@ void net_napi_register(net_napi_t *n) {
     spin_unlock_irqrestore(&g_net_tbl_lock, f);
 }
 
+static wait_queue_t    g_napi_wq = WAIT_QUEUE_INIT;
+static volatile bool   g_napi_wake_pending = false;
+
+static void knet_napi_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        if (!__atomic_exchange_n(&g_napi_wake_pending, false, __ATOMIC_ACQ_REL)) {
+            task_sleep_ms(10);
+        }
+        int work = net_napi_poll_all();
+        work += net_rps_drain_all(NET_NAPI_BUDGET);
+        if (work >= NET_NAPI_BUDGET) {
+            __atomic_store_n(&g_napi_wake_pending, true, __ATOMIC_RELEASE);
+            sched_yield();
+        }
+    }
+}
+
+void net_napi_wakeup(void) {
+    __atomic_store_n(&g_napi_wake_pending, true, __ATOMIC_RELEASE);
+    wq_wake_one(&g_napi_wq);
+}
+
 void net_napi_schedule(net_napi_t *n) {
     if (!n || !n->active) return;
     if (!__atomic_exchange_n(&n->scheduled, true, __ATOMIC_ACQ_REL)) {
         if (n->arm_fn) n->arm_fn(n, false);
     }
+    net_napi_wakeup();
 }
 
 int net_napi_poll_all(void) {
@@ -488,7 +528,7 @@ bool net_is_local_ip(u32 ns_id, u32 ip) {
 
 /* ---- LPM IPv4 Routing Table ---- */
 
-int net_route_add(u32 ns_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32 metric) {
+int net_route_add_vrf(u32 ns_id, u32 vrf_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32 metric) {
     if (prefix_len > 32) return -1;
     u32 mask = net_mask_from_prefix(prefix_len);
     u32 net = dst & mask;
@@ -497,6 +537,7 @@ int net_route_add(u32 ns_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32
     for (int i = 0; i < NET_MAX_ROUTES; i++) {
         if (g_routes[i].valid &&
             g_routes[i].ns_id == ns_id &&
+            g_routes[i].vrf_id == vrf_id &&
             g_routes[i].dst == net &&
             g_routes[i].prefix_len == prefix_len &&
             g_routes[i].if_id == if_id) {
@@ -513,6 +554,7 @@ int net_route_add(u32 ns_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32
     }
     g_routes[free_idx].valid = true;
     g_routes[free_idx].ns_id = ns_id;
+    g_routes[free_idx].vrf_id = vrf_id;
     g_routes[free_idx].dst = net;
     g_routes[free_idx].prefix_len = prefix_len;
     g_routes[free_idx].mask = mask;
@@ -521,6 +563,10 @@ int net_route_add(u32 ns_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32
     g_routes[free_idx].metric = metric;
     spin_unlock_irqrestore(&g_net_tbl_lock, f);
     return 0;
+}
+
+int net_route_add(u32 ns_id, u32 dst, u8 prefix_len, u32 gateway, u32 if_id, u32 metric) {
+    return net_route_add_vrf(ns_id, 0u, dst, prefix_len, gateway, if_id, metric);
 }
 
 int net_route_del(u32 ns_id, u32 dst, u8 prefix_len) {
@@ -540,10 +586,10 @@ int net_route_del(u32 ns_id, u32 dst, u8 prefix_len) {
     return removed > 0 ? 0 : -1;
 }
 
-bool net_route_lookup(u32 ns_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop) {
+bool net_route_lookup_vrf(u32 ns_id, u32 vrf_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop) {
     net_sync_primary_iface();
 
-    if ((dst_ip & 0xFF000000u) == 0x7F000000u) {
+    if (vrf_id == 0u && (dst_ip & 0xFF000000u) == 0x7F000000u) {
         net_if_t *lo = net_if_loopback();
         if (lo) {
             if (out_if) *out_if = lo;
@@ -556,7 +602,7 @@ bool net_route_lookup(u32 ns_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop
     int best_pfx = -1;
     u32 best_metric = 0xFFFFFFFFu;
     for (int i = 0; i < NET_MAX_ROUTES; i++) {
-        if (!g_routes[i].valid || g_routes[i].ns_id != ns_id) continue;
+        if (!g_routes[i].valid || g_routes[i].ns_id != ns_id || g_routes[i].vrf_id != vrf_id) continue;
         if ((dst_ip & g_routes[i].mask) == g_routes[i].dst) {
             int pfx = (int)g_routes[i].prefix_len;
             if (pfx > best_pfx || (pfx == best_pfx && g_routes[i].metric < best_metric)) {
@@ -576,8 +622,8 @@ bool net_route_lookup(u32 ns_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop
         }
     }
 
-    /* Fallback to primary NIC in default namespace */
-    if (ns_id == 0) {
+    /* Strict VRF isolation: non-default VRFs never fall back to primary NIC. */
+    if (ns_id == 0 && vrf_id == 0) {
         net_if_t *prim = net_if_primary();
         if (prim && prim->is_up) {
             if (out_if) *out_if = prim;
@@ -590,6 +636,10 @@ bool net_route_lookup(u32 ns_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop
         }
     }
     return false;
+}
+
+bool net_route_lookup(u32 ns_id, u32 dst_ip, net_if_t **out_if, u32 *out_nexthop) {
+    return net_route_lookup_vrf(ns_id, 0u, dst_ip, out_if, out_nexthop);
 }
 
 int net_route_snapshot(u32 ns_id, net_route_t *out, int max) {
@@ -980,6 +1030,44 @@ void net_receive_if(net_if_t *nif, const void *buf, usize len) {
     const u8 *payload = (const u8 *)buf + ETH_HLEN;
     usize payload_len = len - ETH_HLEN;
 
+    if (len > 1514u) net_datapath_record_jumbo();
+
+    /* IEEE 802.3ad LACP slow-protocol control frame */
+    if (type == ETH_TYPE_LACP) {
+        net_bond_handle_lacpdu(nif, payload, payload_len);
+        return;
+    }
+
+    /* IEEE 802.1ad QinQ double-tag strip (0x88A8 + 0x8100) */
+    if (type == ETH_TYPE_QINQ) {
+        if (payload_len < 10u) {
+            g_vlan_unknown_drops++;
+            if (nif) nif->rx_drops++;
+            return;
+        }
+        u16 s_vid = (u16)((((u16)payload[0] << 8) | payload[1]) & 0x0FFFu);
+        u16 inner_et = (u16)(((u16)payload[2] << 8) | payload[3]);
+        if (inner_et == ETH_TYPE_VLAN) {
+            u16 c_vid = (u16)((((u16)payload[4] << 8) | payload[5]) & 0x0FFFu);
+            u32 parent_id = nif ? nif->id : g_primary_if_id;
+            net_if_t *qif = net_qinq_find(parent_id, s_vid, c_vid);
+            if (!qif || len - 8u > 9216u) {
+                g_vlan_unknown_drops++;
+                if (nif) nif->rx_drops++;
+                return;
+            }
+            u8 *stripped = (len - 8u <= 1600u) ? NULL : (u8 *)kmalloc(len - 8u);
+            u8 sbuf[1600];
+            u8 *dst = stripped ? stripped : sbuf;
+            memcpy(dst, buf, 12);
+            memcpy(dst + 12, payload + 6, len - ETH_HLEN - 6u);
+            net_fabric_record_qinq_rx();
+            net_receive_if(qif, dst, len - 8u);
+            if (stripped) kfree(stripped);
+            return;
+        }
+    }
+
     /* Phase 9 t2: 802.1Q tag strip + VLAN sub-interface dispatch */
     if (type == ETH_TYPE_VLAN) {
         if (payload_len < VLAN_HLEN + 2u) {
@@ -1053,6 +1141,8 @@ void net_init(void) {
         net_route_add(0, 0x7F000000u, 8, 0, g_loopback_if_id, 1);
     }
 
+    net_mbuf_init();
+    net_fabric_init();
     net_arp_init();
     net_ip_init();
     net_tcp_init();
@@ -1115,10 +1205,14 @@ void net_init(void) {
     /* Register net in YamGraph */
     yam_node_id_t net_node = yamgraph_node_create(YAM_NODE_NAMESPACE, "net", NULL);
     yamgraph_edge_link(0, net_node, YAM_EDGE_OWNS, YAM_PERM_ALL);
+
+    /* Launch interrupt-driven NAPI/RPS kernel worker */
+    (void)sched_spawn("knet_napi", knet_napi_task, NULL, 1u);
 }
 
 void net_poll(void) {
     net_napi_poll_all();
+    net_rps_drain_all(NET_NAPI_BUDGET);
     wireguard_poll();
     if (g_net_iface.poll) g_net_iface.poll();
 }

@@ -52,7 +52,7 @@
  *
  * This is the compiled-in fallback public half of the ECDSA P-256 package
  * signing key. Builds with build/keys/yamos_build_keys.h override it with the
- * active build key (scripts/ensure_signing_keys.py); no private key is
+ * active build key (scripts/signing/ensure_signing_keys.py); no private key is
  * committed to the tree. A shipping build must use the release key and keep
  * the private half off the machine. Rotating the key means rebuilding the
  * kernel — which is the point: no runtime path can add a trust anchor.

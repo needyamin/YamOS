@@ -62,6 +62,7 @@ isize yamfs_readlink(yamfs_vol_t *vol, const char *path, char *buf, usize cap);
 bool  yamfs_link(yamfs_vol_t *vol, const char *oldpath, const char *newpath);
 bool  yamfs_chmod(yamfs_vol_t *vol, const char *path, u32 mode);
 bool  yamfs_chown(yamfs_vol_t *vol, const char *path, u32 uid, u32 gid);
+int   yamfs_utimens(yamfs_vol_t *vol, const char *path, i64 atime_sec, i64 mtime_sec);
 int   yamfs_truncate(yamfs_vol_t *vol, const char *path, u64 new_size);
 
 /* Extended attributes */
@@ -87,11 +88,17 @@ void  yamfs_select_subvol(yamfs_vol_t *vol, int snap_idx);
 void  yamfs_get_info(yamfs_vol_t *vol, yamfs_info_t *out);
 int   yamfs_corrupt_extent_for_test(yamfs_vol_t *vol, const char *path, u64 offset);
 int   yamfs_scrub(yamfs_vol_t *vol, u64 *checked_blocks_out, u64 *errors_out);
-/* Phase 8 t2: multi-device pools (mirror / RAID-Z1), scrub & hot rebuild */
-#define YAMFS_POOL_SINGLE    0u
-#define YAMFS_POOL_MIRROR    1u
-#define YAMFS_POOL_RAIDZ     2u
-#define YAMFS_POOL_MAX_MEMBERS 4u
+/* Phase 8 t2 + Phase 5: multi-device pools (mirror / RAID-Z1/Z2/Z3 / RAID-10),
+ * continuous scrub with 1-2 disk bit-rot repair, hot-spare auto-rebuild,
+ * per-agency quotas, online fsck, and WORM snapshot retention locks. */
+#define YAMFS_POOL_SINGLE      0u
+#define YAMFS_POOL_MIRROR      1u
+#define YAMFS_POOL_RAIDZ       2u
+#define YAMFS_POOL_RAIDZ2      3u
+#define YAMFS_POOL_RAIDZ3      4u
+#define YAMFS_POOL_RAID10      5u
+#define YAMFS_POOL_MAX_MEMBERS 8u
+#define YAMFS_MAX_QUOTAS       16u
 
 typedef struct {
     u32  mode;
@@ -100,6 +107,8 @@ typedef struct {
     u32  degraded_reads;
     u64  repairs;
     u64  errors;
+    u64  scrub_runs;
+    char hot_spare[32];
     char member_names[YAMFS_POOL_MAX_MEMBERS][32];
 } yamfs_pool_info_t;
 
@@ -107,9 +116,18 @@ int   yamfs_pool_format(block_device_t **devs, u32 ndevs, u32 mode);
 bool  yamfs_pool_mount(block_device_t **devs, u32 ndevs, u32 mode, yamfs_vol_t **out);
 int   yamfs_pool_scrub(yamfs_vol_t *vol, u64 *checked, u64 *repaired, u64 *errors);
 int   yamfs_pool_rebuild(yamfs_vol_t *vol, u32 slot, block_device_t *newdev);
+int   yamfs_pool_set_spare(yamfs_vol_t *vol, block_device_t *spare);
+int   yamfs_pool_corrupt_raw(yamfs_vol_t *vol, u32 slot, u64 raw_blk);
 void  yamfs_pool_get_info(yamfs_vol_t *vol, yamfs_pool_info_t *out);
+usize yamfs_pool_format_proc(yamfs_vol_t *vol, char *buf, usize cap);
 block_device_t *yamfs_volume_device(yamfs_vol_t *vol);
 int   yamfs_volume_set_member_offline(yamfs_vol_t *vol, u32 slot);
+
+/* Phase 5: per-agency quotas, online fsck, and WORM snapshot locks */
+int   yamfs_quota_set(yamfs_vol_t *vol, const char *prefix, u64 limit_bytes, u64 reserve_bytes);
+int   yamfs_quota_get(yamfs_vol_t *vol, const char *prefix, u64 *limit_out, u64 *reserve_out, u64 *used_out);
+int   yamfs_fsck(yamfs_vol_t *vol, u64 *nodes_out, u64 *inodes_out, u64 *errors_out);
+int   yamfs_snapshot_set_worm(yamfs_vol_t *vol, const char *name, u64 days);
 
 /* Phase 5 corpus fuzz harness: parse an untrusted 4 KiB block in memory. */
 int   yamfs_fuzz_parse(const u8 *data, usize len);
@@ -123,6 +141,8 @@ bool  yamfs_mount_encrypted(block_device_t *dev, u64 part_start_lba, u64 part_se
 int   yamfs_volume_unlock_passphrase(block_device_t *dev, const char *volume,
                                      const char *passphrase, u32 uid);
 int   yamfs_volume_unlock_keyring(block_device_t *dev, const char *volume, u32 uid);
+int   yamfs_volume_unlock_tpm_pcr(block_device_t *dev, const char *volume,
+                                  const u8 sealed_blob[64], u32 uid);
 int   yamfs_volume_lock(block_device_t *dev, const char *volume);
 bool  yamfs_volume_is_encrypted(const yamfs_vol_t *vol);
 void  yamfs_volume_bind_keyring(yamfs_vol_t *vol, const char *volume);

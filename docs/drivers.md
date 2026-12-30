@@ -128,7 +128,7 @@ after the server pivot.
 Console input is COM1 first, PS/2 second: `shell_read_char()` checks
 `keyboard_has_key()` before falling back to `serial_read_char()`. Both work.
 
-`make verify-irq` (`scripts/irq_probe.py`) is the proof, and it is the only
+`make verify-irq` (`scripts/probes/boot/keyboard_irq_probe.py`) is the proof, and it is the only
 probe that presses a key. It boots with a monitor socket, types `ver` with
 QEMU's `sendkey`, and requires the shell to print the version back. `verify-log`
 cannot cover this — nothing presses a key there, so a routed-but-silent IRQ1 and
