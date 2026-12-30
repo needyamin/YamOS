@@ -1701,9 +1701,12 @@ static i64 sys_listen_user(int fd, int backlog) {
 }
 
 static i64 sys_accept4_user(int fd, u64 uaddr, u64 ulen, int flags) {
-    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "accept")) return -1;
     file_t *f = fd_get(fd);
-    if (f && f->fops == &unixp_fops) return unixp_accept(fd, flags);
+    if (f && f->fops == &unixp_fops) {
+        if (!syscall_require_cap(YAM_CAP_IPC, YAM_PERM_READ, "accept")) return -1;
+        return unixp_accept(fd, flags);
+    }
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "accept")) return -1;
     if (!f || f->fops != &socket_fops) return -1;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !sock->listening) return -1;
@@ -1733,15 +1736,16 @@ static i64 sys_accept_user(int fd, u64 uaddr, u64 ulen) {
 }
 
 static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u32 alen) {
-    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "sendto")) return -1;
     file_t *f = fd_get(fd);
     if (f && f->fops == &unixp_fops) {
+        if (!syscall_require_cap(YAM_CAP_IPC, YAM_PERM_WRITE, "sendto")) return -1;
         u8 kbuf[4096];
         if (!ubuf || len == 0) return -EINVAL;
         usize chunk = len < sizeof(kbuf) ? len : sizeof(kbuf);
         if (copy_from_user(kbuf, ubuf, chunk) != 0) return -14;
         return (i64)unixp_write(f, kbuf, chunk);
     }
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_WRITE, "sendto")) return -1;
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !ubuf) return -EINVAL;
@@ -1780,18 +1784,16 @@ static i64 sys_sendto_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u3
 }
 
 static i64 sys_recvfrom_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, u64 ulen) {
-    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "recvfrom")) return -1;
-    {
-        file_t *f = fd_get(fd);
-        if (f && f->fops == &unixp_fops) {
-            u8 kbuf[4096];
-            usize chunk = len < sizeof(kbuf) ? len : sizeof(kbuf);
-            isize r = unixp_read(f, kbuf, chunk);
-            if (r > 0 && copy_to_user(ubuf, kbuf, (usize)r) != 0) return -14;
-            return (i64)r;
-        }
-    }
     file_t *f = fd_get(fd);
+    if (f && f->fops == &unixp_fops) {
+        if (!syscall_require_cap(YAM_CAP_IPC, YAM_PERM_READ, "recvfrom")) return -1;
+        u8 kbuf[4096];
+        usize chunk = len < sizeof(kbuf) ? len : sizeof(kbuf);
+        isize r = unixp_read(f, kbuf, chunk);
+        if (r > 0 && copy_to_user(ubuf, kbuf, (usize)r) != 0) return -14;
+        return (i64)r;
+    }
+    if (!syscall_require_cap(YAM_CAP_NET, YAM_PERM_READ, "recvfrom")) return -1;
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || !ubuf) return -EINVAL;

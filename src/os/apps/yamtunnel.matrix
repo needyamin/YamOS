@@ -57,6 +57,8 @@ const METRICS_PATH  = "/var/lib/yamtunnel/metrics.json";
 const RULES_PATH    = "/var/lib/yamtunnel/rules.txt";
 const ROUTES_PATH   = "/etc/yamos/tunnel/routes.json";
 const STOP_PATH     = "/var/lib/yamtunnel/stop";
+const GW_PID_PATH   = "/var/lib/yamtunnel/gateway.pid";
+const WG_STATS_PATH = "/var/lib/yamtunnel/wg_stats.json";
 const METADATA_IP   = 2852039166; /* 169.254.169.254 */
 const WG_FLAG_OUTBOUND_ONLY = 1;
 
@@ -172,7 +174,10 @@ fn ensure_dirs() {
 fn write_0600(path: string, body: string) -> bool {
     let wr = write_file(path, body);
     if wr.is_err() { return false; }
-    let _c = yam_pal_p10_chmod(path, 384); /* 0600 */
+    let crc = yam_pal_p10_chmod(path, 384); /* 0600 */
+    if crc != 0 {
+        audit("TUNNEL_CHMOD_WARN", "path=" + path + " rc=" + string(crc) + " mode=" + string(yam_pal_p10_file_mode(path)));
+    }
     return true;
 }
 
@@ -369,7 +374,7 @@ fn ensure_wg_key() -> string {
     if valid_hex_n(existing, 64) { return existing; }
     let key = yamos_crypto_random_hex(32);
     if not write_0600(WG_KEY_PATH, key + "\n") { return ""; }
-    audit("TUNNEL_KEYGEN", "wg0 static keypair generated path=" + WG_KEY_PATH + " mode=0600");
+    audit("TUNNEL_KEYGEN", "wg0 static keypair generated path=" + WG_KEY_PATH + " mode=" + string(yam_pal_p10_file_mode(WG_KEY_PATH)));
     return key;
 }
 
@@ -742,6 +747,7 @@ fn cmd_enable() -> map {
     st["gateway_port"] = mget_int(cfg, "gateway_port", 8443);
     st["peer_count"] = peers_load().len();
     save_state(st);
+    let _s0 = write_wg_stats_cache();
     audit("TUNNEL_ENABLE", "mode=" + mode + " outbound_only=" + string(if outbound { 1 } else { 0 }) + " gateway_bind=" + wg_ip + " listener_physical_nic=0");
     audit_flush();
     return map("ok", true, "state", st_name, "pubkey", pub, "if_id", if_id);
@@ -756,6 +762,7 @@ fn cmd_disable() -> map {
     cfg["killswitch"] = 0;
     save_config(cfg);
     set_state("disabled", "admin_disable");
+    let _s1 = write_wg_stats_cache();
     audit("TUNNEL_DISABLE", "wg0_down=1 rules_removed=1");
     audit_flush();
     return map("ok", true, "state", "disabled");
@@ -1389,7 +1396,68 @@ fn try_json(m: map) -> string {
     try { return json_stringify(m); } catch (e) { return "{\"ok\":false}"; }
 }
 
+fn is_route_published(host: string) -> bool {
+    let h = host.lower().trim();
+    let col = str_find(h, ":");
+    if col > 0 { h = h.slice(0, col); }
+    for r in routes_load() {
+        if mget_str(r, "host", "").lower() == h { return true; }
+    }
+    return false;
+}
+
+fn proxy_published_site(method: string, target: string, hdrs: map, body: string) -> map {
+    let rest = target.slice(6, target.len());
+    let sl = str_find(rest, "/");
+    let host = if sl >= 0 { rest.slice(0, sl) } else { rest };
+    if host == "" || not is_route_published(host) {
+        bump_metric("requests_denied");
+        audit("TUNNEL_GATEWAY_ROUTE_DENY", "site_not_published=" + short_str(host, 64));
+        return gateway_json(404, map("ok", false, "reason", "route_not_allowlisted"));
+    }
+    let sfd = yamos_tcp_connect("127.0.0.1", 8080);
+    if sfd < 0 {
+        return gateway_json(502, map("ok", false, "reason", "yamweb_unreachable"));
+    }
+    let ctype = hget(hdrs, "content-type");
+    let ct_line = if ctype != "" { "Content-Type: " + ctype + "\r\n" } else { "" };
+    let cl_line = if body.len() > 0 { "Content-Length: " + string(body.len()) + "\r\n" } else { "" };
+    let req = method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\n" + ct_line + cl_line + "Connection: close\r\n\r\n" + body;
+    let _w = yamos_fd_write_str(sfd, req);
+    let raw = "";
+    let idle = 0;
+    while raw.len() < 65536 && idle < 250 {
+        let rr = yamos_fd_read_str(sfd, 4096);
+        if rr == "EOF" { break; }
+        if rr.starts_with("OK:") {
+            raw = raw + rr.slice(3, rr.len());
+            idle = 0;
+        } else {
+            idle = idle + 1;
+            yamos_sleep_ms(10);
+        }
+    }
+    let _cl = yamos_fd_close(sfd);
+    let sep = str_find(raw, "\r\n\r\n");
+    if sep < 0 {
+        return gateway_json(502, map("ok", false, "reason", "bad_upstream_response"));
+    }
+    let uhead = raw.slice(0, sep);
+    let ubody = raw.slice(sep + 4, raw.len());
+    let ustatus = http_status_code(raw);
+    if ustatus <= 0 { ustatus = 502; }
+    let uhdrs = parse_headers(uhead);
+    let uct = hget(uhdrs, "content-type");
+    if uct == "" { uct = "text/plain; charset=utf-8"; }
+    bump_metric("requests_ok");
+    return map("status", ustatus, "body", ubody, "content_type", uct);
+}
+
 fn gateway_dispatch(method: string, target: string, hdrs: map, body: string, cfg: map) -> map {
+    /* Allow published site routes stored in /etc/yamos/tunnel/routes.json. */
+    if target.starts_with("/site/") {
+        return proxy_published_site(method, target, hdrs, body);
+    }
     /* Per-route allowlist: path must be in our explicit tunnel API namespace. */
     if not target.starts_with("/api/tunnel/") {
         bump_metric("requests_denied");
@@ -1583,13 +1651,18 @@ fn extract_sid(cookie: string) -> string {
     return "";
 }
 
-fn status_map() -> map {
+fn status_map_opts(no_net: bool) -> map {
     let cfg = load_config();
     let st = load_state();
     let priv = read_text(WG_KEY_PATH).trim();
     let pub = if valid_hex_n(priv, 64) { yam_pal_wg_pubkey_hex(priv) } else { "" };
     let mode = mget_str(cfg, "mode", "outbound");
     let routes = routes_load();
+    let gw_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
+    let gw_port = mget_int(cfg, "gateway_port", 8443);
+    let gw_running = read_file(GW_PID_PATH).is_ok() && (not read_file(STOP_PATH).is_ok());
+    let phys_listen = gw_running && (gw_ip == "0.0.0.0" || gw_ip == "::" || gw_ip == "10.0.2.15");
+    let wgs = if no_net { read_wg_stats_cache() } else { wg_stats_map() };
     return map("ok", true,
                "state", mget_str(st, "state", "disabled"),
                "state_reason", mget_str(st, "reason", ""),
@@ -1597,9 +1670,10 @@ fn status_map() -> map {
                "mode", mode,
                "pubkey", pub,
                "killswitch", mget_int(cfg, "killswitch", 0),
-               "gateway_ip", mget_str(cfg, "wg_ip", "10.99.100.1"),
-               "gateway_port", mget_int(cfg, "gateway_port", 8443),
-               "physical_nic_listener", false,
+               "gateway_ip", gw_ip,
+               "gateway_port", gw_port,
+               "gateway_running", gw_running,
+               "physical_nic_listener", phys_listen,
                "wg_outbound_only", (mode == "outbound"),
                "peers", peers_load().len(),
                "published_routes", routes,
@@ -1608,18 +1682,42 @@ fn status_map() -> map {
                "master_key_mode", yam_pal_p10_file_mode(MASTER_PATH),
                "enroll_db_mode", yam_pal_p10_file_mode(ENROLL_PATH),
                "hosts_enc_mode", yam_pal_p10_file_mode(HOSTS_PATH),
-               "wg", wg_stats_map(),
+               "wg", wgs,
                "metrics", load_metrics(),
                "app_key", "***");
 }
 
-fn wg_stats_map() -> map {
+fn status_map() -> map {
+    return status_map_opts(false);
+}
+
+fn read_wg_stats_cache() -> map {
+    let raw = read_text(WG_STATS_PATH);
+    if raw != "" {
+        try { return json_parse(raw); } catch (e) { }
+    }
+    return map("ok", 0, "enabled", 0, "peers", 0);
+}
+
+fn write_wg_stats_cache() -> map {
     try {
-        let m = json_parse(yam_pal_wg_stats_json());
+        let raw = yam_pal_wg_stats_json();
+        let m = json_parse(raw);
+        if mget_int(m, "ok", -1) == 0 {
+            let _w = write_file(WG_STATS_PATH, json_stringify(m) + "\n");
+        }
         return m;
     } catch (e) {
         return map("enabled", 0);
     }
+}
+
+fn wg_stats_map() -> map {
+    let m = write_wg_stats_cache();
+    if mget_int(m, "ok", -1) != 0 {
+        return read_wg_stats_cache();
+    }
+    return m;
 }
 
 fn reason_phrase(code: int) -> string {
@@ -1651,10 +1749,11 @@ fn close_conn(c: map) {
 fn send_response(c: map, resp: map) {
     let code = mget_int(resp, "status", 200);
     let body = mget_str(resp, "body", "{}");
+    let ctype = mget_str(resp, "content_type", "application/json");
     let ck = mget_str(resp, "cookie", "");
     let ckline = if ck != "" { "Set-Cookie: " + ck + "\r\n" } else { "" };
     let hdr = "HTTP/1.1 " + string(code) + " " + reason_phrase(code) + "\r\n" +
-              "Content-Type: application/json\r\nCache-Control: no-store\r\n" +
+              "Content-Type: " + ctype + "\r\nCache-Control: no-store\r\n" +
               "Strict-Transport-Security: max-age=31536000\r\n" + ckline +
               "Content-Length: " + string(body.len()) + "\r\nConnection: close\r\n\r\n";
     let full = hdr + body;
@@ -1737,7 +1836,7 @@ fn try_handle_complete(c: map, cfg: map) -> bool {
     let host_hdr = hget(hdrs, "host");
     let gw_ip = mget_str(cfg, "wg_ip", "10.99.100.1");
     let gw_port = mget_int(cfg, "gateway_port", 8443);
-    if host_hdr != "" && not host_hdr.starts_with(gw_ip) && host_hdr != "localhost" && not host_hdr.starts_with("localhost:") {
+    if host_hdr != "" && not host_hdr.starts_with(gw_ip) && host_hdr != "localhost" && not host_hdr.starts_with("localhost:") && not (target.starts_with("/site/") && is_route_published(host_hdr)) {
         bump_metric("origin_deny");
         audit("TUNNEL_GATEWAY_HOST_DENY", "host=" + short_str(host_hdr, 64));
         send_response(c, gateway_json(403, map("ok", false, "reason", "host_denied")));
@@ -1787,6 +1886,7 @@ fn run_gateway(ms_budget: int) -> int {
         return 1;
     }
     let _rm = yam_pal_p10_unlink(STOP_PATH);
+    let _wp = write_file(GW_PID_PATH, "active\n");
     let conns = [];
     let t0 = now_ms();
     println("YAMTUNNEL GATEWAY LISTEN ip=" + bind_ip + " port=" + string(port) + " tls=1.3");
@@ -1865,6 +1965,7 @@ fn run_gateway(ms_budget: int) -> int {
     }
     for c in conns { close_conn(c); }
     let _cl = yamos_fd_close(lfd);
+    let _rp = yam_pal_p10_unlink(GW_PID_PATH);
     println("YAMTUNNEL GATEWAY STOPPED");
     return 0;
 }
@@ -2084,7 +2185,11 @@ fn main() -> int {
     let c0 = arg_pos(argv, 0, "status");
     let cfg = load_config();
 
-    if c0 == "status" { println(status_json_text()); return 0; }
+    if c0 == "status" {
+        if has_flag(argv, "--no-net") { println(json_stringify(status_map_opts(true))); }
+        else { println(status_json_text()); }
+        return 0;
+    }
 
     if c0 == "init" {
         ensure_wg_key();

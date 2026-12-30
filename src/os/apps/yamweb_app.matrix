@@ -156,16 +156,40 @@ fn main() -> int {
 
     let have_ys = false;
     let ys_pool = null;
-    if port_open(parse_uint(db_port, 5432)) {
+    let db_port_num = parse_uint(db_port, 5432);
+    let last_retry_s = 0;
+
+    fn try_connect_ys() -> bool {
+        if have_ys { return true; }
+        if not port_open(db_port_num) { return false; }
         let pr = db_pool(dsn, map("min_size", 1, "max_size", 4));
         if pr.is_ok() {
-            ys_pool = pr.unwrap();
-            let check = ys_pool.query("SELECT 1 AS ok");
+            let cand = pr.unwrap();
+            let check = cand.query("SELECT 1 AS ok");
             if check.is_ok() {
+                ys_pool = cand;
                 have_ys = true;
                 ensure_ysbase_schema(ys_pool);
+                return true;
             }
         }
+        return false;
+    }
+
+    let attempt = 0;
+    while attempt < 12 && not have_ys {
+        if try_connect_ys() { break; }
+        attempt = attempt + 1;
+        if attempt < 12 { yamos_sleep_ms(250); }
+    }
+    last_retry_s = yamos_unix_time();
+
+    fn ensure_ys_ready() -> bool {
+        if have_ys { return true; }
+        let now_s = yamos_unix_time();
+        if now_s == last_retry_s { return false; }
+        last_retry_s = now_s;
+        return try_connect_ys();
     }
 
     let lfd = yamos_tcp_listen("127.0.0.1", port, 1);
@@ -196,8 +220,10 @@ fn main() -> int {
 
     let app = web_app();
     app.get("/api/health", fn(_req) {
-        return json_response(if health_ready { 200 } else { 503 }, map(
-            "ok", health_ready,
+        let _r = ensure_ys_ready();
+        let healthy = health_ready && have_ys;
+        return json_response(if healthy { 200 } else { 503 }, map(
+            "ok", healthy,
             "service", "yamweb-app",
             "driver", driver,
             "db_name", db_name,
@@ -206,6 +232,7 @@ fn main() -> int {
     });
 
     app.get("/api/tx", fn(_req) {
+        let _r = ensure_ys_ready();
         let ys_cnt = 0;
         let err_msg = "";
         if have_ys {
@@ -233,8 +260,8 @@ fn main() -> int {
     });
 
     app.get("/api/tasks", fn(_req) {
-        if not have_ys {
-            return json_response(500, map("ok", false, "error", "ysbase unavailable"));
+        if not ensure_ys_ready() {
+            return json_response(503, map("ok", false, "error", "ysbase unavailable"));
         }
         let qr = ys_pool.query("SELECT id, title, done, priority FROM tasks ORDER BY id DESC LIMIT 50");
         if qr.is_err() {
@@ -244,8 +271,8 @@ fn main() -> int {
     });
 
     app.post("/api/tasks", fn(req) {
-        if not have_ys {
-            return json_response(500, map("ok", false, "error", "ysbase unavailable"));
+        if not ensure_ys_ready() {
+            return json_response(503, map("ok", false, "error", "ysbase unavailable"));
         }
         let raw_body = if req.has("body") { string(req["body"]) } else { "" };
         if raw_body.trim() == "" {
@@ -270,8 +297,8 @@ fn main() -> int {
     });
 
     app.post("/api/tasks/toggle", fn(req) {
-        if not have_ys {
-            return json_response(500, map("ok", false, "error", "ysbase unavailable"));
+        if not ensure_ys_ready() {
+            return json_response(503, map("ok", false, "error", "ysbase unavailable"));
         }
         let raw_body = if req.has("body") { string(req["body"]) } else { "" };
         let parsed = json_parse(raw_body);
@@ -283,9 +310,38 @@ fn main() -> int {
         return json_response(200, map("ok", true, "id", id));
     });
 
+    app.post("/api/tasks/update", fn(req) {
+        if not ensure_ys_ready() {
+            return json_response(503, map("ok", false, "error", "ysbase unavailable"));
+        }
+        let raw_body = if req.has("body") { string(req["body"]) } else { "" };
+        if raw_body.trim() == "" {
+            return json_response(400, map("ok", false, "error", "JSON body required"));
+        }
+        let parsed = json_parse(raw_body);
+        let id = if parsed.has("id") { parse_uint(string(parsed["id"]), 0) } else { 0 };
+        if id <= 0 {
+            return json_response(400, map("ok", false, "error", "valid id required"));
+        }
+        let title = if parsed.has("title") { string(parsed["title"]).trim() } else { "" };
+        if title == "" {
+            return json_response(400, map("ok", false, "error", "title is required"));
+        }
+        if title.len() > 160 { title = title.slice(0, 160); }
+        if parsed.has("priority") {
+            let prio = parse_uint(string(parsed["priority"]), 1);
+            if prio < 1 { prio = 1; }
+            if prio > 3 { prio = 3; }
+            let _ru = ys_pool.exec("UPDATE tasks SET title = $1, priority = $2 WHERE id = $3", [title, prio, id]);
+            return json_response(200, map("ok", true, "id", id, "title", title, "priority", prio));
+        }
+        let _ru2 = ys_pool.exec("UPDATE tasks SET title = $1 WHERE id = $2", [title, id]);
+        return json_response(200, map("ok", true, "id", id, "title", title));
+    });
+
     app.post("/api/tasks/delete", fn(req) {
-        if not have_ys {
-            return json_response(500, map("ok", false, "error", "ysbase unavailable"));
+        if not ensure_ys_ready() {
+            return json_response(503, map("ok", false, "error", "ysbase unavailable"));
         }
         let raw_body = if req.has("body") { string(req["body"]) } else { "" };
         let parsed = json_parse(raw_body);
@@ -396,7 +452,21 @@ fn main() -> int {
                         let qidx = path.index_of("?");
                         let clean_path = if qidx >= 0 { path.slice(0, qidx) } else { path };
 
-                        let res = app.dispatch(map("method", method, "path", clean_path, "headers", map(), "body", req_body));
+                        let disp_method = method;
+                        let disp_path = clean_path;
+                        let disp_body = req_body;
+                        if method == "PUT" && clean_path.starts_with("/api/tasks/") {
+                            let tid = parse_uint(clean_path.slice(11, clean_path.len()), 0);
+                            if tid > 0 {
+                                let pm = map();
+                                try { pm = json_parse(req_body); } catch (_e) { pm = map(); }
+                                pm["id"] = tid;
+                                disp_method = "POST";
+                                disp_path = "/api/tasks/update";
+                                disp_body = json_stringify(pm);
+                            }
+                        }
+                        let res = app.dispatch(map("method", disp_method, "path", disp_path, "headers", map(), "body", disp_body));
                         let st = int(res["status"]);
                         let reason = if st == 200 { "OK" } elif st == 201 { "Created" } elif st == 400 { "Bad Request" } elif st == 404 { "Not Found" } else { "Error" };
                         let body = string(res["body"]);

@@ -678,7 +678,7 @@ qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 1024M \
   -cdrom build/yamkernel.iso \
   -drive file=build/yamos-live.disk,format=raw,if=none,id=vd0 \
   -device virtio-blk-pci,drive=vd0 \
-  -netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::8081-:8080,hostfwd=tcp::2222-:22,hostfwd=tcp::5432-:5432,hostfwd=tcp::6379-:6379 \
+  -netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::8081-:8080,hostfwd=tcp::2222-:22,hostfwd=tcp::5432-:5432,hostfwd=tcp::6379-:6379,hostfwd=udp::51820-:51820 \
   -device virtio-net-pci,netdev=net0 \
   -serial mon:stdio -nographic</code></pre></div>
         <div class="table-wrap">
@@ -691,6 +691,7 @@ qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 1024M \
               <tr class="filterable" data-tags="port ssh 2222"><td><code>2222</code></td><td><code>yamssh</code> (<code>:22</code>)</td><td>SSHv2 + SFTP v3 (<code>ssh -p 2222 root@127.0.0.1</code>).</td></tr>
               <tr class="filterable" data-tags="port ysbase postgres 5432"><td><code>5432</code></td><td><code>ysbased</code></td><td>YSBASE PostgreSQL v3 wire protocol SQL server.</td></tr>
               <tr class="filterable" data-tags="port ysbase resp redis 6379"><td><code>6379</code></td><td><code>ysbased</code></td><td>YSBASE RESP2/RESP3 cache server.</td></tr>
+              <tr class="filterable" data-tags="port wireguard yamtunnel wg0 udp 51820"><td><code>51820/udp</code></td><td><code>wg0</code> (<code>yamtunnel</code>)</td><td>Optional WireGuard tunnel endpoint (default-off until enabled in <code>/admin/remote-access</code>).</td></tr>
             </tbody>
           </table>
         </div>

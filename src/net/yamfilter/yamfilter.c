@@ -561,6 +561,19 @@ static int yamfilter_eval_internal(int yfw_dir, bool if_is_lo, u32 src_ip, u32 d
     yfw_conntrack_t *ct = yfw_ct_lookup_or_insert(
         src_ip, dst_ip, src_port, dst_port, proto, now_ms, ip_len, true);
 
+    /* Preserve replies on established inbound TCP connections (e.g., Admin :80,
+     * YamWeb :8080, SSH :22) even when an outbound kill-switch rule is armed.
+     * Synthetic YFW_CTL_TEST_PKT probes pass ip_mut == NULL and always evaluate
+     * the explicit rule table verbatim. Link-local/metadata stays blocked. */
+    if (ip_mut != NULL && family == 4 && yfw_dir == YFW_DIR_OUT &&
+        proto == IP_PROTO_TCP && (dst_ip & 0xFFFF0000u) != 0xA9FE0000u) {
+        yfw_conntrack_t *rev = yfw_ct_lookup_or_insert(
+            dst_ip, src_ip, dst_port, src_port, proto, now_ms, ip_len, false);
+        if (rev) {
+            return NET_FILTER_ACCEPT;
+        }
+    }
+
     for (u32 i = 0; i < g_yfw_rule_count; i++) {
         yam_yfw_rule_t *r = &g_yfw_rules[i];
         if (r->vlan_id != 0xFFFFu && r->vlan_id != vlan_id) continue;

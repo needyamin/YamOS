@@ -1053,9 +1053,13 @@ static bool elevation_require(int fd, admin_session_t *sess, const httpd_req_t *
     char tok[96];
     tok[0] = 0;
     if (!json_get_str(req->body, "elevation", tok, sizeof(tok)) || !tok[0]) {
-        audit_log("ADMIN_ELEV_REQUIRED", 0, sess->uid, elev_scope_name(bit));
-        reply_err(fd, "403 Forbidden", "elevation token required for destructive action");
-        return false;
+        if (req->elev_token[0]) {
+            ksnprintf(tok, sizeof(tok), "%s", req->elev_token);
+        } else {
+            audit_log("ADMIN_ELEV_REQUIRED", 0, sess->uid, elev_scope_name(bit));
+            reply_err(fd, "403 Forbidden", "elevation token required for destructive action");
+            return false;
+        }
     }
     u32 mask = elevation_check(tok, sess, req->client_ip);
     secure_zero(tok, sizeof(tok));
@@ -8075,6 +8079,17 @@ static void handle_tunnel_action(int fd, admin_session_t *sess, const httpd_req_
     bool to = false;
     i32 ec = run_bin_capture("yamtunnel", argc, argv, ADMIN_DB_OUT_PATH,
                              g_db_out, sizeof(g_db_out), 30000ULL, &to);
+    if (strcmp(kind, "enable") == 0 && ec == 0 && !to) {
+        static u64 g_tunnel_gw_pid = 0;
+        task_t *gt = g_tunnel_gw_pid ? sched_find_task_by_pid(g_tunnel_gw_pid) : NULL;
+        bool gw_alive = (gt != NULL && strcmp(gt->name, "yamtunnel") == 0);
+        if (!gw_alive) {
+            (void)sys_unlink("/var/lib/yamtunnel/stop");
+            static const char *const gw_argv[] = { "yamtunnel", "serve", "--ms", "86400000", NULL };
+            i64 gpid = elf_spawn_resolved_argv_envp("yamtunnel", 4, gw_argv, NULL);
+            if (gpid > 0) g_tunnel_gw_pid = (u64)gpid;
+        }
+    }
     {
         char amsg[128];
         ksnprintf(amsg, sizeof(amsg), "%s urn=urn:yamos:tunnel:default", kind);

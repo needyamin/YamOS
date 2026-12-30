@@ -275,6 +275,8 @@ static void apic_timer_arm_oneshot_ns(u32 cpu_id, u64 delta_ns) {
         u64 dtsc = (u64)(((__uint128_t)delta_ns * clock_tsc_hz()) / 1000000000ULL);
         if (dtsc < 1000ULL) dtsc = 1000ULL;
         lapic_write(LAPIC_LVT_TIMER, APIC_VEC_TIMER | (2u << 17));
+        /* Intel SDM Vol 3A §10.5.4.1: serialize LVT write before IA32_TSC_DEADLINE MSR. */
+        __asm__ volatile ("mfence" ::: "memory");
         wrmsr(MSR_IA32_TSC_DEADLINE, tsc_read() + dtsc);
         return;
     }

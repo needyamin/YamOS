@@ -19,4 +19,7 @@ char keyboard_get_char(void);
 /* Inject a character from a non-PS/2 keyboard (USB HID) into the buffer */
 void keyboard_inject_char(char c);
 
+/* True once IRQ 1 handler is registered and owns port 0x60 */
+bool keyboard_irq_active(void);
+
 #endif /* _DRIVERS_KEYBOARD_H */

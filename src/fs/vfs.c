@@ -359,6 +359,59 @@ typedef struct {
     bool is_symlink;
 } vfs_canon_t;
 
+#define VFS_FAT32_MODE_CAP 128
+
+typedef struct {
+    bool used;
+    char abs[192];
+    u32  mode;
+} vfs_fat32_mode_t;
+
+static vfs_fat32_mode_t g_fat32_modes[VFS_FAT32_MODE_CAP];
+
+static void vfs_fat32_mode_set_locked(const char *abs, u32 mode) {
+    if (!abs || !abs[0] || strlen(abs) >= sizeof(g_fat32_modes[0].abs)) return;
+    int free_idx = -1;
+    for (int i = 0; i < VFS_FAT32_MODE_CAP; i++) {
+        if (g_fat32_modes[i].used) {
+            if (strcmp(g_fat32_modes[i].abs, abs) == 0) {
+                g_fat32_modes[i].mode = mode & 07777u;
+                return;
+            }
+        } else if (free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (free_idx >= 0) {
+        g_fat32_modes[free_idx].used = true;
+        ksnprintf(g_fat32_modes[free_idx].abs, sizeof(g_fat32_modes[free_idx].abs), "%s", abs);
+        g_fat32_modes[free_idx].mode = mode & 07777u;
+    }
+}
+
+static bool vfs_fat32_mode_get_locked(const char *abs, u32 *out_mode) {
+    if (!abs || !abs[0] || !out_mode) return false;
+    for (int i = 0; i < VFS_FAT32_MODE_CAP; i++) {
+        if (g_fat32_modes[i].used && strcmp(g_fat32_modes[i].abs, abs) == 0) {
+            *out_mode = g_fat32_modes[i].mode;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void vfs_fat32_mode_clear_locked(const char *abs) {
+    if (!abs || !abs[0]) return;
+    for (int i = 0; i < VFS_FAT32_MODE_CAP; i++) {
+        if (g_fat32_modes[i].used && strcmp(g_fat32_modes[i].abs, abs) == 0) {
+            g_fat32_modes[i].used = false;
+            g_fat32_modes[i].abs[0] = '\0';
+            g_fat32_modes[i].mode = 0;
+            return;
+        }
+    }
+}
+
 /* Look up metadata for a canonical (symlink-free) absolute path. Caller holds g_vfs_lock. */
 static bool vfs_lookup_attr_locked(const char *abs, vfs_attr_t *out) {
     if (!abs || !out) return false;
@@ -441,7 +494,9 @@ static bool vfs_lookup_attr_locked(const char *abs, vfs_attr_t *out) {
         if (!vol || !fatfs_lookup(vol, rel, &fi)) return false;
         out->exists = true;
         out->is_dir = fi.is_dir;
-        out->mode = fi.is_dir ? (YAM_S_IFDIR | 0755u) : (YAM_S_IFREG | 0644u);
+        u32 fmode = fi.is_dir ? 0755u : 0644u;
+        (void)vfs_fat32_mode_get_locked(abs, &fmode);
+        out->mode = (fi.is_dir ? YAM_S_IFDIR : YAM_S_IFREG) | fmode;
         return true;
     }
     if (m->type == FS_INITRD) {
@@ -2609,6 +2664,7 @@ int sys_unlink(const char *pathname) {
         } else if (g_mounts[midx].type == FS_FAT32) {
             fatfs_vol_t *vol = (fatfs_vol_t *)g_mounts[midx].priv;
             if (vol && fatfs_unlink(vol, rel)) {
+                vfs_fat32_mode_clear_locked(abs);
                 pagecache_invalidate_file(midx, rel);
                 if (!g_mounts[midx].block_backed || vfs_flush_block_mount(&g_mounts[midx]) >= 0)
                     rc = 0;
@@ -2680,6 +2736,13 @@ int sys_rename(const char *oldpath, const char *newpath) {
             fatfs_fileinfo_t info;
             if (vol && fatfs_lookup(vol, old_rel, &info) && !info.is_dir &&
                 fatfs_rename(vol, old_rel, new_rel)) {
+                u32 saved_mode = 0;
+                if (vfs_fat32_mode_get_locked(old_abs, &saved_mode)) {
+                    vfs_fat32_mode_set_locked(new_abs, saved_mode);
+                    vfs_fat32_mode_clear_locked(old_abs);
+                } else {
+                    vfs_fat32_mode_clear_locked(new_abs);
+                }
                 pagecache_invalidate_file(old_midx, old_rel);
                 pagecache_invalidate_file(new_midx, new_rel);
                 if (!g_mounts[old_midx].block_backed || vfs_flush_block_mount(&g_mounts[old_midx]) >= 0)
@@ -2959,7 +3022,9 @@ static int sys_stat_abs_unlocked(const char *abs, yam_stat_t *out) {
         fatfs_vol_t *vol = (fatfs_vol_t *)m->priv;
         fatfs_fileinfo_t info;
         if (!vol || !fatfs_lookup(vol, rel, &info)) return -1;
-        u32 kind = info.is_dir ? (YAM_S_IFDIR | 0755u) : (YAM_S_IFREG | 0644u);
+        u32 fmode = info.is_dir ? 0755u : 0644u;
+        (void)vfs_fat32_mode_get_locked(abs, &fmode);
+        u32 kind = (info.is_dir ? YAM_S_IFDIR : YAM_S_IFREG) | fmode;
         vfs_fill_stat(out, kind, (i64)info.file_size, info.first_cluster);
         out->mtime = info.mtime;
         out->atime = info.mtime;
@@ -4239,6 +4304,9 @@ int sys_chmod(const char *pathname, u32 mode) {
             } else {
                 rc = -ENOENT;
             }
+        } else if (g_mounts[midx].type == FS_FAT32) {
+            vfs_fat32_mode_set_locked(abs, newmode);
+            rc = 0;
         }
     }
     if (rc == 0) audit_log("CHMOD", cur ? cur->id : 0ULL, cur ? cur->uid : 0u, abs);

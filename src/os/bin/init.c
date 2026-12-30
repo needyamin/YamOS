@@ -1035,6 +1035,8 @@ static void init_shell_task(void *arg) {
     task_sleep_ms(10);
 
     if (g_boot_installer_mode && init_file_exists("/bin/yaminstall")) {
+        /* Ensure the interactive installer is immediately visible on the framebuffer. */
+        splash_finish();
         /* Wait briefly for authd IPC channel so account provisioning works. */
         for (u32 w = 0; w < 400; w++) {
             if (yamgraph_find_node_by_name("auth_channel") != 0) break;
@@ -1050,6 +1052,16 @@ static void init_shell_task(void *arg) {
         } else {
             kprintf_color(0xFFFF3333, "[INIT] Failed to spawn /bin/yaminstall (rc=%ld)\n", (long)pid);
         }
+    }
+
+    /* Wait for the boot splash to dismiss before printing the console banner
+     * and prompt so splash_finish() does not wipe them off the framebuffer. */
+    for (int w = 0; w < 250 && splash_active(); w++) {
+        splash_poll();
+        task_sleep_ms(20);
+    }
+    if (splash_active()) {
+        splash_finish();
     }
 
     /* VTTY 0 is the server console. The interactive kernel REPL below owns
@@ -1861,7 +1873,10 @@ void init_task(void *arg) {
     /* finish the boot splash and show the first-boot banner once the
      * network has an address (the banner task waits for the DHCP lease). */
     splash_stage(SPLASH_STAGE_SERVICES);
-    task_sleep_ms(250);
+    for (int w = 0; w < 25 && splash_active(); w++) {
+        splash_poll();
+        task_sleep_ms(10);
+    }
     splash_finish();
     sched_spawn("first-boot", init_first_boot_banner_task, NULL, 1);
     sched_spawn("cloud-init-cfg", init_apply_cloud_init_task, NULL, 1);

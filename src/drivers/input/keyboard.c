@@ -4,6 +4,7 @@
 
 #include "keyboard.h"
 #include "evdev.h"
+#include "../video/splash.h"
 #include "../../cpu/idt.h"
 #include "../../cpu/apic.h"
 #include "../../lib/kprintf.h"
@@ -37,6 +38,11 @@ static const char scancode_ascii_shift[128] = {
 static volatile bool shift_pressed = false;
 static volatile bool caps_pressed  = false;
 static volatile bool expecting_extended = false;
+static volatile bool g_kbd_irq_active = false;
+
+bool keyboard_irq_active(void) {
+    return __atomic_load_n(&g_kbd_irq_active, __ATOMIC_ACQUIRE);
+}
 
 /* Ring Buffer */
 static volatile char kbd_buffer[KBD_BUF_SIZE];
@@ -99,6 +105,11 @@ static void keyboard_isr(interrupt_frame_t *frame) {
         return;
     }
 
+    if (splash_active() && (scancode == 0x01 || scancode == 0x1C)) {
+        splash_request_dismiss();
+        return;
+    }
+
     /* Push evdev key-press event */
     evdev_push_event(EV_KEY, scancode, KEY_PRESSED);
     evdev_push_event(EV_SYN, 0, 0);  /* Sync event */
@@ -141,9 +152,12 @@ static void ps2_wait_read(void) {
 }
 
 void keyboard_init(void) {
-    /* Flush the PS/2 output buffer — discard any stale data */
-    while (inb(PS2_CMD_PORT) & 0x01) {
-        inb(PS2_DATA_PORT);
+    /* Flush the PS/2 output buffer — discard any stale data (bounded for
+     * platforms with no 8042 controller where port 0x64 reads 0xFF). */
+    for (int i = 0; i < 64; i++) {
+        u8 st = inb(PS2_CMD_PORT);
+        if (st == 0xFF || !(st & 0x01)) break;
+        (void)inb(PS2_DATA_PORT);
     }
 
     /* Disable both PS/2 device ports during setup */
@@ -153,8 +167,10 @@ void keyboard_init(void) {
     outb(PS2_CMD_PORT, 0xA7);  /* Disable port 2 */
 
     /* Flush again */
-    while (inb(PS2_CMD_PORT) & 0x01) {
-        inb(PS2_DATA_PORT);
+    for (int i = 0; i < 64; i++) {
+        u8 st = inb(PS2_CMD_PORT);
+        if (st == 0xFF || !(st & 0x01)) break;
+        (void)inb(PS2_DATA_PORT);
     }
 
     /* Read the PS/2 Controller Configuration Byte */
@@ -185,6 +201,7 @@ void keyboard_init(void) {
 
     /* Register ISR for IRQ 1 (vector 33) */
     idt_register_handler(33, keyboard_isr);
+    __atomic_store_n(&g_kbd_irq_active, true, __ATOMIC_RELEASE);
 
     /* Report what is actually true, which is now checkable: main() routed
      * ISA IRQ1 before this ran, so read the IO-APIC entry back instead of
@@ -206,7 +223,12 @@ bool keyboard_has_key(void) {
 }
 
 void keyboard_inject_char(char c) {
-    if (c) kbd_push(c);
+    if (!c) return;
+    if (splash_active() && (c == 27 || c == '\n' || c == '\r')) {
+        splash_request_dismiss();
+        return;
+    }
+    kbd_push(c);
 }
 
 char keyboard_get_char(void) {

@@ -585,7 +585,8 @@ static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT
 static void task_refresh_cap_cache_locked(task_t *cred) {
     if (!cred) return;
     u64 ep = __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
-    for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) cred->cap_cache[i] = 0;
+    u32 fresh[YAM_CAP_SLOT_COUNT];
+    for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) fresh[i] = 0;
 
     if (cred->graph_node != TASK_GRAPH_NODE_INVALID &&
         cred->graph_node < YAMGRAPH_MAX_NODES &&
@@ -598,7 +599,7 @@ static void task_refresh_cap_cache_locked(task_t *cred) {
                 if (e->type == YAM_EDGE_CAPABILITY) {
                     for (u32 s = 0; s < YAM_CAP_SLOT_COUNT; s++) {
                         if (e->target == g_cap_nodes[s]) {
-                            cred->cap_cache[s] |= e->perms;
+                            fresh[s] |= e->perms;
                         }
                     }
                 }
@@ -606,7 +607,10 @@ static void task_refresh_cap_cache_locked(task_t *cred) {
             adj = adj->next;
         }
     }
-    cred->cap_epoch = ep;
+    for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) {
+        __atomic_store_n(&cred->cap_cache[i], fresh[i], __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&cred->cap_epoch, ep, __ATOMIC_RELEASE);
 }
 
 void yamgraph_grant_profile(struct task *t_in, yam_cap_profile_t profile) {
@@ -677,12 +681,12 @@ bool yamgraph_task_check_cap(struct task *t_in, yam_cap_slot_t slot, yam_perm_t 
     if (!cred->cap_enforced) return true;
 
     u64 cur_ep = __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
-    if (cred->cap_epoch != cur_ep) {
+    if (__atomic_load_n(&cred->cap_epoch, __ATOMIC_ACQUIRE) != cur_ep) {
         u64 f = spin_lock_irqsave(&graph_lock);
         task_refresh_cap_cache_locked(cred);
         spin_unlock_irqrestore(&graph_lock, f);
     }
-    return (cred->cap_cache[slot] & need) == need;
+    return (__atomic_load_n(&cred->cap_cache[slot], __ATOMIC_ACQUIRE) & need) == need;
 }
 
 u32 yamgraph_task_get_caps(struct task *t_in, yam_cap_slot_t slot) {
@@ -693,12 +697,12 @@ u32 yamgraph_task_get_caps(struct task *t_in, yam_cap_slot_t slot) {
     if (!cred->cap_enforced) return YAM_PERM_ALL;
 
     u64 cur_ep = __atomic_load_n(&g_cap_epoch, __ATOMIC_ACQUIRE);
-    if (cred->cap_epoch != cur_ep) {
+    if (__atomic_load_n(&cred->cap_epoch, __ATOMIC_ACQUIRE) != cur_ep) {
         u64 f = spin_lock_irqsave(&graph_lock);
         task_refresh_cap_cache_locked(cred);
         spin_unlock_irqrestore(&graph_lock, f);
     }
-    return cred->cap_cache[slot];
+    return __atomic_load_n(&cred->cap_cache[slot], __ATOMIC_ACQUIRE);
 }
 
 bool yamgraph_task_drop_cap(struct task *t_in, yam_cap_slot_t slot, yam_perm_t drop_mask) {

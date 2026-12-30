@@ -25,7 +25,8 @@ u32 yamboot_boot_mode(void) {
 #define C_CHIP        0xFF2B313C
 
 static int kbd_poll(void) {
-    if (!(inb(0x64) & 0x01)) return -1;
+    u8 st = inb(0x64);
+    if (st == 0xFF || !(st & 0x01) || (st & 0x20)) return -1;
     return inb(0x60);
 }
 
@@ -145,7 +146,11 @@ static void draw(void) {
 }
 
 yamboot_choice_t yamboot_show(void) {
-    while (inb(0x64) & 0x01) inb(0x60);
+    for (int i = 0; i < 64; i++) {
+        u8 st = inb(0x64);
+        if (st == 0xFF || !(st & 0x01)) break;
+        (void)inb(0x60);
+    }
     draw();
 
     for (int tick = 50; tick > 0; tick--) {

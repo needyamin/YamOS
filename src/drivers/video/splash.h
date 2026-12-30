@@ -20,6 +20,7 @@ typedef enum {
 void splash_show(void);
 void splash_stage(splash_stage_t stage);
 void splash_poll(void);     /* ESC/Enter skip + auto-dismiss timeout */
+void splash_request_dismiss(void); /* ISR-safe dismiss request */
 void splash_finish(void);   /* restore the framebuffer text console */
 bool splash_active(void);
 

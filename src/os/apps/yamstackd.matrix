@@ -749,10 +749,19 @@ fn index_html(host: string, drv: string) -> string {
     lines.push("</div><script>");
     lines.push("function el(id){return document.getElementById(id)}");
     lines.push("function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}");
-    lines.push("async function loadHealth(){try{var r=await fetch('api/health');var d=await r.json();el('badges').innerHTML='YSBASE: '+(d.ysbase?'ON':'OFF')}catch(e){el('badges').innerHTML='Worker unreachable'}}");
-    lines.push("async function loadTasks(){try{var r=await fetch('api/tasks');var d=await r.json();var arr=d.tasks||[];if(!arr.length){el('tl').innerHTML='No tasks yet.';return}el('tl').innerHTML=arr.map(function(t){return (t.done?'[x] ':'[ ] ')+esc(t.title)}).join('<br>')}catch(e){el('tl').innerHTML='Failed loading /api/tasks'}}");
-    lines.push("async function tog(id){await fetch('api/tasks/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadTasks()}");
-    lines.push("async function del(id){await fetch('api/tasks/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});loadTasks()}");
+    lines.push("async function loadHealth(){ try{ var r=await fetch('api/health');var d=await r.json();el('badges').innerHTML='<span class=\"bdg '+(d.ysbase?'ok':'off')+'\">YSBASE: '+(d.ysbase?'ON ('+esc(d.db_name||'ysbase')+')':'OFF')+'</span>'; }catch(e){ el('badges').innerHTML='<span class=\"bdg off\">Worker unreachable</span>'; } }");
+    lines.push("async function loadTasks(){ try{ var r=await fetch('api/tasks');var d=await r.json();if(!r.ok||!d.ok){ el('tl').innerHTML='<p class=\"sub\">Error: '+esc(d.error||('HTTP '+r.status))+'</p>';return; }");
+    lines.push("var arr=d.tasks||[];if(!arr.length){ el('tl').innerHTML='<p class=\"sub\">No tasks yet.</p>';return; }");
+    lines.push("var h='';for(var i=0;i<arr.length;i++){ var t=arr[i];var dn=Number(t.done)===1;var pr=Number(t.priority)||1;var ptxt=pr===3?'Urgent':(pr===2?'High':'Normal');var qt=esc(t.title).replace(/\"/g,'&quot;');");
+    lines.push("h+=\"<div class='task' style='align-items:center;justify-content:space-between'><span class='\"+(dn?'done':'')+\"' style='flex:1'>\"+esc(t.title)+\" <span class='bdg'>\"+ptxt+\"</span></span>\";");
+    lines.push("h+=\"<span class='row'><button type='button' data-tog='\"+t.id+\"'>\"+(dn?'Undo':'Done')+\"</button><button type='button' data-edit='\"+t.id+\"' data-title='\"+qt+\"' data-prio='\"+pr+\"'>Edit</button><button type='button' data-del='\"+t.id+\"' style='background:#7f1d1d;border-color:#7f1d1d'>Delete</button></span></div>\"; }");
+    lines.push("el('tl').innerHTML=h;");
+    lines.push("el('tl').querySelectorAll('[data-tog]').forEach(function(b){ b.onclick=function(){ tog(Number(b.dataset.tog)); }; });");
+    lines.push("el('tl').querySelectorAll('[data-edit]').forEach(function(b){ b.onclick=function(){ editTask(Number(b.dataset.edit),b.dataset.title,Number(b.dataset.prio)); }; });");
+    lines.push("el('tl').querySelectorAll('[data-del]').forEach(function(b){ b.onclick=function(){ del(Number(b.dataset.del)); }; }); }catch(e){ el('tl').innerHTML='Failed loading /api/tasks'; } }");
+    lines.push("async function tog(id){ await fetch('api/tasks/toggle',{ method:'POST',headers:{ 'Content-Type':'application/json' },body:JSON.stringify({ id:id }) });loadTasks(); }");
+    lines.push("async function editTask(id,oldTitle,oldPrio){ var nt=window.prompt('Edit task title:',oldTitle||'');if(nt===null)return;nt=nt.trim();if(!nt)return;var r=await fetch('api/tasks/update',{ method:'POST',headers:{ 'Content-Type':'application/json' },body:JSON.stringify({ id:id,title:nt,priority:oldPrio||1 }) });if(r.ok)loadTasks();else{ var d=await r.json().catch(function(){ return {}; });alert(d.error||'Update failed'); } }");
+    lines.push("async function del(id){ await fetch('api/tasks/delete',{ method:'POST',headers:{ 'Content-Type':'application/json' },body:JSON.stringify({ id:id }) });loadTasks(); }");
     lines.push("el('tf').onsubmit=async function(e){e.preventDefault();var t=el('ti').value.trim();if(!t)return;var r=await fetch('api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:t,priority:Number(el('tp').value)})});if(r.ok){el('ti').value='';loadTasks()}};");
     lines.push("el('txb').onclick=async function(){var o=el('txo');o.style.display='block';o.textContent='Running /api/tx...';try{var r=await fetch('api/tx');o.textContent=JSON.stringify(await r.json(),null,2)}catch(e){o.textContent='Error: '+e.message}};");
     lines.push("loadHealth();loadTasks();");
@@ -4763,7 +4772,7 @@ fn toml_set_num(text: string, key: string, val: int) -> string {
 
 fn ysbase_profile() -> map {
     let host = "127.0.0.1";
-    let port = "5433";
+    let port = "5432";
     let user = "ysbase";
     let db = "ysbase";
     let pw = "";
@@ -4838,7 +4847,7 @@ fn db_sites(h: int, name: string, drv: string) -> list {
                     k = k + 1;
                 }
                 if not dup {
-                    let sid = src.slice(16, src.len());
+                    let sid = src.slice(15, src.len());
                     if own == "" { own = "owned"; }
                     out.push(map("urn", src, "host", host, "site_id", sid, "ownership", own,
                                  "port", o_int(ctx, "port", 0), "worker_unit", o_str(ctx, "worker_unit", ""),
@@ -5028,10 +5037,21 @@ fn req_db_catalog(h: int) -> map {
             let d = lst[di];
             let nm = o_str(d, "name", "");
             if nm != "" && not seen.contains(nm) {
-                let e = db_entry(h, nm, eng, o_str(d, "file", ""), o_int(d, "size_bytes", 0));
+                let dfile = o_str(d, "file", "");
+                if dfile == "" { dfile = db_path_for(eng, nm); }
+                let e = db_entry(h, nm, eng, dfile, o_int(d, "size_bytes", 0));
                 e["engine_up"] = up;
                 e["handles"] = o_int(d, "handles", 0);
                 e["active_conns"] = o_int(d, "active_conns", 0);
+                if up && eng == "ysbase" {
+                    let tr = run_cli(["yamdbctl", "tables", "--engine", "ysbase", "--database", nm], STEP_OUT, 4000);
+                    if int(tr["rc"]) == 0 {
+                        try {
+                            let tj = json_parse(string(tr["out"]));
+                            if tj.contains("tables") { e["table_count"] = tj["tables"].len(); }
+                        } catch (te) { }
+                    }
+                }
                 out.push(e);
                 seen[nm] = true;
                 cnt = cnt + 1;
@@ -5101,7 +5121,13 @@ fn req_db_catalog(h: int) -> map {
             }
         }
     }
-    eng_info["ysbase_count"] = ys_count;
+    let ys_total = 0;
+    let oi = 0;
+    while oi < out.len() {
+        if o_str(out[oi], "engine", "") == "ysbase" { ys_total = ys_total + 1; }
+        oi = oi + 1;
+    }
+    eng_info["ysbase_count"] = ys_total;
     return map("ok", true, "http", 200, "databases", out, "engines", eng_info, "graph_rev", rev_get(h));
 }
 
@@ -7008,7 +7034,7 @@ fn req_exposure_get(h: int) -> map {
     return map("ok", true, "http", 200, "sites", sites, "edges", edges,
                "routes", routes, "tunnel_status", tstatus,
                "tunnel_status_age_ms", (now_ms() - fetched_ms),
-               "tunnel_running", (tstatus.len() > 0),
+               "tunnel_running", (o_int(tstatus, "enabled", 0) == 1 && (o_bool(tstatus, "gateway_running", false) || not tstatus.contains("gateway_running"))),
                "host_tests", host_tests,
                "graph_rev", rev_get(h));
 }
@@ -7401,7 +7427,7 @@ fn req_fw_owners_list(h: int) -> map {
 }
 
 fn refresh_tunnel_cache() {
-    let r = run_cli(["yamtunnel", "status"], STEP_OUT, 3000);
+    let r = run_cli(["yamtunnel", "status", "--no-net"], STEP_OUT, 3000);
     if int(r["rc"]) != 0 { return; }
     let out = string(r["out"]).trim();
     let idx = str_find(out, "{");

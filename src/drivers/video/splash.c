@@ -4,6 +4,7 @@
  * ============================================================================ */
 #include "splash.h"
 #include "framebuffer.h"
+#include "../input/keyboard.h"
 #include "../../lib/font.h"
 #include "../../lib/string.h"
 #include "../../drivers/timer/pit.h"
@@ -23,6 +24,7 @@
 static bool g_active;
 static int  g_stage;
 static u64  g_start_ms;
+static volatile u8 g_dismiss_req;
 
 static void fill_rect(u32 *px, u32 pitch_px, u32 w, u32 h,
                       int x, int y, int rw, int rh, u32 color) {
@@ -169,6 +171,7 @@ void splash_show(void) {
     g_active = true;
     g_stage = SPLASH_STAGE_KERNEL;
     g_start_ms = pit_uptime_ms();
+    __atomic_store_n(&g_dismiss_req, 0, __ATOMIC_RELEASE);
     fb_enable_text(false);   /* keep kernel log lines off the splash */
     draw_all();
 }
@@ -181,14 +184,28 @@ void splash_stage(splash_stage_t stage) {
     splash_poll();
 }
 
+void splash_request_dismiss(void) {
+    __atomic_store_n(&g_dismiss_req, 1, __ATOMIC_RELEASE);
+}
+
 void splash_poll(void) {
     if (!g_active) return;
-    /* Skip on ESC (0x01) or Enter (0x1C); drain any pending scancodes. */
-    while (inb(0x64) & 0x01) {
-        u8 sc = inb(0x60);
-        if (sc == 0x01 || sc == 0x1C) {
-            splash_finish();
-            return;
+    if (__atomic_load_n(&g_dismiss_req, __ATOMIC_ACQUIRE) != 0) {
+        splash_finish();
+        return;
+    }
+    /* Before IRQ1 owns port 0x60, poll PS/2 safely with bounded retries and
+     * ignore absent-controller 0xFF and AUX mouse bytes (status bit 5). */
+    if (!keyboard_irq_active()) {
+        for (int i = 0; i < 32; i++) {
+            u8 st = inb(0x64);
+            if (st == 0xFF || !(st & 0x01)) break;
+            u8 sc = inb(0x60);
+            if (st & 0x20) continue;
+            if (sc == 0x01 || sc == 0x1C) {
+                splash_finish();
+                return;
+            }
         }
     }
     if (pit_uptime_ms() - g_start_ms > 20000u) {
@@ -199,6 +216,7 @@ void splash_poll(void) {
 void splash_finish(void) {
     if (!g_active) return;
     g_active = false;
+    __atomic_store_n(&g_dismiss_req, 0, __ATOMIC_RELEASE);
     fb_clear(FB_COLOR_DARK_BG);
     fb_enable_text(true);
 }

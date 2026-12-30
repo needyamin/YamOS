@@ -28,6 +28,7 @@ typedef struct {
     char  origin[HTTPD_ORIGIN_MAX];
     char  cookie_sid[HTTPD_COOKIE_MAX];
     char  csrf_token[HTTPD_CSRF_MAX];
+    char  elev_token[96];
     u32   client_ip;
     u16   client_port;
     const char *body;

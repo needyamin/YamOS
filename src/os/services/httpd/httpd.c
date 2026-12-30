@@ -330,6 +330,13 @@ static int read_and_parse_request(int fd, char *buf, usize cap, httpd_req_t *out
                 ci++;
             }
             out->csrf_token[ci] = 0;
+        } else if (hdr_name_eq(line, "X-Yam-Elevation", &val)) {
+            usize ei = 0;
+            while (val[ei] && val[ei] != ' ' && val[ei] != '\t' && ei + 1 < sizeof(out->elev_token)) {
+                out->elev_token[ei] = val[ei];
+                ei++;
+            }
+            out->elev_token[ei] = 0;
         }
 
         *eol = saved;
