@@ -3,9 +3,9 @@ note.txt
 plan.txt
 
 # Build artifacts
-build/
-dist/
-out/
+/build/
+/dist/
+/out/
 *.o
 *.elf
 *.iso
