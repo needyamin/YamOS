@@ -2379,7 +2379,7 @@ static void cmd_installer_status(void);
  * survives reboot like every other bit of server config. */
 #define YPKG_CONF      "/etc/yamos/ypkg.conf"
 #define YPKG_DEFAULT_INDEX \
-    "https://raw.githubusercontent.com/needyamin/YamOS/main/packages/index.txt"
+    "https://yamos-ypkg.github.io/packages/index.txt"
 
 static const char *ypkg_index_url(void) {
     static char url[256];

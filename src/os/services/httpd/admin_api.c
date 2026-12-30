@@ -3294,7 +3294,9 @@ static void handle_packages_get(int fd) {
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
     jb_raw(&jb, "{\"index_ready\":"); jb_bool(&jb, rc >= 0);
-    jb_raw(&jb, ",\"manager\":\"ypkg\",\"managers\":[\"ypkg\",\"ypkg3\"],\"packages\":[");
+    jb_raw(&jb, ",\"manager\":\"ypkg\",\"managers\":[\"ypkg\",\"ypkg3\"]");
+    jb_raw(&jb, ",\"default_index_url\":\"https://yamos-ypkg.github.io/packages/index.txt\"");
+    jb_raw(&jb, ",\"packages\":[");
     for (u32 i = 0; i < g_pkg_count; i++) {
         if (i > 0) jb_ch(&jb, ',');
         bool installed = g_pkgs[i].install_path[0] && file_exists_readable(g_pkgs[i].install_path);
@@ -3349,8 +3351,8 @@ static void handle_packages_post(int fd, admin_session_t *sess, const httpd_req_
         rc = ypkg_remove(g_s2, g_s3, sizeof(g_s3));
     } else if (strcmp(g_s1, "refresh") == 0) {
         if (!json_get_str(req->body, "url", g_s2, sizeof(g_s2)) || !g_s2[0]) {
-            reply_err(fd, "400 Bad Request", "index url required");
-            return;
+            strncpy(g_s2, "https://yamos-ypkg.github.io/packages/index.txt", sizeof(g_s2) - 1);
+            g_s2[sizeof(g_s2) - 1] = 0;
         }
         rc = ypkg_index_fetch(g_s2, g_s3, sizeof(g_s3));
     } else {

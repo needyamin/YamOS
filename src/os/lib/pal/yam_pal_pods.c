@@ -562,7 +562,7 @@ static bool p10_hex_decode(const char *hex, uint8_t *out, size_t bytes) {
 }
 
 const char *yam_pal_p10_ed25519_trusted_pub_hex(void) {
-    return "164cde3efee9b183f93e93ff2bd8656943b751ad7184bf80f1aed2264fec0a4c";
+    return yam_update_anchor_hex();
 }
 
 int64_t yam_pal_p10_ed25519_verify_hex(const char *msg, const char *sig_hex, const char *pub_hex) {

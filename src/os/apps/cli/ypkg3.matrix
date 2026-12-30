@@ -130,11 +130,18 @@ fn load_repo_text(repo: string, rel_path: string) -> string {
 }
 
 fn verify_pkg_manifest(pkg: map) -> bool {
+    let trusted = yam_pal_p10_ed25519_trusted_pub_hex();
+    if trusted == "" {
+        return false;
+    }
     let msg = "YAMOSYPKG3|" + string(pkg["name"]) + "|" + string(pkg["version"]) + "|" +
               string(pkg["sha256_b64u"]) + "|" + string(pkg["deps_csv"]);
     let sig = string(pkg["ed25519_sig"]);
     let pubk = string(pkg["pubkey"]);
-    if yam_pal_p10_ed25519_verify_hex(msg, sig, pubk) != 1 {
+    if pubk != "" && pubk != trusted {
+        return false;
+    }
+    if yam_pal_p10_ed25519_verify_hex(msg, sig, trusted) != 1 {
         return false;
     }
     let pay = string(pkg["payload"]);

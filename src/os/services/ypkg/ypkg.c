@@ -37,11 +37,9 @@
 #define YPKG_TX_LOG "/var/cache/yamos/ypkg/transactions.log"
 
 #define YPKG_MANIFEST_BUF 4096
-/* The payload has to fit entirely in memory: https_get() reads until the
- * buffer is full or the peer closes, and there is no streaming path yet. A
- * stripped user ELF is ~27 KB, so give this real headroom and keep it in BSS
- * rather than on a task stack. */
-#define YPKG_RESPONSE_BUF (64u * 1024u)
+/* Payload response buffer in BSS so real Ring-3 ELF64 binaries download
+ * without truncation or stack pressure. */
+#define YPKG_RESPONSE_BUF (512u * 1024u)
 
 #define O_CREAT_KERNEL 0x0040u
 #define O_TRUNC_KERNEL 0x0200u
@@ -206,6 +204,32 @@ static int verify_payload_signature(const u8 digest[32], const char *sig_hex) {
     return -5;
   }
   return 0;
+}
+
+static int http_status_code(const char *buf, usize total) {
+  if (!buf || total < 12)
+    return -1;
+  if (strncmp(buf, "HTTP/1.", 7) != 0)
+    return -1;
+  const char *sp = buf;
+  while ((usize)(sp - buf) < total && *sp != ' ' && *sp != '\r' && *sp != '\n')
+    sp++;
+  while ((usize)(sp - buf) < total && *sp == ' ')
+    sp++;
+  if ((usize)(sp - buf) + 3 > total)
+    return -1;
+  if (sp[0] < '0' || sp[0] > '9' || sp[1] < '0' || sp[1] > '9' ||
+      sp[2] < '0' || sp[2] > '9')
+    return -1;
+  return (sp[0] - '0') * 100 + (sp[1] - '0') * 10 + (sp[2] - '0');
+}
+
+static bool safe_install_path(const char *p) {
+  if (!p || p[0] != '/')
+    return false;
+  if (strstr(p, "..") != NULL)
+    return false;
+  return true;
 }
 
 static int http_body_offset(const char *buf, usize total, usize *body_off,
@@ -433,6 +457,13 @@ int ypkg_install(const char *manifest_https_host,
     *out_last_error = YAM_INSTALL_ERR_NONE;
   copy_msg(msg_buf, msg_cap, "");
 
+  if (!safe_install_path(payload_install_path)) {
+    copy_msg(msg_buf, msg_cap, "invalid install path");
+    if (out_last_error)
+      *out_last_error = YAM_INSTALL_ERR_IO;
+    return -1;
+  }
+
   /* BSS, not stack: 4 KB on a 16 KB console stack, reached through the shell
    * -> installer -> ypkg chain, is how the TLS fetch used to die. */
   static char manifest_storage[YPKG_MANIFEST_BUF];
@@ -443,9 +474,14 @@ int ypkg_install(const char *manifest_https_host,
     int hr = https_get(manifest_https_host, manifest_https_path,
                        manifest_storage, sizeof(manifest_storage), &got);
     if (hr == 0 && got > 0) {
+      int st = http_status_code(manifest_storage, got);
       usize bo = 0, bl = 0;
-      if (http_body_offset(manifest_storage, got, &bo, &bl) == 0 &&
-          bl + 1 < sizeof(manifest_storage)) {
+      if (st != 200) {
+        kprintf("[YPKG] manifest HTTP status=%d for https://%s%s\n",
+                st, manifest_https_host, manifest_https_path);
+        use_embedded = true;
+      } else if (http_body_offset(manifest_storage, got, &bo, &bl) == 0 &&
+                 bl + 1 < sizeof(manifest_storage)) {
         memmove(manifest_storage, manifest_storage + bo, bl);
         manifest_storage[bl] = 0;
         if (manifest_body_is_valid(manifest_storage, bl)) {
@@ -504,6 +540,14 @@ int ypkg_install(const char *manifest_https_host,
       https_get(mf.payload_host, mf.payload_path, resp, sizeof(resp), &rlen);
   if (gr != 0 || rlen == 0) {
     copy_msg(msg_buf, msg_cap, "HTTPS payload fetch failed");
+    if (out_last_error)
+      *out_last_error = YAM_INSTALL_ERR_DOWNLOAD;
+    return -1;
+  }
+
+  int pst = http_status_code(resp, rlen);
+  if (pst != 200) {
+    ksnprintf(msg_buf, msg_cap, "payload HTTP error (status=%d)", pst);
     if (out_last_error)
       *out_last_error = YAM_INSTALL_ERR_DOWNLOAD;
     return -1;
@@ -641,6 +685,12 @@ int ypkg_index_fetch(const char *index_url, char *msg, usize msg_cap) {
   if (rc != 0 || len == 0) {
     copy_msg(msg, msg_cap, "index fetch failed");
     return -2;
+  }
+
+  int ist = http_status_code(buf, len);
+  if (ist != 200) {
+    ksnprintf(msg, msg_cap, "index HTTP error (status=%d)", ist);
+    return -3;
   }
 
   usize bo = 0, bl = 0;
