@@ -38,7 +38,7 @@ jobs:
       - name: Build YamOS PAL sysroot, YSBASE & bootable ISO
         run: |
           make sysroot-pal
-          bash scripts/build/build_ysbased_ci.sh
+          bash tools/ci/build_ysbased_ci.sh
           make iso
 
       - name: Verify boot log & service manifest (QEMU)
