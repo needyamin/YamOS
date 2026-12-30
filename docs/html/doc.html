@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="YamOS 1.1.0 developer guide: architecture, boot sequence, verified capabilities, syscall ABI, telemetry, limitations, and verification gates.">
-<title>YamOS 1.1.0 — Developer Guide, Architecture &amp; Boundaries</title>
+<meta name="description" content="YamOS 1.1.0 developer guide: quick start, building Spid3r and C apps, services, YamPods, kernel development, syscall ABI (SYS_MAX = 177), verification gates, and boundaries.">
+<title>YamOS 1.1.0 — Developer Guide &amp; App Building Handbook</title>
 <link rel="icon" type="image/png" href="../assets/yamos-app-icon-64.png">
 <link rel="icon" href="../assets/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="../assets/yamos-app-icon-256.png">
@@ -24,11 +24,11 @@
     --no-bg: #fef3f2;
     --warn: #a16207;
     --warn-bg: #fefce8;
-    --code-bg: #18181b;
+    --code-bg: #141820;
     --code-fg: #e4e4e7;
     --inline-code-bg: #f4f4f5;
     --inline-code-fg: #1f2937;
-    --sidebar-w: 236px;
+    --sidebar-w: 256px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
   }
@@ -49,7 +49,7 @@
       --no-bg: rgba(248, 113, 113, 0.10);
       --warn: #fbbf24;
       --warn-bg: rgba(251, 191, 36, 0.10);
-      --code-bg: #151922;
+      --code-bg: #11151d;
       --code-fg: #e4e4e7;
       --inline-code-bg: #1c212c;
       --inline-code-fg: #e4e4e7;
@@ -71,7 +71,7 @@
     --no-bg: rgba(248, 113, 113, 0.10);
     --warn: #fbbf24;
     --warn-bg: rgba(251, 191, 36, 0.10);
-    --code-bg: #151922;
+    --code-bg: #11151d;
     --code-fg: #e4e4e7;
     --inline-code-bg: #1c212c;
     --inline-code-fg: #e4e4e7;
@@ -84,8 +84,8 @@
     background: var(--bg);
     color: var(--text);
     font-family: var(--sans);
-    font-size: 17px;
-    line-height: 1.7;
+    font-size: 16.5px;
+    line-height: 1.65;
     -webkit-font-smoothing: antialiased;
   }
   a { color: var(--accent); text-decoration: none; text-underline-offset: 3px; }
@@ -94,7 +94,6 @@
 
   .layout { display: flex; align-items: flex-start; min-height: 100vh; }
 
-  /* ---------- Quiet sidebar / table of contents ---------- */
   aside.sidebar {
     width: var(--sidebar-w);
     flex: 0 0 var(--sidebar-w);
@@ -102,7 +101,7 @@
     top: 0;
     height: 100vh;
     overflow-y: auto;
-    padding: 22px 14px 28px;
+    padding: 20px 14px 28px;
     background: var(--surface);
     border-right: 1px solid var(--border);
     min-width: 0;
@@ -112,7 +111,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 6px 16px;
+    padding: 0 6px 14px;
     border-bottom: 1px solid var(--border);
   }
   .brand-title {
@@ -124,30 +123,27 @@
     letter-spacing: -0.01em;
   }
   .brand-title img { display: block; border-radius: 5px; flex: 0 0 auto; }
-  .brand-ver {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-  }
+  .brand-ver { font-family: var(--mono); font-size: 11px; color: var(--muted); }
   .toc-toggle { display: none; }
-  .toc-body { margin-top: 12px; }
+  .toc-body { margin-top: 10px; }
   .theme-btn {
     display: block;
     width: 100%;
     padding: 6px;
     margin-bottom: 8px;
     background: transparent;
-    border: 0;
+    border: 1px solid var(--border);
+    border-radius: 5px;
     color: var(--muted);
     font-family: var(--sans);
-    font-size: 13px;
-    text-align: left;
+    font-size: 12.5px;
+    text-align: center;
     cursor: pointer;
   }
-  .theme-btn:hover { color: var(--text); }
+  .theme-btn:hover { color: var(--text); border-color: var(--accent); }
   .search-input {
     width: 100%;
-    padding: 8px 10px;
+    padding: 7px 10px;
     margin-bottom: 8px;
     border: 1px solid var(--border);
     border-radius: 5px;
@@ -158,19 +154,19 @@
   }
   .search-input::placeholder { color: var(--muted); }
   .nav-group {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 650;
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--muted);
-    margin: 16px 6px 4px;
+    margin: 14px 6px 3px;
   }
   aside.sidebar nav a {
     display: block;
-    padding: 5px 6px 5px 8px;
+    padding: 4px 6px 4px 8px;
     border-left: 2px solid transparent;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 13px;
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
@@ -180,54 +176,51 @@
     color: var(--accent);
     font-weight: 600;
   }
-  aside.sidebar nav a.nav-sub { padding-left: 18px; font-size: 13px; }
+  aside.sidebar nav a.nav-sub { padding-left: 18px; font-size: 12.5px; }
   .sidebar-note {
-    margin-top: 20px;
+    margin-top: 18px;
     padding: 12px 6px 0;
     border-top: 1px solid var(--border);
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--muted);
-    line-height: 1.55;
-    overflow-wrap: anywhere;
+    line-height: 1.5;
   }
 
-  /* ---------- Content ---------- */
   main.content {
     flex: 1 1 auto;
     min-width: 0;
     width: 100%;
-    padding: 40px 56px 80px;
+    padding: 36px 52px 72px;
   }
-  header.hero { padding-bottom: 28px; border-bottom: 1px solid var(--border); }
+  header.hero { padding-bottom: 24px; border-bottom: 1px solid var(--border); }
   .hero-head { display: flex; align-items: center; gap: 16px; }
   .hero-logo { display: block; flex: 0 0 auto; }
   .eyebrow {
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--accent);
-    letter-spacing: 0.01em;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
   h1 {
     margin: 0;
-    font-size: 32px;
+    font-size: 31px;
     font-weight: 680;
     letter-spacing: -0.02em;
-    line-height: 1.22;
+    line-height: 1.2;
   }
   .lead {
-    margin: 18px 0 0;
-    max-width: 120ch;
+    margin: 14px 0 0;
+    max-width: 96ch;
     color: var(--muted);
-    font-size: 17px;
+    font-size: 16.5px;
   }
   .meta-row {
     display: flex;
     flex-wrap: wrap;
     gap: 8px 12px;
-    margin-top: 20px;
+    margin-top: 16px;
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--muted);
   }
   .meta-row span { display: inline-flex; align-items: center; gap: 12px; }
@@ -239,74 +232,103 @@
     background: var(--border);
   }
 
-  section, .sub-section { scroll-margin-top: 28px; }
-  section { margin-top: 44px; }
-  .sub-section { margin-top: 28px; }
+  .quick-links {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: 10px;
+    margin-top: 22px;
+  }
+  .quick-link {
+    display: block;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--surface);
+    color: var(--text);
+    transition: border-color 0.15s ease;
+  }
+  .quick-link:hover { border-color: var(--accent); text-decoration: none; }
+  .quick-link strong { display: block; font-size: 14px; margin-bottom: 2px; color: var(--accent); }
+  .quick-link span { font-size: 12.5px; color: var(--muted); }
+
+  section, .sub-section { scroll-margin-top: 24px; }
+  section { margin-top: 42px; }
+  .sub-section { margin-top: 26px; }
   h2 {
-    margin: 0 0 16px;
-    padding-bottom: 9px;
+    margin: 0 0 14px;
+    padding-bottom: 8px;
     border-bottom: 1px solid var(--border);
-    font-size: 23px;
+    font-size: 22px;
     font-weight: 660;
     letter-spacing: -0.015em;
     line-height: 1.35;
   }
   h3 {
-    margin: 0 0 12px;
-    font-size: 17.5px;
+    margin: 0 0 10px;
+    font-size: 17px;
     font-weight: 640;
     letter-spacing: -0.01em;
     line-height: 1.4;
   }
   .sec-num { font-family: var(--mono); color: var(--accent); font-size: 0.85em; margin-right: 8px; }
-  p { margin: 0 0 14px; max-width: 120ch; }
+  p { margin: 0 0 12px; max-width: 105ch; }
 
-  /* Inline code and code blocks never overflow their container */
-  code, pre {
-    font-family: var(--mono);
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
+  code, pre { font-family: var(--mono); overflow-wrap: anywhere; word-break: break-word; }
   code {
-    font-size: 0.87em;
+    font-size: 0.86em;
     background: var(--inline-code-bg);
     color: var(--inline-code-fg);
     padding: 1px 5px;
     border-radius: 3px;
   }
+  .code-wrap { position: relative; margin: 12px 0 16px; }
   pre {
-    margin: 14px 0 16px;
-    padding: 18px 20px;
+    margin: 0;
+    padding: 16px 18px;
     background: var(--code-bg);
     color: var(--code-fg);
     border-radius: 6px;
-    font-size: 13px;
-    line-height: 1.7;
+    font-size: 12.8px;
+    line-height: 1.62;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     tab-size: 2;
   }
   pre code { background: transparent; color: inherit; padding: 0; font-size: inherit; }
+  .copy-btn {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    padding: 3px 9px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .copy-btn:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+  .copy-btn.copied { color: #4ade80; border-color: #4ade80; }
 
-  /* ---------- Callouts & badges ---------- */
   .callout {
     margin: 14px 0;
     padding: 12px 16px;
-    border-left: 2px solid var(--border);
+    border-left: 3px solid var(--border);
     background: var(--surface);
-    font-size: 15px;
+    font-size: 14.5px;
     border-radius: 0 5px 5px 0;
-    overflow-wrap: anywhere;
   }
   .callout-title { display: block; font-weight: 650; margin-bottom: 3px; }
   .callout.ok   { border-left-color: var(--ok); background: var(--ok-bg); }
   .callout.warn { border-left-color: var(--warn); background: var(--warn-bg); }
   .callout.no   { border-left-color: var(--no); background: var(--no-bg); }
+  .callout.info { border-left-color: var(--accent); background: var(--accent-soft); }
   .callout p:last-child { margin-bottom: 0; }
 
   .badge {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 650;
     letter-spacing: 0.03em;
     padding: 2px 6px;
@@ -318,66 +340,43 @@
   .badge-ok { color: var(--ok); background: var(--ok-bg); }
   .badge-no { color: var(--no); background: var(--no-bg); }
   .badge-warn { color: var(--warn); background: var(--warn-bg); }
+  .badge-info { color: var(--accent); background: var(--accent-soft); }
 
-  .legend-list {
-    list-style: none;
-    margin: 8px 0 0;
-    padding: 0;
-    display: grid;
-    gap: 8px;
-    font-size: 14.5px;
-    color: var(--muted);
-  }
-  .legend-list li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
-
-  /* ---------- Grids & cards ---------- */
-  .grid-2, .grid-3 {
-    display: grid;
-    gap: 14px;
-  }
-  .grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
-  .grid-3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
-  @media (min-width: 1700px) {
-    .grid-2 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  }
-  .grid-2 > .card:only-child,
-  .grid-3 > .card:only-child { grid-column: 1 / -1; }
+  .grid-2, .grid-3 { display: grid; gap: 14px; }
+  .grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr)); }
+  .grid-3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+  .grid-2 > .card:only-child, .grid-3 > .card:only-child { grid-column: 1 / -1; }
   .card {
     min-width: 0;
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 7px;
-    padding: 18px 20px;
+    padding: 16px 18px;
   }
   .card-head {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 10px;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     flex-wrap: wrap;
   }
-  .card-title { font-weight: 650; font-size: 16px; line-height: 1.4; min-width: 0; }
-  .card p { font-size: 15px; color: var(--muted); margin: 0; }
-  ul.clean { margin: 0; padding-left: 19px; }
-  ul.clean li { margin: 7px 0; font-size: 15px; overflow-wrap: anywhere; }
+  .card-title { font-weight: 650; font-size: 15.5px; line-height: 1.4; min-width: 0; }
+  .card p { font-size: 14.5px; color: var(--muted); margin: 0 0 8px; }
+  .card p:last-child { margin-bottom: 0; }
+  ul.clean { margin: 0; padding-left: 18px; }
+  ul.clean li { margin: 5px 0; font-size: 14.5px; overflow-wrap: anywhere; }
   ul.clean li::marker { color: var(--accent); }
 
-  .boot-list { margin: 12px 0 16px; padding-left: 24px; }
-  .boot-list li { margin: 8px 0; font-size: 15px; overflow-wrap: anywhere; }
+  .boot-list { margin: 10px 0 14px; padding-left: 24px; }
+  .boot-list li { margin: 6px 0; font-size: 14.5px; }
   .boot-list li::marker { font-family: var(--mono); font-weight: 650; color: var(--accent); }
 
-  /* ---------- Tables: fixed columns, full wrapping, no horizontal scroll ---------- */
   .table-wrap { margin: 12px 0 18px; }
-  table {
-    width: 100%;
-    table-layout: fixed;
-    border-collapse: collapse;
-    font-size: 14.5px;
-  }
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; }
   th, td {
     text-align: left;
-    padding: 10px 13px;
+    padding: 9px 11px;
     border-bottom: 1px solid var(--border);
     vertical-align: top;
     overflow-wrap: anywhere;
@@ -385,7 +384,7 @@
   }
   th {
     background: var(--surface);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 650;
     letter-spacing: 0.05em;
     text-transform: uppercase;
@@ -393,11 +392,11 @@
   }
   tbody tr:last-child td { border-bottom: none; }
   tbody tr:hover { background: var(--surface); }
-  .col-sm { width: 11%; }
-  .col-md { width: 19%; }
-  .col-status { width: 16%; }
+  .col-xs { width: 10%; }
+  .col-sm { width: 16%; }
+  .col-md { width: 22%; }
+  .col-status { width: 15%; }
 
-  /* ---------- Diagram ---------- */
   figure.diagram {
     margin: 14px 0 6px;
     padding: 12px;
@@ -405,20 +404,8 @@
     border-radius: 8px;
     background: var(--surface);
   }
-  figure.diagram img {
-    display: block;
-    width: 100%;
-    max-width: 1200px;
-    height: auto;
-    margin: 0 auto;
-    border-radius: 4px;
-  }
-  figcaption {
-    margin-top: 9px;
-    text-align: center;
-    font-size: 13px;
-    color: var(--muted);
-  }
+  figure.diagram img { display: block; width: 100%; max-width: 1200px; height: auto; margin: 0 auto; border-radius: 4px; }
+  figcaption { margin-top: 8px; text-align: center; font-size: 12.5px; color: var(--muted); }
 
   .no-matches {
     display: none;
@@ -432,7 +419,7 @@
   .hidden { display: none !important; }
 
   .doc-footer {
-    margin-top: 52px;
+    margin-top: 48px;
     padding-top: 16px;
     border-top: 1px solid var(--border);
     display: flex;
@@ -445,7 +432,6 @@
   }
   .doc-footer a { font-weight: 600; }
 
-  /* ---------- Responsive ---------- */
   @media (max-width: 900px) {
     .layout { flex-direction: column; }
     aside.sidebar {
@@ -457,7 +443,7 @@
       z-index: 10;
       border-right: none;
       border-bottom: 1px solid var(--border);
-      padding: 10px 18px;
+      padding: 10px 16px;
     }
     .brand { padding: 0 0 8px; border-bottom: none; }
     .toc-toggle {
@@ -479,37 +465,25 @@
     .toc-toggle::-webkit-details-marker { display: none; }
     .toc-toggle::after { content: "  \25BE"; color: var(--muted); font-weight: 400; }
     details.toc-body:not([open]) > .toc-toggle::after { content: "  \25B8"; }
-    .theme-btn { width: auto; display: inline-block; margin: 0 0 8px; }
+    .theme-btn { width: auto; display: inline-block; padding: 5px 10px; margin: 0 0 8px; }
     .sidebar-note { display: none; }
-    body { font-size: 16px; }
-    main.content { padding: 30px 24px 60px; }
-    h1 { font-size: 26px; }
-    h2 { font-size: 21px; }
-    .lead { font-size: 16px; }
-    .grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
-    .grid-3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
-  }
-
-  @media (max-width: 600px) {
     body { font-size: 15.5px; }
-    .col-sm { width: 14%; }
-    .col-md { width: 22%; }
-    .col-status { width: 26%; }
-    th, td { padding: 8px 7px; font-size: 13px; }
-    .badge { font-size: 10px; padding: 2px 5px; }
-    .card { padding: 15px; }
-    ul.clean li, .boot-list li, .card p { font-size: 14.5px; }
-    main.content { padding: 24px 16px 52px; }
-    h1 { font-size: 24px; }
+    main.content { padding: 26px 20px 56px; }
+    h1 { font-size: 25px; }
     h2 { font-size: 20px; }
-    h3 { font-size: 16px; }
-    pre { font-size: 12px; }
   }
-
+  @media (max-width: 600px) {
+    .col-xs { width: 15%; }
+    .col-sm { width: 22%; }
+    .col-md { width: 26%; }
+    .col-status { width: 24%; }
+    th, td { padding: 7px 6px; font-size: 12.5px; }
+    pre { font-size: 11.8px; }
+  }
   @media print {
-    aside.sidebar, .theme-btn, .search-input, .toc-toggle, .doc-footer a { display: none !important; }
+    aside.sidebar, .theme-btn, .search-input, .toc-toggle, .copy-btn, .doc-footer a { display: none !important; }
     .layout { display: block; }
-    main.content { max-width: none; padding: 0; }
+    main.content { padding: 0; }
     .card, .callout, table { break-inside: avoid; }
   }
 </style>
@@ -524,35 +498,33 @@
     <details class="toc-body" id="tocBody" open>
       <summary class="toc-toggle">Contents</summary>
       <button class="theme-btn" id="themeBtn" type="button">Switch Theme</button>
-      <input class="search-input" id="docSearch" type="search" aria-label="Filter documentation" placeholder="Filter cards &amp; rows...">
+      <input class="search-input" id="docSearch" type="search" aria-label="Filter documentation" placeholder="Filter cards, commands &amp; rows...">
       <nav aria-label="On this page">
-        <div class="nav-group">Overview</div>
-        <a href="#sec-what-is">1. What YamOS Is</a>
-        <a href="#sec-architecture">2. Architecture &amp; Boot Sequence</a>
-        <a href="#sec-diagram" class="nav-sub">2.3 System Architecture Diagram</a>
+        <div class="nav-group">Start Here</div>
+        <a href="#sec-overview">1. Overview &amp; Repo Map</a>
+        <a href="#sec-setup">2. Build &amp; Run Locally</a>
 
-        <div class="nav-group">Getting Started</div>
-        <a href="#sec-build">3. Build, Run &amp; Verify</a>
+        <div class="nav-group">Build Apps</div>
+        <a href="#sec-apps">3. App Building Cookbook</a>
+        <a href="#sec-app-spid3r" class="nav-sub">3.1 Spid3r Apps (.matrix)</a>
+        <a href="#sec-app-c" class="nav-sub">3.2 C11 Apps (Static &amp; PIE)</a>
+        <a href="#sec-app-web" class="nav-sub">3.3 Spid3rWeb &amp; YSBASE</a>
+        <a href="#sec-app-pods" class="nav-sub">3.4 YamPods &amp; yamd Services</a>
+        <a href="#sec-app-tools" class="nav-sub">3.5 Dev Tools &amp; Policy Presets</a>
 
-        <div class="nav-group">Capabilities</div>
-        <a href="#sec-capabilities">4. Implemented Capabilities</a>
-        <a href="#sec-cap-core" class="nav-sub">4.1 Core Runtime &amp; Memory</a>
-        <a href="#sec-cap-storage" class="nav-sub">4.2 Storage &amp; Filesystems</a>
-        <a href="#sec-cap-network" class="nav-sub">4.3 Networking &amp; Services</a>
-        <a href="#sec-cap-security" class="nav-sub">4.4 Security &amp; Trust</a>
-        <a href="#sec-cap-ops" class="nav-sub">4.5 Operations &amp; Multi-Arch</a>
+        <div class="nav-group">Work on the OS</div>
+        <a href="#sec-kernel">4. Kernel &amp; System Contribution</a>
+        <a href="#sec-capabilities">5. Platform Subsystems</a>
+        <a href="#sec-syscalls">6. Syscall ABI (0&ndash;176)</a>
+        <a href="#sec-procfs">7. /proc &amp; Core Binaries</a>
 
-        <div class="nav-group">Reference</div>
-        <a href="#sec-syscalls">5. Syscall ABI Map (0&ndash;169)</a>
-        <a href="#sec-procfs">6. /proc Telemetry &amp; Userland</a>
-        <a href="#sec-more-docs">7. Subsystem Docs Index</a>
-
-        <div class="nav-group">Boundaries</div>
-        <a href="#sec-cannot-do">8. Unsupported &amp; Deferred</a>
-        <a href="#sec-caveats">9. CI &amp; Production Caveats</a>
+        <div class="nav-group">Test &amp; Reference</div>
+        <a href="#sec-gates">8. Verification &amp; CI Gates</a>
+        <a href="#sec-docs">9. Subsystem Docs Index</a>
+        <a href="#sec-boundaries">10. Boundaries &amp; Caveats</a>
       </nav>
       <div class="sidebar-note">
-        Grounded in the <code>YamOS 1.1.0</code> source tree and automated verification gates. If prose and source disagree, the source is authoritative.
+        Grounded in <code>YamOS 1.1.0</code>, <code>configs/abi-lts-v1.lock.json</code>, and live <code>Makefile</code> targets. Source code wins if prose disagrees.
       </div>
     </details>
   </aside>
@@ -562,552 +534,608 @@
       <div class="hero-head">
         <img class="hero-logo" src="../assets/yamos-logo-256.png" alt="YamOS Logo" width="48" height="48">
         <div>
-          <div class="eyebrow">Developer Reference &middot; YamOS v1.1.0</div>
-          <h1>Architecture, Capabilities &amp; Explicit Boundaries</h1>
+          <div class="eyebrow">Developer Handbook &middot; YamOS v1.1.0</div>
+          <h1>Build Apps, Extend the Kernel &amp; Ship on YamOS</h1>
         </div>
       </div>
       <p class="lead">
-        A developer-focused guide to what <strong>YamOS</strong> implements and verifies today, the runtime contracts it exposes to C/C++ and <strong>Spid3r</strong> userland programs, and the features that remain unsupported, partial, or deferred in <code>1.1.0</code>.
+        Practical guide for engineers working in or building on <strong>YamOS</strong> &mdash; a clean-slate <code>x86_64</code> server OS built around <strong>YamGraph</strong>, pure-integer C11/ASM, <strong>Spid3r</strong> native apps, and <strong>YSBASE</strong>. Everything here points directly to real paths, flags, ports, and verification targets in this repository.
       </p>
       <div class="meta-row">
         <span>x86_64 (SMP &le; 256)</span>
-        <span>AArch64 / RISC-V 64 bootstrap</span>
-        <span>Syscall ABI 0&ndash;169 (SYS_MAX = 170)</span>
-        <span>64 GiB+ (4 TiB vmemmap)</span>
-        <span>Spid3r + C11/C++17 ELF</span>
-        <span>EC2 &middot; GCE &middot; Proxmox &middot; KVM</span>
+        <span>AArch64 / RISC-V 64 QEMU virt</span>
+        <span>SYS_MAX = 177 (0&ndash;176)</span>
+        <span>83 signed boot modules</span>
+        <span>Spid3r + C11 ELF64</span>
+        <span>5y / 10y LTS ABI lock</span>
+      </div>
+      <div class="quick-links">
+        <a class="quick-link" href="#sec-setup"><strong>Quick Start &rarr;</strong><span>Build ISO, run Docker/QEMU, SSH &amp; /admin</span></a>
+        <a class="quick-link" href="#sec-app-spid3r"><strong>Write a Spid3r App &rarr;</strong><span><code>.matrix</code> + <code>import "yamos";</code></span></a>
+        <a class="quick-link" href="#sec-app-c"><strong>Write a C11 App &rarr;</strong><span>Static &amp; dynamic PIE (<code>libc.so</code>)</span></a>
+        <a class="quick-link" href="#sec-app-web"><strong>Deploy a Web App &rarr;</strong><span>Direct <code>git pull</code> + <code>YSBASE</code></span></a>
+        <a class="quick-link" href="#sec-kernel"><strong>Hack the Kernel &rarr;</strong><span>Ring-0 rules, syscalls, PAL &amp; lockdep</span></a>
+        <a class="quick-link" href="#sec-gates"><strong>Run Test Gates &rarr;</strong><span>Evergreen <code>make verify-*</code> targets</span></a>
       </div>
     </header>
 
     <div class="no-matches" id="noMatches" role="status" aria-live="polite"></div>
 
     <!-- ================================================================ -->
-    <!-- 1. OVERVIEW                                                       -->
+    <!-- 1. OVERVIEW & REPO MAP                                            -->
     <!-- ================================================================ -->
-    <section id="sec-what-is">
-      <h2><span class="sec-num">1</span>What YamOS Is</h2>
+    <section id="sec-overview">
+      <h2><span class="sec-num">1</span>Overview, 3-Repo Boundary &amp; Repository Map</h2>
       <p>
-        YamOS is a clean-slate, headless <code>x86_64</code> server operating system built from scratch around the <strong>YamGraph</strong> capability/resource graph and tightly integrated with the <strong>Spid3r</strong> programming language toolchain (<code>.matrix</code> / <code>.mt</code>). It is <strong>not Linux</strong> and does not emulate arbitrary Linux ABI syscalls or desktop POSIX.
-      </p>
-      <p>
-        Hardware-specific CPU, MMU, and interrupt code lives behind the <code>arch_hal_t</code> boundary (<code>src/arch/arch.h</code>). The same source tree also ships freestanding <code>aarch64</code> and <code>riscv64</code> bootstrap kernels for QEMU <code>virt</code>, verified with <code>make verify-arch</code>; their scope is detailed in Section 4.5 and Section 9.
+        YamOS is a headless, server-first operating system &mdash; <strong>not Linux</strong>. It provides a native capability-gated kernel, a dynamic ELF64 loader (<code>/lib/ld-yamos.so</code> + <code>/lib/libc.so</code>), a POSIX subset (PTYs, <code>inotify</code>, <code>pidfd</code>, <code>posix_spawn</code>, <code>dlopen</code>), and first-class support for <strong>Spid3r</strong> applications alongside C11/ASM system daemons.
       </p>
 
-      <div class="callout warn">
-        <span class="callout-title">Documentation policy</span>
-        Capabilities in this guide are anchored to implemented code and automated QEMU/Docker verification gates rather than boot logs alone (<code>make verify-log</code>, <code>verify-clock</code>, <code>verify-smp</code>, <code>verify-spid3r-pal</code>, <code>verify-selfhost</code>, <code>verify-mm</code>, <code>verify-reclaim</code>, <code>verify-storage</code>, <code>verify-net</code>, <code>verify-security</code>, <code>verify-web</code>, <code>verify-cloud-ops</code>, <code>verify-lts</code>, <code>verify-net-scale</code>, <code>verify-hw</code>, <code>verify-installer</code>, <code>verify-cloud-publish</code>, <code>verify-soak</code>, <code>verify-hcl</code>, <code>verify-arch</code>, and <code>verify-cloud-gate</code>). Everything unimplemented or out of scope is stated explicitly in Section 8 and Section 9.
-      </div>
-
-      <div class="card">
-        <div class="card-title">Status badges used in this guide</div>
-        <ul class="legend-list">
-          <li><span class="badge badge-ok">VERIFIED</span><span>Implemented in the source tree and exercised by an automated verification gate.</span></li>
-          <li><span class="badge badge-no">NOT SUPPORTED</span><span>Absent by design or permanently retired; no compatibility shim is provided.</span></li>
-          <li><span class="badge badge-warn">OPT-IN SUBSET / BASELINE ONLY / BOOTSTRAP PORTS</span><span>Partially available; the exact boundary is described in the corresponding row of Section 8.</span></li>
-          <li><span class="badge badge-warn">ENV SCOPE / CI SCOPE / SECURITY / CONFIG / SCOPE</span><span>Operational constraint on the test environment, signing keys, or configuration (Section 9).</span></li>
+      <div class="callout info">
+        <span class="callout-title">Strict 3-Repository Architecture</span>
+        <ul class="clean">
+          <li><strong><code>YamOS</code> (this repo):</strong> Kernel, drivers, HAL, <code>YamFS</code>, networking, security, Ring-3 services, Admin UI, and <code>stdlib/yamos.matrix</code> + <code>src/os/lib/pal/</code>.</li>
+          <li><strong><code>Spid3r</code> (separate repo):</strong> Independent general-purpose compiler, VM, Tier-1 JITs (<code>jit-x86</code>, LLVM 23), and YamGC 3.0. Do <em>not</em> add OS-specific <code>yam_pal_*</code> shims to Spid3r core.</li>
+          <li><strong><code>YSBASE</code> (separate repo):</strong> Sole native database engine providing PostgreSQL v3 wire protocol (<code>:5432</code>) and RESP2/RESP3 cache (<code>:6379</code>). Staged into YamOS as <code>build/ysbased.elf</code>.</li>
         </ul>
       </div>
-    </section>
 
-    <!-- ================================================================ -->
-    <!-- 2. ARCHITECTURE                                                   -->
-    <!-- ================================================================ -->
-    <section id="sec-architecture">
-      <h2><span class="sec-num">2</span>Architecture &amp; Boot Sequence</h2>
-
-      <div class="sub-section" id="sec-layers">
-        <h3>2.1 System Layers and Dependencies</h3>
-        <p>YamOS separates first-party kernel and userland code from a small set of pinned external components:</p>
+      <div class="sub-section">
+        <h3>1.1 Repository Layout &amp; Source Footprint</h3>
+        <p>Current first-party source inventory under <code>src/</code>: <strong>246</strong> <code>.c</code> files, <strong>214</strong> <code>.h</code> headers, <strong>15</strong> <code>.asm</code>/<code>.S</code> files, <strong>3</strong> Ring-0 kernel <code>.matrix</code> modules, and <strong>40</strong> Ring-3 <code>.matrix</code> apps/CLIs.</p>
         <div class="table-wrap">
           <table>
-            <colgroup><col class="col-md"><col class="col-md"><col></colgroup>
-            <thead><tr><th>Layer</th><th>Origin</th><th>Role in YamOS</th></tr></thead>
+            <colgroup><col class="col-md"><col></colgroup>
+            <thead><tr><th>Directory</th><th>What Lives Here</th></tr></thead>
             <tbody>
-              <tr>
-                <td><strong>Kernel Core</strong></td>
-                <td>First-party C11 + x86_64 assembly (380 C/H and 7 ASM files)</td>
-                <td>Single address space built with <code>-nostdlib -mno-sse -mno-red-zone -mcmodel=kernel -Wall -Wextra -Werror -DYAM_LOCKDEP</code>. Implements scheduling, vmemmap PMM, VMM, VFS, TCP/IP, NVMe/VirtIO/ENA/gVNIC drivers, YamGraph, and the Ring-0 syscall ABI.</td>
+              <tr class="filterable" data-tags="repo arch boot cpu kernel">
+                <td><code>src/arch/</code></td>
+                <td><code>arch_hal_t</code> vtable (<code>arch.h</code>) with <code>x86_64/</code>, <code>aarch64/</code>, and <code>riscv64/</code> backends plus shared dynamic test code in <code>common/</code>.</td>
               </tr>
-              <tr>
-                <td><strong>Ring-0 / Kernel Spid3r Modules</strong></td>
-                <td>First-party Spid3r (<code>--profile=kernel</code>, 3 <code>.matrix</code> files)</td>
-                <td>Zero-GC ahead-of-time objects linked directly into <code>build/yamkernel.elf</code>: <code>spid3r_khelper.matrix</code>, <code>yamfs_engine.matrix</code>, and <code>yamfilter.matrix</code>.</td>
+              <tr class="filterable" data-tags="repo kernel syscall main kdump metrics">
+                <td><code>src/kernel/</code> &amp; <code>src/cpu/</code></td>
+                <td>Boot entry (<code>main.c</code>), syscall dispatch (<code>src/cpu/syscall.c</code>), ABI header (<code>src/kernel/api/syscall.h</code>), <code>kdump.c</code>, <code>metrics.c</code>, shell REPL, and 3 Ring-0 Spid3r objects (<code>spid3r_khelper</code>, <code>yamfs_engine</code>, <code>yamfilter</code>).</td>
               </tr>
-              <tr>
-                <td><strong>External Dependencies</strong></td>
-                <td>3 vendored or fetched components</td>
-                <td><strong>Limine</strong> (BIOS/UEFI boot protocol and HHDM), <strong>mbed TLS 3.6.2</strong> (TLS 1.3 and cryptography; gitignored manual build), and <strong>FatFs R0.16</strong> (<code>/boot/efi</code> ESP and 40 MiB FAT32 volume), plus <code>libgcc</code>.</td>
+              <tr class="filterable" data-tags="repo memory sched nexus graph mac">
+                <td><code>src/mem/</code>, <code>src/sched/</code>, <code>src/nexus/</code></td>
+                <td>Sparse <code>vmemmap</code> buddy+PCP PMM, VMM, slab, zram/swap, MGLRU, EEVDF RB-tree scheduler, futex, pidfd, <code>YamGraph</code> resource graph, and BLP/Biba MAC compartments (<code>mac.c</code>).</td>
               </tr>
-              <tr>
-                <td><strong>Userland</strong></td>
-                <td>Dynamic/static ELFs + 29 Ring-3 Spid3r <code>.matrix</code> modules</td>
-                <td><code>/lib/ld-yamos.so</code> and <code>libc.so</code>, a focused <code>musl</code>-grade DB POSIX SDK, YSBASE (<code>ysbased</code> + <code>yamdbctl</code>), and Spid3r services/CLIs (<code>yamd</code>, <code>authd</code>, <code>yamweb</code>, <code>yamssh</code>, <code>yamctl</code>, <code>ypkg3</code>, <code>yfw</code>, <code>yaudit</code>, <code>cloud-init</code>, <code>ysh</code>, <code>yamlog</code>).</td>
+              <tr class="filterable" data-tags="repo drivers storage fs yamfs ext4">
+                <td><code>src/drivers/</code> &amp; <code>src/fs/</code></td>
+                <td>NVMe, VirtIO 1.2 (blk/scsi/net/rng), AHCI SATA, xHCI USB, ENA/gVNIC/<code>igb</code>/<code>ixgbe</code>/<code>ice</code>/<code>mlx5</code>/<code>bnxt</code>/<code>e1000</code>, TPM 2.0, MCE/EDAC/AER, I2C/SPI/GPIO, VFS, CoW <code>YamFS</code> (RAID-Z2/WORM/send-recv), <code>ext4</code>/JBD2, FatFs ESP.</td>
+              </tr>
+              <tr class="filterable" data-tags="repo net crypto security">
+                <td><code>src/net/</code>, <code>src/crypto/</code>, <code>src/security/</code></td>
+                <td>Dual-stack IPv4/IPv6 TCP/UDP, WireGuard, VRF/LACP/RSTP/QinQ/ECMP fabric, <code>YamFilter</code>; FIPS 202 / ML-KEM-768 / ML-DSA-65 / AES-256-GCM-SIV / Ed25519 / X25519; keyring, seccomp-lite, audit chain, and <code>feature_policy.c</code>.</td>
+              </tr>
+              <tr class="filterable" data-tags="repo userland apps pal libc ldso httpd">
+                <td><code>src/os/</code> &amp; <code>stdlib/</code></td>
+                <td>PID 1 (<code>bin/init.c</code> + <code>services_manifest.def</code>), <code>lib/libc/</code>, <code>lib/ldso/</code>, <code>lib/libyam/</code>, <code>lib/pal/</code> (<code>yam_pal_*.c</code>), <code>lib/hsm/</code>, <code>apps/</code> (daemons, CLIs, tests), <code>services/httpd/</code> (Admin API + SPA), and canonical <code>stdlib/yamos.matrix</code>.</td>
+              </tr>
+              <tr class="filterable" data-tags="repo configs templates scripts tools docs">
+                <td><code>configs/</code>, <code>templates/</code>, <code>scripts/</code>, <code>tools/</code></td>
+                <td>Locked ABI (<code>abi-lts-v1.lock.json</code>), 3-DC DR config, SOC alert rules, iPXE template, <code>templates/tenant-starter/</code>, QEMU probes (<code>scripts/probes/</code>), signing/release tools, and CI checkers (<code>tools/ci/</code>).</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <div class="sub-section" id="sec-boot">
-        <h3>2.2 Deterministic Boot Order</h3>
-        <p>Boot orchestration in <code>src/kernel/main.c</code> executes in the following order:</p>
-        <ol class="boot-list">
-          <li><strong><code>serial_init()</code></strong> &mdash; Initialize COM1 (115200 8N1) first so early faults always produce a log.</li>
-          <li><strong>Limine revision check</strong> &mdash; Halt immediately on a bootloader protocol mismatch.</li>
-          <li><strong><code>fb_init()</code></strong> &mdash; Optional framebuffer VTTY 0; the system remains console-first if absent.</li>
-          <li><strong>CPU bring-up</strong> &mdash; GDT, IDT, CPUID, TSC / <code>kvm-clock</code> probe, and SMEP/SMAP/UMIP/KASLR/SSP configuration.</li>
-          <li><strong>Memory</strong> &mdash; <code>vmm_init(hhdm_offset)</code> plus a 4-level sparse <code>vmemmap</code> PMM built from the Limine memory map.</li>
-          <li><strong>Interrupts and SMP</strong> &mdash; ACPI/MADT (type 2 overrides and type 9 x2APIC) &rarr; APIC/IO-APIC/HPET &rarr; SMP APs &rarr; <code>syscall_init()</code>.</li>
-          <li><strong>YamGraph</strong> &mdash; <code>yamgraph_init()</code>, core PMM/VMM/heap resource nodes, and the capability monitor.</li>
-          <li><strong>Self-tests and banner</strong> &mdash; PMM, <code>kprintf</code>, ksyms, clock, Ed25519 keyring, W^X, and SHA-256 audit chain, followed by the <code>YamOS v1.1.0</code> banner.</li>
-          <li><strong>Drivers (unless safe-mode)</strong> &mdash; PIT, PS/2 keyboard (IRQ1&rarr;GSI1), PCIe ECAM/MSI-X, virtio-rng, NVMe, VirtIO 1.2 (blk/scsi/net), AHCI SATA, xHCI USB, ENA/gVNIC, e1000/igb, I2C/SPI/GPIO, VFS/YamFS/ext4/bcache, networking, and evdev.</li>
-          <li><strong>Scheduler</strong> &mdash; Red-black EEVDF with work stealing, NO_HZ tickless LAPIC/TSC-deadline timer, cgroup v2, and OOM handling.</li>
-          <li><strong>PID 1</strong> &mdash; Boot init registers 62 Ed25519-pinned modules, launches <code>authd</code>/services (or the <code>/sbin/yamd</code> DAG supervisor), and starts the console REPL.</li>
-        </ol>
-      </div>
-
       <div class="sub-section" id="sec-diagram">
-        <h3>2.3 System Architecture Diagram</h3>
-        <p>
-          The end-to-end view of hardware, the Ring-0 HAL and kernel, the <code>SYS_MAX = 170</code> capability boundary, and the Ring-3 Spid3r/service stack is available in
-          <a href="../assets/svg/architecture.svg"><code>docs/assets/svg/architecture.svg</code></a>.
-        </p>
+        <h3>1.2 System Architecture Diagram</h3>
         <figure class="diagram">
           <img src="../assets/svg/architecture.svg" alt="YamOS 1.1.0 System Architecture Diagram">
-          <figcaption>Figure 1 &mdash; YamOS 1.1.0 system architecture. <a href="../assets/svg/architecture.svg">Open full-size SVG</a></figcaption>
+          <figcaption>Figure 1 &mdash; YamOS 1.1.0 layers, HAL, capability boundary, and Ring-3 stack. <a href="../assets/svg/architecture.svg">Open full-size SVG</a></figcaption>
         </figure>
       </div>
-    </section>
 
-    <!-- ================================================================ -->
-    <!-- 3. GETTING STARTED                                                -->
-    <!-- ================================================================ -->
-    <section id="sec-build">
-      <h2><span class="sec-num">3</span>Build, Run &amp; Verify</h2>
-      <p>
-        The build expects Linux, Docker, or WSL2 with <code>gcc</code>, <code>nasm</code>, <code>make</code>, <code>xorriso</code>, <code>mtools</code>, <code>dosfstools</code>, <code>qemu-system-x86</code>, <code>ovmf</code>, <code>swtpm</code>, <code>tpm2-tools</code>, <code>xxd</code>, <code>curl</code>, <code>openssl</code>, and <code>python3</code> (<code>cryptography</code>). The multi-architecture gate additionally requires <code>gcc-aarch64-linux-gnu</code>, <code>gcc-riscv64-linux-gnu</code>, <code>qemu-system-arm</code>, and <code>qemu-system-misc</code>; all dependencies are installed by the <code>Dockerfile</code>. See <a href="../build.md"><code>docs/build.md</code></a> for target-by-target details.
-      </p>
-      <pre><code># 1. Fetch Limine + pinned FatFs R0.16 (patch 2) and install host dependencies
-make setup
-
-# 2. Build mbed TLS 3.6.2 static libraries (gitignored, required at link time)
-git clone https://github.com/Mbed-TLS/mbedtls.git third_party/mbedtls \
-    --branch v3.6.2 --depth 1 --recurse-submodules
-make PYTHON=python3 CFLAGS='-O2 -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0' \
-     -C third_party/mbedtls/library -j4
-
-# 3. Build the ISO, persistent disk, cloud images, and SBOMs
-make iso
-make cloud-images         # EC2 Nitro (.raw/.vmdk), GCE (.tar.gz), Proxmox/KVM (.qcow2 + NoCloud ISO)
-make sbom                 # Ed25519-signed SPDX 2.3 + CycloneDX 1.5 manifests in build/sbom/
-make verify-reproducible  # Rebuild twice under SOURCE_DATE_EPOCH=1766400000 and compare SHA-256
-
-# 4. Run headless QEMU and the verification gates (zero "|| true" masking)
-make run-serial-only
-make verify-log verify-tls verify-tls-virtio verify-irq verify-clock
-make verify-smp verify-spid3r-pal verify-selfhost verify-mm verify-reclaim
-make verify-storage verify-net verify-security verify-web verify-cloud-ops verify-lts
-make verify-hw verify-net-scale verify-hcl verify-installer verify-cloud-publish verify-soak verify-arch
-make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArch64/RISC-V smoke</code></pre>
-      <div class="callout warn">
-        <span class="callout-title">Makefile gotcha</span>
-        Running plain <code>make</code> builds <code>build/yamkernel.elf</code> only and does <em>not</em> refresh <code>build/yamkernel.iso</code>. Always run <code>make iso</code> (or any <code>verify-*</code> target, which depends on <code>$(KERNEL_ISO)</code>) before booting QEMU.
+      <div class="sub-section">
+        <h3>1.3 Deterministic Boot Sequence</h3>
+        <ol class="boot-list">
+          <li><strong>Early console &amp; Limine check:</strong> COM1 (115200 8N1) initialized first; protocol revision validated immediately.</li>
+          <li><strong>CPU &amp; hardening:</strong> GDT, IDT, CPUID, microcode probe, TSC/<code>kvm-clock</code>, SMEP/SMAP/UMIP/KASLR/SSP/ENDBR.</li>
+          <li><strong>Memory &amp; SMP:</strong> Sparse <code>vmemmap</code> PMM, HHDM VMM, ACPI/MADT (x2APIC up to 256 CPUs), APIC/IO-APIC/HPET, AP bring-up, <code>syscall_init()</code>.</li>
+          <li><strong>YamGraph &amp; self-tests:</strong> Resource graph + MAC policy, PMM/<code>kprintf</code>/ksyms/clock/crypto/PQC/audit/W^X self-tests, then <code>YamOS v1.1.0</code> banner.</li>
+          <li><strong>Drivers &amp; filesystems:</strong> PCIe ECAM/MSI-X, <code>virtio-rng</code>, NVMe, VirtIO 1.2, AHCI, xHCI, NICs, <code>zram0</code>, <code>kdump</code>, VFS/<code>YamFS</code>/<code>ext4</code>/FAT32, TCP/IP, <code>YamFilter</code>.</li>
+          <li><strong>Scheduler &amp; PID 1:</strong> EEVDF RB-tree scheduler, <code>NO_HZ</code> timer, cgroup v2/PSI; PID 1 verifies <strong>83</strong> Ed25519-pinned boot modules (<code>~168 MiB</code>), validates the <code>services_manifest.def</code> DAG, spawns <code>15/18</code> default-on services, and starts the console REPL.</li>
+        </ol>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- 4. CAPABILITIES                                                   -->
+    <!-- 2. BUILD & RUN LOCALLY                                            -->
+    <!-- ================================================================ -->
+    <section id="sec-setup">
+      <h2><span class="sec-num">2</span>Build &amp; Run Locally</h2>
+      <p>
+        Use the provided <code>yamos-ci:xarch</code> Docker image (recommended on Windows/macOS/Linux) or install native Linux/WSL2 dependencies via <code>make setup</code>. Minimum live-ISO RAM is <strong><code>384 MiB</code></strong> (<code>512 MiB</code> recommended; two-node NUMA tests use <code>1024 MiB</code>) because the 83 boot modules occupy ~168 MiB in RAM.
+      </p>
+
+      <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># Build inside Docker (recommended; works identically from Windows PowerShell or Linux)
+docker run --rm -v "${PWD}:/work" -w /work yamos-ci:xarch \
+  bash -c 'set -euo pipefail; make sysroot-pal iso'
+
+# Native Linux / WSL2 first-time setup
+make setup
+git clone https://github.com/Mbed-TLS/mbedtls.git third_party/mbedtls \
+  --branch v3.6.2 --depth 1 --recurse-submodules
+make PYTHON=python3 CFLAGS='-O2 -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0' \
+  -C third_party/mbedtls/library -j4
+make sysroot-pal iso
+
+# Optional release artifacts
+make cloud-images         # EC2 (.raw/.vmdk), GCE (.tar.gz), Proxmox/KVM (.qcow2 + NoCloud ISO)
+make arch-aarch64 arch-riscv64
+make sbom                 # Signed SPDX 2.3 + CycloneDX 1.5 + OpenVEX v0.2.0 + SLSA v1.0 L3
+make verify-reproducible  # Deterministic SOURCE_DATE_EPOCH double-build check (18 artifacts)</code></pre></div>
+
+      <div class="sub-section">
+        <h3>2.1 Booting Headless QEMU &amp; Accessing Services</h3>
+        <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># Quick headless serial boot (no graphics)
+make run-serial-only
+
+# Standard port-forwarded QEMU dev session (matches yamos-live convention)
+qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 1024M \
+  -cdrom build/yamkernel.iso \
+  -drive file=build/yamos-live.disk,format=raw,if=none,id=vd0 \
+  -device virtio-blk-pci,drive=vd0 \
+  -netdev user,id=net0,hostfwd=tcp::8080-:80,hostfwd=tcp::8081-:8080,hostfwd=tcp::2222-:22,hostfwd=tcp::5432-:5432,hostfwd=tcp::6379-:6379 \
+  -device virtio-net-pci,netdev=net0 \
+  -serial mon:stdio -nographic</code></pre></div>
+        <div class="table-wrap">
+          <table>
+            <colgroup><col class="col-xs"><col class="col-sm"><col></colgroup>
+            <thead><tr><th>Host Port</th><th>Guest Service</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr class="filterable" data-tags="port admin http 8080"><td><code>8080</code></td><td><code>httpd</code> (<code>:80</code>)</td><td>Web Admin Dashboard at <code>http://localhost:8080/admin/</code> and <code>/status</code>.</td></tr>
+              <tr class="filterable" data-tags="port yamweb 8081"><td><code>8081</code></td><td><code>yamweb</code> (<code>:8080</code>)</td><td>Reverse proxy / Spid3rWeb apps (enable in <code>services.conf</code> or <code>/admin/services</code>).</td></tr>
+              <tr class="filterable" data-tags="port ssh 2222"><td><code>2222</code></td><td><code>yamssh</code> (<code>:22</code>)</td><td>SSHv2 + SFTP v3 (<code>ssh -p 2222 root@127.0.0.1</code>).</td></tr>
+              <tr class="filterable" data-tags="port ysbase postgres 5432"><td><code>5432</code></td><td><code>ysbased</code></td><td>YSBASE PostgreSQL v3 wire protocol SQL server.</td></tr>
+              <tr class="filterable" data-tags="port ysbase resp redis 6379"><td><code>6379</code></td><td><code>ysbased</code></td><td>YSBASE RESP2/RESP3 cache server.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout warn">
+          <span class="callout-title">Two easy traps</span>
+          <p><strong>1)</strong> Plain <code>make</code> compiles <code>build/yamkernel.elf</code> only &mdash; always run <code>make iso</code> before booting QEMU. <strong>2)</strong> FatFs requires &gt; 65,525 clusters for FAT32, so persistent disk images must be <strong>&ge; 40 MiB</strong> (<code>32 MiB</code> fails to mount). <strong>3)</strong> Production ISOs disable default passwords; for local dev only, pre-seed <code>/etc/yamos/test-seed</code> on your gitignored <code>build/yamos-live.disk</code> with <code>root=root</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 3. APP BUILDING COOKBOOK                                          -->
+    <!-- ================================================================ -->
+    <section id="sec-apps">
+      <h2><span class="sec-num">3</span>App Building Cookbook</h2>
+      <p>Choose the right runtime model for what you are building: native <strong>Spid3r</strong> (<code>.matrix</code>) for OS services, CLIs, and web apps; <strong>C11</strong> (static or dynamic PIE) for systems tools and low-level daemons; or <strong>YamPods</strong> for isolated multi-replica workloads.</p>
+
+      <!-- 3.1 Spid3r Apps -->
+      <div class="sub-section" id="sec-app-spid3r">
+        <h3>3.1 Write a Native Spid3r App (<code>.matrix</code>)</h3>
+        <p>Spid3r compiles ahead-of-time to native YamOS ELF64 binaries using <code>--target x86_64-unknown-yamos</code> and links against <code>build/sysroot/lib/libyam_pal.a</code> (canonical declarations live in <code>stdlib/yamos.matrix</code>).</p>
+
+        <div class="grid-2">
+          <div class="card filterable" data-tags="spid3r matrix hello app">
+            <div class="card-head"><span class="card-title">Minimal App (<code>src/os/apps/spid3r_hello.matrix</code>)</span><span class="badge badge-info">SPID3R</span></div>
+            <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code>fn main() -> int {
+    println("hello from spid3r on yamos");
+    return 0;
+}</code></pre></div>
+            <p>For OS APIs (PIDs, YamGraph channels, cgroups, <code>YamRing</code>, TLS, crypto, DB), add <code>import "yamos";</code> (and <code>import "db";</code> for YSBASE).</p>
+          </div>
+
+          <div class="card filterable" data-tags="spid3r iobuf arena gc pressure">
+            <div class="card-head"><span class="card-title">Zero-GC Buffers &amp; Pressure Hooks</span><span class="badge badge-info">SPID3R</span></div>
+            <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code>import "yamos";
+
+fn main() -> int {
+    let _sub = yamos_mem_pressure_subscribe();
+    let buf = iobuf(65536);           // off-heap, 0 GC churn
+    buf.reset();
+    let hdr = buf.alloc(128);
+    hdr.write_str("HTTP/1.1 200 OK\r\n\r\nhi");
+    let st = gc_stats();
+    println("stw_us=" + string(st["last_stw_us"]));
+    return 0;
+}</code></pre></div>
+            <p>See <code>src/os/apps/spid3r_mem_test.matrix</code> and <code>spid3r_web_test.matrix</code> for full examples.</p>
+          </div>
+        </div>
+
+        <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># Build the PAL sysroot once (inside Docker or Linux)
+make sysroot-pal
+
+# Compile a Ring-3 Spid3r app into a YamOS ELF64 binary
+spid3r build src/os/apps/my_app.matrix \
+  --target x86_64-unknown-yamos \
+  --sysroot build/sysroot \
+  --release \
+  -o build/my-app.elf
+
+# Compile a Ring-0 kernel Spid3r module (zero-GC, freestanding object)
+spid3r build src/kernel/my_khelper.matrix \
+  --target x86_64-unknown-yamos \
+  --profile=kernel --release --emit-obj \
+  -o build/kernel/my_khelper.o</code></pre></div>
+        <p><strong>Ship it inside the ISO:</strong> add a build rule in <code>Makefile</code>, copy <code>build/my-app.elf</code> into <code>$(ISO_DIR)/boot/my-app.elf</code>, add <code>module_path: boot():/boot/my-app.elf</code> to <code>limine.conf</code>, and run <code>make iso</code>. PID 1 automatically registers <code>/boot/*.elf</code> as <code>/bin/&lt;stem&gt;</code> and pins its SHA-256 in the Ed25519-signed <code>modules.manifest</code>.</p>
+      </div>
+
+      <!-- 3.2 C11 Apps -->
+      <div class="sub-section" id="sec-app-c">
+        <h3>3.2 Write a C11 Userland App (Static or Dynamic PIE)</h3>
+        <p>C11 apps can link <strong>statically</strong> against <code>LIBC_OBJS</code> + <code>src/os/apps/user.ld</code> (best for standalone boot binaries) or <strong>dynamically as PIE</strong> against <code>/lib/libc.so</code> + <code>/lib/ld-yamos.so</code> (smaller binaries, supports <code>dlopen</code> and Variant II TLS).</p>
+
+        <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code>/* src/os/apps/my_tool.c — minimal C11 Ring-3 app */
+#include "stdio.h"
+#include "unistd.h"
+#include "../libyam/syscall.h"
+
+int main(int argc, char **argv) {
+    printf("pid=%ld args=%d\n", (long)getpid(), argc);
+    if (argc &gt; 1) printf("arg1=%s\n", argv[1]);
+    return 0;
+}
+
+/* Required for static builds using src/os/apps/user.ld */
+void _start(int argc, char **argv, char **envp) {
+    (void)envp;
+    int rc = main(argc, argv);
+    syscall1(SYS_EXIT, (u64)rc);
+    for (;;) syscall0(SYS_YIELD);
+}</code></pre></div>
+
+        <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># Option A — Static ELF in Makefile
+$(BUILD_DIR)/my-tool.elf: src/os/apps/my_tool.c src/os/apps/user.ld $(LIBC_OBJS)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld \
+	  -o $@ src/os/apps/my_tool.c $(LIBC_OBJS)
+
+# Option B — Dynamic PIE ELF (omit custom _start; crt1.o calls main)
+$(BUILD_DIR)/my-tool.elf: $(CRT1_OBJ) src/os/apps/my_tool.c $(LIBC_SO)
+	$(CC) $(USER_PIE_CFLAGS) -c src/os/apps/my_tool.c -o $(BUILD_DIR)/os/apps/my_tool.o
+	$(CC) -pie -nostdlib -L$(BUILD_DIR) $(CRT1_OBJ) $(BUILD_DIR)/os/apps/my_tool.o \
+	  -lc -Wl,-dynamic-linker,/lib/ld-yamos.so -Wl,--hash-style=both -o $@</code></pre></div>
+        <p>Available POSIX facilities in Ring 3: <code>pthread_*</code>, signals (<code>sigaction</code>/<code>sigaltstack</code>/<code>sigreturn</code>), <code>epoll</code>, <code>/dev/ptmx</code> PTYs &amp; job control, <code>inotify</code>, <code>pidfd_open</code>/<code>posix_spawn</code>, <code>dlopen</code>/<code>dlsym</code>/<code>dlclose</code>, <code>system()</code>/<code>popen()</code>, <code>pread64</code>/<code>pwrite64</code>, <code>MAP_SHARED</code> + <code>msync</code>, <code>statvfs</code>, <code>utimensat</code>, <code>mkfifo</code>, <code>waitid</code>, <code>copy_file_range</code>, and <code>splice</code>.</p>
+      </div>
+
+      <!-- 3.3 Spid3rWeb & YSBASE -->
+      <div class="sub-section" id="sec-app-web">
+        <h3>3.3 Deploy Spid3rWeb Apps &amp; Connect to YSBASE</h3>
+        <p>YamOS natively hosts <code>Spid3rWeb</code> sites behind <code>YamWeb</code> (HTTP/1.1, HTTP/2, TLS 1.3 via sandboxed Ring-3 <code>/bin/tls-worker</code>, ACMEv2, WAF, WebSockets, SSE) backed by <strong>YSBASE</strong> (PostgreSQL wire v3 on <code>127.0.0.1:5432</code> + RESP cache on <code>127.0.0.1:6379</code>).</p>
+        <div class="grid-2">
+          <div class="card filterable" data-tags="web spid3rweb git pull deploy">
+            <div class="card-head"><span class="card-title">Direct Git-Pull Deployment (No <code>.json</code> Manifests)</span><span class="badge badge-ok">VERIFIED</span></div>
+            <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># From templates/tenant-starter/deploy-git.sh
+/bin/yamfleetd git-pull \
+  --site web-portal \
+  --repo https://git.corp.local/apps/web-portal.git \
+  --branch main \
+  --allowed-signers /etc/yamos/git-allowed-signers \
+  --require-signed 1
+
+# Offline air-gapped deployment via git bundle
+/bin/yamfleetd git-bundle-apply \
+  --site web-portal --bundle /mnt/usb/release.bundle</code></pre></div>
+            <p>Unsigned commits are hard-rejected when <code>--require-signed 1</code> is set. Roll back with <code>yamfleetd git-rollback</code> or via <code>/admin/updates</code>.</p>
+          </div>
+          <div class="card filterable" data-tags="ysbase db studio sql resp">
+            <div class="card-head"><span class="card-title">YSBASE CLI &amp; Admin Workbench</span><span class="badge badge-ok">VERIFIED</span></div>
+            <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># Manage databases &amp; run queries from the console
+/bin/yamdbctl db create app_db
+/bin/yamdbctl query --database app_db \
+  --sql "CREATE TABLE items(id INT PRIMARY KEY, name TEXT);"
+
+# Encrypted PITR archive &amp; fenced HA failover
+/bin/yamdbctl pitr archive --db app_db \
+  --vault /var/lib/yamos/pitr --key-file /etc/yamos/dr.key --worm-days 30
+/bin/yamdbctl ha promote --db app_db --epoch 2 --fence-verified 1</code></pre></div>
+            <p>Browse schemas, run SQL, inspect RESP keys, and manage per-site isolated DBs visually at <code>http://localhost:8080/admin/databases</code>.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3.4 YamPods & yamd Services -->
+      <div class="sub-section" id="sec-app-pods">
+        <h3>3.4 Run Multi-Node YamPods &amp; Supervised <code>yamd</code> Services</h3>
+        <div class="grid-2">
+          <div class="card filterable" data-tags="yampods manifest scheduler hpa cgroup">
+            <div class="card-head"><span class="card-title">Multi-Zone <code>yampod.manifest</code></span><span class="badge badge-info">YAMPODS</span></div>
+            <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code>name=web-portal
+tenant=payments
+rev=v1
+replicas=3
+zone_spread=1
+anti_affinity=1
+cpu_pct=20
+mem_mb=128
+io_mbps=50
+net_mbps=100
+hpa_min=2
+hpa_max=6
+hpa_target_cpu=75</code></pre></div>
+            <p>Applied via <code>/bin/yampod-sched</code> with kernel <code>SYS_CGROUP_CTL</code> quotas, WireGuard overlay CIDRs, internal DNS, cross-tenant ACL isolation, zero-downtime rolling updates, and automatic rollback on unhealthy revisions.</p>
+          </div>
+
+          <div class="card filterable" data-tags="yamd service unit manifest dag">
+            <div class="card-head"><span class="card-title"><code>yamd</code> Unit &amp; PID-1 DAG</span><span class="badge badge-info">SERVICES</span></div>
+            <div class="code-wrap"><button class="copy-btn" type="button">Copy</button><pre><code># Example: src/os/services/config/units/spid3rweb.service
+name = "spid3rweb.service"
+type = "service"
+exec = "/bin/spid3rwebd --serve"
+restart = "on-failure"
+backoff_ms = 250
+critical = false
+profile = "spid3rweb"
+mem_limit_kb = 131072
+cpu_quota_us = 150000</code></pre></div>
+            <p>Core boot services are declared in a single source of truth: <code>src/os/bin/services_manifest.def</code> (<code>YAM_SERVICE</code> + <code>YAM_SERVICE_DEP</code>), validated with Kahn topological sort (cycles rejected at boot and by <code>make check-contracts</code>).</p>
+          </div>
+        </div>
+        <p>Use <code>/bin/ypkg3</code> for Ed25519-signed package installation with atomic <code>YamFS</code> A/B boot rollback, and see <code>templates/tenant-starter/</code> for audited starter files.</p>
+      </div>
+
+      <!-- 3.5 Developer CLI Tools & Feature Policy Presets -->
+      <div class="sub-section" id="sec-app-tools">
+        <h3>3.5 Native Developer Tools &amp; Kernel Policy Presets</h3>
+        <p>All native tools live behind real POSIX command aliases and are enforced in the kernel via <code>src/security/feature_policy.c</code> (configured in <code>/etc/yamos/features.conf</code> or toggled at <code>/admin/features</code>):</p>
+        <div class="table-wrap">
+          <table>
+            <colgroup><col class="col-sm"><col class="col-md"><col></colgroup>
+            <thead><tr><th>Preset</th><th>Mask Behavior</th><th>Intended Use</th></tr></thead>
+            <tbody>
+              <tr class="filterable" data-tags="preset production lockdown"><td><code>production</code></td><td>Allows local utilities (<code>tar</code>, <code>edit</code>, coreutils) + DNS lookup; <strong>blocks</strong> <code>git</code>, <code>ssh</code>, <code>sftp</code>, <code>scp</code>, <code>curl</code>, SSH PTY.</td><td>Default hardened server boot.</td></tr>
+              <tr class="filterable" data-tags="preset staging git http"><td><code>staging</code></td><td><code>production</code> + <code>dev_git</code> + <code>dev_http_client</code> (blocks outbound SSH/SFTP/SCP).</td><td>CI/staging nodes pulling signed repos/artifacts.</td></tr>
+              <tr class="filterable" data-tags="preset airgap_dev offline git bundle"><td><code>airgap_dev</code></td><td>Local utilities + <code>dev_git</code> (for offline <code>git bundle</code>); <strong>blocks</strong> DNS, HTTP, SSH, SFTP/SCP.</td><td>Disconnected dev/build enclaves.</td></tr>
+              <tr class="filterable" data-tags="preset developer all tools"><td><code>developer</code></td><td>Enables all 9 tool flags (<code>git</code>, <code>ssh</code>, <code>sftp</code>, <code>scp</code>, <code>curl</code>, <code>tar</code>, <code>edit</code>, coreutils, <code>dig</code>/<code>nslookup</code>).</td><td>Local dev workstations &amp; interactive debugging.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 4. KERNEL & SYSTEM CONTRIBUTION                                   -->
+    <!-- ================================================================ -->
+    <section id="sec-kernel">
+      <h2><span class="sec-num">4</span>Contributing to the Kernel &amp; System</h2>
+      <div class="grid-2">
+        <div class="card filterable" data-tags="kernel ring0 rules lockdep pure integer">
+          <div class="card-head"><span class="card-title">Ring-0 Engineering Invariants</span><span class="badge badge-warn">STRICT</span></div>
+          <ul class="clean">
+            <li><strong>Pure integer only:</strong> compiled with <code>-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel</code>. Wrap any SSE2-compiled mbedTLS call with <code>force_align_arg_pointer</code>.</li>
+            <li><strong>Zero warnings:</strong> must pass <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>, GCC <code>-fanalyzer</code> (<code>151/151</code> clean), and inline-asm audit (<code>94/94</code>, <code>443</code> statements).</li>
+            <li><strong>No Ring-0 TLS parsing:</strong> <code>make check-contracts</code> forbids <code>mbedtls_ssl_handshake()</code> anywhere under <code>src/net/</code>. TLS runs inside sandboxed Ring-3 <code>/bin/tls-worker</code>.</li>
+            <li><strong>No fake banners:</strong> never mask errors with <code>|| true</code>; return real errno values (<code>-ENOSYS</code>, <code>-ENODEV</code>, <code>-EPERM</code>).</li>
+          </ul>
+        </div>
+
+        <div class="card filterable" data-tags="syscall pal abi contract">
+          <div class="card-head"><span class="card-title">Adding a Syscall or PAL Bridge</span><span class="badge badge-info">CHECKLIST</span></div>
+          <ul class="clean">
+            <li><strong>Syscalls are append-only:</strong> add new numbers at <code>SYS_MAX</code> (currently <code>177</code>); never renumber or delete existing numbers (enforced by <code>configs/abi-lts-v1.lock.json</code> + <code>make check-abi</code>).</li>
+            <li>Update both <code>src/kernel/api/syscall.h</code> and <code>src/os/lib/libyam/syscall.h</code> identically.</li>
+            <li>Add the handler case inside <code>syscall_dispatch_inner()</code> in <code>src/cpu/syscall.c</code> (default returns <code>-ENOSYS</code>).</li>
+            <li>For Spid3r access, implement <code>yam_pal_*</code> in <code>src/os/lib/pal/</code> and declare it in <code>stdlib/yamos.matrix</code> (checked by <code>stdlib_pal_parity</code>).</li>
+            <li>For daemons, add a least-privilege seccomp/capability profile in <code>src/security/seccomp.c</code> and <code>src/fs/elf.c</code>.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout info">
+        <span class="callout-title">Evergreen Naming Rule (<code>AGENTS.md &sect;4</code>)</span>
+        <p>Keep filenames, binaries, <code>Makefile</code> targets, API fields, comments, and docs durable and domain-based (<code>test_smp.c</code>, <code>yam_pal_web.c</code>, <code>verify-smp</code>, <code>org</code>/<code>tenant</code>, <code>region-a</code>/<code>node-0</code>, <code>corp.local</code>). Never embed temporary roadmap/phase labels or fictional scenario branding in the codebase. Standard IANA timezone entries (e.g., <code>Asia/Dhaka</code>, <code>Europe/London</code>, <code>America/New_York</code>) remain intact.</p>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 5. PLATFORM SUBSYSTEMS                                            -->
     <!-- ================================================================ -->
     <section id="sec-capabilities">
-      <h2><span class="sec-num">4</span>Implemented Capabilities</h2>
-      <p>
-        Every capability below is <span class="badge badge-ok">VERIFIED</span> against the source tree and automated test gates. Subsections group the capabilities by runtime layer so you can locate the contracts relevant to your work.
-      </p>
-
-      <div class="sub-section" id="sec-cap-core">
-        <h3>4.1 Core Runtime and Memory</h3>
-        <div class="grid-2">
-          <div class="card filterable" data-tags="cpu hypervisor timer smp apic">
-            <div class="card-head">
-              <span class="card-title">Symmetric Multiprocessing &amp; Hypervisor Runtime</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li>Boots up to <code>256</code> x86_64 cores via MADT LAPIC/x2APIC with per-CPU GDT, TSS, and syscall stacks; stress-tested across <code>-smp 4/8/16</code> guests (up to <code>2,048</code> threads).</li>
-              <li>Intrusive red-black <strong>EEVDF</strong> scheduler with hierarchical work stealing and strict ascending spinlock lockdep (<code>-DYAM_LOCKDEP</code>).</li>
-              <li>Tickless <strong><code>NO_HZ</code> idle</strong> using <code>IA32_TSC_DEADLINE</code> (<code>0x6E0</code>) when exposed by hardware or KVM; falls back to <code>lapic-oneshot</code> + HPET (<code>ap1_hz=0.00/s</code> in <code>verify-lts</code>).</li>
-              <li><code>kvm-clock</code> paravirtualized clocksource detection (<code>0x40000000..0x40000100</code>, seq-locked <code>pvclock_vcpu_time_info</code>) with calibrated invariant TSC / 100 MHz HPET fallback.</li>
-              <li>ACPI FADT <code>PM1a_CNT_BLK</code> S5 poweroff for <code>shutdown</code> and <code>reboot</code>.</li>
-            </ul>
-          </div>
-
-          <div class="card filterable" data-tags="ram memory gc vmm cgroup madvise">
-            <div class="card-head">
-              <span class="card-title">Huge Cloud RAM, Paging &amp; YamGC 3.0</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li>4-level sparse <strong><code>vmemmap</code></strong> PMM tested with <code>-m 64G</code> QEMU guests and <code>4 TiB</code> sparse ceilings (binary buddy allocator plus lock-free per-CPU pages).</li>
-              <li>Lazy zero-page <code>mmap</code>, copy-on-write <code>fork()</code>, stack guard <code>MAP_GROWSDOWN</code>, and 12-bit <strong>PCID</strong> TLB shootdowns across SMP.</li>
-              <li>Unified radix <strong>Page Cache</strong> with writeback, <code>SYS_MADVISE</code> (<code>MADV_FREE</code> / <code>DONTNEED</code> / <code>HUGEPAGE</code>), and <code>2 MiB</code> hugepage SysV/POSIX shared memory (<code>SYS_SHM_CTL</code>).</li>
-              <li><strong>cgroup v2</strong> CPU/PID/IO/memory quotas, <strong>PSI</strong> metrics (<code>/proc/pressure/*</code>), and OOM cgroup isolation; kernel memory-pressure channels feed <strong>YamGC 3.0</strong> (&lt; 2&ndash;4 ms stop-the-world pauses in reclaim and LTS soak).</li>
-            </ul>
-          </div>
-
-          <div class="card filterable" data-tags="elf posix libc process futex tls">
-            <div class="card-head">
-              <span class="card-title">ELF64 ABI, Dynamic Linking &amp; DB POSIX SDK</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li>First-party dynamic linker <code>/lib/ld-yamos.so</code> and PIC <code>/lib/libc.so</code> supporting <code>PT_INTERP</code>, Variant II <code>PT_TLS</code> (<code>FS_BASE</code>, <code>__tls_get_addr</code>), <code>dlopen</code>/<code>dlsym</code>/<code>dladdr</code>, and <code>.init_array</code>/<code>.fini_array</code>.</li>
-              <li>2-level radix per-process FD table verified up to <strong><code>50,000</code> simultaneously polled FDs</strong> in the SMP/FD stress suite, plus 1,000-process fork/reap cycles and <code>O(1)</code> PID hash lookup.</li>
-              <li>256-bucket <code>SYS_FUTEX</code> (wait/wake/requeue/bitset and robust lists), thread creation, and POSIX signals (<code>sigaction</code>, <code>sigprocmask</code>, <code>sigaltstack</code>, <code>sigreturn</code>).</li>
-              <li>Focused <code>musl</code>-grade DB POSIX layer: <code>C.UTF-8</code> locales, <code>pread64</code>/<code>pwrite64</code>/<code>preadv</code>/<code>pwritev</code>, <code>MAP_SHARED</code> + <code>msync</code> across <code>fork()</code>, and <code>SYS_UNAME</code>.</li>
-            </ul>
-          </div>
+      <h2><span class="sec-num">5</span>Platform Subsystems Summary</h2>
+      <div class="grid-2">
+        <div class="card filterable" data-tags="cpu smp ram vmm gc cgroup psi numa la57">
+          <div class="card-head"><span class="card-title">Core Runtime, Memory &amp; Scale</span><span class="badge badge-ok">VERIFIED</span></div>
+          <ul class="clean">
+            <li>SMP up to <code>256</code> CPUs (MADT/x2APIC), EEVDF RB-tree scheduler, <code>NO_HZ</code> tickless timer (<code>tsc-deadline</code> / <code>lapic-oneshot</code>), <code>kvm-clock</code>, ACPI <code>SRAT</code>/<code>SLIT</code> NUMA, and <code>LA57</code>.</li>
+            <li>Sparse <code>vmemmap</code> PMM (<code>64G+</code> RAM / <code>4 TiB</code> cap), buddy+PCP, CoW <code>fork()</code>, PCID shootdowns, radix page cache, <code>zram0</code>/swap, MGLRU, <code>2 MiB</code> SHM, cgroup v2 &amp; PSI.</li>
+            <li><code>50,000</code> polled FDs, <code>256</code>-bucket futex + robust lists, dynamic PIE (<code>/lib/ld-yamos.so</code> + <code>libc.so</code>), <code>dlopen</code>, PTYs, <code>inotify</code>, <code>pidfd</code>, <code>posix_spawn</code>.</li>
+          </ul>
         </div>
-      </div>
 
-      <div class="sub-section" id="sec-cap-storage">
-        <h3>4.2 Storage and Filesystems</h3>
-        <div class="grid-2">
-          <div class="card filterable" data-tags="storage nvme yamfs fat32 virtio ahci binfmt">
-            <div class="card-head">
-              <span class="card-title">Cloud Storage &amp; CoW YamFS</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li><strong>PCIe ECAM + MSI-X</strong>, <strong>NVMe</strong>, Modern <strong>VirtIO 1.2</strong> non-transitional drivers (<code>virtio-blk</code>, <code>virtio-scsi</code>), Legacy VirtIO fallback, and CRC32 GPT partition parsing.</li>
-              <li><strong>YamFS</strong> Copy-on-Write B+tree filesystem written in zero-GC Spid3r: LZ4 compression, sparse 17 TiB files, CRC32 checksum scrubbing, symlinks, extended attributes, advisory <code>flock</code>, and <code>O(1)</code> snapshots/clones/rollbacks that survive asynchronous <code>SIGKILL</code> crash tests.</li>
-              <li>FatFs persistent volume (40+ MiB FAT32) and <code>/boot/efi</code> ESP mount, VFS subtree aliases, synthetic deduplication across mounts, and <code>/proc/*</code> + devfs.</li>
-              <li>Kernel <code>binfmt</code> directly executes <code>.matrixc</code> objects and <code>#!/usr/bin/spid3r</code> scripts, with Tier-1 <code>jit-x86</code> and Stage-3 self-hosting verified.</li>
-            </ul>
-          </div>
-
-          <div class="card filterable" data-tags="swap zram mglru ext4 raid ahci xhci usb acpi aml hardware la57 numa">
-            <div class="card-head">
-              <span class="card-title">Swap, MGLRU, ext4, RAID-Z &amp; Bare-Metal Hardware</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li><strong>Memory reclaim:</strong> <code>zram0</code> LZ4-lite compressed swap plus optional disk swap, <strong>MGLRU</strong> multi-generational page aging, and the <code>SYS_SWAP_CTL</code> control surface.</li>
-              <li><strong>Filesystems:</strong> Linux <code>ext4</code> read/write with <code>JBD2</code> journal replay and ordered writes (<code>src/fs/ext4/</code>, <code>SYS_EXT4_CTL</code>), and multi-disk <strong>YamFS mirror / RAID-Z pools</strong> with scrub and rebuild (<code>yamfsctl</code> pool/scrub/rebuild/offline).</li>
-              <li><strong>Hardware:</strong> AHCI/SATA (<code>ahci0..</code>, DMA command list/FIS, hotplug), xHCI USB with Mass Storage BOT (<code>usb0</code>) and boot HID keyboard/mouse hotplug, capability-gated I2C/SPI/GPIO frameworks, and a bounded ACPI AML evaluator for thermal zones, battery, and the power button.</li>
-              <li><strong>Memory scale:</strong> <code>LA57</code> 5-level paging and ACPI <code>SRAT</code>/<code>SLIT</code> NUMA node-local PMM; <code>make verify-net-scale</code> boots default, <code>-cpu max,la57=on</code>, and 2-node NUMA guests.</li>
-            </ul>
-          </div>
+        <div class="card filterable" data-tags="storage yamfs raidz2 worm cluster raft stonith geo dr">
+          <div class="card-head"><span class="card-title">Enterprise Storage, Clustering &amp; DR</span><span class="badge badge-ok">VERIFIED</span></div>
+          <ul class="clean">
+            <li>NVMe multi-NS + NVMe-oF/TCP, VirtIO 1.2 (blk/scsi), AHCI SATA, xHCI USB hotplug, <code>megaraid_sas</code>, <code>mpt3sas</code>, <code>ext4</code>/JBD2, and FAT32 <code>/boot/efi</code>.</li>
+            <li>CoW <strong>YamFS</strong>: mirror, RAID-Z1, and 4-disk <strong>RAID-Z2</strong> GF(256) scrub/auto-repair, hot-spare rebuild, quotas, WORM snapshot locks, encrypted incremental <code>YAMSEND1</code> send/recv.</li>
+            <li><strong><code>/bin/yamclusterd</code></strong>: 5-node Raft over mTLS, TLS Redfish STONITH, block PR fencing; dual-VM <strong>Geo-DR</strong> with encrypted <code>YAMPITR1</code> (measured RPO <code>1.48s</code>, RTO <code>4.07s</code>).</li>
+          </ul>
         </div>
-      </div>
 
-      <div class="sub-section" id="sec-cap-network">
-        <h3>4.3 Networking and Application Services</h3>
-        <div class="grid-2">
-          <div class="card filterable" data-tags="network tcp epoll yamring yamfilter nic">
-            <div class="card-head">
-              <span class="card-title">Cloud Networking, Epoll &amp; YamFilter Firewall</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li>NIC drivers for <strong>VirtIO-net (MQ)</strong>, <strong>AWS EC2 ENA</strong>, <strong>GCP gVNIC</strong>, and Intel <strong>e1000</strong>.</li>
-              <li>Full IPv4 TCP/UDP/ICMP/ARP/DHCP/DNS stack with <code>lo</code> loopback, LPM routing, network namespaces (<code>NetNS</code>), bridges, <code>veth</code> pairs, RSS/NAPI polling, <code>131,072</code> TCP socket capacity, <strong>CUBIC</strong>, <strong>SACK</strong>, window scaling, and stateless <strong>SYN cookies</strong>.</li>
-              <li><code>O(1)</code> <code>epoll</code> (<code>100,000</code> watched sockets verified in the networking scale suite), shared-ring zero-copy <strong>YamRing</strong> (<code>SYS_YAMRING_*</code>), <code>SYS_SENDFILE</code>, and <code>AF_UNIX</code> <code>SCM_RIGHTS</code> FD passing.</li>
-              <li><strong>YamFilter</strong> (<code>/bin/yfw</code> + <code>SYS_YFW_CTL</code>): stateful L3/L4 firewall, spoof drop, NAT masquerade, and token-bucket DDoS rate limiting.</li>
-            </ul>
-          </div>
-
-          <div class="card filterable" data-tags="web database acme ysbase resp http2 tls">
-            <div class="card-head">
-              <span class="card-title">YamWeb &amp; Native Database Stack</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li>Multi-worker Spid3r <strong>YamWeb</strong> (<code>/bin/yamweb</code>, ports <code>:8080</code>/<code>:443</code>): <code>HTTP/1.1</code> (ETag <code>304</code>, <code>gzip</code>, WAF), multiplexed binary <code>HTTP/2</code> streams (ALPN <code>h2</code>), TLS 1.3, WebSocket (RFC 6455), SSE, FastCGI proxy, Prometheus <code>/metrics</code>, JSON access logs, and zero-downtime <code>SCM_RIGHTS</code> worker reloads.</li>
-              <li>Embedded <strong>RFC 8555 ACMEv2</strong> ES256 client supporting <code>http-01</code>, <code>tls-alpn-01</code> (critical <code>1.3.6.1.5.5.7.1.31</code> OID), and <code>dns-01</code> with SHM SNI hot-rotation, managed via <code>/bin/yamwebctl</code>.</li>
-              <li>Native database: <strong>YSBASE</strong> (<code>/bin/ysbased</code>) — sole native database engine providing PostgreSQL v3 wire protocol on <code>:5432</code> + RESP2/RESP3 cache on <code>:6379</code>, multi-DB isolation, <code>SERIAL</code> sequences, storage modes (<code>STRICT</code>/<code>TURBO</code>/<code>CACHE</code>/<code>COLUMN</code>), JSONB/vector/FTS/geo, and built-in phpMyAdmin-style workbench at <code>/admin/db-studio</code>.</li>
-            </ul>
-          </div>
-
-          <div class="card filterable" data-tags="ipv6 vlan wireguard bbrv2 quic http3 wasm metrics trace numa la57">
-            <div class="card-head">
-              <span class="card-title">Dual-Stack Networking, Transport &amp; Scale Telemetry</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li><strong>IPv6:</strong> dual-stack IPv6/ICMPv6/NDP/SLAAC/DHCPv6 alongside IPv4, <strong>802.1Q VLAN</strong> tagging, and <strong>WireGuard</strong> <code>wg0</code> (X25519 + ChaCha20-Poly1305 handshake).</li>
-              <li><strong>TCP and HTTP/3:</strong> pluggable congestion control with integer <strong>BBRv2</strong>, plus <strong>QUIC / HTTP/3</strong> and fuel/memory-bounded <strong>Wasm</strong> workers (<code>src/os/lib/netp9/{quic_h3,wasm_mini}.c</code>).</li>
-              <li><strong>Telemetry:</strong> <code>/proc/metrics</code> latency histograms and trace ring (<code>SYS_METRICS_CTL</code>), periodic active-CPU load balancer, and <code>make verify-net-scale</code> (20 checks across 3 QEMU boots).</li>
-            </ul>
-          </div>
+        <div class="card filterable" data-tags="network bgp rpki ospf bfd dnssec dot doh tls yamfilter wireguard">
+          <div class="card-head"><span class="card-title">Carrier Networking, Routing &amp; DDoS Defense</span><span class="badge badge-ok">VERIFIED</span></div>
+          <ul class="clean">
+            <li>NICs: <code>virtio-net</code> (MQ), <code>ena</code>, <code>gvnic</code>, <code>e1000</code>, <code>igb</code>, <code>ixgbe</code>, <code>ice</code>, <code>mlx5</code>, <code>bnxt</code>, <code>r8169</code> (<code>0</code> identify-only entries).</li>
+            <li>Dual-stack IPv4/IPv6, 802.1Q/QinQ, LACP/RSTP, VRF isolation, PBR/ECMP, WireGuard, BBRv2, QUIC/HTTP3, <code>100k</code> <code>epoll</code>, <code>YamRing</code>, <code>YamFilter</code> (<code>1M+</code> flows, 64 shards).</li>
+            <li><strong><code>/bin/yamrouted</code></strong> (BGP-4/MP-BGP, RPKI ROA reject, OSPFv2/v3, BFD ~300ms, Anycast), <strong><code>/bin/yamdnsd</code></strong> (DNSSEC, DoT/DoH, RPZ, split-horizon), sandboxed Ring-3 <code>/bin/tls-worker</code>.</li>
+          </ul>
         </div>
-      </div>
 
-      <div class="sub-section" id="sec-cap-security">
-        <h3>4.4 Security and Trust</h3>
-        <div class="grid-2">
-          <div class="card filterable" data-tags="security auth ssh mtls iommu rng ed25519 seccomp">
-            <div class="card-head">
-              <span class="card-title">Zero-Trust Security, Crypto &amp; Entropy</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li><strong>Hardware mitigations:</strong> <strong>SMEP</strong>, <strong>SMAP</strong>, <strong>UMIP</strong>, stack protector (<strong>SSP</strong>), strict <strong>W^X</strong>, kernel <strong>KASLR</strong>, user <strong>PIE ASLR</strong>, and <strong>Intel VT-d IOMMU</strong> DMA fault isolation.</li>
-              <li><strong>YamGraph Reference Monitor</strong> (<code>SYS_CAP_CTL</code>): capability gating (<code>YAM_CAP_*</code>), hierarchical delegation and attenuation, and transitive revocation enforced across syscalls and Ring-3 applications.</li>
-              <li><strong>Verified boot and packages:</strong> Ed25519-signed boot <code>modules.manifest</code> (62 modules), <code>SEC-B</code> execution pins, and <code>YAMOSYPKG3</code> signature checks; PE32+ Authenticode and PK/KEK/DB ESL generation via <code>scripts/signing/uefi_secureboot.py</code>.</li>
-              <li><strong>Services and audit:</strong> <code>/bin/authd</code> (<code>Argon2id</code> + <code>/etc/yamos/shadow</code>), <code>/bin/yamssh</code> (<code>:22</code>, X25519, ChaCha20-Poly1305 and AES-256-GCM, SFTP v3), <code>/bin/mtls-admin</code> (<code>:8443</code>), <code>/bin/yaudit</code> SHA-256 hash-chained log, and <strong><code>virtio-rng</code></strong> (Modern/Legacy) + <code>RDRAND</code>/<code>RDSEED</code> seeding a ChaCha20 CSPRNG.</li>
-            </ul>
-          </div>
+        <div class="card filterable" data-tags="security pqc hsm tpm2 mac audit ubsan kasan rbac">
+          <div class="card-head"><span class="card-title">Security, PQC, HSM &amp; Governance</span><span class="badge badge-ok">VERIFIED</span></div>
+          <ul class="clean">
+            <li>SMEP/SMAP/UMIP/KASLR/PIE/W^X/ENDBR, VT-d IOMMU, <code>seccomp-lite</code>, <code>YamGraph</code> BLP/Biba MAC compartments, UBSAN+KASAN-lite sanitizer build.</li>
+            <li>Hybrid <strong>ML-KEM-768 + X25519</strong> &amp; dual <strong>ML-DSA-65 + Ed25519</strong>, RFC 8452 AES-256-GCM-SIV, PKCS#11/KMIP HSM client, 3-of-5 Shamir quorum ceremony.</li>
+            <li><strong><code>/bin/yamattestd</code></strong> remote TPM 2.0 attestation + tamper quarantine, WORM Merkle audit chain, multi-tenant RBAC (<code>/etc/yamos/rbac.conf</code>, 6 roles) &amp; four-eyes Ed25519 approvals.</li>
+          </ul>
         </div>
-      </div>
 
-      <div class="sub-section" id="sec-cap-ops">
-        <h3>4.5 Operations, Deployment &amp; Multi-Architecture</h3>
-        <div class="grid-2">
-          <div class="card filterable" data-tags="ops containers yamd cloud-init ypkg3 sbom installer">
-            <div class="card-head">
-              <span class="card-title">Cloud Ops, YamPods, Cloud Images &amp; SBOMs</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li><strong><code>/sbin/yamd</code></strong>: declarative TOML DAG service supervisor with socket/timer activation, cgroup v2 slices, exponential backoff restarts (&lt; 200 ms), and a JSON journal.</li>
-              <li><strong><code>/bin/ypkg3</code></strong>: SAT dependency solver, Ed25519 trust rings, and atomic <strong>YamFS A/B boot environments</strong> with automatic rollback on failed health probes.</li>
-              <li><strong><code>YamPods</code> (<code>/bin/yamctl</code>)</strong>: daemonless containers using kernel <code>PID</code>/<code>MNT</code>/<code>NET</code>/<code>IPC</code>/<code>UTS</code>/<code>USER</code> namespaces, strict <code>chroot</code> isolation, <code>podbr0</code> + <code>veth</code> networking, and CoW YamFS images.</li>
-              <li><strong><code>/bin/cloud-init</code></strong> (EC2 IMDSv2, GCE, NoCloud), Ring-3 <code>/bin/ysh</code>, <code>/bin/yamlog</code>, <strong><code>make cloud-images</code></strong> (AWS EC2 <code>.raw</code>/<code>.vmdk</code>, GCE <code>.tar.gz</code>, Proxmox/KVM <code>.qcow2</code> + NoCloud ISO), <code>/bin/yam-fuzz</code>, <code>/bin/cloud-soak</code>, bit-for-bit <code>SOURCE_DATE_EPOCH</code> reproducibility, and signed SPDX 2.3 / CycloneDX 1.5 SBOMs.</li>
-              <li><strong>Installer and publication:</strong> <code>/bin/yaminstall</code> interactive TUI and unattended answer-file installer (GPT, Limine BIOS/UEFI, FatFs ESP, YamFS with optional ChaCha20-Poly1305 encryption, Argon2id admin, opt-in service profiles); <code>scripts/release/publish_cloud_images.py</code> (Ed25519 <code>SHA256SUMS</code>, per-provider metadata verification, credential-free dry-run upload plan, tamper self-tests); and <code>scripts/probes/network/soak_probe.py</code> (RSS/slab/FD/p99 drift report via <code>make verify-soak</code> / <code>make soak-24h</code>).</li>
-            </ul>
-          </div>
+        <div class="card filterable" data-tags="fleet gitops ota airgap sso repro slsa obs kdump siem">
+          <div class="card-head"><span class="card-title">Fleet, GitOps, Observability &amp; Admin UI</span><span class="badge badge-ok">VERIFIED</span></div>
+          <ul class="clean">
+            <li><strong><code>/bin/yamfleetd</code></strong>: 1,024-node mTLS relay hierarchy, signed <code>YAMGITOPS1</code> drift remediation, A/B canary rollback, air-gapped bundles, direct signed <code>git pull</code>/<code>git bundle</code>, SSO (OIDC/SAML2/FIDO2/PKI/LDAPS/ephemeral SSH certs).</li>
+            <li><strong><code>/bin/yamobsd</code></strong>: OpenMetrics, Prometheus remote-write, OTLP/HTTP JSON, log redaction/rotation/zlib, mTLS SIEM spool+replay (<code>lost=0</code>); lockless CRC32C <strong><code>kdump</code></strong> + <code>kdump_symbolicate.py</code>.</li>
+            <li>Admin Dashboard (<code>/admin</code>): responsive SPA, WCAG 2.1 AA landmarks, UTF-8/RTL i18n (<code>en</code>/<code>bn</code>/<code>ar</code>), <code>YamDB Studio</code>, <code>Spid3rWeb Apps</code>, <code>Updates</code>, <code>Features</code>, and <code>Remote Access</code>.</li>
+          </ul>
+        </div>
 
-          <div class="card filterable" data-tags="arch hal aarch64 riscv64 arm64 riscv multiarch installer">
-            <div class="card-head">
-              <span class="card-title">Architecture HAL &amp; Multi-Arch Bootstrap Ports</span>
-              <span class="badge badge-ok">VERIFIED</span>
-            </div>
-            <ul class="clean">
-              <li><strong>HAL boundary:</strong> <code>arch_hal_t</code> vtable in <code>src/arch/arch.h</code> (MMU, IRQ, timer, IRQ-mask, halt, poweroff, reboot, serial, CPU ID/count) selected via <code>arch_hal()</code>; x86_64 backend in <code>src/arch/x86_64/</code> (former <code>src/cpu/*</code> headers are forwarding shims). The boot log prints <code>[ARCH] HAL active: x86_64 ...</code>.</li>
-              <li><strong>AArch64 (QEMU <code>virt</code>):</strong> arm64 Image-header boot at EL1 with the device tree in <code>x0</code>, 4-level 4 KiB MMU, GICv3 and ICC system registers, ARM generic timer PPI 30 at 100 Hz, PL011 console, PSCI <code>SYSTEM_OFF</code>, and a serial shell.</li>
-              <li><strong>RISC-V 64 (QEMU <code>virt</code>):</strong> OpenSBI S-mode payload at <code>0x80200000</code>, Sv39 gigapage paging, SBI TIME timer at 100 Hz with an S-mode trap handler, SBI console, SRST shutdown, and a serial shell.</li>
-              <li><code>make verify-arch</code> (<code>scripts/probes/boot/multiarch_smoke_probe.py</code>) compiles both kernels, boots them, drives <code>arch</code>/<code>mem</code>/<code>uname</code>/<code>echo</code>/<code>ticks</code>/<code>halt</code>, and checks that timer interrupts advance (27 checks). Scope limits are documented in <a href="../known-issues.md"><code>docs/known-issues.md</code></a>.</li>
-            </ul>
-          </div>
+        <div class="card filterable" data-tags="arch hal aarch64 riscv64 abi lts">
+          <div class="card-head"><span class="card-title">Multi-Arch HAL &amp; Locked LTS ABI</span><span class="badge badge-ok">VERIFIED</span></div>
+          <ul class="clean">
+            <li><code>src/arch/arch.h</code> HAL (31 vtable ops) powering <code>x86_64</code>, <strong>AArch64</strong> (EL1, 4-level MMU, GICv3+ITS, PSCI SMP, VirtIO, PAN/BTI/PAC, dynamic PIE), and <strong>RISC-V 64</strong> (OpenSBI, Sv48, PLIC, SBI HSM SMP, VirtIO, dynamic PIE).</li>
+            <li>Append-only <strong>5-year Standard / 10-year LTS ABI lock</strong> in <code>configs/abi-lts-v1.lock.json</code>: <code>157</code> syscalls, <code>233</code> <code>libc.so</code>, <code>12</code> <code>ld-yamos.so</code>, and <code>1943</code> <code>libyam_pal.a</code> symbols.</li>
+            <li>Signed multi-arch images via <code>scripts/release/build_cloud_images.py --arch all</code>.</li>
+          </ul>
         </div>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- 5. REFERENCE: SYSCALLS                                            -->
+    <!-- 6. SYSCALL ABI MAP                                                -->
     <!-- ================================================================ -->
     <section id="sec-syscalls">
-      <h2><span class="sec-num">5</span>Syscall ABI Map</h2>
+      <h2><span class="sec-num">6</span>Syscall ABI Map (0&ndash;176, <code>SYS_MAX = 177</code>)</h2>
       <p>
-        Userland invokes the kernel through the x86_64 <code>SYSCALL</code>/<code>SYSRET</code> instruction pair. Valid syscall numbers are <code>0&ndash;169</code>, with <code>SYS_MAX = 170</code> defined in <code>src/kernel/api/syscall.h</code>. Slots <code>20&ndash;23</code> (retired GUI), <code>50&ndash;55</code> (removed AI stubs), <code>167</code>, and other retired numbers remain reserved. The ABI is mirrored in <code>src/kernel/api/syscall.h</code> and <code>src/os/lib/libyam/syscall.h</code>, and parity is checked by <code>make check-contracts</code>.
+        Invoked via x86_64 <code>SYSCALL</code>/<code>SYSRET</code>. Single source of truth mirrored across <code>src/kernel/api/syscall.h</code> and <code>src/os/lib/libyam/syscall.h</code>; drift or missing dispatch cases fail <code>make check-contracts</code> and <code>make check-abi</code>. Retired slots (<code>20&ndash;23</code>, <code>50&ndash;55</code>, <code>167</code>) stay reserved and return <code>-ENOSYS</code>.
       </p>
       <div class="table-wrap">
         <table>
-          <colgroup><col class="col-sm"><col class="col-md"><col></colgroup>
+          <colgroup><col class="col-xs"><col class="col-md"><col></colgroup>
           <thead><tr><th>Range</th><th>Subsystem</th><th>Syscalls Exposed</th></tr></thead>
           <tbody>
-            <tr class="filterable" data-tags="syscall vfs memory">
-              <td><code>1&ndash;19</code></td><td>Core Process, I/O &amp; VM</td>
-              <td><code>SYS_WRITE</code>(1), <code>SYS_EXIT</code>(2), <code>SYS_GETPID</code>(3), <code>SYS_YIELD</code>(4), <code>SYS_SLEEPMS</code>(5), <code>SYS_OPEN</code>(6), <code>SYS_CLOSE</code>(7), <code>SYS_READ</code>(8), <code>SYS_WRITE_FD</code>(9), <code>SYS_MMAP</code>(10), <code>SYS_MUNMAP</code>(11), <code>SYS_PIPE</code>(12), <code>SYS_POLL</code>(13), <code>SYS_FORK</code>(14), <code>SYS_WAITPID</code>(15), <code>SYS_BRK</code>(16), <code>SYS_MPROTECT</code>(17), <code>SYS_CLOCK_GETTIME</code>(18), <code>SYS_GETRUSAGE</code>(19)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall fs">
-              <td><code>24&ndash;29</code></td><td>VFS Directory Ops</td>
-              <td><code>SYS_LSEEK</code>(24), <code>SYS_MKDIR</code>(25), <code>SYS_UNLINK</code>(26), <code>SYS_READDIR</code>(27), <code>SYS_CHDIR</code>(28), <code>SYS_GETCWD</code>(29)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall driver">
-              <td><code>30&ndash;34</code></td><td>Privileged Driver I/O</td>
-              <td><code>SYS_IOPORT_READ</code>(30), <code>SYS_IOPORT_WRITE</code>(31), <code>SYS_IRQ_SUBSCRIBE</code>(32), <code>SYS_MAP_MMIO</code>(33), <code>SYS_PCI_CONFIG_READ</code>(34) &mdash; capability-gated via YamGraph</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall sched futex">
-              <td><code>40&ndash;47</code></td><td>Scheduling &amp; Futex</td>
-              <td><code>SYS_SCHED_SETAFFINITY</code>(40), <code>SYS_SCHED_GETAFFINITY</code>(41), <code>SYS_FUTEX</code>(42), <code>SYS_KILL</code>(43), <code>SYS_GETPPID</code>(44), <code>SYS_DUP</code>(45), <code>SYS_DUP2</code>(46), <code>SYS_SCHED_INFO</code>(47)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall ipc">
-              <td><code>56&ndash;69</code></td><td>Touch &amp; YamGraph IPC</td>
-              <td><code>SYS_TOUCH_*</code>(56&ndash;58), <code>SYS_CHANNEL_SEND</code>(60), <code>SYS_CHANNEL_RECV</code>(61), <code>SYS_CHANNEL_LOOKUP</code>(62), <code>SYS_CLIPBOARD_*</code>(63&ndash;64), <code>SYS_INSTALLER_*</code>(65&ndash;66), <code>SYS_OS_INFO</code>(67), <code>SYS_APP_REGISTER</code>(68), <code>SYS_APP_QUERY</code>(69)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall net fs">
-              <td><code>70&ndash;86</code></td><td>Sockets &amp; *at VFS</td>
-              <td><code>SYS_SOCKET</code>(70), <code>SYS_BIND</code>(71), <code>SYS_CONNECT</code>(72), <code>SYS_LISTEN</code>(73), <code>SYS_ACCEPT</code>(74), <code>SYS_SENDTO</code>(75), <code>SYS_RECVFROM</code>(76), <code>SYS_SPAWN</code>(77), <code>SYS_STAT</code>(78), <code>SYS_FSTAT</code>(79), <code>SYS_FTRUNCATE</code>(80), <code>SYS_RENAME</code>(81), <code>SYS_OPENAT</code>(82), <code>SYS_FSTATAT</code>(83), <code>SYS_MKDIRAT</code>(84), <code>SYS_UNLINKAT</code>(85), <code>SYS_RENAMEAT</code>(86)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall threads signals exec">
-              <td><code>87&ndash;103</code></td><td>Threads, Signals &amp; Security</td>
-              <td><code>SYS_THREAD_CREATE</code>(87), <code>SYS_THREAD_EXIT</code>(88), <code>SYS_SIGACTION</code>(89), <code>SYS_SIGPROCMASK</code>(90), <code>SYS_SIGRETURN</code>(91), <code>SYS_SELECT</code>(92), <code>SYS_FCNTL</code>(93), <code>SYS_EXECVE</code>(94), <code>SYS_EXIT_GROUP</code>(95), <code>SYS_SET_ROBUST_LIST</code>(96), <code>SYS_SIGALTSTACK</code>(97), <code>SYS_GETRLIMIT</code>(98), <code>SYS_SETRLIMIT</code>(99), <code>SYS_ARCH_PRCTL</code>(100), <code>SYS_CHANNEL_CREATE</code>(101), <code>SYS_KEYRING_VERIFY</code>(102), <code>SYS_JIT_CAP</code>(103)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall mem cgroup yamfs">
-              <td><code>104&ndash;122</code></td><td>Cloud RAM, PSI &amp; YamFS</td>
-              <td><code>SYS_MEM_INFO</code>(104), <code>SYS_MEM_RECLAIM</code>(105), <code>SYS_MADVISE</code>(106), <code>SYS_CGROUP_CTL</code>(107), <code>SYS_MEM_PRESSURE</code>(108), <code>SYS_SYMLINK</code>(109), <code>SYS_READLINK</code>(110), <code>SYS_LINK</code>(111), <code>SYS_CHMOD</code>(112), <code>SYS_CHOWN</code>(113), <code>SYS_FSYNC</code>(114), <code>SYS_FDATASYNC</code>(115), <code>SYS_FLOCK</code>(116), <code>SYS_LSTAT</code>(117), <code>SYS_SETXATTR</code>..<code>SYS_REMOVEXATTR</code>(118&ndash;121), <code>SYS_YAMFS_CTL</code>(122)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall net epoll yamring yfw">
-              <td><code>123&ndash;137</code></td><td>Epoll, YamRing &amp; YamFilter</td>
-              <td><code>SYS_SETSOCKOPT</code>(123), <code>SYS_GETSOCKOPT</code>(124), <code>SYS_SHUTDOWN</code>(125), <code>SYS_GETSOCKNAME</code>(126), <code>SYS_GETPEERNAME</code>(127), <code>SYS_ACCEPT4</code>(128), <code>SYS_EPOLL_CREATE1</code>(129), <code>SYS_EPOLL_CTL</code>(130), <code>SYS_EPOLL_WAIT</code>(131), <code>SYS_YAMRING_SETUP</code>(132), <code>SYS_YAMRING_ENTER</code>(133), <code>SYS_YAMRING_CTL</code>(134), <code>SYS_SENDFILE</code>(135), <code>SYS_NET_CTL</code>(136), <code>SYS_YFW_CTL</code>(137)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall cap audit shm ns boot">
-              <td><code>138&ndash;151</code></td><td>Zero-Trust, SHM &amp; Cloud Ops</td>
-              <td><code>SYS_CAP_CTL</code>(138), <code>SYS_GETUID</code>(139), <code>SYS_SETUID</code>(140), <code>SYS_AUDIT_LOG</code>(141), <code>SYS_SOCKETPAIR</code>(142), <code>SYS_SENDMSG</code>(143), <code>SYS_RECVMSG</code>(144), <code>SYS_SHM_CTL</code>(145), <code>SYS_NS_CTL</code>(146), <code>SYS_PREAD64</code>(147), <code>SYS_PWRITE64</code>(148), <code>SYS_MSYNC</code>(149), <code>SYS_UNAME</code>(150), <code>SYS_BOOT_CTL</code>(151)</td>
-            </tr>
-            <tr class="filterable" data-tags="syscall ioctl pty inotify pidfd seccomp tpm swap ext4 installer metrics guest vmware">
-              <td><code>152&ndash;169</code></td><td>POSIX, Security, Hardware, Guest &amp; Installer Control</td>
-              <td><code>SYS_FB_CTL</code>(152), <code>SYS_IOCTL</code>(153), <code>SYS_PTY_CTL</code>(154), <code>SYS_INOTIFY_CTL</code>(155), <code>SYS_PIDFD_CTL</code>(156), <code>SYS_PERSONALITY</code>(157), <code>SYS_JOB_CTL</code>(158), <code>SYS_SECCOMP_CTL</code>(159), <code>SYS_KEYRING_CTL</code>(160), <code>SYS_TPM_CTL</code>(161), <code>SYS_SWAP_CTL</code>(162), <code>SYS_BUS_CTL</code>(163), <code>SYS_ACPI_CTL</code>(164), <code>SYS_EXT4_CTL</code>(165), <code>SYS_METRICS_CTL</code>(166), <code>SYS_INSTALLER_CTL</code>(168), <code>SYS_GUEST_CTL</code>(169)</td>
-            </tr>
+            <tr class="filterable" data-tags="syscall vfs memory"><td><code>1&ndash;19</code></td><td>Core Process, I/O &amp; VM</td><td><code>WRITE</code>(1), <code>EXIT</code>(2), <code>GETPID</code>(3), <code>YIELD</code>(4), <code>SLEEPMS</code>(5), <code>OPEN</code>(6), <code>CLOSE</code>(7), <code>READ</code>(8), <code>WRITE_FD</code>(9), <code>MMAP</code>(10), <code>MUNMAP</code>(11), <code>PIPE</code>(12), <code>POLL</code>(13), <code>FORK</code>(14), <code>WAITPID</code>(15), <code>BRK</code>(16), <code>MPROTECT</code>(17), <code>CLOCK_GETTIME</code>(18), <code>GETRUSAGE</code>(19)</td></tr>
+            <tr class="filterable" data-tags="syscall fs dir"><td><code>24&ndash;29</code></td><td>VFS Directory Ops</td><td><code>LSEEK</code>(24), <code>MKDIR</code>(25), <code>UNLINK</code>(26), <code>READDIR</code>(27), <code>CHDIR</code>(28), <code>GETCWD</code>(29)</td></tr>
+            <tr class="filterable" data-tags="syscall driver io mmio irq pci"><td><code>30&ndash;34</code></td><td>Privileged Driver I/O</td><td><code>IOPORT_READ</code>(30), <code>IOPORT_WRITE</code>(31), <code>IRQ_SUBSCRIBE</code>(32), <code>MAP_MMIO</code>(33), <code>PCI_CONFIG_READ</code>(34) &mdash; YamGraph-gated</td></tr>
+            <tr class="filterable" data-tags="syscall sched futex"><td><code>40&ndash;47</code></td><td>Scheduling &amp; Futex</td><td><code>SCHED_SETAFFINITY</code>(40), <code>SCHED_GETAFFINITY</code>(41), <code>FUTEX</code>(42), <code>KILL</code>(43), <code>GETPPID</code>(44), <code>DUP</code>(45), <code>DUP2</code>(46), <code>SCHED_INFO</code>(47)</td></tr>
+            <tr class="filterable" data-tags="syscall ipc yamgraph"><td><code>56&ndash;69</code></td><td>Input &amp; YamGraph IPC</td><td><code>TOUCH_*</code>(56&ndash;58), <code>CHANNEL_SEND</code>(60), <code>CHANNEL_RECV</code>(61), <code>CHANNEL_LOOKUP</code>(62), <code>CLIPBOARD_*</code>(63&ndash;64), <code>INSTALLER_*</code>(65&ndash;66), <code>OS_INFO</code>(67), <code>APP_REGISTER</code>(68), <code>APP_QUERY</code>(69)</td></tr>
+            <tr class="filterable" data-tags="syscall net fs at"><td><code>70&ndash;86</code></td><td>Sockets &amp; <code>*at</code> VFS</td><td><code>SOCKET</code>(70), <code>BIND</code>(71), <code>CONNECT</code>(72), <code>LISTEN</code>(73), <code>ACCEPT</code>(74), <code>SENDTO</code>(75), <code>RECVFROM</code>(76), <code>SPAWN</code>(77), <code>STAT</code>(78), <code>FSTAT</code>(79), <code>FTRUNCATE</code>(80), <code>RENAME</code>(81), <code>OPENAT</code>(82), <code>FSTATAT</code>(83), <code>MKDIRAT</code>(84), <code>UNLINKAT</code>(85), <code>RENAMEAT</code>(86)</td></tr>
+            <tr class="filterable" data-tags="syscall threads signals exec"><td><code>87&ndash;103</code></td><td>Threads, Signals &amp; Exec</td><td><code>THREAD_CREATE</code>(87), <code>THREAD_EXIT</code>(88), <code>SIGACTION</code>(89), <code>SIGPROCMASK</code>(90), <code>SIGRETURN</code>(91), <code>SELECT</code>(92), <code>FCNTL</code>(93), <code>EXECVE</code>(94), <code>EXIT_GROUP</code>(95), <code>SET_ROBUST_LIST</code>(96), <code>SIGALTSTACK</code>(97), <code>GETRLIMIT</code>(98), <code>SETRLIMIT</code>(99), <code>ARCH_PRCTL</code>(100), <code>CHANNEL_CREATE</code>(101), <code>KEYRING_VERIFY</code>(102), <code>JIT_CAP</code>(103)</td></tr>
+            <tr class="filterable" data-tags="syscall ram cgroup yamfs"><td><code>104&ndash;122</code></td><td>Memory, PSI &amp; YamFS</td><td><code>MEM_INFO</code>(104), <code>MEM_RECLAIM</code>(105), <code>MADVISE</code>(106), <code>CGROUP_CTL</code>(107), <code>MEM_PRESSURE</code>(108), <code>SYMLINK</code>(109), <code>READLINK</code>(110), <code>LINK</code>(111), <code>CHMOD</code>(112), <code>CHOWN</code>(113), <code>FSYNC</code>(114), <code>FDATASYNC</code>(115), <code>FLOCK</code>(116), <code>LSTAT</code>(117), <code>SETXATTR..REMOVEXATTR</code>(118&ndash;121), <code>YAMFS_CTL</code>(122)</td></tr>
+            <tr class="filterable" data-tags="syscall epoll yamring yfw net"><td><code>123&ndash;137</code></td><td>Epoll, YamRing &amp; YamFilter</td><td><code>SETSOCKOPT</code>(123), <code>GETSOCKOPT</code>(124), <code>SHUTDOWN</code>(125), <code>GETSOCKNAME</code>(126), <code>GETPEERNAME</code>(127), <code>ACCEPT4</code>(128), <code>EPOLL_CREATE1</code>(129), <code>EPOLL_CTL</code>(130), <code>EPOLL_WAIT</code>(131), <code>YAMRING_SETUP</code>(132), <code>YAMRING_ENTER</code>(133), <code>YAMRING_CTL</code>(134), <code>SENDFILE</code>(135), <code>NET_CTL</code>(136), <code>YFW_CTL</code>(137)</td></tr>
+            <tr class="filterable" data-tags="syscall cap audit shm ns boot"><td><code>138&ndash;151</code></td><td>Zero-Trust, SHM &amp; Cloud Ops</td><td><code>CAP_CTL</code>(138), <code>GETUID</code>(139), <code>SETUID</code>(140), <code>AUDIT_LOG</code>(141), <code>SOCKETPAIR</code>(142), <code>SENDMSG</code>(143), <code>RECVMSG</code>(144), <code>SHM_CTL</code>(145), <code>NS_CTL</code>(146), <code>PREAD64</code>(147), <code>PWRITE64</code>(148), <code>MSYNC</code>(149), <code>UNAME</code>(150), <code>BOOT_CTL</code>(151)</td></tr>
+            <tr class="filterable" data-tags="syscall pty inotify pidfd seccomp tpm swap ext4 metrics"><td><code>152&ndash;169</code></td><td>POSIX, HW, Guest &amp; Sec</td><td><code>FB_CTL</code>(152), <code>IOCTL</code>(153), <code>PTY_CTL</code>(154), <code>INOTIFY_CTL</code>(155), <code>PIDFD_CTL</code>(156), <code>PERSONALITY</code>(157), <code>JOB_CTL</code>(158), <code>SECCOMP_CTL</code>(159), <code>KEYRING_CTL</code>(160), <code>TPM_CTL</code>(161), <code>SWAP_CTL</code>(162), <code>BUS_CTL</code>(163), <code>ACPI_CTL</code>(164), <code>EXT4_CTL</code>(165), <code>METRICS_CTL</code>(166), <code>INSTALLER_CTL</code>(168), <code>GUEST_CTL</code>(169)</td></tr>
+            <tr class="filterable" data-tags="syscall clock statvfs utimensat mkfifo waitid copy_file_range splice"><td><code>170&ndash;176</code></td><td>Time, VFS &amp; POSIX Ext</td><td><code>CLOCK_SETTIME</code>(170), <code>STATVFS</code>(171), <code>UTIMENSAT</code>(172), <code>MKFIFO</code>(173), <code>WAITID</code>(174), <code>COPY_FILE_RANGE</code>(175), <code>SPLICE</code>(176)</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- 6. REFERENCE: TELEMETRY & USERLAND                                -->
+    <!-- 7. /PROC & CORE BINARIES                                          -->
     <!-- ================================================================ -->
     <section id="sec-procfs">
-      <h2><span class="sec-num">6</span>Kernel Telemetry &amp; Core Userland</h2>
-      <p>Runtime state is exposed through a read-only <code>/proc</code> pseudo-filesystem, while operational tooling lives in Ring 3:</p>
+      <h2><span class="sec-num">7</span><code>/proc</code> Telemetry &amp; Core Ring-3 Binaries</h2>
       <div class="grid-2">
-        <div class="card filterable" data-tags="proc telemetry">
-          <div class="card-head"><span class="card-title"><code>/proc</code> Pseudo-Filesystem (Read-Only)</span></div>
+        <div class="card filterable" data-tags="proc telemetry procfs">
+          <div class="card-head"><span class="card-title">Live <code>/proc</code> Entries (<code>src/os/proc/procfs.c</code>)</span></div>
           <ul class="clean">
-            <li><code>/proc/version</code>, <code>/proc/uptime</code>, <code>/proc/loadavg</code>, <code>/proc/cpuinfo</code></li>
-            <li><code>/proc/meminfo</code> &mdash; buddy allocator, PCP, slab, page cache, <code>MadvFree</code>, <code>VmemmapUsed</code>, and OOM kills</li>
-            <li><code>/proc/procs</code>, <code>/proc/net</code>, <code>/proc/mounts</code></li>
-            <li><code>/proc/hypervisor</code>, <code>/proc/timer_stats</code> &mdash; per-CPU <code>NO_HZ</code> IRQs, halts, and suppressed ticks</li>
-            <li><code>/proc/entropy</code> &mdash; ChaCha20 CSPRNG health and <code>virtio-rng</code> / <code>RDRAND</code> / <code>RDSEED</code> bytes</li>
-            <li><code>/proc/pressure/cpu</code>, <code>/proc/pressure/memory</code>, <code>/proc/pressure/io</code></li>
-            <li><code>/proc/services</code> (state, PID, restarts, readiness), <code>/proc/metrics</code> (latency histograms and trace ring), <code>/proc/kstats</code></li>
+            <li><strong>System:</strong> <code>version</code>, <code>uptime</code>, <code>loadavg</code>, <code>cpuinfo</code>, <code>meminfo</code>, <code>procs</code>, <code>services</code>, <code>mounts</code>, <code>kstats</code>, <code>metrics</code></li>
+            <li><strong>Hardware / RAS:</strong> <code>hypervisor</code>, <code>timer_stats</code>, <code>bmc</code>, <code>ras</code>, <code>thermal</code>, <code>watchdog</code>, <code>storage_health</code>, <code>yamfs_pools</code></li>
+            <li><strong>Network &amp; pressure:</strong> <code>net</code>, <code>net_datapath</code>, <code>pressure/{cpu,memory,io}</code></li>
+            <li><strong>Security &amp; trust:</strong> <code>entropy</code>, <code>mac_policy</code>, <code>sec_hardening</code>, <code>audit_merkle</code></li>
           </ul>
         </div>
-        <div class="card filterable" data-tags="binaries services cli">
-          <div class="card-head"><span class="card-title">Key Ring-3 Services &amp; CLI Tools</span></div>
+        <div class="card filterable" data-tags="binaries daemons cli tools">
+          <div class="card-head"><span class="card-title">Key Ring-3 Daemons &amp; CLIs</span></div>
           <ul class="clean">
-            <li><strong>Supervision and cloud:</strong> <code>/sbin/yamd</code>, <code>/bin/yamctl</code>, <code>/bin/ypkg3</code>, <code>/bin/cloud-init</code>, <code>/bin/ysh</code>, <code>/bin/yamlog</code></li>
-            <li><strong>Web and database:</strong> <code>/bin/yamweb</code>, <code>/bin/yamwebctl</code>, <code>/bin/yamweb-app</code>, <code>/bin/ysbased</code>, <code>/bin/yamdbctl</code></li>
-            <li><strong>Security and networking:</strong> <code>/bin/authd</code>, <code>/bin/yamssh</code>, <code>/bin/mtls-admin</code>, <code>/bin/yfw</code>, <code>/bin/yaudit</code></li>
-            <li><strong>Storage and certification:</strong> <code>/bin/yamfsctl</code>, <code>/bin/yam-fuzz</code>, <code>/bin/cloud-soak</code></li>
-            <li><strong>Install and hardware probes:</strong> <code>/bin/yaminstall</code> (<code>--tui</code>, <code>--answer</code>, <code>--print-plan</code>), <code>/bin/hcl-probe</code></li>
+            <li><strong>Control plane:</strong> <code>/sbin/yamd</code>, <code>/bin/yamstackd</code>, <code>/bin/yamfleetd</code>, <code>/bin/yamclusterd</code>, <code>/bin/yamobsd</code>, <code>/bin/yampod-sched</code></li>
+            <li><strong>Web &amp; DB:</strong> <code>/bin/yamweb</code>, <code>/bin/yamwebctl</code>, <code>/bin/yamweb-app</code>, <code>/bin/spid3rwebd</code>, <code>/bin/ysbased</code>, <code>/bin/yamdbctl</code></li>
+            <li><strong>Net &amp; security:</strong> <code>/bin/authd</code>, <code>/bin/yamssh</code>, <code>/bin/mtls-admin</code>, <code>/bin/tls-worker</code>, <code>/bin/yamrouted</code>, <code>/bin/yamdnsd</code>, <code>/bin/yamattestd</code>, <code>/bin/yamntpd</code>, <code>/bin/yfw</code>, <code>/bin/yaudit</code>, <code>/bin/yamtunnel</code></li>
+            <li><strong>Ops &amp; dev CLI:</strong> <code>/bin/yamctl</code>, <code>/bin/ypkg3</code>, <code>/bin/yamfsctl</code>, <code>/bin/yaminstall</code>, <code>/bin/cloud-init</code>, <code>/bin/ysh</code>, <code>/bin/yamlog</code>, <code>/bin/yamgit</code> (<code>git</code>), <code>/bin/yamssh-cli</code> (<code>ssh</code>/<code>sftp</code>/<code>scp</code>), <code>/bin/yamcurl</code> (<code>curl</code>), <code>/bin/yamtar</code> (<code>tar</code>), <code>/bin/yamedit</code> (<code>edit</code>), <code>/bin/yamutils</code></li>
           </ul>
         </div>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- 7. REFERENCE: DOC INDEX                                           -->
+    <!-- 8. VERIFICATION & CI GATES                                        -->
     <!-- ================================================================ -->
-    <section id="sec-more-docs">
-      <h2><span class="sec-num">7</span>Subsystem Documentation Index</h2>
-      <p>Deep-dive notes for each subsystem live alongside this page in <code>docs/</code>, organized by topic:</p>
+    <section id="sec-gates">
+      <h2><span class="sec-num">8</span>Verification &amp; CI Gates</h2>
+      <p>Every target uses strict exit propagation (zero <code>|| true</code> masking) and emits JSON + JUnit XML reports in <code>build/</code>. Run targets individually or via <code>make verify-all</code> (<code>tools/ci/run_gates.py</code>).</p>
+      <div class="table-wrap">
+        <table>
+          <colgroup><col class="col-md"><col class="col-sm"><col></colgroup>
+          <thead><tr><th>Makefile Target</th><th>Category</th><th>What It Verifies</th></tr></thead>
+          <tbody>
+            <tr class="filterable" data-tags="gate static contracts abi secrets vendor analyze"><td><code>check-contracts</code>, <code>check-abi</code>, <code>check-secrets</code>, <code>check-vendor-lock</code>, <code>analyze</code></td><td>Static / CI</td><td>Version parity, syscall ABI 0&ndash;176, service DAG, zero Ring-0 TLS, append-only LTS ABI lock, 0 leaked private keys, pinned vendor SHA-256 trees, GCC <code>-fanalyzer</code>, inline-asm audit.</td></tr>
+            <tr class="filterable" data-tags="gate boot posix runtime smp memory hw"><td><code>verify-log</code>, <code>verify-posix</code>, <code>verify-runtime</code>, <code>verify-smp</code>, <code>verify-memory</code>, <code>verify-reclaim</code>, <code>verify-storage</code>, <code>verify-hw</code></td><td>Core OS</td><td>Boot manifest (<code>15/18</code> services), PTY/<code>inotify</code>/<code>pidfd</code>/<code>dlopen</code>/Linux ABI, clock drift, SMP/FD/TLB stress, sparse 64G RAM, YamGC 3.0, CoW <code>YamFS</code> crash gate, zram/ext4/AHCI/xHCI hotplug.</td></tr>
+            <tr class="filterable" data-tags="gate net carrier dnssec tls"><td><code>verify-net</code>, <code>verify-net-scale</code>, <code>verify-carrier</code>, <code>verify-dnssec</code>, <code>verify-tls</code>, <code>verify-tls-virtio</code></td><td>Networking</td><td>MQ VirtIO/ENA/gVNIC, 100k epoll, IPv6/VLAN/WireGuard/BBRv2/QUIC/NUMA/LA57, BGP/RPKI/OSPF/BFD + <code>YamFilter</code> 1M, DNSSEC/DoT/DoH, TLS 1.3 via Ring-3 <code>tls-worker</code>.</td></tr>
+            <tr class="filterable" data-tags="gate security pqc hsm attestation sanitizers"><td><code>verify-sec-baseline</code>, <code>verify-security</code>, <code>verify-pqc-hsm</code>, <code>verify-attestation</code>, <code>verify-sanitizers</code>, <code>verify-fuzz</code></td><td>Security</td><td>Seccomp/cap defaults, OVMF Secure Boot + <code>swtpm</code> TPM 2.0, hybrid ML-KEM-768 / dual ML-DSA-65 + 3-of-5 quorum, remote attestation quarantine, UBSAN+KASAN-lite fuzz, corpus fuzz.</td></tr>
+            <tr class="filterable" data-tags="gate storage ha cluster geo dr"><td><code>verify-storage-ha</code>, <code>verify-cluster</code>, <code>verify-geo-dr</code>, <code>verify-hcl</code>, <code>verify-ras</code>, <code>verify-storage-hba</code></td><td>Storage &amp; HW</td><td>4-disk RAID-Z2 bit-rot scrub + hot spare + WORM + <code>YAMSEND1</code>, 5-node Raft + Redfish STONITH + PR fencing, dual-VM Geo-DR failover, NIC HCL, MCE/EDAC/IPMI/WDT, NVMe/SAS/RAID.</td></tr>
+            <tr class="filterable" data-tags="gate fleet airgap repro sso git updates"><td><code>verify-fleet-scale</code>, <code>verify-airgap</code>, <code>verify-repro-sso</code>, <code>verify-git-updates</code>, <code>verify-spid3rweb</code>, <code>verify-tunnel</code></td><td>Fleet &amp; Supply Chain</td><td>1,024-node mTLS relays + canary rollback, offline <code>-nic none</code> bundle &amp; answer file, 2-host SLSA v1.0 L3 + SSO/FIDO2/PKI/LDAPS/SSH-cert, direct signed <code>git pull</code>/<code>bundle</code>, <code>YamTunnel</code>.</td></tr>
+            <tr class="filterable" data-tags="gate rbac kdump siem yampods admin ui shell"><td><code>verify-rbac-governance</code>, <code>verify-kdump-siem</code>, <code>verify-yampods-multinode</code>, <code>verify-abi-compat</code>, <code>verify-admin</code>, <code>verify-ui-shell</code></td><td>Platform &amp; UI</td><td>6-role RBAC + four-eyes Ed25519 approvals, OpenMetrics/Prom/OTLP/redaction/mTLS SIEM replay + <code>kdump</code> symbolication, multi-node <code>YamPods</code> + 4 policy presets, Admin SPA (66 checks), UI shell (98 checks).</td></tr>
+            <tr class="filterable" data-tags="gate soak chaos readiness arch web scale"><td><code>verify-soak</code>, <code>soak-72h</code>, <code>verify-chaos-matrix</code>, <code>verify-rollout-readiness</code>, <code>verify-web-scale</code>, <code>verify-arch</code>, <code>verify-cloud-publish</code>, <code>verify-installer</code></td><td>Release &amp; Scale</td><td>Bounded 20s / bare-metal 72h drift soak, 8-scenario chaos matrix, compliance/SBOM readiness (29/29), HTTP scale harness, AArch64 + RISC-V 64 parity (46/46), signed cloud publication, disk installer.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- 9. SUBSYSTEM DOCS INDEX                                           -->
+    <!-- ================================================================ -->
+    <section id="sec-docs">
+      <h2><span class="sec-num">9</span>Subsystem Documentation Index</h2>
       <div class="grid-3">
         <div class="card">
-          <div class="card-head"><span class="card-title">Core OS &amp; Architecture</span></div>
+          <div class="card-head"><span class="card-title">Core OS &amp; Apps</span></div>
           <ul class="clean">
-            <li><a href="../README.md"><code>README.md</code></a> &mdash; documentation map and honesty conventions</li>
-            <li><a href="../architecture.md"><code>architecture.md</code></a> and <a href="../assets/svg/architecture.svg"><code>assets/svg/architecture.svg</code></a> &mdash; layers and boot sequence</li>
-            <li><a href="../boot-and-cpu.md"><code>boot-and-cpu.md</code></a>, <a href="../acpi.md"><code>acpi.md</code></a>, <a href="../memory.md"><code>memory.md</code></a>, <a href="../scheduler.md"><code>scheduler.md</code></a></li>
-            <li><a href="../filesystem.md"><code>filesystem.md</code></a>, <a href="../networking.md"><code>networking.md</code></a>, <a href="../tls.md"><code>tls.md</code></a>, <a href="../drivers.md"><code>drivers.md</code></a></li>
-            <li><a href="../yamgraph.md"><code>yamgraph.md</code></a>, <a href="../shell.md"><code>shell.md</code></a>, <a href="../services.md"><code>services.md</code></a>, <a href="../ypkg.md"><code>ypkg.md</code></a></li>
-          </ul>
-        </div>
-        <div class="card">
-          <div class="card-head"><span class="card-title">Subsystem Architecture Notes</span></div>
-          <ul class="clean">
+            <li><a href="../README.md"><code>README.md</code></a> &middot; <a href="../architecture.md"><code>architecture.md</code></a></li>
+            <li><a href="../build.md"><code>build.md</code></a> &middot; <a href="../boot-and-cpu.md"><code>boot-and-cpu.md</code></a></li>
+            <li><a href="../memory.md"><code>memory.md</code></a> &middot; <a href="../cloud-ram.md"><code>cloud-ram.md</code></a></li>
+            <li><a href="../scheduler.md"><code>scheduler.md</code></a> &middot; <a href="../yamgraph.md"><code>yamgraph.md</code></a></li>
             <li><a href="../spid3r-pal.md"><code>spid3r-pal.md</code></a> &middot; <a href="../selfhost-jit.md"><code>selfhost-jit.md</code></a></li>
-            <li><a href="../cloud-ram.md"><code>cloud-ram.md</code></a> &middot; <a href="../yamgc-overload.md"><code>yamgc-overload.md</code></a></li>
-            <li><a href="../cloud-storage-yamfs.md"><code>cloud-storage-yamfs.md</code></a> &middot; <a href="../cloud-networking.md"><code>cloud-networking.md</code></a></li>
-            <li><a href="../zero-trust.md"><code>zero-trust.md</code></a> &middot; <a href="../yamweb-databases.md"><code>yamweb-databases.md</code></a></li>
-            <li><a href="../cloud-ops-yampods.md"><code>cloud-ops-yampods.md</code></a> &middot; <a href="../cloud-certification-lts.md"><code>cloud-certification-lts.md</code></a></li>
+            <li><a href="../yamweb-databases.md"><code>yamweb-databases.md</code></a> &middot; <a href="../spid3rweb.md"><code>spid3rweb.md</code></a></li>
+            <li><a href="../shell.md"><code>shell.md</code></a> &middot; <a href="../services.md"><code>services.md</code></a> &middot; <a href="../ypkg.md"><code>ypkg.md</code></a></li>
           </ul>
         </div>
         <div class="card">
-          <div class="card-head"><span class="card-title">Verification, Tooling &amp; Planning</span></div>
+          <div class="card-head"><span class="card-title">Infra, Security &amp; Ops</span></div>
           <ul class="clean">
-            <li><a href="../known-issues.md"><code>known-issues.md</code></a> &amp; <a href="../roadmap.md"><code>roadmap.md</code></a></li>
-            <li><a href="../build.md"><code>build.md</code></a> &amp; <a href="../probes.md"><code>probes.md</code></a></li>
-            <li><a href="../hcl.md"><code>hcl.md</code></a> &middot; <a href="../stub-contract.md"><code>stub-contract.md</code></a></li>
+            <li><a href="../carrier-networking.md"><code>carrier-networking.md</code></a> &middot; <a href="../networking.md"><code>networking.md</code></a></li>
+            <li><a href="../security-crypto.md"><code>security-crypto.md</code></a> &middot; <a href="../zero-trust.md"><code>zero-trust.md</code></a></li>
+            <li><a href="../enterprise-storage-dr.md"><code>enterprise-storage-dr.md</code></a> &middot; <a href="../cloud-storage-yamfs.md"><code>cloud-storage-yamfs.md</code></a></li>
+            <li><a href="../fleet-gitops-ota.md"><code>fleet-gitops-ota.md</code></a> &middot; <a href="../observability-soc-governance.md"><code>observability-soc-governance.md</code></a></li>
+            <li><a href="../multi-arch.md"><code>multi-arch.md</code></a> &middot; <a href="../abi-lts-contract.md"><code>abi-lts-contract.md</code></a></li>
+            <li><a href="../yamtunnel.md"><code>yamtunnel.md</code></a> &middot; <a href="../docker.md"><code>docker.md</code></a> &middot; <a href="../vmware.md"><code>vmware.md</code></a></li>
+          </ul>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title">Assurance, Training &amp; Status</span></div>
+          <ul class="clean">
+            <li><a href="../known-issues.md"><code>known-issues.md</code></a> (read first!)</li>
+            <li><a href="../stub-contract.md"><code>stub-contract.md</code></a> &middot; <a href="../hcl.md"><code>hcl.md</code></a> &middot; <a href="../hcl-certification.md"><code>hcl-certification.md</code></a></li>
+            <li><a href="../compliance/README.md"><code>compliance/README.md</code></a> (ISO 27001, NIST 800-53, CC EAL4+)</li>
+            <li><a href="../rollout/production-rollout-plan.md"><code>rollout/production-rollout-plan.md</code></a></li>
+            <li><a href="../curriculum/README.md"><code>curriculum/README.md</code></a> (manuals, labs, DR tabletop)</li>
+            <li><a href="../security/README.md"><code>security/README.md</code></a> &middot; <a href="../security/cvd-policy.md"><code>security/cvd-policy.md</code></a></li>
+            <li><a href="../probes.md"><code>probes.md</code></a> &middot; <a href="../first-run.md"><code>first-run.md</code></a></li>
           </ul>
         </div>
       </div>
     </section>
 
     <!-- ================================================================ -->
-    <!-- 8. BOUNDARIES                                                     -->
+    <!-- 10. BOUNDARIES & CAVEATS                                          -->
     <!-- ================================================================ -->
-    <section id="sec-cannot-do">
-      <h2><span class="sec-num">8</span>Unsupported, Partial &amp; Deferred Features</h2>
-      <div class="callout no">
-        <span class="callout-title">Scope boundary in YamOS 1.1.0</span>
-        YamOS is deliberately headless and server-focused: there is no desktop compositor, no full glibc binary compatibility, and no audio or full ACPICA evaluator. Stubbed and fake paths (unimplemented AI accelerator ops <code>50..55</code>, retired Wayland syscalls <code>20..23</code>, and placeholder drivers that reported false success) were deleted rather than left in place. Features previously deferred &mdash; swap/zram/MGLRU, AHCI/xHCI/I2C/SPI/GPIO, bounded ACPI AML, <code>ext4</code>/RAID-Z pools, IPv6/VLAN/WireGuard/BBRv2/QUIC, LA57/NUMA, and the <code>igb</code> NIC baseline &mdash; are now implemented and documented in Section 4.
-      </div>
+    <section id="sec-boundaries">
+      <h2><span class="sec-num">10</span>Explicit Boundaries &amp; Current Caveats</h2>
+      <p>Keep these honest engineering limits in mind when developing or evaluating deployments. Tracked in full inside <a href="../known-issues.md"><code>docs/known-issues.md</code></a>.</p>
       <div class="table-wrap">
         <table>
           <colgroup><col class="col-md"><col class="col-status"><col></colgroup>
-          <thead><tr><th>Area</th><th>Status</th><th>Boundary in 1.1.0</th></tr></thead>
+          <thead><tr><th>Area</th><th>Status</th><th>Detail</th></tr></thead>
           <tbody>
-            <tr class="filterable" data-tags="gui desktop wayland">
-              <td><strong>Desktop GUI &amp; Compositor</strong></td>
-              <td><span class="badge badge-no">NOT SUPPORTED</span></td>
-              <td>Wayland / desktop compositor syscalls (<code>20..23</code>) are permanently retired. YamOS is headless and server-console first: framebuffer VTTY, COM1, and SSH/TLS.</td>
-            </tr>
-            <tr class="filterable" data-tags="linux ubuntu abi compat glibc">
-              <td><strong>Arbitrary Linux / Ubuntu ELFs</strong></td>
-              <td><span class="badge badge-warn">OPT-IN SUBSET</span></td>
-              <td>The opt-in <code>ABI_PERSONALITY_LINUX</code> translation layer runs curated static Linux x86_64 ELFs detected via <code>ELFOSABI_LINUX</code> / <code>.note.ABI-tag</code>, covering core syscalls (read/write/openat/stat/uname/brk/mmap/exit/wait4/getrandom, and others). Full glibc compatibility is not supported, and arbitrary dynamically linked glibc binaries do not run.</td>
-            </tr>
-            <tr class="filterable" data-tags="nic baremetal rack igb 10gbe 25gbe 100gbe">
-              <td><strong>Bare-Metal 10/25/100GbE NICs (beyond <code>igb</code>)</strong></td>
-              <td><span class="badge badge-warn">BASELINE ONLY</span></td>
-              <td>Intel <code>igb</code> (82576) is the implemented server-NIC baseline with a live HCL probe and versioned <a href="../hcl.md"><code>docs/hcl.md</code></a> (<code>make verify-hcl</code>). Higher-tier parts &mdash; <code>igc</code>, <code>ixgbe</code>, <code>i40e</code>, <code>ice</code>, Realtek <code>r8169</code> &mdash; remain deferred to v1.2+. Cloud and hypervisor NICs (VirtIO-net, ENA, gVNIC, e1000) are supported.</td>
-            </tr>
-            <tr class="filterable" data-tags="arch arm64 riscv wasm">
-              <td><strong>ARM64 / RISC-V 64 Ports &amp; Wasm Edge Workers</strong></td>
-              <td><span class="badge badge-warn">BOOTSTRAP PORTS</span></td>
-              <td><code>aarch64</code> and <code>riscv64</code> QEMU <code>virt</code> bootstrap kernels (DTB, 4-level 4 KiB MMU / Sv39, GICv3 + generic timer / SBI timer at 100 Hz, serial shell, PSCI/SBI poweroff) are implemented behind the arch HAL boundary and verified by <code>make verify-arch</code>. Full kernel services, filesystems, networking, and userland remain <code>x86_64</code>-only, and no sandboxed <code>spid3r.wasm</code> edge worker runtime exists yet.</td>
-            </tr>
-            <tr class="filterable" data-tags="acpi aml audio sound">
-              <td><strong>Full ACPICA AML Evaluator &amp; Audio Stack</strong></td>
-              <td><span class="badge badge-no">NOT IMPLEMENTED</span></td>
-              <td>Poweroff uses MADT plus FADT <code>PM1a_CNT_BLK</code> / DSDT S5 scan, and a bounded AML interpreter (<code>src/arch/x86_64/acpi_power.c</code>, with a step budget) covers thermal zones, battery, and the power button. It is not a full ACPICA evaluator, and no audio/sound subsystem exists.</td>
-            </tr>
+            <tr class="filterable" data-tags="gui desktop wayland audio"><td><strong>Desktop GUI &amp; Audio</strong></td><td><span class="badge badge-no">NOT SUPPORTED</span></td><td>Headless server OS only (framebuffer VTTY, COM1, SSH/TLS, web Admin UI). Wayland syscalls (<code>20&ndash;23</code>) are retired; no audio stack exists.</td></tr>
+            <tr class="filterable" data-tags="linux glibc compat abi"><td><strong>Arbitrary Linux / glibc ELFs</strong></td><td><span class="badge badge-warn">OPT-IN SUBSET</span></td><td>Curated static Linux x86_64 ELFs run under <code>ABI_PERSONALITY_LINUX</code>; arbitrary dynamically linked glibc binaries are not supported.</td></tr>
+            <tr class="filterable" data-tags="tcg kvm bare metal soak rps"><td><strong>QEMU TCG vs. Bare Metal</strong></td><td><span class="badge badge-warn">ENV SCOPE</span></td><td>CI runs under QEMU TCG (bounded 20s soak, ~20.5 RPS web baseline). <code>make soak-72h</code>, 10GbE+ DDoS floods, 50k+ RPS HTTP benchmarks, physical Xeon/EPYC/ARM64/RISC-V burn-in, and third-party audits require physical hardware outside CI.</td></tr>
+            <tr class="filterable" data-tags="spid3r multiarch daemons"><td><strong>Spid3r Multi-Arch Daemons</strong></td><td><span class="badge badge-warn">X86_64 ONLY</span></td><td>AArch64 and RISC-V 64 run full SMP/MMU/VirtIO/dynamic-ELF kernels in QEMU, but the Spid3r compiler currently targets <code>x86_64-unknown-yamos</code> only.</td></tr>
+            <tr class="filterable" data-tags="known issues smp memory mirror docker"><td><strong>Open Test Findings</strong></td><td><span class="badge badge-warn">TRACKED</span></td><td><code>verify-smp</code> (<code>smp8</code>) and <code>verify-memory</code> (step 8) can see background <code>yamstackd</code>/<code>yamtunnel</code> fork/PML4/page deltas (0 kernel task leak). <code>verify-docker</code> reports <code>13/14</code> (<code>local_yampods_crud</code> list step). 2-disk <code>mirror</code> pool scrub CRC32C follow-up is open (4-disk <code>raidz2</code> repairs cleanly).</td></tr>
+            <tr class="filterable" data-tags="keys signing kms secrets"><td><strong>Signing Keys</strong></td><td><span class="badge badge-warn">SECURITY</span></td><td>No private keys live in git (<code>make check-secrets</code> gates 744 files). Local builds use ephemeral keys under gitignored <code>build/keys/</code>; production builds require <code>YAMOS_SIGNING_SEED_ED25519</code>, <code>YAMOS_SIGNING_ECDSA_KEY</code>, or <code>YAMOS_KMS_DIR</code>.</td></tr>
           </tbody>
         </table>
-      </div>
-    </section>
-
-    <!-- ================================================================ -->
-    <!-- 9. CAVEATS                                                        -->
-    <!-- ================================================================ -->
-    <section id="sec-caveats">
-      <h2><span class="sec-num">9</span>CI, Hardware &amp; Production Caveats</h2>
-      <p>When evaluating test reports or the security posture of a deployment, keep the following constraints in mind. Full details are tracked in <a href="../known-issues.md"><code>docs/known-issues.md</code></a>.</p>
-      <div class="grid-2">
-        <div class="card filterable" data-tags="tcg kvm clock timer">
-          <div class="card-head"><span class="card-title">QEMU TCG vs. KVM / Bare Metal</span><span class="badge badge-warn">ENV SCOPE</span></div>
-          <p>Docker CI runs under QEMU TCG software emulation, which does not expose <code>CPUID.01H:ECX.tsc-deadline</code>, <code>RDRAND</code> (on <code>qemu64</code>), or <code>KVMKVMKVM</code>. CI therefore exercises <code>lapic-oneshot</code> + HPET <code>NO_HZ</code> and reports <code>~35&ndash;48 req/s</code> for <code>YamWeb</code> rolling reload. <code>IA32_TSC_DEADLINE</code>, <code>kvm-clock</code>, and bare-metal multi-GbE saturation compile cleanly and activate only on KVM or hardware advertising those CPUID leaves.</p>
-        </div>
-        <div class="card filterable" data-tags="soak cloud uefi ovmf">
-          <div class="card-head"><span class="card-title">Bounded CI Soak, Offline Cloud &amp; OVMF</span><span class="badge badge-warn">CI SCOPE</span></div>
-          <ul class="clean">
-            <li><code>make verify-lts</code> runs a bounded 8-second soak (<code>/bin/cloud-soak --soak-secs 8</code>); <code>make verify-soak</code> runs a bounded 20-second mixed-workload soak through the same RSS/slab/FD/p99 drift analyzer (<code>scripts/probes/network/soak_probe.py</code>, 11 checks); <code>make soak-24h</code> runs the full 86,400-second profile, which is not executed in CI.</li>
-            <li><code>make cloud-images</code> boots EC2, GCE, Proxmox, and KVM images locally in QEMU (NVMe / VirtIO-SCSI / VirtIO-Blk); <code>make verify-cloud-publish</code> checks Ed25519-signed <code>SHA256SUMS</code>, per-provider metadata, the dry-run upload plan, and tamper self-tests. Live <code>--upload</code> to AWS/GCE/Proxmox requires external cloud credentials and is never run in offline CI.</li>
-            <li><code>make verify-security</code> boots the PE/COFF-signed ISO under live OVMF Secure Boot firmware with an enrolled <code>PK</code>/<code>KEK</code>/<code>db</code> vars flash image (<code>scripts/signing/enroll_ovmf_vars.py</code>) and attaches <code>swtpm</code> TPM 2.0 to the main QEMU boot; artifact-level ESL/Authenticode rejection checks also run.</li>
-          </ul>
-        </div>
-        <div class="card filterable" data-tags="keys dev ypkg">
-          <div class="card-head"><span class="card-title">Development Signing Keys In-Tree</span><span class="badge badge-warn">SECURITY</span></div>
-          <p>No private signing key is committed: <code>tools/ci/scan_secrets.py</code> (<code>make check-secrets</code>) gates the tree, and <code>scripts/signing/ensure_signing_keys.py</code> resolves keys from the environment or KMS (<code>YAMOS_SIGNING_SEED_ED25519</code>, <code>YAMOS_SIGNING_ECDSA_KEY</code>, <code>YAMOS_KMS_DIR</code>) or materializes ephemeral development keys under gitignored <code>build/keys/</code>. Production deployments inject KMS-held keys out of tree.</p>
-        </div>
-        <div class="card filterable" data-tags="telnet httpd fat32">
-          <div class="card-head"><span class="card-title">FAT32 Minimum &amp; Legacy Console Ports</span><span class="badge badge-warn">CONFIG</span></div>
-          <ul class="clean">
-            <li>FatFs requires more than 65,525 clusters for FAT32, so the disk image must exceed 40 MiB (<code>32 MiB</code> is rejected).</li>
-            <li><code>httpd</code> on port <code>80</code> serves a plaintext read-only <code>/status</code> page; <code>telnetd</code> (port <code>2323</code>, no client-certificate auth) is disabled by default in <code>services.conf</code> in favor of <code>yamssh</code> (<code>:22</code>) and <code>mtls-admin</code> (<code>:8443</code>).</li>
-          </ul>
-        </div>
-        <div class="card filterable" data-tags="arch aarch64 riscv multiarch hal bootstrap">
-          <div class="card-head"><span class="card-title">Multi-Arch Ports Are Bootstrap Kernels</span><span class="badge badge-warn">SCOPE</span></div>
-          <p><code>src/arch/aarch64/</code> and <code>src/arch/riscv64/</code> are real bootable kernels for QEMU <code>virt</code> (device tree, MMU, interrupt controller, 100 Hz timer IRQ, serial shell, PSCI/SBI poweroff), verified by <code>make verify-arch</code>. They do not yet carry the scheduler, VFS/YamFS, networking, services, virtio drivers, SMP bring-up, or Ring-3 userland &mdash; those remain <code>x86_64</code>-only. The cross toolchains and <code>qemu-system-arm</code> / <code>qemu-system-misc</code> packages required for this gate are installed by the <code>Dockerfile</code>.</p>
-        </div>
       </div>
     </section>
 
     <footer class="doc-footer">
-      <span>YamOS 1.1.0 Developer Guide &middot; Source of truth: the source tree and automated verification gates.</span>
+      <span>YamOS 1.1.0 Developer Handbook &middot; Source of truth: this repository and its automated verification gates.</span>
       <a href="#top" id="backToTop">Back to top &uarr;</a>
     </footer>
   </main>
@@ -1133,7 +1161,6 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
     if (!themeBtn) return;
     themeBtn.textContent = effectiveTheme() === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme';
   }
-
   try {
     var saved = localStorage.getItem(THEME_KEY);
     if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
@@ -1149,6 +1176,34 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
     });
   }
 
+  // Copy-to-clipboard button for every code block
+  Array.prototype.slice.call(document.querySelectorAll('.copy-btn')).forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var pre = btn.parentElement ? btn.parentElement.querySelector('pre') : null;
+      if (!pre) return;
+      var text = pre.innerText || pre.textContent || '';
+      var done = function () {
+        btn.textContent = 'Copied';
+        btn.classList.add('copied');
+        setTimeout(function () { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 1500);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(done);
+      } else {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta);
+        done();
+      }
+    });
+  });
+
+  // Live filter across cards and table rows
   if (searchBox) {
     var items = Array.prototype.slice.call(document.querySelectorAll('.filterable'));
     searchBox.addEventListener('input', function () {
@@ -1159,17 +1214,15 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
       });
       if (noMatches) {
         var visible = items.filter(function (el) { return !el.classList.contains('hidden'); }).length;
-        noMatches.classList.toggle('hidden', q === '' || visible > 0);
+        noMatches.style.display = (q !== '' && visible === 0) ? 'block' : 'none';
         noMatches.textContent = 'No cards or rows match "' + searchBox.value.trim() + '".';
       }
     });
   }
 
-  // Highlight the active table-of-contents entry while scrolling.
+  // Highlight active TOC link on scroll
   var navLinks = Array.prototype.slice.call(document.querySelectorAll('aside.sidebar nav a[href^="#"]'));
-  var targets = navLinks
-    .map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); })
-    .filter(Boolean);
+  var targets = navLinks.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
   if ('IntersectionObserver' in window && targets.length) {
     var visible = new Set();
     var observer = new IntersectionObserver(function (entries) {
@@ -1178,9 +1231,7 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
         else visible.delete(e.target.id);
       });
       var active = null;
-      navLinks.forEach(function (a) {
-        if (visible.has(a.getAttribute('href').slice(1))) active = a;
-      });
+      navLinks.forEach(function (a) { if (visible.has(a.getAttribute('href').slice(1))) active = a; });
       if (!active) {
         var scrollY = window.scrollY + 80;
         targets.forEach(function (t) {
@@ -1197,7 +1248,6 @@ make verify-cloud-gate   # Installer + cloud publication + soak + NIC HCL + AArc
     targets.forEach(function (t) { observer.observe(t); });
   }
 
-  // Collapse the mobile table of contents after jumping to a section.
   navLinks.forEach(function (a) {
     a.addEventListener('click', function () {
       if (tocBody && window.innerWidth <= 900) tocBody.removeAttribute('open');

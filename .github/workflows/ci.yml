@@ -35,9 +35,10 @@ jobs:
       - name: GCC -fanalyzer & inline-asm audit
         run: make analyze
 
-      - name: Build YamOS PAL sysroot & bootable ISO
+      - name: Build YamOS PAL sysroot, YSBASE & bootable ISO
         run: |
           make sysroot-pal
+          bash scripts/build/build_ysbased_ci.sh
           make iso
 
       - name: Verify boot log & service manifest (QEMU)

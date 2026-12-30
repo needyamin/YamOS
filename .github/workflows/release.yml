@@ -86,9 +86,10 @@ jobs:
           make check-vendor-lock
           make analyze
 
-      - name: Build YamOS PAL sysroot & bootable ISO
+      - name: Build YamOS PAL sysroot, YSBASE & bootable ISO
         run: |
           make sysroot-pal
+          bash scripts/build/build_ysbased_ci.sh
           make iso
 
       - name: Run QEMU verification gates
@@ -142,8 +143,8 @@ jobs:
           - **Supply Chain:** Ed25519-signed SPDX 2.3 & CycloneDX 1.5 SBOMs + \`SHA256SUMS.txt\`
 
           ### Verified Gates Passed Before Release
-          - \`make check-contracts\` (version truth, syscall ABI 0..168, service manifest, stub contract, docs parity)
-          - \`make check-secrets\` & \`make check-vendor-lock\` (pinned Limine, mbedTLS 3.6.2, FatFs R0.16, SQLite 3.46.1)
+          - \`make check-contracts\` (version truth, syscall ABI 0..176, service manifest, stub contract, docs parity)
+          - \`make check-secrets\` & \`make check-vendor-lock\` (pinned Limine, mbedTLS 3.6.2, FatFs R0.16, YSBASE)
           - \`make analyze\` (GCC \`-fanalyzer\` + inline-asm audit, zero warnings under \`-Wall -Wextra -Werror -DYAM_LOCKDEP\`)
           - \`make verify-log\` (boot & service manifest verification in QEMU)
           - \`make verify-sec-baseline\` (security foundation, seccomp/cap profiles, default-off invariants)
