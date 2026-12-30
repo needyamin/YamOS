@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Unified Radix File Page Cache, Async Writeback & Clean Reclaim
- * Phase 4: XArray/64-ary radix tree (address_space), Active/Inactive LRU,
+ * XArray/64-ary radix tree (address_space), Active/Inactive LRU,
  *          background dirty writeback, and pressure-driven clean page eviction.
  * ============================================================================ */
 
@@ -61,7 +61,7 @@ typedef struct {
     u64 misses;
     u64 evictions;
     u64 writebacks;
-    /* Phase 8 t1: MGLRU + PSI/page-cache telemetry */
+    /* MGLRU + PSI/page-cache telemetry */
     u64 mglru_aged;
     u64 mglru_evictions;
     u64 mglru_gen_pages[4];

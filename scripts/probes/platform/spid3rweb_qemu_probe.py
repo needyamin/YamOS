@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS 1.1 Phase 4 — QEMU local-mirror verification of the Spid3rWeb pipeline.
+YamOS — QEMU local-mirror verification of the Spid3rWeb pipeline.
 
 Boots YamOS with a blank NVMe disk, formats YamFS, starts a local HTTPS mirror
 serving Ed25519-signed spid3r_web manifests and ustar source bundles, and proves:
@@ -279,7 +279,7 @@ def main() -> int:
 
             # Configure spid3rwebd (enabled=1; explicit admin opt-in).
             cfg_lines = [
-                "# Phase 4 QEMU local mirror config",
+                "# QEMU local mirror config",
                 "enabled=1",
                 "channel=stable",
                 "install_from_source=1",
@@ -288,7 +288,7 @@ def main() -> int:
                 "upstream=127.0.0.1:9001",
                 "drain_timeout_ms=1000",
             ]
-            q.run_cmd("/bin/ysh -c echo '# Phase 4 QEMU local mirror config' > /etc/yamos/spid3rweb.toml", timeout_s=10.0)
+            q.run_cmd("/bin/ysh -c echo '# QEMU local mirror config' > /etc/yamos/spid3rweb.toml", timeout_s=10.0)
             for ln in cfg_lines[1:]:
                 q.run_cmd(f"/bin/ysh -c echo '{ln}' >> /etc/yamos/spid3rweb.toml", timeout_s=10.0)
             cfg_out = q.run_cmd("cat /etc/yamos/spid3rweb.toml", wait_marker="drain_timeout_ms=1000", timeout_s=15.0)

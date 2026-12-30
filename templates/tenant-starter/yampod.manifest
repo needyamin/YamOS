@@ -1,4 +1,4 @@
-name=citizen-portal
+name=web-portal
 agency=health
 rev=v1
 replicas=3

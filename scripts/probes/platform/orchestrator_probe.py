@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Phase N2 acceptance probe for the yamstackd Ring-3 lifecycle orchestrator.
+"""acceptance probe for the yamstackd Ring-3 lifecycle orchestrator.
 
-Boots a fresh QEMU guest and verifies the Phase N2 acceptance gate:
+Boots a fresh QEMU guest and verifies the acceptance gate:
   1. POST /api/admin/plan and POST /api/admin/jobs answer fast (<50 ms typical)
      and the submitted async job (202 queued) completes through the saga runner.
   2. Injected fault at a delete step rolls the cascade back and restores the

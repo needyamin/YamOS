@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — POSIX pthread (User-Space libc) — Phase 1.1 hardening
+ * YamKernel — POSIX pthread (User-Space libc) — .1 hardening
  * Mutex: futex-backed spinlock.
  * Condvar: futex-backed wait/wake.
  * TLS keys: per-thread table stored in FS-segment TLS block.

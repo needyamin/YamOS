@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamKernel — USB 3.0 xHCI Host Controller Driver
  * ============================================================================
- * Phase 8 t4: xHCI command / transfer / event rings, root-port enumeration,
+ * xHCI command / transfer / event rings, root-port enumeration,
  * USB Mass Storage Bulk-Only Transport (SCSI READ/WRITE CAPACITY) exposed as
  * a block device ("usb0", ...), and USB HID boot-protocol keyboard / mouse
  * feeding evdev + the console keyboard buffer. Hotplug attach and surprise

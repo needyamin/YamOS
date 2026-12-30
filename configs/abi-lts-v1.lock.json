@@ -2195,7 +2195,7 @@
       "yam_zlib_inflate"
     ]
   },
-  "national_lts_support_years": 10,
+  "lts_support_years": 10,
   "policy": "append-only; existing syscall numbers and exported symbols MUST NOT be removed or renumbered",
   "schema": "yamos-abi-lts-v1",
   "standard_support_years": 5,

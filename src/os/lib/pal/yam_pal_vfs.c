@@ -912,7 +912,7 @@ int64_t splice(int fd_in, int64_t *off_in, int fd_out, int64_t *off_out, size_t 
     return rc;
 }
 
-/* ---- Phase 5 (p5-t3): Positional binary disk I/O PAL wrappers ---- */
+/* ---- : Positional binary disk I/O PAL wrappers ---- */
 int64_t yam_pal_pread_bin(int64_t fd, uint8_t *buf, int64_t len, int64_t offset) {
     if (fd < 0 || len < 0 || offset < 0) return -PAL_EINVAL;
     if (len > 0 && !buf) return -PAL_EFAULT;

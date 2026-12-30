@@ -33,7 +33,7 @@ void audit_get_tip_hash(char out_hex[65]);
 bool audit_verify_file(const char *path, u64 *entries_ok, u64 *bad_seq);
 void audit_self_test(void);
 
-/* Phase 4: WORM sealing, signed Merkle root checkpoints & lossless backpressure */
+/* WORM sealing, signed Merkle root checkpoints & lossless backpressure */
 void  audit_worm_seal(void);
 bool  audit_is_worm_sealed(void);
 int   audit_emit_checkpoint(yam_audit_checkpoint_t *out);

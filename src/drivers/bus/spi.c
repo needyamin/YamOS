@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — SPI controller framework (Phase 8 t5)
+ * YamKernel — SPI controller framework
  * ============================================================================
  * Controller-agnostic full-duplex transfers with chip-select, mode and clock
  * parameters. A simulated SPI NOR/loopback device backs controller 0 so the

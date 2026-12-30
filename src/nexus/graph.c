@@ -479,7 +479,7 @@ yam_node_id_t yamgraph_cap_node(yam_cap_slot_t slot) {
 
 static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT_COUNT]) {
     for (u32 i = 0; i < YAM_CAP_SLOT_COUNT; i++) out[i] = 0;
-    /* Phase 2 (P2-T5): least-privilege defaults.
+    /* : least-privilege defaults.
      * Standard data-plane rights are separated from administrative capability
      * rights (DELEGATE/REVOKE/EXEC on control slots). Control-plane syscalls
      * additionally require uid==0 in syscall.c, so a non-root USER/NET_WORKER
@@ -515,7 +515,7 @@ static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT
         out[YAM_CAP_PROC]   = proc_rwx;
         out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
         break;
-    /* YamOS 1.1 (Phase 0): least-privilege defaults for the new daemons.
+    /* YamOS — least-privilege defaults for the new daemons.
      * None of them receive SHADOW, MMIO or AUDIT rights. */
     case YAM_PROFILE_GUEST:
         /* yamguestd talks to the VMware backdoor and local config only:

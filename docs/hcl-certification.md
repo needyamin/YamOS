@@ -1,6 +1,6 @@
 # YamOS Bare-Metal Server HCL Certification Procedure
 
-This document defines the physical silicon certification baseline and Ed25519-signed dossier workflow required before promoting a server model to national production fleets.
+This document defines the physical silicon certification baseline and Ed25519-signed dossier workflow required before promoting a server model to enterprise production fleets.
 
 ## 1. Approved OEM Server Family Baseline Matrix
 

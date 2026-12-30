@@ -139,7 +139,7 @@ int metrics_format_proc(char *buf, usize cap) {
     if (n < 0) n = 0;
     if ((usize)n >= cap) n = (int)cap - 1;
 
-    /* Phase 7 national observability telemetry lines */
+    /* Extended observability telemetry lines */
     u64 pmm_tot = pmm_total_memory();
     u64 pmm_free = pmm_free_memory();
     u64 pmm_used = (pmm_tot > pmm_free) ? (pmm_tot - pmm_free) : 0;

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 9 t5 — fuel/memory-bounded Wasm edge worker interpreter
+ * YamOS — fuel/memory-bounded Wasm edge worker interpreter
  * Subset: i32 arithmetic/compare, locals, globals, block/loop/if/else/br/br_if,
  * return/drop/select, linear memory load/store/size/grow, direct calls.
  * No imports: any import section rejects the module (capability sandbox).

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 10 — Focused musl-Grade POSIX Database Compatibility Suite
+ * YamOS — Focused musl-Grade POSIX Database Compatibility Suite
  * Target: /bin/db-posix-test (dynamic -fPIE -pie against libc.so & ld-yamos.so)
  *
  * Exercises POSIX primitives required by YSBASE and databases:

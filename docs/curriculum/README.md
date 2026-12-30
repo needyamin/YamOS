@@ -1,4 +1,4 @@
-# YamOS National Operator Enablement Curriculum
+# YamOS Operator Enablement Curriculum
 
 Offline-accessible training program for domestic sovereignty and operational independence across three certification tracks:
 

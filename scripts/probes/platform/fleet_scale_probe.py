@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 6 gate (`make verify-fleet-scale`):
+"""gate (`make verify-fleet-scale`):
   - Boots YamOS QEMU and runs `/bin/yamfleetd --scale-drill --nodes 1024 --relays 4`.
   - Verifies: 1,024 nodes behind 4 regional pull-through relays, real mTLS relay
     heartbeat, backbone-outage survival, signed YAMGITOPS1 drift auto-remediation,

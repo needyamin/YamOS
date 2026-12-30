@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 9 t5 — QUIC v1 / HTTP/3 minimal transport (userland/PAL)
+ * YamOS — QUIC v1 / HTTP/3 minimal transport (userland/PAL)
  * Pure-integer: SHA-256 HKDF, ChaCha20-Poly1305 packet protection, QUIC
  * varints/long+short headers, STREAM frame mux, HTTP/3 HEADERS/DATA framing.
  * ============================================================================ */

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 6 Userspace Verification Utility (/bin/p6-storage-test)
+ * YamOS Userspace Verification Utility (/bin/test-storage)
  * Tests: POSIX VFS (symlinks, hardlinks, chmod/chown, xattrs, flock/fcntl,
  * fsync/O_DIRECT), FatFs /boot/efi scoping, YamFS CoW snapshots/clones/rollback,
  * >16 TiB sparse offsets, inline LZ4, CRC32C bit-flip detection, & crash loop.

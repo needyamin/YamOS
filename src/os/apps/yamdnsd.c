@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — /bin/yamdnsd: Sovereign DNSSEC-Validating Recursive/Caching Resolver
+ * YamOS — /bin/yamdnsd: Validating DNSSEC Recursive/Caching Resolver
  *
  * Features:
  *   - RFC 4034/4035 DNSSEC cryptographic validation via mbedTLS/PSA:

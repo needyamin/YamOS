@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — VMware Backdoor Transport (Phase 2, p2-2)
+ * YamKernel — VMware Backdoor Transport
  *
  * Bounded, kernel-only access to the VMware backdoor I/O port 0x5658 with
  * magic 0x564D5868. Only the commands the guest agent needs are implemented:

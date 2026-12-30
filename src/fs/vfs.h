@@ -105,7 +105,7 @@ void vfs_init(void);
 void vfs_mount(const char *device, const char *mount_point, const char *fs_type);
 void vfs_unmount(const char *mount_point);
 
-/* Phase 8 t3: mount a pre-opened ext4 volume at mount_point. */
+/* mount a pre-opened ext4 volume at mount_point. */
 struct block_device;
 bool vfs_mount_ext4_block(struct block_device *dev, u64 start_lba, u64 sectors,
                           const char *mount_point, void *vol);
@@ -125,7 +125,7 @@ int fd_alloc(file_t *file);
 file_t *fd_get(int fd);
 file_t *fd_get_ref(int fd);
 file_t *vfs_file_get_for_mmap(int fd, struct address_space **as_out);
-/* Phase 4: returns true when fd is /dev/fb0 backed by a live GOP framebuffer. */
+/* returns true when fd is /dev/fb0 backed by a live GOP framebuffer. */
 bool vfs_fb_mmap_info(int fd, u64 *phys_out, usize *size_out);
 void fd_free(int fd);
 int fd_get_flags(int fd);
@@ -134,7 +134,7 @@ void vfs_task_retain_fds(struct task *t);
 bool vfs_task_close_fds(struct task *t);
 void vfs_task_close_cloexec_fds(struct task *t);
 
-/* Kernel object lifetime counters (Phase 3 t4 leak assertions) */
+/* Kernel object lifetime counters */
 void vfs_get_object_stats(u64 *file_allocs, u64 *file_frees,
                           u64 *files_allocs, u64 *files_frees);
 
@@ -160,7 +160,7 @@ int    sys_chown(const char *pathname, u32 uid, u32 gid);
 int    sys_exec_check(const char *pathname);
 int    sys_fsync(int fd);
 int    sys_fdatasync(int fd);
-/* Phase 4 t4: sync all active mounts (YamFS transactions + block-backed FAT32). */
+/* sync all active mounts (YamFS transactions + block-backed FAT32). */
 int    vfs_sync_all(void);
 int    sys_flock(int fd, int operation);
 int    vfs_fcntl_flock(int fd, int cmd, yam_flock_t *fl);
@@ -172,7 +172,7 @@ int    sys_statvfs(const char *pathname, yam_statvfs_t *out);
 int    sys_utimensat(int dirfd, const char *pathname, const yam_timespec_t times[2], int flags);
 int    sys_mkfifo(const char *pathname, u32 mode);
 i64    sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len);
-/* Phase 10 t1: installer partition format/mount helpers */
+/* installer partition format/mount helpers */
 i64    vfs_installer_mkfs(const char *devname, u64 start_lba, u64 sectors,
                           const char *mp, bool fat32, bool encrypt,
                           const char *passphrase);

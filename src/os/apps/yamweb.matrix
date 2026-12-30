@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 9 — YamWeb: High-Concurrency HTTP/1.1 & HTTP/2 Server,
+// YamOS — YamWeb: High-Concurrency HTTP/1.1 & HTTP/2 Server,
 // L7 Reverse Proxy, FastCGI, WebSocket/SSE, Zero-Downtime Rolling Reload
 // & Embedded RFC 8555 ACMEv2 Client (/bin/yamweb)
 // ============================================================================
@@ -1125,7 +1125,7 @@ fn sync_shm_tls_state(st: map) {
                 let _r2 = yamos_tls_srv_reload_cert(tls_ctx, "", cp[1], cp[2]);
             }
         } elif cert_sync.starts_with("SNI:") {
-            /* Phase N3: per-site cert adapter publishes an SNI-only entry;
+            /* per-site cert adapter publishes an SNI-only entry;
              * never replaces the shared default certificate. */
             st["last_cert"] = cert_sync;
             let cp = cert_sync.slice(4, cert_sync.len()).split("|");

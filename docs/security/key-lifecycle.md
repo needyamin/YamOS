@@ -1,6 +1,6 @@
 # YamOS 1.1 — Key &amp; Secret Lifecycle
 
-Phase 0 (P0-4). Defines how every credential in the 1.1 feature set is born, stored, used,
+(P0-4). Defines how every credential in the 1.1 feature set is born, stored, used,
 rotated, revoked and destroyed. Existing 1.0.0-LTS mechanisms are reused — this document
 does not invent a second key store.
 
@@ -22,17 +22,17 @@ kernel RNG helper), never call `RDRAND` directly.
 | Release signing (Ed25519) | Ed25519 | build/KMS (`scripts/signing/ensure_signing_keys.py`) | env/KMS seed; public in image | — | no | key ID bump | keyring revocation list |
 | Release signing (ECDSA P-256) | ECDSA P-256 | build/KMS | env/KMS seed | — | no | key ID bump | keyring revocation list |
 | Spid3r runtime manifest | Ed25519 | CI (`sign_runtime_manifest.py`) | `build/sysroot/lib/runtime-manifest.json`; pub in `SPID3R_RUNTIME_TRUST_PK` | 0644 | no | re-sign per build | pin replacement in release |
-| `spid3r_web` update key | Ed25519 | maintainer, published once | `/etc/yamos/trust/spid3rweb-ed25519.pub` (Phase 1) | 0644 | n/a (public) | multi-key ring, old key kept for verify window | key ID removed from ring |
-| WireGuard static keypair | Curve25519 | `yamtunnel` from `/dev/urandom` (Phase 5) | `/etc/yamos/tunnel/wg.key` | 0600 | TPM 2.0 when present | rotate on `yamtunnel rotate` | delete file + revoke peers |
-| Enrollment token | 128-bit random, hex | `yamtunnel` (Phase 5) | only SHA-256 hash in `/etc/yamos/tunnel/enroll.db` | 0600 | no | single use, TTL ≤ 10 min | expiry or explicit revoke |
+| `spid3r_web` update key | Ed25519 | maintainer, published once | `/etc/yamos/trust/spid3rweb-ed25519.pub` | 0644 | n/a (public) | multi-key ring, old key kept for verify window | key ID removed from ring |
+| WireGuard static keypair | Curve25519 | `yamtunnel` from `/dev/urandom` | `/etc/yamos/tunnel/wg.key` | 0600 | TPM 2.0 when present | rotate on `yamtunnel rotate` | delete file + revoke peers |
+| Enrollment token | 128-bit random, hex | `yamtunnel` | only SHA-256 hash in `/etc/yamos/tunnel/enroll.db` | 0600 | no | single use, TTL ≤ 10 min | expiry or explicit revoke |
 | Admin password | Argon2id | `authd` (`src/os/apps/authd.matrix`) | `/etc/yamos/shadow` | 0600, `YAM_CAP_SHADOW` | no | `passwd` / admin UI | account delete |
 | TOTP secret | RFC 6238 base32 | `authd` | `/etc/yamos/shadow` | 0600 | no | re-enroll | clear via `authd` |
 | SSH host / user keys | Ed25519 | `authd` / `yamssh` | `/etc/yamos/shadow`, `/etc/yamos/ssh/` | 0600 | no | regenerate | remove authorized key |
 | Volume encryption key | ChaCha20-Poly1305 | installer KDF (passphrase) / keyring | keyring, wrapped | 0600 | TPM 2.0 when present | re-key via volume lock/unlock | zeroize on lock |
 | Admin session id | 256-bit random, hex | `admin_api.c` (`/dev/urandom`) | RAM only | — | no | per login | logout / TTL / IP mismatch |
 | Admin CSRF token | 128-bit random, hex | `admin_api.c` | RAM only, bound to session | — | no | per session | session destroy |
-| Spid3rWeb `APP_KEY` | 32 bytes hex | `spid3r magic key:generate` (Phase 4) | `/etc/yamos/spid3rweb.env` | 0600 | no | regenerate (invalidates sessions) | delete on uninstall |
-| Proxmox API token | PVE token (secret) | administrator creates in PVE | `/etc/yamos/tunnel/pve-<host>.conf` (Phase 5) | 0600 | TPM 2.0 when present | new token in PVE, replace file | revoke in PVE + delete file |
+| Spid3rWeb `APP_KEY` | 32 bytes hex | `spid3r magic key:generate` | `/etc/yamos/spid3rweb.env` | 0600 | no | regenerate (invalidates sessions) | delete on uninstall |
+| Proxmox API token | PVE token (secret) | administrator creates in PVE | `/etc/yamos/tunnel/pve-<host>.conf` | 0600 | TPM 2.0 when present | new token in PVE, replace file | revoke in PVE + delete file |
 | Docker connector | none (local unix socket path) | n/a | `/etc/yamos/tunnel/docker-<host>.conf` | 0600 | n/a | path only | delete connector |
 
 `YAM_PROFILE_AUTHD` is the only profile with `YAM_CAP_SHADOW`; the 1.1 profiles
@@ -92,6 +92,6 @@ kernel RNG helper), never call `RDRAND` directly.
 
 ## 5. Open items for later phases
 
-- Phase 1 (done): manifest signing contract in `docs/spid3rweb.md`; maintainer key pinned in `src/security/update_verify.c` + `vendor.lock.json`, rotation/revocation in the userland trust store.
-- Phase 4: implement `spid3rweb.env` generation and masking in `admin_api.c`.
-- Phase 5: implement `wg.key` + enrollment token store and TPM sealing hooks.
+- (done): manifest signing contract in `docs/spid3rweb.md`; maintainer key pinned in `src/security/update_verify.c` + `vendor.lock.json`, rotation/revocation in the userland trust store.
+- implement `spid3rweb.env` generation and masking in `admin_api.c`.
+- implement `wg.key` + enrollment token store and TPM sealing hooks.

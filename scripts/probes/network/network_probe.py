@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 7 Automated QEMU Verification Gate (`make verify-p7` / P7-GATE)
+YamOS Automated QEMU Verification Gate (`make verify-net` / P7-GATE)
 
 Verifies:
   1. Cloud NIC Trio: Modern Multi-Queue VirtIO-net (`mq=on,vectors=8`),
@@ -14,7 +14,7 @@ Verifies:
      (anti-spoof `127.0.0.0/8` drop, pod NAT masquerade, token-bucket DDoS drop).
   5. Unprivileged Ring-3 TLS worker (`/bin/tls-worker`, uid=1000) terminating TLS 1.2/1.3
      on port 2323 (`openssl s_client` -> `ver` + plaintext refusal).
-  6. Spid3r AOT integration (`/bin/spid3r-p7-test` + `/bin/yfw --json`).
+  6. Spid3r AOT integration (`/bin/spid3r-net-test` + `/bin/yfw --json`).
 """
 import codecs
 import os
@@ -221,7 +221,7 @@ def main() -> int:
     with SerialVM(qemu_args, sock_path) as vm:
         booted = vm.wait_boot(timeout_s=110.0)
         clean_boot = strip_ansi(vm.text)
-        # Telnetd is opt-in since Phase 8 (port 22 YamSSH replaces 2323 by default); start it for P7 TLS check.
+        # Telnetd is opt-in since (port 22 YamSSH replaces 2323 by default); start it for P7 TLS check.
         tls_start = vm.run_cmd("service start telnetd", wait_marker="Ring-3 TLS worker", timeout_s=30.0)
         record("boot_mq_virtio_ring3_tls", booted and ("Ring-3 TLS worker" in tls_start or "Ring-3 TLS worker" in clean_boot),
                "virtio-net mq=on + Ring-3 tls-worker" if booted else "boot timeout")
@@ -231,7 +231,7 @@ def main() -> int:
             return 1
 
         # 1. C userspace suite (Cloud NIC Trio, LPM/Bridge/Veth/NetNS, 100k sockets + epoll, YamRing, SYN cookies, YamFilter)
-        p7_out = vm.run_cmd("run /bin/p7-net-test", wait_marker="P7_NET_TEST ", timeout_s=120.0)
+        p7_out = vm.run_cmd("run /bin/test-net", wait_marker="P7_NET_TEST ", timeout_s=120.0)
         record("ena_selftest", "P7_ENA PASS" in p7_out,
                next((ln for ln in p7_out.splitlines() if "P7_ENA" in ln), "missing"))
         record("gvnic_selftest", "P7_GVNIC PASS" in p7_out,
@@ -254,8 +254,8 @@ def main() -> int:
                next((ln for ln in p7_out.splitlines() if "P7_YFW" in ln), "missing"))
         record("p7_net_test_overall", "P7_NET_TEST PASS" in p7_out, "suite exit")
 
-        # 2. Spid3r AOT runtime Phase 7 verification
-        sp_out = vm.run_cmd("run /bin/spid3r-p7-test", wait_marker="P7_SPID3R ", timeout_s=45.0)
+        # 2. Spid3r AOT runtime verification
+        sp_out = vm.run_cmd("run /bin/spid3r-net-test", wait_marker="P7_SPID3R ", timeout_s=45.0)
         record("spid3r_p7_aot", "P7_SPID3R PASS" in sp_out,
                next((ln for ln in sp_out.splitlines() if "P7_SPID3R" in ln), "missing"))
 
@@ -282,7 +282,7 @@ def main() -> int:
             print(full_log[-4000:])
 
     dt = int(time.monotonic() - t0)
-    report_cmd = ["python3", "scripts/lib/test_report.py", "--suite", "verify-p7",
+    report_cmd = ["python3", "scripts/lib/test_report.py", "--suite", "verify-net",
                   "--duration", str(dt), "--out-dir", "build"]
     for name, st, detail in checks:
         clean_detail = detail.replace("\n", " ").strip()[:100]

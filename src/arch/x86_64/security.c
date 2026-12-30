@@ -103,7 +103,7 @@ void security_init(void) {
     g_sec_status.pcid = __atomic_load_n(&g_pcid_enabled, __ATOMIC_ACQUIRE);
     g_sec_status.ssp  = true;
 
-    /* ---- Phase 4: CET (IBT/SHSTK) & Side-Channel Mitigations ---- */
+    /* ---- CET (IBT/SHSTK) & Side-Channel Mitigations ---- */
     u32 a7 = 0, b7 = 0, c7 = 0, d7 = 0;
     cpuid_raw(7, 0, &a7, &b7, &c7, &d7);
     g_sec_status.cet_ss_supported  = (c7 & (1u << 7)) != 0;

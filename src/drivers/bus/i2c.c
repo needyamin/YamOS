@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — I2C / SMBus controller framework (Phase 8 t5)
+ * YamKernel — I2C / SMBus controller framework
  * ============================================================================
  * Provides a capability-gated controller abstraction. A built-in simulated
  * EEPROM (address 0x50) backs the default controller so the framework and

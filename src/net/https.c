@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamKernel — HTTPS Client Delegation to Ring-3 `/bin/tls-worker --client`
  *
- * Phase 3 security boundary: ZERO TLS handshakes or X.509 parsing execute in
+ * security boundary: ZERO TLS handshakes or X.509 parsing execute in
  * Ring 0. `https_get()` spawns the sandboxed Ring-3 `/bin/tls-worker --client`
  * process to perform TLS 1.2/1.3 verification and writes the HTTP response to
  * a temporary file in `/tmp/`, which is read back and immediately unlinked.

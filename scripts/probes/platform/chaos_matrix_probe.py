@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Phase 9 — Automated National Chaos Engineering Matrix (`make verify-chaos-matrix`).
+"""Automated Fault-Injection Chaos Engineering Matrix (`make verify-chaos-matrix`).
 
-Executes all 8 national chaos fault scenarios live in QEMU with strict pass/fail
+Executes all 8 chaos fault scenarios live in QEMU with strict pass/fail
 assertions (zero fake banners, zero masked errors):
   (a) Sudden power-loss on active primary (dual-VM SIGKILL via geo_dr_probe.py)
   (b) Inter-DC fiber cut + delayed WAN relay (RPO <= 5s, RTO <= 60s, PITR SHA-256)
@@ -71,7 +71,7 @@ def main() -> int:
     for p in pool_imgs:
         make_raw_disk(p, 8)
     sock = os.path.join(tempfile.gettempdir(), f"yamos_chaos_{os.getpid()}.sock")
-    log_path = str(REPO / "build/national_chaos_probe.log")
+    log_path = str(REPO / "build/chaos_matrix_probe.log")
 
     qargs = [
         "qemu-system-x86_64", "-machine", "q35", "-cdrom", str(REPO / "build/yamkernel.iso"),
@@ -99,13 +99,13 @@ def main() -> int:
                 # (d) Disk failure + silent bit-rot scrub + verified recovery on YamFS RAID-Z2
                 o_d_fmt = vm.run_cmd("run /bin/yamfsctl pool-format /mnt/cpool raidz2 vd1 vd2 vd3 vd4",
                                      wait_marker="-> rc=", timeout_s=45.0)
-                vm.run_cmd("write /mnt/cpool/critical.dat NATIONAL_CHAOS_INTEGRITY_0123456789ABCDEF", timeout_s=15.0)
+                vm.run_cmd("write /mnt/cpool/critical.dat CHAOS_MATRIX_INTEGRITY_0123456789ABCDEF", timeout_s=15.0)
                 vm.run_cmd("run /bin/yamfsctl pool-corrupt-raw /mnt/cpool 0 auto",
                            wait_marker="-> rc=", timeout_s=20.0)
                 o_d_sc = vm.run_cmd("run /bin/yamfsctl pool-scrub /mnt/cpool",
                                     wait_marker="yamfs pool-scrub", timeout_s=45.0)
                 o_d_rd = vm.run_cmd("cat /mnt/cpool/critical.dat",
-                                    wait_marker="NATIONAL_CHAOS_INTEGRITY", timeout_s=15.0)
+                                    wait_marker="CHAOS_MATRIX_INTEGRITY", timeout_s=15.0)
 
                 # (e) + (f) BGP route flap / RPKI reject + YamFilter DDoS scrubber
                 o_rt = vm.run_cmd("run /bin/yamrouted --selftest",
@@ -120,8 +120,8 @@ def main() -> int:
 
     rec("chaos_vm_boot_clean", boot_ok, "booted with vd0+vd1..vd4" if boot_ok else "timeout")
     rec("scenario_d_disk_bitrot_scrub_rebuild",
-        "rc=0" in o_d_fmt and "repaired=" in o_d_sc and "repaired=0" not in o_d_sc and "errors=0" in o_d_sc and "NATIONAL_CHAOS_INTEGRITY_0123456789ABCDEF" in o_d_rd,
-        f"fmt={'rc=0' in o_d_fmt} scrub={next((l.strip() for l in o_d_sc.splitlines() if 'yamfs pool-scrub' in l), '')[:80]} data_intact={'NATIONAL_CHAOS_INTEGRITY' in o_d_rd}")
+        "rc=0" in o_d_fmt and "repaired=" in o_d_sc and "repaired=0" not in o_d_sc and "errors=0" in o_d_sc and "CHAOS_MATRIX_INTEGRITY_0123456789ABCDEF" in o_d_rd,
+        f"fmt={'rc=0' in o_d_fmt} scrub={next((l.strip() for l in o_d_sc.splitlines() if 'yamfs pool-scrub' in l), '')[:80]} data_intact={'CHAOS_MATRIX_INTEGRITY' in o_d_rd}")
     rec("scenario_ef_bgp_rpki_and_yfw_scrubber",
         "[YAMROUTED] PASS" in o_rt and "rpki=1(rej=1)" in o_rt and "yfw_carrier=0x1f" in o_rt,
         next((l.strip() for l in o_rt.splitlines() if "[YAMROUTED]" in l), o_rt[:140]))
@@ -143,7 +143,7 @@ def main() -> int:
     }
     (REPO / "build/chaos_matrix_report.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     md = [
-        "# YamOS National Chaos Engineering Matrix Report",
+        "# YamOS Chaos Engineering Matrix Report",
         "",
         f"- Result: **{summary['result']} ({passed}/{len(checks)})** in `{dt:.1f}s`",
         f"- Environment: `{summary['environment']}`",

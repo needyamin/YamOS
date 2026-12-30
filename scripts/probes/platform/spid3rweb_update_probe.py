@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS 1.1 Phase 1 — spid3r_web Update Trust-Chain Gate (`make verify-spid3rweb`)
+YamOS — spid3r_web Update Trust-Chain Gate (`make verify-spid3rweb`)
 
 Proves the signed-update contract from docs/spid3rweb.md end to end without
 booting QEMU:
@@ -151,7 +151,7 @@ def main() -> int:
     ap.add_argument("--skip-qemu", action="store_true",
                     help="run only the host trust-chain checks (skip QEMU pipeline proof)")
     ap.add_argument("--iso", default=os.path.join(REPO, "build", "yamkernel.iso"),
-                    help="ISO for the Phase 4 QEMU local-mirror pipeline")
+                    help="ISO for the QEMU local-mirror pipeline")
     args = ap.parse_args()
 
     if os.path.isdir(WORK) and not args.keep:
@@ -433,7 +433,7 @@ def main() -> int:
     missing = [n for n in doc_needles if n not in doc]
     check("docs_spid3rweb_contract_complete", not missing, "missing: " + ", ".join(missing))
 
-    pal = read("src/os/lib/pal/yam_pal_p10.c")
+    pal = read("src/os/lib/pal/yam_pal_pods.c")
     pal_syms = [
         "yam_pal_p10_update_verify_manifest", "yam_pal_p10_update_verify_tarball_file",
         "yam_pal_p10_update_trust_load", "yam_pal_p10_update_anchor_hex",
@@ -464,15 +464,15 @@ def main() -> int:
     mk = read("Makefile")
     check("makefile_verify_spid3rweb_target",
           "verify-spid3rweb:" in mk and "scripts/probes/platform/spid3rweb_update_probe.py" in mk and
-          "verify-p8: verify-phase0 verify-spid3rweb" in mk,
-          "Makefile missing verify-spid3rweb target or verify-p8 prerequisite")
+          "verify-security: verify-sec-baseline verify-spid3rweb" in mk,
+          "Makefile missing verify-spid3rweb target or verify-security prerequisite")
 
     vv = read("tools/ci/verify_vendor_lock.py")
     check("vendor_lock_verifies_update_trust",
           "def verify_update_trust" in vv and "pinned_pubkey_sha256" in vv,
           "verify_vendor_lock.py missing update_trust checks")
 
-    # Phase 4 static wiring checks (spid3rwebd + units + CLI + admin API).
+    # static wiring checks (spid3rwebd + units + CLI + admin API).
     daemon = read("src/os/apps/spid3rwebd.matrix")
     daemon_needles = [
         "yam_pal_p10_update_verify_manifest",

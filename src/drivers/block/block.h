@@ -45,7 +45,7 @@ struct block_device {
     block_flush_fn flush;
     block_trim_fn trim;
 
-    /* Phase 7 t4: transparent per-sector ChaCha20-Poly1305 encryption.
+    /* transparent per-sector ChaCha20-Poly1305 encryption.
      * Tags live in a reserved region at the end of the device; the logical
      * sector_count shrinks to the authenticated data region while unlocked. */
     bool crypto_enabled;
@@ -61,7 +61,7 @@ struct block_device {
     block_flush_fn raw_flush;
     block_trim_fn  raw_trim;
 
-    /* Phase 5: SCSI/NVMe-style Persistent Reservation fencing state */
+    /* SCSI/NVMe-style Persistent Reservation fencing state */
     u64  pr_generation;
     u64  pr_owner_key;
     u64  pr_fenced_keys[8];
@@ -76,7 +76,7 @@ block_device_t *block_device_at(u32 index);
 block_device_t *block_find(const char *name);
 void block_dump(void);
 
-/* Phase 7 t4: volume encryption helpers. */
+/* volume encryption helpers. */
 int  block_crypto_enable(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES]);
 int  block_crypto_enable_cipher(block_device_t *dev, const u8 key[BLOCK_CRYPTO_KEY_BYTES], u8 cipher);
 int  block_crypto_rotate_key(block_device_t *dev, const u8 new_key[BLOCK_CRYPTO_KEY_BYTES]);
@@ -90,7 +90,7 @@ int  block_crypto_unseal_key(const u8 seal_key[32], const u8 sealed[BLOCK_CRYPTO
                              u8 volume_key[32]);
 void block_crypto_self_test(void);
 
-/* Phase 5: Persistent Reservation (PR) storage fencing against split-brain. */
+/* Persistent Reservation (PR) storage fencing against split-brain. */
 int  block_pr_reserve(block_device_t *dev, u64 owner_key, u64 fence_victim_key, u64 *gen_out);
 int  block_pr_check_write(const block_device_t *dev, u64 caller_key);
 int  block_pr_clear(block_device_t *dev, u64 owner_key);

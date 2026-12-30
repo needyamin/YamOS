@@ -711,8 +711,8 @@ void net_fabric_get_stats(net_fabric_stats_t *out) {
 int net_fabric_selftest(u64 *out_mask, u64 *out_lacp, u64 *out_vrf_drops,
                         u64 *out_failovers, u64 *out_ecmp_spread) {
     u64 mask = 0;
-    int vrf_a = net_vrf_create("ministry-a");
-    int vrf_b = net_vrf_create("ministry-b");
+    int vrf_a = net_vrf_create("tenant-a");
+    int vrf_b = net_vrf_create("tenant-b");
     if (vrf_a <= 0 || vrf_b <= 0 || vrf_a == vrf_b) return -1;
 
     /* 1. Strict VRF isolation: route in VRF A must NEVER leak to VRF B */

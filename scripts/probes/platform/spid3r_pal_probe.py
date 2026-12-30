@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 2 verification probes for YamOS:
+"""End-to-end verification probes for YamOS:
   1. ring0_obj_audit:      inspect build/kernel/spid3r_khelper.o (0 XMM/SSE, 0 red-zone, 0 spid3r_* trampolines)
   2. ring0_negative_gc:    verify `--profile=kernel` rejects GC heap / cyclic constructs at compile time
   3. avx2_xsave_and_r3:    QEMU -smp 8 -cpu Haswell:
        - [SEC] AVX2 & XSAVE enabled
        - [SPID3R-R0] kernel module selftest PASS
-       - /bin/p2-xsave-test (8 pthreads, YMM0-YMM15 stress)
+       - /bin/test-xsave (8 pthreads, YMM0-YMM15 stress)
        - /bin/spid3r-hello
        - /bin/spid3r-svc (/dev/urandom, monotonic clock, VFS, spawn)
        - /bin/spid3r-ipc-test (YamGraph channel + SYS_OS_INFO)
        - /bin/spid3r-simd-test (8-core f64 trig/sqrt workers)
-  4. fxsave_fallback:      QEMU default cpu (qemu64 -smp 4) boots & passes /bin/p2-xsave-test + [SPID3R-R0]
-  5. matrix_conformance76: QEMU -smp 4 -cpu Haswell + build/p2-conformance.disk:
-       runs /bin/p2-conformance-runner and verifies all 76 engine_matrix.rs AOT cases
+  4. fxsave_fallback:      QEMU default cpu (qemu64 -smp 4) boots & passes /bin/test-xsave + [SPID3R-R0]
+  5. matrix_conformance76: QEMU -smp 4 -cpu Haswell + build/conformance.disk:
+       runs /bin/test-conformance-runner and verifies all 76 engine_matrix.rs AOT cases
        match `spid3r run --engine tree` stdout, first stderr line, and exit code byte-for-byte.
 """
 import argparse
@@ -186,8 +186,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default="build/yamkernel.iso")
     ap.add_argument("--disk", default="build/yamos-fat32.disk")
-    ap.add_argument("--conf-disk", default="build/p2-conformance.disk")
-    ap.add_argument("--manifest", default="build/p2_conformance/manifest.json")
+    ap.add_argument("--conf-disk", default="build/conformance.disk")
+    ap.add_argument("--manifest", default="build/conformance/manifest.json")
     ap.add_argument("--log", default="build/p2_probe.log")
     args = ap.parse_args()
 
@@ -228,7 +228,7 @@ def main():
                               "message": "AVX2 & XSAVE + Ring-0 selftest PASS on 8 cores"})
 
             cmds = [
-                ("p2_xsave_8cpu", "/bin/p2-xsave-test", ("P2_XSAVE PASS", "corruptions=0"), ("P2_XSAVE FAIL",)),
+                ("p2_xsave_8cpu", "/bin/test-xsave", ("P2_XSAVE PASS", "corruptions=0"), ("P2_XSAVE FAIL",)),
                 ("spid3r_hello", "/bin/spid3r-hello", ("hello from spid3r on yamos",), ("error[runtime]",)),
                 ("spid3r_svc_urandom", "/bin/spid3r-svc", ("SPID3R_SVC PASS",), ("SPID3R_SVC FAIL", "error[runtime]")),
                 ("spid3r_ipc_yamgraph", "/bin/spid3r-ipc-test", ("SPID3R_IPC PASS",), ("SPID3R_IPC FAIL", "error[runtime]")),
@@ -257,7 +257,7 @@ def main():
         has_r0 = "[SPID3R-R0] kernel module selftest PASS" in clean_boot
         p_ok, delta = (False, "boot failed")
         if booted and has_fx and has_r0:
-            p_ok, delta = q.run_cmd("/bin/p2-xsave-test", ("P2_XSAVE PASS",), ("P2_XSAVE FAIL",), timeout_s=45.0)
+            p_ok, delta = q.run_cmd("/bin/test-xsave", ("P2_XSAVE PASS",), ("P2_XSAVE FAIL",), timeout_s=45.0)
         if not (booted and has_fx and has_r0 and p_ok):
             ok_all = False
         logs.append(f"=== fxsave_fallback (ok={p_ok}) ===\n{delta}")
@@ -295,7 +295,7 @@ def main():
                 })
             else:
                 ran_ok, delta = q.run_cmd(
-                    "/bin/p2-conformance-runner",
+                    "/bin/test-conformance-runner",
                     ("P2_RUNNER_BEGIN", "P2_RUNNER_END"),
                     ("P2_CASE_ERR",),
                     timeout_s=240.0,
@@ -358,7 +358,7 @@ def main():
         lf.write("\n".join(logs))
 
     write_reports(
-        suite="verify-p2",
+        suite="verify-spid3r-pal",
         checks=cases_out,
         duration_s=round(time.monotonic() - t0, 2),
         out_dir=os.path.join(REPO, "build"),

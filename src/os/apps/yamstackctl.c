@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase N6 — /bin/yamstackctl: CLI parity for the yamstackd orchestrator
+ * YamOS — /bin/yamstackctl: CLI parity for the yamstackd orchestrator
  *
  * Speaks the same AF_UNIX JSON protocol as the admin gateway so `plan` computes
  * the byte-identical plan_hash for the same graph_rev and `job run` submits to

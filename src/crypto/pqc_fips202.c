@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — NIST FIPS 202 (SHA-3 / SHAKE)
+ * YamOS Cryptographic Core — NIST FIPS 202 (SHA-3 / SHAKE)
  * Pure-integer Keccak-f[1600] sponge with zero floating point / SIMD.
  * ============================================================================ */
 #include "pqc_fips202.h"

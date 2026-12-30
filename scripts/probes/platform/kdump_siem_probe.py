@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 7 gate (`make verify-kdump-siem`):
+"""Observability, SIEM & kdump gate (`make verify-kdump-siem`):
   Part A — Observability, Redaction & mTLS SIEM Outage/Replay:
     - Generates a fresh CA + server cert (CN=yamos.local) + client cert for
       real mutual TLS (`ssl.CERT_REQUIRED` / `MBEDTLS_SSL_VERIFY_REQUIRED`).
@@ -189,12 +189,12 @@ def main() -> int:
             "INFO auth login user=root Authorization: Bearer sk_live_secret_999 token=abc123456",
             "WARN db connect password=SuperSecret123 passphrase=HiddenPass456",
             "ERROR api req cookie=yam_admin_sid=deadbeefcafebabe APP_KEY=my_app_key_val",
-            "INFO citizen lookup nid=1990123456789 ssn=123-45-6789",
+            "INFO user lookup id=1990123456789 ssn=123-45-6789",
             "-----BEGIN " + "RSA PRIVATE KEY----- secret material",
             "INFO key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ]
         for i in range(18):
-            raw_lines.append(f"INFO heartbeat node=dhaka-{i} status=ok latency_ms=2")
+            raw_lines.append(f"INFO heartbeat node=node-{i} status=ok latency_ms=2")
         (tmp / "raw.log").write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
 
         extra_ev = [

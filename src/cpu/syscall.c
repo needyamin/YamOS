@@ -85,7 +85,7 @@ static bool syscall_require_cap(yam_cap_slot_t slot, yam_perm_t need, const char
     return false;
 }
 
-/* Phase 2 (P2-T4): Control-plane authorization.
+/* : Control-plane authorization.
  * Mutating kernel control-plane opcodes require uid==0 AND the relevant
  * YamGraph capability; every denial is recorded in the audit hash chain. */
 static bool syscall_require_root_cap(yam_cap_slot_t slot, yam_perm_t need, const char *op) {
@@ -307,7 +307,7 @@ static i64 sys_clipboard_get(u64 uout, u32 cap) {
     return (i64)n;
 }
 
-/* ---- Phase 3 (P3-T2): checked user-memory helpers ------------------------- */
+/* ---- : checked user-memory helpers ------------------------- */
 #define USER_ADDR_LIMIT 0x0000800000000000ULL
 
 static bool user_range_ok(u64 addr, usize len) {
@@ -1454,7 +1454,7 @@ static i64 unixp_accept(int fd, int flags) {
     }
 }
 
-/* Phase N2: Ring-0 one-shot AF_UNIX request/response helper.
+/* Ring-0 one-shot AF_UNIX request/response helper.
  * Connects directly to a registered unixp listener (bypassing fd/user copy
  * layers) and returns the bytes the server wrote before closing, bounded by
  * cap and timeout_ms. Used by admin_api.c to reach /run/yamos/stackd.sock. */
@@ -1831,7 +1831,7 @@ static i64 sys_setsockopt_user(int fd, int level, int optname, u64 uval, u32 opt
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
     if (!sock || sock->tcp_fd < 0) return 0;
-    /* Phase 9 t4: TCP_CONGESTION takes a string ("cubic" / "bbr2"). */
+    /* TCP_CONGESTION takes a string ("cubic" / "bbr2"). */
     if (level == IPPROTO_TCP && optname == TCP_CONGESTION) {
         if (!uval || optlen == 0 || optlen > 16u) return -EINVAL;
         char name[16];
@@ -2206,7 +2206,7 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
             rc = net_if_set_addr(arg.u1, arg.u2, (u8)arg.u3, arg.u4);
             break;
         case YAM_NET_CTL_FUZZ_PARSER: {
-            /* Phase 5: feed a corpus packet into the TCP option / DNS / DHCP
+            /* feed a corpus packet into the TCP option / DNS / DHCP
              * parsers. u1=kind (1=tcp,2=dns,3=dhcp), u2=user ptr, u3=len. */
             if (!syscall_require_root_cap(YAM_CAP_NET, YAM_PERM_WRITE, "net_ctl_fuzz_parser")) {
                 rc = -EPERM;
@@ -2598,7 +2598,7 @@ static i64 sys_net_ctl_user(u32 op, u64 uarg) {
 
 extern i64 sys_yfw_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len);
 
-/* Phase 2 (P2-T4): firewall control-plane authorization. */
+/* : firewall control-plane authorization. */
 static i64 sys_yfw_ctl_gated(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     if (op < YFW_CTL_ADD_RULE || op > YFW_CTL_CARRIER_SELFTEST) return -EOPNOTSUPP;
     task_t *cur = this_cpu()->current;
@@ -2794,7 +2794,7 @@ static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
         kextra = (u8 *)kmalloc(4096);
         if (!kextra) return -12;
         memset(kextra, 0, elen);
-        /* Phase 5: the fuzz-parser op consumes an untrusted corpus block from
+        /* the fuzz-parser op consumes an untrusted corpus block from
          * user memory; copy it in before handing it to the kernel parser. */
         if (copy_from_user(kextra, uextra, elen) != 0) {
             kfree(kextra);
@@ -2825,7 +2825,7 @@ static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     return rc;
 }
 
-/* ---- Phase 10 t1: disk installer control plane ---- */
+/* ---- disk installer control plane ---- */
 static i64 sys_installer_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     if (op < YAM_INSTALLER_OP_DISKS || op > YAM_INSTALLER_OP_READ_SECRET) return -EOPNOTSUPP;
     bool mutating = (op != YAM_INSTALLER_OP_DISKS && op != YAM_INSTALLER_OP_BLK_READ &&
@@ -2944,7 +2944,7 @@ static i64 sys_installer_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len)
     return rc;
 }
 
-/* ---- Phase 8 t1: swap / zram / MGLRU control ---- */
+/* ---- swap / zram / MGLRU control ---- */
 static i64 sys_swap_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
     if (op == YAM_SWAP_CTL_INFO) {
         yam_swap_info_t *info = (yam_swap_info_t *)kmalloc(sizeof(*info));
@@ -3023,7 +3023,7 @@ static i64 sys_swap_ctl_user(u32 op, u64 uarg, u64 a3, u64 a4) {
     return -EOPNOTSUPP;
 }
 
-/* ---- Phase 8 t5: low-speed bus + ACPI power/thermal control ---- */
+/* ---- low-speed bus + ACPI power/thermal control ---- */
 static void bus_fill_info(u32 kind, u32 index, yam_bus_info_t *info) {
     memset(info, 0, sizeof(*info));
     info->kind = kind;
@@ -3598,7 +3598,7 @@ static i64 sys_audit_log_user(u32 op, u64 a1, u64 a2) {
     return -1;
 }
 
-/* ---- Phase 9: AF_UNIX Socketpair + SCM_RIGHTS FD Passing ---- */
+/* ---- AF_UNIX Socketpair + SCM_RIGHTS FD Passing ---- */
 #define UNIX_BUF_CAP 4096u
 #define UNIX_FD_CAP  16u
 
@@ -3993,7 +3993,7 @@ static i64 sys_recvmsg_user(int fd, u64 umsg, int flags) {
     return got;
 }
 
-/* ---- Phase 9: SysV / POSIX Shared Memory + 2 MiB HugePage Buffer Pool ---- */
+/* ---- SysV / POSIX Shared Memory + 2 MiB HugePage Buffer Pool ---- */
 #define YAM_SHM_MAX_REGIONS  32
 #define YAM_SHM_MAX_ATTACHES 128
 
@@ -4866,7 +4866,7 @@ static void syscall_restore_current_address_space(void) {
     write_cr3(phys);
 }
 
-/* ---- Phase 10: YamPods Namespaces, DB Positional I/O, uname & A/B Boot ---- */
+/* ---- YamPods Namespaces, DB Positional I/O, uname & A/B Boot ---- */
 
 static i64 sys_ns_ctl_user(u32 op, u64 uarg) {
     if (op < YAM_NS_OP_UNSHARE || op > YAM_NS_OP_CHROOT) return -EOPNOTSUPP;
@@ -4977,7 +4977,7 @@ static i64 sys_boot_ctl_user(u32 op, u64 uarg) {
     return rc;
 }
 
-/* ---- Phase 4 t5: /dev/fb0 framebuffer control ---- */
+/* ---- /dev/fb0 framebuffer control ---- */
 extern int devfs_fb_get_geometry(u64 *width, u64 *height, u64 *pitch, u32 *bpp, u64 *size);
 
 static i64 sys_fb_ctl_user(int fd, u32 op, u64 uarg) {
@@ -5001,7 +5001,7 @@ static i64 sys_fb_ctl_user(int fd, u32 op, u64 uarg) {
     return 0;
 }
 
-/* ---- Phase 6: POSIX & Linux compatibility surface ---- */
+/* ---- POSIX & Linux compatibility surface ---- */
 
 static i64 sys_bus_dev_ioctl(const char *path, u64 req, u64 uarg) {
     u32 kind = YAM_BUS_I2C;
@@ -5415,7 +5415,7 @@ static i64 sys_seccomp_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
     }
 }
 
-/* ---- Phase 7 t5: TPM 2.0 measured boot / attestation ---- */
+/* ---- TPM 2.0 measured boot / attestation ---- */
 static i64 sys_tpm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
     (void)a3;
     (void)a4;
@@ -5496,7 +5496,7 @@ static i64 sys_tpm_ctl_user(u32 op, u64 a1, u64 a2, u64 a3, u64 a4) {
     }
 }
 
-/* ---- YamOS 1.1 Phase 2: VMware guest agent control plane (SYS_GUEST_CTL) ----
+/* ---- YamOS — VMware guest agent control plane (SYS_GUEST_CTL) ----
  * yamguestd is confined to YAM_PROFILE_GUEST (VFS+IPC, no NET, no MMIO) and
  * YAM_SECCOMP_PROFILE_GUEST. This is the only hardware-facing surface it has;
  * every operation is bounded and audited. MOCK ops additionally require
@@ -5692,7 +5692,7 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     case SYS_MKDIRAT:           return sys_mkdirat_user((int)a1, a2, (u32)a3);
     case SYS_UNLINKAT:          return sys_unlinkat_user((int)a1, a2, (int)a3);
     case SYS_RENAMEAT:          return sys_renameat_user((int)a1, a2, (int)a3, a4);
-    /* Phase 3: Non-blocking I/O */
+    /* Non-blocking I/O */
     case SYS_SELECT:            return sys_select_user((int)a1, a2, a3, (i64)a4);
     case SYS_FCNTL:             return sys_fcntl_user((int)a1, (int)a2, a3);
 
@@ -5815,7 +5815,7 @@ static i64 syscall_dispatch_inner(syscall_frame_t *frame, u64 nr, u64 a1, u64 a2
     }
 }
 
-/* ---- Phase 6 t5: opt-in Linux x86_64 ABI personality ---- */
+/* ---- opt-in Linux x86_64 ABI personality ---- */
 #ifndef ABI_PERSONALITY_LINUX
 #define ABI_PERSONALITY_LINUX 1
 #endif
@@ -6253,7 +6253,7 @@ void syscall_dispatch_frame(syscall_frame_t *frame) {
         entry_cur->syscall_nr = (u32)nr;
     }
     i64 ret;
-    /* Phase 7 t3: seccomp-lite policy gate (native ABI). Checked before any
+    /* seccomp-lite policy gate (native ABI). Checked before any
      * dispatch so ERRNO/KILL/AUDIT rules apply to every syscall. */
     if (entry_cur && entry_cur->seccomp.active) {
         i64 sec_rc = seccomp_check_syscall(nr);

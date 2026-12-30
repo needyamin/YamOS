@@ -157,19 +157,19 @@ Follow the shape of `admin_dashboard_probe.py` or `framebuffer_shutdown_probe.py
 | --- | --- |
 | `console_probe.py` | Boot + arbitrary console commands |
 | `admin_dashboard_probe.py` | HTTP `/`, `/status`, Web Admin Dashboard, brand assets, YamDB Studio & Spid3rWeb Apps |
-| `orchestrator_probe.py` | Phase N2 `yamstackd` orchestrator: plan/job enqueue latency, saga fault rollback, crash-mid-cascade resume, reconciler graph match |
-| `bindings_policy_probe.py` | Phase N3 bindings: cert/SNI lifecycle + alias refcount, site delete unpublishes route, firewall owner registry + backup/restore, net safe-apply auto-revert + boot-id revert, exposure cache, elevation tokens/revoke/lockout |
-| `unified_ui_shell_probe.py` | Phase N4 unified UI shell: 16 nav items, jobs drawer/palette/impact modal static markers, brand token parity, no-CDN, unified init+yamd services, Stop != Disable, live `plan_hash`/`confirm_text` 409 gating for every destructive action, atomic `expect_mtime` saves, graph/jobs summary endpoints |
-| `apps_db_studio_probe.py` | Phase N5 flagship: Site Workspace aggregate + wizard-style provisioning (sqlite + pg16), unified DB catalog (`/api/admin/databases` `databases[]` with ownership + site links), cross-engine row isolation, per-DB backups (`db_backup`/`backups list`), sandbox restore, overwrite restore gated by elevation + `plan_hash` + typed confirm with pre-restore safety snapshot, destructive SQL impact guard (`409 impact_required`, `app_table`/`owner_site`) + pre-DDL snapshot, default cascade delete cleanup + recovery bin restore, shared/external DB protections, relink detach/unlink, coordinated role password rotation with health gate, env protected-key rejection + save&amp;apply restart, idempotent double-submit and fault rollback |
+| `orchestrator_probe.py` | `yamstackd` orchestrator: plan/job enqueue latency, saga fault rollback, crash-mid-cascade resume, reconciler graph match |
+| `bindings_policy_probe.py` | bindings: cert/SNI lifecycle + alias refcount, site delete unpublishes route, firewall owner registry + backup/restore, net safe-apply auto-revert + boot-id revert, exposure cache, elevation tokens/revoke/lockout |
+| `unified_ui_shell_probe.py` | unified UI shell: 16 nav items, jobs drawer/palette/impact modal static markers, brand token parity, no-CDN, unified init+yamd services, Stop != Disable, live `plan_hash`/`confirm_text` 409 gating for every destructive action, atomic `expect_mtime` saves, graph/jobs summary endpoints |
+| `apps_db_studio_probe.py` | flagship: Site Workspace aggregate + wizard-style provisioning (sqlite + pg16), unified DB catalog (`/api/admin/databases` `databases[]` with ownership + site links), cross-engine row isolation, per-DB backups (`db_backup`/`backups list`), sandbox restore, overwrite restore gated by elevation + `plan_hash` + typed confirm with pre-restore safety snapshot, destructive SQL impact guard (`409 impact_required`, `app_table`/`owner_site`) + pre-DDL snapshot, default cascade delete cleanup + recovery bin restore, shared/external DB protections, relink detach/unlink, coordinated role password rotation with health gate, env protected-key rejection + save&amp;apply restart, idempotent double-submit and fault rollback |
 | `tls_console_probe.sh` | Port 2323 completes a verified TLS handshake and refuses plaintext |
 | `keyboard_irq_probe.py` | PS/2 keyboard delivers IRQ1 — types `ver` via `sendkey` |
 | `framebuffer_shutdown_probe.py` | `/dev/fb0` and ACPI S5 shutdown persistence |
 | `verify_fat32.py` | Disk image is a real FAT32 |
 | `runtime_probe.py` .. `lts_certification_probe.py` | Full subsystem QEMU verification gates wired in `Makefile` |
 
-## Phase N4 unified UI shell gate
+## unified UI shell gate
 
-Run `make verify-n4` (or `python3 scripts/probes/platform/unified_ui_shell_probe.py`) after building
+Run `make verify-ui-shell` (or `python3 scripts/probes/platform/unified_ui_shell_probe.py`) after building
 `build/yamkernel.iso`. The probe checks the static shell invariants of
 `src/os/services/httpd/admin_ui.html` (16 `<nav>` buttons, `#jobsBtn`/`#jobsDrawer`,
 `#globalSearchBtn`/`#cmdPalette`, `#impactModal` + `openImpact(...)`, token parity
@@ -196,9 +196,9 @@ with `assets/branding/tokens.css`, no CDN links, `:focus-visible` and
   and active-only `jobs`), `GET /api/admin/jobs?local=1` (kernel-local guarded
   jobs), and `GET /api/admin/graph?summary=1` (compact nodes + `graph_rev`).
 
-## Phase N5 Spid3rWeb Apps & YamDB Studio gate
+## Spid3rWeb Apps & YamDB Studio gate
 
-Run `make verify-n5` (or `python3 scripts/probes/platform/apps_db_studio_probe.py`) after building
+Run `make verify-apps-db` (or `python3 scripts/probes/platform/apps_db_studio_probe.py`) after building
 `build/yamkernel.iso`. The probe first checks static markers in
 `src/os/services/httpd/admin_ui.html` (Site Workspace `loadSiteWorkspace`/`data-wsv`,
 `#wsEnvBody`/`#wsSaveEnv`, New Website wizard `renderSiteWizard`/`#wizHost`/`#wizCreate`/`idem_key`,
@@ -238,9 +238,9 @@ QEMU and verifies:
   (`400 protected_binding_key`) and `save & apply` restarts the worker with a health gate;
   injected fault at `worker.start` rolls the provision back with no orphan TOML/unit/DB/secrets.
 
-## Phase N6 — Cross-entity lifecycle (`make verify-n6`)
+## Cross-entity lifecycle (`make verify-lifecycle`)
 
-Run `make verify-n6` (or `python3 scripts/probes/platform/lifecycle_integrations_probe.py`) after building `build/yamkernel.iso`.
+Run `make verify-lifecycle` (or `python3 scripts/probes/platform/lifecycle_integrations_probe.py`) after building `build/yamkernel.iso`.
 The probe first checks static markers in `admin_ui.html` (unified timeline, console context
 selector/read-only guard, exposure table, Docker inspect/links/YamPods,
 release-policy buttons, `yamstackctl` chips, 15 nav items preserved, no CDN) and in `yamstackctl.c`, then boots QEMU and verifies:
@@ -290,15 +290,15 @@ release-policy buttons, `yamstackctl` chips, 15 nav items preserved, no CDN) and
 
 ## v1.1.0 Verification Gates
 
-- **`make verify-phase0`**: Static security foundation checks (threat model, seccomp/capability profiles for new daemons, default-off rules, admin hardening invariants).
+- **`make verify-sec-baseline`**: Static security foundation checks (threat model, seccomp/capability profiles for new daemons, default-off rules, admin hardening invariants).
 - **`make verify-vmware`**: Live QEMU `vmxnet3` bind/DHCP, bounded backdoor `GETVERSION`, `YAM_GUEST_OP_MOCK` one-way boot lock, `yamguestd`, exact `http://<ip>/admin` first-boot banner & QR code, clean shutdown/reboot, and AHCI SATA BIOS/UEFI install+boot.
 - **`make verify-spid3rweb`**: Host Ed25519 + SHA-256 tamper harness + live QEMU HTTPS mirror proving v1.0.0 install, v1.1.0 `.tar.gz` via HTTP `302` redirect and `Transfer-Encoding: chunked`, HTTP `404` → `upstream_no_release_published`, offline signed bundle upload via `POST /api/admin/updates/upload`, signature tamper refusal, and unhealthy v1.2.0 automatic rollback.
 - **`make verify-tunnel`**: Policy unit tests (`-Wall -Wextra -Werror`), WireGuard loopback handshake, pinned-TLS & TCP Docker Engine onboarding, removed `pve` refusal, `CONNECTOR_SSRF_DENY` audit event, gateway TLS 1.3 + CSRF/Origin/rate-limit/slowloris red-team suite, seccomp confinement, and console recovery.
 - **`make verify-docker`**: Host-side HTTP + pinned-TLS Docker Engine mocks over `10.0.2.2`, `GET /info`, `/images/json`, `/containers/json?all=1`, `/stats?stream=false`, chunked + 8-byte `raw-stream` log demux, lifecycle actions, hard C JSON safety blocks (`Privileged`, `Binds`, `NetworkMode:"host"`), host update/remove, and Local YamPods CRUD.
 
-## Phase N7 — Legacy migration, adoption & drift self-healing (`make verify-n7`)
+## Legacy migration, adoption & drift self-healing (`make verify-migration`)
 
-Run `make verify-n7` (or `python3 scripts/probes/platform/migration_resilience_probe.py`). The probe injects legacy site
+Run `make verify-migration` (or `python3 scripts/probes/platform/migration_resilience_probe.py`). The probe injects legacy site
 manifests/databases (per-site SQLite file, shared PG `yamos`, YSBase, shared SQLite file used
 by two sites, missing DB file) into a fresh FAT32 disk copy before boot and verifies:
 

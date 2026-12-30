@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 9 t5 — QUIC v1 / HTTP/3 minimal transport implementation
+ * YamOS — QUIC v1 / HTTP/3 minimal transport implementation
  * ============================================================================ */
 #include "quic_h3.h"
 #include <string.h>

@@ -1,17 +1,17 @@
-# National Fleet Management, Direct Git-Pull Updates, Air-Gapped Supply Chain & Zero-Downtime OTA
+# Enterprise Fleet Management, Direct Git-Pull Updates, Air-Gapped Supply Chain & Zero-Downtime OTA
 
-This document describes YamOS Phase 6's fleet orchestration, zero-touch
-provisioning, sovereign identity, supply chain integrity, A/B ring OTA, and
+This document describes YamOS fleet orchestration, zero-touch
+provisioning, identity, supply chain integrity, A/B ring OTA, and
 direct native `git pull` / `git bundle` update architecture.
 
 ## 1. Hierarchical Fleet Control Plane (`/bin/yamfleetd`)
 
-- **Hierarchy:** `Ministry -> Agency -> Region -> DC -> Cluster -> Node`
+- **Hierarchy:** `Org -> Tenant -> Region -> DC -> Cluster -> Node`
   supporting 10,000–100,000+ nodes behind regional pull-through relays.
 - **Transport:** Mutual-TLS (`MBEDTLS_SSL_VERIFY_REQUIRED`) between fleet
   controller, regional relays, and enrolled nodes.
 - **Backbone Resilience:** Regional relays cache signed `YAMGITOPS1` bundles
-  so nodes continue converging during intermittent national backbone outages.
+  so nodes continue converging during intermittent backbone network outages.
 
 ## 2. Zero-Touch Signed Unattended Provisioning
 
@@ -20,7 +20,7 @@ direct native `git pull` / `git bundle` update architecture.
   `--answer <file> --require-signed --pubkey-hex <key>` verify the Ed25519
   `answer_sig=` covering every line of the answer file (hard-rejecting unsigned
   or 1-byte tampered answer files).
-- Supports `fleet_url`, `fleet_ministry`, `fleet_agency`, `fleet_region`,
+- Supports `fleet_url`, `fleet_org`, `fleet_agency`, `fleet_region`,
   `tpm_enroll=1`, and `zero_root_password=1` (eliminating static root passwords).
 
 ## 3. Declarative GitOps & Atomic A/B Ring OTA
@@ -33,20 +33,20 @@ direct native `git pull` / `git bundle` update architecture.
   failure triggers automatic slot rollback and halts rollout before any
   production ring is touched.
 
-## 4. Enterprise & Sovereign Identity (`--auth-drill`)
+## 4. Enterprise & Identity (`--auth-drill`)
 
-- **OIDC JWT (`EdDSA`)** with issuer/audience/ministry/role/expiry validation
+- **OIDC JWT (`EdDSA`)** with issuer/audience/org/role/expiry validation
   and tamper rejection.
 - **SAML 2.0** signed XML assertions with tamper rejection.
 - **FIDO2 / WebAuthn L2** (`rpIdHash`, `UP|UV`, monotonic `signCount`, Ed25519
   signature over `authData || SHA256(clientDataJSON)`).
-- **National PKI / Smartcard X.509** client-cert verification via mbedTLS.
+- **Enterprise PKI / Smartcard X.509** client-cert verification via mbedTLS.
 - **LDAPS** TLS directory bind (`LDAPv3` BindRequest/BindResponse).
 - **Short-lived OpenSSH certificates** (`ssh-ed25519-cert-v01@openssh.com`,
   5-minute TTL, principal-bound, expired/tampered rejected) with static
-  passwords disabled in sovereign lockdown.
+  passwords disabled in lockdown.
 
-## 5. Sovereign Supply Chain & Air-Gapped Media Bundles
+## 5. Supply Chain & Air-Gapped Media Bundles
 
 - `scripts/release/generate_sbom.py` emits Ed25519-signed:
   - **SPDX 2.3** (`yamos-1.1.0.spdx.json` + `.sig`)

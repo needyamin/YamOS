@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 6 gate (`make verify-airgap`):
+"""gate (`make verify-airgap`):
   - Exports a signed offline air-gapped media bundle via `airgap_bundle.py`.
   - Verifies host tamper rejection (1-byte flip in file & manifest).
   - Packs the genuine + tampered bundles onto a FAT32 disk image.

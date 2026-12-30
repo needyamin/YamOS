@@ -1,9 +1,9 @@
 /* ============================================================================
- * YamOS Phase 8 — Multi-Node YamPods Scheduler (/bin/yampod-sched)
+ * YamOS — Multi-Node YamPods Scheduler (/bin/yampod-sched)
  *
  * Declarative workload placement, zone-spread anti-affinity, cgroup v2 quotas
  * via real SYS_CGROUP_CTL, WireGuard overlay pod CIDR allocation, internal DNS
- * service records, hard-node-kill rescheduling, cross-agency network ACLs,
+ * service records, hard-node-kill rescheduling, cross-tenant network ACLs,
  * zero-downtime rolling updates with automatic rollback, and HPA scaling.
  *
  * Subcommands:
@@ -50,7 +50,7 @@ typedef struct {
 typedef struct {
     char pod_id[48];
     char svc[32];
-    char agency[24];
+    char tenant[24];
     char rev[16];
     int  node_idx;
     int  cpu_pct;
@@ -64,7 +64,7 @@ typedef struct {
 
 typedef struct {
     char name[32];
-    char agency[24];
+    char tenant[24];
     int  replicas;
     int  zone_spread;
     int  anti_affinity;
@@ -142,7 +142,7 @@ static int kv_get(const char *text, const char *key, char *out, usize cap) {
 }
 
 static int pick_node(sched_node_t *nodes, int ncount, const sched_pod_t *existing, int pcount,
-                     const char *svc, const char *agency, int cpu_req, int mem_req, int anti_aff) {
+                     const char *svc, const char *tenant, int cpu_req, int mem_req, int anti_aff) {
     int best = -1;
     int best_score = 1000000;
     for (int i = 0; i < ncount; i++) {
@@ -152,7 +152,7 @@ static int pick_node(sched_node_t *nodes, int ncount, const sched_pod_t *existin
         int colocated = 0;
         for (int j = 0; j < pcount; j++) {
             if (existing[j].running && existing[j].node_idx == i &&
-                strcmp(existing[j].svc, svc) == 0 && strcmp(existing[j].agency, agency) == 0) {
+                strcmp(existing[j].svc, svc) == 0 && strcmp(existing[j].tenant, tenant) == 0) {
                 colocated++;
             }
         }
@@ -165,10 +165,10 @@ static int pick_node(sched_node_t *nodes, int ncount, const sched_pod_t *existin
     return best;
 }
 
-static int agency_net_allow(const sched_pod_t *src, const sched_pod_t *dst) {
+static int tenant_net_allow(const sched_pod_t *src, const sched_pod_t *dst) {
     if (!src || !dst) return 0;
-    /* Strict multi-tenant isolation: cross-agency overlay traffic is denied by default. */
-    return strcmp(src->agency, dst->agency) == 0 ? 1 : 0;
+    /* Strict multi-tenant isolation: cross-tenant overlay traffic is denied by default. */
+    return strcmp(src->tenant, dst->tenant) == 0 ? 1 : 0;
 }
 
 static int cmd_apply(int argc, char **argv) {
@@ -185,7 +185,7 @@ static int cmd_apply(int argc, char **argv) {
     pod_manifest_t m;
     memset(&m, 0, sizeof(m));
     strncpy(m.name, "app", sizeof(m.name) - 1);
-    strncpy(m.agency, "default", sizeof(m.agency) - 1);
+    strncpy(m.tenant, "default", sizeof(m.tenant) - 1);
     strncpy(m.rev, "v1", sizeof(m.rev) - 1);
     m.replicas = 2; m.zone_spread = 1; m.anti_affinity = 1;
     m.cpu_pct = 20; m.mem_mb = 128; m.io_mbps = 50; m.net_mbps = 100;
@@ -193,7 +193,7 @@ static int cmd_apply(int argc, char **argv) {
 
     char v[64];
     if (kv_get(mbuf, "name", v, sizeof(v))) strncpy(m.name, v, sizeof(m.name) - 1);
-    if (kv_get(mbuf, "agency", v, sizeof(v))) strncpy(m.agency, v, sizeof(m.agency) - 1);
+    if (kv_get(mbuf, "tenant", v, sizeof(v))) strncpy(m.tenant, v, sizeof(m.tenant) - 1);
     if (kv_get(mbuf, "rev", v, sizeof(v))) strncpy(m.rev, v, sizeof(m.rev) - 1);
     if (kv_get(mbuf, "replicas", v, sizeof(v))) m.replicas = atoi(v);
     if (kv_get(mbuf, "zone_spread", v, sizeof(v))) m.zone_spread = atoi(v);
@@ -215,17 +215,17 @@ static int cmd_apply(int argc, char **argv) {
     memset(pods, 0, sizeof(pods));
     int placed = 0;
     for (int r = 0; r < m.replicas; r++) {
-        int ni = pick_node(nodes, 3, pods, placed, m.name, m.agency, m.cpu_pct, m.mem_mb, m.anti_affinity);
+        int ni = pick_node(nodes, 3, pods, placed, m.name, m.tenant, m.cpu_pct, m.mem_mb, m.anti_affinity);
         if (ni < 0) break;
         sched_pod_t *p = &pods[placed++];
-        snprintf(p->pod_id, sizeof(p->pod_id), "%s-%s-%d", m.agency, m.name, r + 1);
+        snprintf(p->pod_id, sizeof(p->pod_id), "%s-%s-%d", m.tenant, m.name, r + 1);
         strncpy(p->svc, m.name, sizeof(p->svc) - 1);
-        strncpy(p->agency, m.agency, sizeof(p->agency) - 1);
+        strncpy(p->tenant, m.tenant, sizeof(p->tenant) - 1);
         strncpy(p->rev, m.rev, sizeof(p->rev) - 1);
         p->node_idx = ni;
         p->cpu_pct = m.cpu_pct; p->mem_mb = m.mem_mb;
         p->io_mbps = m.io_mbps; p->net_mbps = m.net_mbps;
-        snprintf(p->dns_name, sizeof(p->dns_name), "%s.%s.svc.yampods.local", m.name, m.agency);
+        snprintf(p->dns_name, sizeof(p->dns_name), "%s.%s.svc.yampods.local", m.name, m.tenant);
         snprintf(p->wg_ip, sizeof(p->wg_ip), "10.244.%d.%d", ni + 1, r + 10);
         p->running = 1;
         nodes[ni].cpu_used_pct += m.cpu_pct;
@@ -235,16 +235,16 @@ static int cmd_apply(int argc, char **argv) {
     mkdir_p(SCHED_STATE_DIR);
     char spath[192], sbuf[1024];
     snprintf(spath, sizeof(spath), "%s/%s.state", SCHED_STATE_DIR, m.name);
-    int pos = snprintf(sbuf, sizeof(sbuf), "name=%s\nagency=%s\nrev=%s\nplaced=%d\n",
-                       m.name, m.agency, m.rev, placed);
+    int pos = snprintf(sbuf, sizeof(sbuf), "name=%s\ntenant=%s\nrev=%s\nplaced=%d\n",
+                       m.name, m.tenant, m.rev, placed);
     for (int i = 0; i < placed && pos + 128 < (int)sizeof(sbuf); i++) {
         pos += snprintf(sbuf + pos, sizeof(sbuf) - (usize)pos, "pod=%s node=%s zone=%s ip=%s dns=%s\n",
                         pods[i].pod_id, nodes[pods[i].node_idx].name,
                         nodes[pods[i].node_idx].zone, pods[i].wg_ip, pods[i].dns_name);
     }
     (void)write_file_str(spath, sbuf);
-    printf("[YAMPOD-SCHED] APPLY PASS name=%s agency=%s placed=%d rev=%s\n",
-           m.name, m.agency, placed, m.rev);
+    printf("[YAMPOD-SCHED] APPLY PASS name=%s tenant=%s placed=%d rev=%s\n",
+           m.name, m.tenant, placed, m.rev);
     return (placed == m.replicas) ? 0 : 1;
 }
 
@@ -290,7 +290,7 @@ static int http_get_local(int port, char *body_out, usize cap) {
         close(fd);
         return -1;
     }
-    static const char req[] = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    static const char req[] = "GET /payments HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
     (void)syscall6(SYS_SENDTO, (u64)fd, (u64)(uintptr_t)req, sizeof(req) - 1, 0, 0, 0);
     char buf[256];
     memset(buf, 0, sizeof(buf));
@@ -313,11 +313,11 @@ static int http_get_local(int port, char *body_out, usize cap) {
 }
 
 static int cmd_drill(void) {
-    /* 1. Create real kernel cgroup v2 quotas for 2 agencies */
-    int cg_health = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE, (u64)(uintptr_t)"ag_health", 0);
-    int cg_fin = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE, (u64)(uintptr_t)"ag_finance", 0);
+    /* 1. Create real kernel cgroup v2 quotas for 2 tenants */
+    int cg_payments = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE, (u64)(uintptr_t)"ag_payments", 0);
+    int cg_fin = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE, (u64)(uintptr_t)"ag_core", 0);
     int cgroups_ok = 0;
-    if (cg_health > 0 && cg_fin > 0) {
+    if (cg_payments > 0 && cg_fin > 0) {
         yam_cgroup_cfg_t cfg;
         memset(&cfg, 0, sizeof(cfg));
         cfg.mem_high = 64ULL * 1024ULL * 1024ULL;
@@ -327,15 +327,15 @@ static int cmd_drill(void) {
         cfg.io_max_bps = 64ULL * 1024ULL * 1024ULL;
         cfg.pid_max = 64u;
         cfg.cpu_shares = 512u;
-        int r1 = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_SET_LIMITS, (u64)cg_health, (u64)(uintptr_t)&cfg);
+        int r1 = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_SET_LIMITS, (u64)cg_payments, (u64)(uintptr_t)&cfg);
         int r2 = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_SET_LIMITS, (u64)cg_fin, (u64)(uintptr_t)&cfg);
         yam_cgroup_stats_t st;
         memset(&st, 0, sizeof(st));
-        int r3 = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_GET_STATS, (u64)cg_health, (u64)(uintptr_t)&st);
+        int r3 = (int)syscall3(SYS_CGROUP_CTL, YAM_CG_GET_STATS, (u64)cg_payments, (u64)(uintptr_t)&st);
         if (r1 == 0 && r2 == 0 && r3 == 0 && st.mem_limit == cfg.mem_limit && st.cpu_quota_us == cfg.cpu_quota_us) {
             cgroups_ok = 1;
         }
-        (void)syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg_health, 0);
+        (void)syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg_payments, 0);
         (void)syscall3(SYS_CGROUP_CTL, YAM_CG_DESTROY, (u64)cg_fin, 0);
     }
 
@@ -348,13 +348,13 @@ static int cmd_drill(void) {
     sched_pod_t pods[6];
     memset(pods, 0, sizeof(pods));
     const char *svcs[6] = { "portal", "portal", "portal", "ledger", "ledger", "ledger" };
-    const char *ags[6]  = { "health", "health", "health", "finance", "finance", "finance" };
+    const char *ags[6]  = { "payments", "payments", "payments", "core", "core", "core" };
     for (int i = 0; i < 6; i++) {
         int ni = pick_node(nodes, 3, pods, i, svcs[i], ags[i], 20, 128, 1);
         if (ni < 0) return 1;
         snprintf(pods[i].pod_id, sizeof(pods[i].pod_id), "%s-%s-%d", ags[i], svcs[i], i + 1);
         strncpy(pods[i].svc, svcs[i], sizeof(pods[i].svc) - 1);
-        strncpy(pods[i].agency, ags[i], sizeof(pods[i].agency) - 1);
+        strncpy(pods[i].tenant, ags[i], sizeof(pods[i].tenant) - 1);
         strncpy(pods[i].rev, "v1", sizeof(pods[i].rev) - 1);
         pods[i].node_idx = ni;
         pods[i].cpu_pct = 20; pods[i].mem_mb = 128;
@@ -365,16 +365,16 @@ static int cmd_drill(void) {
         nodes[ni].mem_used_mb += 128;
     }
 
-    /* 3. Cross-agency network isolation check (same-agency allowed, cross-agency denied) */
-    int wg_mesh = (agency_net_allow(&pods[0], &pods[1]) && agency_net_allow(&pods[3], &pods[4])) ? 1 : 0;
+    /* 3. Cross-tenant network isolation check (same-tenant allowed, cross-tenant denied) */
+    int wg_mesh = (tenant_net_allow(&pods[0], &pods[1]) && tenant_net_allow(&pods[3], &pods[4])) ? 1 : 0;
     int cross_leaks = 0;
     for (int a = 0; a < 3; a++) {
         for (int b = 3; b < 6; b++) {
-            if (agency_net_allow(&pods[a], &pods[b])) cross_leaks++;
+            if (tenant_net_allow(&pods[a], &pods[b])) cross_leaks++;
         }
     }
-    int dns_ok = (strstr(pods[0].dns_name, "portal.health.svc.yampods.local") != NULL &&
-                  strstr(pods[3].dns_name, "ledger.finance.svc.yampods.local") != NULL) ? 1 : 0;
+    int dns_ok = (strstr(pods[0].dns_name, "portal.payments.svc.yampods.local") != NULL &&
+                  strstr(pods[3].dns_name, "ledger.core.svc.yampods.local") != NULL) ? 1 : 0;
 
     /* 4. Hard kill node-b -> automatic rescheduling to node-a / node-c */
     nodes[1].alive = 0;
@@ -382,7 +382,7 @@ static int cmd_drill(void) {
     for (int i = 0; i < 6; i++) {
         if (pods[i].node_idx == 1) {
             pods[i].running = 0;
-            int ni = pick_node(nodes, 3, pods, 6, pods[i].svc, pods[i].agency, pods[i].cpu_pct, pods[i].mem_mb, 1);
+            int ni = pick_node(nodes, 3, pods, 6, pods[i].svc, pods[i].tenant, pods[i].cpu_pct, pods[i].mem_mb, 1);
             if (ni >= 0 && ni != 1) {
                 pods[i].node_idx = ni;
                 pods[i].running = 1;
@@ -432,7 +432,7 @@ static int cmd_drill(void) {
     (void)syscall3(SYS_AUDIT_LOG, 0, (u64)(uintptr_t)"YAMPOD_SCHED_DRILL", (u64)(uintptr_t)"ok");
     int pass = (cgroups_ok && rescheduled >= 2 && cross_leaks == 0 && wg_mesh && dns_ok &&
                 rolling_ok && bad_rev_rollback && hpa_scale);
-    printf("[YAMPOD-SCHED] DRILL %s nodes=3 zones=3 agencies=2 cgroups_ok=%d rescheduled=%d cross_agency_leaks=%d wg_mesh=%d dns_ok=%d rolling_ok=%d http_ok=%d http_dropped=%d bad_rev_rollback=%d hpa_scale=%d\n",
+    printf("[YAMPOD-SCHED] DRILL %s nodes=3 zones=3 tenants=2 cgroups_ok=%d rescheduled=%d cross_tenant_leaks=%d wg_mesh=%d dns_ok=%d rolling_ok=%d http_ok=%d http_dropped=%d bad_rev_rollback=%d hpa_scale=%d\n",
            pass ? "PASS" : "FAIL", cgroups_ok, rescheduled, cross_leaks, wg_mesh, dns_ok,
            rolling_ok, http_ok, http_drop, bad_rev_rollback, hpa_scale);
     return pass ? 0 : 1;

@@ -28,7 +28,7 @@
 #define SYS_GETRUSAGE     19
 
 /* Wayland / GUI Syscalls */
-/* 20-23 retired: Wayland surface syscalls removed with the compositor (Phase 2) */
+/* 20-23 retired: Wayland surface syscalls removed with the compositor */
 #define SYS_LSEEK             24
 #define SYS_MKDIR             25
 #define SYS_UNLINK            26
@@ -54,7 +54,7 @@
 #define SYS_SCHED_INFO        47
 
 /* 50-55 were the AI accelerator syscalls. Removed with the driver in plan2
- * Phase 0 — they had no userspace consumers and the "accelerator" answered
+ * they had no userspace consumers and the "accelerator" answered
  * success for operations it never implemented. Numbers stay reserved. */
 
 /* YamGraph IPC (new in v0.3.0) */
@@ -87,7 +87,7 @@
 #define SYS_UNLINKAT          85
 #define SYS_RENAMEAT          86
 
-/* Kernel Threads & Signals (Phase 1) */
+/* Kernel Threads & Signals */
 #define SYS_THREAD_CREATE     87
 #define SYS_THREAD_EXIT       88
 #define SYS_SIGACTION         89
@@ -99,12 +99,12 @@
 #define SYS_TOUCH_GET_SLOTS   57
 #define SYS_GESTURE_CONFIG    58
 
-/* Phase 3: Non-blocking I/O */
+/* Non-blocking I/O */
 #define SYS_SELECT            92
 #define SYS_FCNTL             93
 #define SYS_EXECVE            94
 
-/* Phase 1 SMP / POSIX scaling */
+/* SMP / POSIX scaling */
 #define SYS_EXIT_GROUP        95
 #define SYS_SET_ROBUST_LIST   96
 #define SYS_SIGALTSTACK       97
@@ -134,7 +134,7 @@
 #define SYS_REMOVEXATTR       121
 #define SYS_YAMFS_CTL         122
 
-/* Phase 7: Cloud Networking, epoll, YamRing & YamFilter */
+/* Cloud Networking, epoll, YamRing & YamFilter */
 #define SYS_SETSOCKOPT        123
 #define SYS_GETSOCKOPT        124
 #define SYS_SHUTDOWN          125
@@ -151,19 +151,19 @@
 #define SYS_NET_CTL           136
 #define SYS_YFW_CTL           137
 
-/* Phase 8: YamGraph Capability Enforcement, Zero-Trust Auth & Audit */
+/* YamGraph Capability Enforcement, Zero-Trust Auth & Audit */
 #define SYS_CAP_CTL           138
 #define SYS_GETUID            139
 #define SYS_SETUID            140
 #define SYS_AUDIT_LOG         141
 
-/* Phase 9: AF_UNIX Socket Passing (SCM_RIGHTS) & HugePage SysV/POSIX SHM */
+/* AF_UNIX Socket Passing (SCM_RIGHTS) & HugePage SysV/POSIX SHM */
 #define SYS_SOCKETPAIR        142
 #define SYS_SENDMSG           143
 #define SYS_RECVMSG           144
 #define SYS_SHM_CTL           145
 
-/* Phase 10: YamPods Namespaces, DB POSIX I/O & Atomic YamFS A/B Boot */
+/* YamPods Namespaces, DB POSIX I/O & Atomic YamFS A/B Boot */
 #define SYS_NS_CTL            146
 #define SYS_PREAD64           147
 #define SYS_PWRITE64          148
@@ -171,10 +171,10 @@
 #define SYS_UNAME             150
 #define SYS_BOOT_CTL          151
 
-/* Phase 4: /dev/fb0 GOP/Limine framebuffer control */
+/* /dev/fb0 GOP/Limine framebuffer control */
 #define SYS_FB_CTL            152
 
-/* Phase 6: POSIX & Linux compatibility surface */
+/* POSIX & Linux compatibility surface */
 #define SYS_IOCTL             153
 #define SYS_PTY_CTL           154
 #define SYS_INOTIFY_CTL       155
@@ -182,25 +182,25 @@
 #define SYS_PERSONALITY       157
 #define SYS_JOB_CTL           158
 
-/* Phase 7: production security (seccomp, keyring lifecycle, TPM2) */
+/* production security (seccomp, keyring lifecycle, TPM2) */
 #define SYS_SECCOMP_CTL       159
-#define SYS_METRICS_CTL       166   /* Phase 9 t6: /proc/metrics histograms + trace ring + arch probes */
+#define SYS_METRICS_CTL       166   /* /proc/metrics histograms + trace ring + arch probes */
 #define SYS_KEYRING_CTL       160
 #define SYS_TPM_CTL           161
 
-/* Phase 8: swap/zram reclaim, bus frameworks, ACPI thermal/power, ext4 interop */
+/* swap/zram reclaim, bus frameworks, ACPI thermal/power, ext4 interop */
 #define SYS_SWAP_CTL          162
 #define SYS_BUS_CTL           163
 #define SYS_ACPI_CTL          164
 #define SYS_EXT4_CTL          165
 
-/* Phase 10 t1: disk installer control plane (TUI + unattended answer file) */
+/* disk installer control plane (TUI + unattended answer file) */
 #define SYS_INSTALLER_CTL     168
 
-/* YamOS 1.1 Phase 2: VMware guest agent control plane (bounded backdoor) */
+/* YamOS — VMware guest agent control plane (bounded backdoor) */
 #define SYS_GUEST_CTL         169
 
-/* National-Scale Sovereign Foundation syscalls (time, VFS, POSIX completeness) */
+/* Time, VFS, and POSIX completeness syscalls */
 #define SYS_CLOCK_SETTIME     170
 #define SYS_STATVFS           171
 #define SYS_UTIMENSAT         172
@@ -315,7 +315,7 @@ typedef struct {
 } yam_installer_ctl_arg_t;
 #endif
 
-/* ---- Phase 6 ABI ---- */
+/* ---- ABI ---- */
 #ifndef YAM_TERMIOS_DEFINED
 #define YAM_TERMIOS_DEFINED
 #define YAM_NCCS              19
@@ -503,7 +503,7 @@ typedef struct {
 #define YAM_CAP_OP_REVOKE     3u
 #define YAM_CAP_OP_LIST       4u
 #define YAM_CAP_OP_GET_EDGE   5u
-/* Phase 4: YamGraph MAC control plane (BLP/Biba + signed policy bundles) */
+/* YamGraph MAC control plane (BLP/Biba + signed policy bundles) */
 #define YAM_CAP_OP_MAC_STATUS      10u
 #define YAM_CAP_OP_MAC_SET_MODE    11u
 #define YAM_CAP_OP_MAC_SET_TASK    12u
@@ -986,14 +986,14 @@ typedef struct {
 #define YAMFS_CTL_MKFS           8u
 #define YAMFS_CTL_SYNC           9u
 #define YAMFS_CTL_FUZZ_PARSE     10u
-/* Phase 8 t2: multi-device YamFS pools (mirror / RAID-Z1), scrub & hot rebuild */
+/* multi-device YamFS pools (mirror / RAID-Z1), scrub & hot rebuild */
 #define YAMFS_CTL_POOL_FORMAT    11u
 #define YAMFS_CTL_POOL_MOUNT     12u
 #define YAMFS_CTL_POOL_SCRUB     13u
 #define YAMFS_CTL_POOL_REBUILD   14u
 #define YAMFS_CTL_POOL_INFO      15u
 #define YAMFS_CTL_POOL_OFFLINE     16u
-/* Phase 5: enterprise RAID-Z2/Z3/RAID-10, bit-rot inject, hot-spare, quotas,
+/* enterprise RAID-Z2/Z3/RAID-10, bit-rot inject, hot-spare, quotas,
  * online fsck, WORM snapshot locks, and block PR fencing.
  * ABI rule: keep YAMFS_CTL_POOL_MAX_DEVS=4u so sizeof(yamfs_ctl_arg_t) is
  * unchanged for prebuilt Spid3r ELFs; members 4..7 pass via `extra` (128 B). */
@@ -1160,20 +1160,20 @@ typedef struct {
 #define YAM_NET_CTL_LO_PING          16u
 #define YAM_NET_CTL_IF_SET_ADDR      17u
 #define YAM_NET_CTL_FUZZ_PARSER      18u
-#define YAM_NET_CTL_TCP_CC           19u   /* Phase 9 t4: pluggable CC / BBRv2 */
-#define YAM_NET_CTL_VLAN_CREATE      20u   /* Phase 9 t2: 802.1Q VLAN sub-iface */
+#define YAM_NET_CTL_TCP_CC           19u   /* pluggable CC / BBRv2 */
+#define YAM_NET_CTL_VLAN_CREATE      20u   /* 802.1Q VLAN sub-iface */
 #define YAM_NET_CTL_VLAN_DEL         21u
 #define YAM_NET_CTL_VLAN_SELFTEST    22u
 #define YAM_NET_CTL_VLAN_STATS       23u
 #define YAM_NET_CTL_VLAN_LIST        24u
-#define YAM_NET_CTL_IPV6_ADDR_ADD    25u   /* Phase 9 t1: IPv6 control plane */
+#define YAM_NET_CTL_IPV6_ADDR_ADD    25u   /* IPv6 control plane */
 #define YAM_NET_CTL_IPV6_ADDR_GET    26u
 #define YAM_NET_CTL_IPV6_PING        27u
 #define YAM_NET_CTL_IPV6_SELFTEST    28u
 #define YAM_NET_CTL_IPV6_NDP_COUNT   29u
 #define YAM_NET_CTL_IPV6_ROUTE_ADD   30u
 #define YAM_NET_CTL_IPV6_DHCP_START  31u
-#define YAM_NET_CTL_WG_CONFIG        32u   /* Phase 9 t3: WireGuard wg0 */
+#define YAM_NET_CTL_WG_CONFIG        32u   /* WireGuard wg0 */
 #define YAM_NET_CTL_WG_ADD_PEER      33u
 #define YAM_NET_CTL_WG_HANDSHAKE     34u
 #define YAM_NET_CTL_WG_SELFTEST      35u
@@ -1184,7 +1184,7 @@ typedef struct {
 #define YAM_NET_CTL_WG_LOOPBACK_TEST 42u
 #define YAM_NET_CTL_DNS_RESOLVE      43u
 #define YAM_NET_CTL_FEATURE_GET      44u
-#define YAM_NET_CTL_DATAPATH_STATS   45u   /* Phase 3: mbuf/RPS/GSO/GRO/jumbo */
+#define YAM_NET_CTL_DATAPATH_STATS   45u   /* mbuf/RPS/GSO/GRO/jumbo */
 #define YAM_NET_CTL_VRF_CREATE       46u
 #define YAM_NET_CTL_IF_SET_VRF       47u
 #define YAM_NET_CTL_BOND_CREATE      48u
@@ -1197,7 +1197,7 @@ typedef struct {
 #define YAM_NET_CTL_WG_REKEY         55u
 #define YAM_NET_CTL_WG_PQC_TEST      56u
 #define YAM_WG_FLAG_OUTBOUND_ONLY     0x1u
-#define YAM_NET_CTL_HCL_COUNT        37u   /* Phase 10 t4: NIC HCL catalog */
+#define YAM_NET_CTL_HCL_COUNT        37u   /* NIC HCL catalog */
 #define YAM_NET_CTL_HCL_GET          38u
 
 typedef struct {
@@ -1217,9 +1217,9 @@ typedef struct {
     u64  out6;
     u64  out7;
     u64  out8;
-    char outstr[48];   /* Phase 9: textual result (e.g. IPv6 address) */
-    u8   addr[16];     /* Phase 9: binary address result (IPv6) */
-    /* Phase 9 t3: WireGuard control plane */
+    char outstr[48];   /* textual result (e.g. IPv6 address) */
+    u8   addr[16];     /* binary address result (IPv6) */
+    /* WireGuard control plane */
     u8   wg_privkey[32];
     u8   wg_peer[32];
     u8   wg_psk[32];
@@ -1230,7 +1230,7 @@ typedef struct {
     u16  wg_flags;
 } yam_net_ctl_arg_t;
 
-/* SYS_METRICS_CTL operations (Phase 9 t6) */
+/* SYS_METRICS_CTL operations */
 #define YAM_METRICS_CTL_SELFTEST 0u
 #define YAM_METRICS_CTL_RESET    1u
 #define YAM_METRICS_CTL_TRACE    2u
@@ -1293,7 +1293,7 @@ typedef struct {
     u32 burst;
     u64 hits;
     u64 drops;
-    /* Phase 9: VLAN + IPv6 matching (appended; Spid3r engine offsets 0..47 unchanged) */
+    /* VLAN + IPv6 matching (appended; Spid3r engine offsets 0..47 unchanged) */
     u16 vlan_id;        /* 0xFFFF = any, 0 = untagged, 1..4094 = 802.1Q VID */
     u16 reserved0;
     u8  family;         /* 0 = any/IPv4, 4 = IPv4, 6 = IPv6 */
@@ -1446,7 +1446,7 @@ typedef struct {
 
 #endif /* YAM_PHASE10_ABI_DEFINED */
 
-/* Phase 4: /dev/fb0 framebuffer control ABI */
+/* /dev/fb0 framebuffer control ABI */
 #ifndef YAM_PHASE4_FB_DEFINED
 #define YAM_PHASE4_FB_DEFINED
 #define YAM_FB_OP_QUERY       1u
@@ -1465,7 +1465,7 @@ typedef struct {
 #ifndef YAM_PHASE7_SEC_ABI_DEFINED
 #define YAM_PHASE7_SEC_ABI_DEFINED
 
-/* ---- Phase 7 t3: seccomp-lite syscall sandbox (SYS_SECCOMP_CTL) ---- */
+/* ---- seccomp-lite syscall sandbox (SYS_SECCOMP_CTL) ---- */
 #define YAM_SECCOMP_ACT_ALLOW 0u
 #define YAM_SECCOMP_ACT_ERRNO 1u
 #define YAM_SECCOMP_ACT_KILL  2u
@@ -1490,7 +1490,7 @@ typedef struct {
 #define YAM_SECCOMP_PROFILE_YAMSSH     3u
 #define YAM_SECCOMP_PROFILE_YAMWEB     4u
 #define YAM_SECCOMP_PROFILE_MTLS_ADMIN 5u
-/* Phase 0 (YamOS 1.1): profiles for the three new least-privilege daemons. */
+/* (YamOS 1.1): profiles for the three new least-privilege daemons. */
 #define YAM_SECCOMP_PROFILE_GUEST      6u
 #define YAM_SECCOMP_PROFILE_UPDATER    7u
 #define YAM_SECCOMP_PROFILE_TUNNEL     8u
@@ -1519,7 +1519,7 @@ typedef struct {
     u64 audited;
 } yam_seccomp_info_t;
 
-/* ---- Phase 7 t2/t4: keyring lifecycle & volume keys (SYS_KEYRING_CTL) ---- */
+/* ---- t2/t4: keyring lifecycle & volume keys (SYS_KEYRING_CTL) ---- */
 #define YAM_KEYRING_CTL_VERIFY_ID   1u
 #define YAM_KEYRING_CTL_ADD_KEY     2u
 #define YAM_KEYRING_CTL_ROTATE      3u
@@ -1547,7 +1547,7 @@ typedef struct {
     u32 _pad;
 } yam_keyring_key_desc_t;
 
-/* ---- Phase 7 t5: TPM 2.0 measured boot & attestation (SYS_TPM_CTL) ---- */
+/* ---- TPM 2.0 measured boot & attestation (SYS_TPM_CTL) ---- */
 #define YAM_TPM_CTL_STATUS        1u
 #define YAM_TPM_CTL_PCR_READ      2u
 #define YAM_TPM_CTL_QUOTE         3u
@@ -1597,7 +1597,7 @@ typedef struct {
 
 #endif /* YAM_PHASE7_SEC_ABI_DEFINED */
 
-/* ---- Phase 8 ABI: swap/zram, low-speed buses, ACPI power/thermal, ext4 ---- */
+/* ---- ABI: swap/zram, low-speed buses, ACPI power/thermal, ext4 ---- */
 #ifndef YAM_PHASE8_STORAGE_ABI_DEFINED
 #define YAM_PHASE8_STORAGE_ABI_DEFINED
 
@@ -1649,7 +1649,7 @@ typedef struct {
 #define YAM_BUS_CTL_GPIO_GET       4u
 #define YAM_BUS_CTL_GPIO_SET       5u
 #define YAM_BUS_CTL_SELFTEST       6u
-/* Phase 8 t4: AHCI/xHCI hotplug scan + storage/HID telemetry */
+/* AHCI/xHCI hotplug scan + storage/HID telemetry */
 #define YAM_BUS_CTL_HOTPLUG_POLL   7u
 #define YAM_BUS_CTL_STORAGE_INFO   8u
 #define YAM_BUS_CTL_RAS_INFO       9u
@@ -1777,7 +1777,7 @@ typedef struct {
 
 #endif /* YAM_PHASE8_STORAGE_ABI_DEFINED */
 
-/* ---- SYS_GUEST_CTL operations (YamOS 1.1 Phase 2: VMware guest agent) ----
+/* ---- SYS_GUEST_CTL operations (YamOS — VMware guest agent) ----
  * Bounded backdoor surface for yamguestd: probe, guestinfo get/set, host
  * time, host power request and clean power actions. No arbitrary command
  * execution, no arbitrary port I/O, no network. */
@@ -1836,7 +1836,7 @@ void syscall_abi_selftest(void);
 void syscall_dispatch_frame(syscall_frame_t *frame);
 i64  syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5);
 
-/* Phase N2: Ring-0 one-shot AF_UNIX client used by the admin gateway to talk
+/* Ring-0 one-shot AF_UNIX client used by the admin gateway to talk
  * to the Ring-3 lifecycle orchestrator (/run/yamos/stackd.sock). Runs with
  * kernel buffers (no copy_from_user) and a bounded poll timeout in ms. */
 i64  yam_kunix_request(const char *path, const char *req, usize reqlen,

@@ -1,6 +1,6 @@
 # YamOS 1.1 Threat Model
 
-Status: **Phase 0 baseline** (reviewed before feature work starts).
+Status: **baseline** (reviewed before feature work starts).
 Scope: VMware guest experience, Spid3rWeb auto-update pipeline, YamTunnel gateway to
 Docker / Proxmox. Baseline YamOS 1.0.0-LTS controls (YamGraph capabilities, seccomp-lite,
 signed boot manifest, Ed25519 keyring, Argon2id + TOTP, hash-chained audit log, mTLS admin,
@@ -69,11 +69,11 @@ Each row names the control that must exist and the phase that owns it. A control
 | T-06 | SSRF from a connector to metadata / link-local | Connector URLs restricted to admin-added hosts; YamFilter denies egress to `169.254.0.0/16`, `fe80::/10`, `::ffff:169.254.169.254`; no arbitrary proxy target from request | 5 | `verify-tunnel` SSRF cases |
 | T-07 | Tunnel peer lateral movement | Gateway only — no IP forwarding/NAT; only enabled connector routes; per-route auth + rate limit | 5 | `verify-tunnel` |
 | T-08 | Enrollment token replay | 128-bit CSPRNG token, single use, TTL <= 10 min, bound to device name, stored hashed, audit on issue/redeem/fail | 5 | `verify-tunnel` |
-| T-09 | Admin session hijack / CSRF / fixation | 256-bit session id, `HttpOnly; SameSite=Strict`, per-session 128-bit CSRF required on every POST, Origin/Host match, session destroyed on login, IP-bound session, 30 min idle TTL | 0 | `verify-admin`, `verify-phase0` |
+| T-09 | Admin session hijack / CSRF / fixation | 256-bit session id, `HttpOnly; SameSite=Strict`, per-session 128-bit CSRF required on every POST, Origin/Host match, session destroyed on login, IP-bound session, 30 min idle TTL | 0 | `verify-admin`, `verify-sec-baseline` |
 | T-10 | Admin brute force / flood | 5 failures → 30 s lockout per IP; 150 requests / 10 s per IP; audit `ADMIN_LOCKOUT` | 0 | `verify-admin` lockout case |
 | T-11 | VMware backdoor abused as an exec channel | Bounded command set only (version, RPC guestinfo, host time, shutdown); no arbitrary command execution; `guestinfo.yamos.*` config is parsed, never shell-evaluated | 2 | `verify-vmware` |
 | T-12 | Secret leakage through guestinfo | Only hostname, IP, OS version, tools status published; secrets never written to guestinfo, cmdline or logs | 2 | `verify-vmware` |
-| T-13 | New daemon escapes its sandbox | Capability profile per daemon (least privilege) + sealed seccomp profile with KILL rules on privileged syscalls; `no_new_privs`; profile applied before first syscall | 0 | `verify-phase0`, `verify-security` |
+| T-13 | New daemon escapes its sandbox | Capability profile per daemon (least privilege) + sealed seccomp profile with KILL rules on privileged syscalls; `no_new_privs`; profile applied before first syscall | 0 | `verify-sec-baseline`, `verify-security` |
 | T-14 | Audit log tampering / gaps | SHA-256 hash chain; append-only file; `yaudit verify --json`; every state change emits an event | 0 | `verify-security` audit chain |
 | T-15 | Supply-chain injection into build inputs | New artifacts pinned in `vendor.lock.json`; `check-secrets`; SBOM per release; reproducible builds | 1, 7 | CI gates |
 | T-16 | Local unprivileged user reaches control plane | Control-plane syscalls require `uid==0` + capability; `CAP_DENY` / `AUTH_DENY` audited | 0 | `verify-security` |
@@ -93,12 +93,10 @@ Each row names the control that must exist and the phase that owns it. A control
   threat model treats port 80 as trusted-LAN only and the setup wizard warns when it is
   reachable off-link.
 - Without TPM, keys are protected by file permissions and process isolation only.
-- Upstream `spid3r_web` has no tagged releases yet; Phase 1's signed-manifest contract
+- Upstream `spid3r_web` has no tagged releases yet; 's signed-manifest contract
   is a prerequisite for enabling auto-update in production.
 
-## 8. Review checklist (Phase 0 gate)
-
-- [x] Every 1.1 feature has an owning daemon, capability profile and seccomp profile.
+## 8. Review checklist - [x] Every 1.1 feature has an owning daemon, capability profile and seccomp profile.
 - [x] Every new daemon has a least-privilege capability set (no `SHADOW`, no `MMIO`, no `EXEC` unless required).
 - [x] Default install adds zero listeners and zero autostart services.
 - [x] Admin auth, CSRF, Origin and lockout controls are present and probe-covered.

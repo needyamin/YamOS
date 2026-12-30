@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 4 — M-of-N (3-of-5) HSM Quorum Release Signing Ceremony.
+"""YamOS — M-of-N (3-of-5) HSM Quorum Release Signing Ceremony.
 
 Implements:
   - Shamir Secret Sharing over GF(256) (threshold M=3, total officers N=5).
@@ -102,7 +102,7 @@ def run_ceremony(iso_path: str, manifest_path: str, pqc_tool: str,
     payload_sha = hashlib.sha256(payload).hexdigest()
 
     # Master ephemeral signing authorization secret split 3-of-5
-    master_auth = hashlib.sha256(b"YAM-NATIONAL-HSM-QUORUM-MASTER-V1").digest()
+    master_auth = hashlib.sha256(b"YAM-HSM-QUORUM-MASTER-V1").digest()
     shares = shamir_split(master_auth, threshold=3, n=5)
 
     # 3 distinct officers approve & contribute their shares

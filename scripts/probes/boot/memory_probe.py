@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 4 verification probes for YamOS:
+"""End-to-end verification probes for YamOS:
   1. p4_boot_64g_vmemmap:  Boot QEMU with -m 64G -smp 4, verify sparse 4 TiB vmemmap
                           selftest, buddy/PCP audit, and 64 GiB RAM detection.
   2. p4_pcp_64threads:    64-thread concurrent mmap/munmap fast-path PCP benchmark.
@@ -152,7 +152,7 @@ class QemuSession:
 
     def exec_captured(self, target_and_args: str, timeout_s: float = 120.0) -> tuple[bool, int, str, str, str]:
         ok, delta = self.run_cmd(
-            f"/bin/p3-exec {target_and_args}",
+            f"/bin/test-exec-elf {target_and_args}",
             ("P3_EXEC_BEGIN", "P3_EXEC_END"),
             ("P3_EXEC_ERR fork", "P3_EXEC_ERR waitpid", "P3_EXEC_ERR usage"),
             timeout_s=timeout_s,
@@ -225,7 +225,7 @@ def main():
         else:
             # 1. Boot selftests + 64G SYS_MEM_INFO
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --info", timeout_s=30.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --info", timeout_s=30.0)
             combined = out + "\n" + delta
             kv = parse_kv(combined)
             total_mb = int(kv.get("total_mb", "0"))
@@ -250,7 +250,7 @@ def main():
             # 2. 64-thread concurrent mmap/munmap PCP fast-path
             print("[P4-STEP] 2/8 p4_pcp_64threads...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --pcp64", timeout_s=90.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --pcp64", timeout_s=90.0)
             combined = out + "\n" + delta
             line = next((ln.strip() for ln in combined.splitlines() if "P4_PCP64 " in ln), "")
             passed = ok and code == 0 and "P4_PCP64 PASS" in combined
@@ -269,7 +269,7 @@ def main():
             # 3. 16 GiB MAP_ANONYMOUS instant mmap + zero-page + CoW
             print("[P4-STEP] 3/8 p4_anon_16g_zeropage...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --anon16g", timeout_s=45.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --anon16g", timeout_s=45.0)
             combined = out + "\n" + delta
             line = next((ln.strip() for ln in combined.splitlines() if "P4_ANON16G " in ln), "")
             passed = ok and code == 0 and "P4_ANON16G PASS" in combined
@@ -288,7 +288,7 @@ def main():
             # 4. 48 GiB fault across concurrent threads + 2 MiB MAP_HUGETLB CoW
             print("[P4-STEP] 4/8 p4_fault_48g_huge...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --fault48g", timeout_s=120.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --fault48g", timeout_s=120.0)
             combined = out + "\n" + delta
             line = next((ln.strip() for ln in combined.splitlines() if "P4_FAULT48G " in ln), "")
             passed = ok and code == 0 and "P4_FAULT48G PASS" in combined
@@ -307,7 +307,7 @@ def main():
             # 5. MAP_GROWSDOWN stack expansion + guard page fault
             print("[P4-STEP] 5/8 p4_growsdown_guard...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --growsdown", timeout_s=45.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --growsdown", timeout_s=45.0)
             combined = out + "\n" + delta
             line = next((ln.strip() for ln in combined.splitlines() if "P4_GROWSDOWN " in ln), "")
             passed = ok and code == 0 and "P4_GROWSDOWN PASS" in combined
@@ -326,7 +326,7 @@ def main():
             # 6. Unified radix page cache + MAP_SHARED + dirty writeback + clean reclaim
             print("[P4-STEP] 6/8 p4_pagecache_reclaim...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --pagecache", timeout_s=60.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --pagecache", timeout_s=60.0)
             combined = out + "\n" + delta
             line = next((ln.strip() for ln in combined.splitlines() if "P4_PAGECACHE " in ln), "")
             passed = ok and code == 0 and "P4_PAGECACHE PASS" in combined
@@ -346,7 +346,7 @@ def main():
             print("[P4-STEP] 7/8 p4_proc_meminfo...", flush=True)
             tc = time.monotonic()
             ok_cat, cat_delta = q.run_cmd("cat /proc/meminfo", ("MemTotal:", "VmemmapUsed:", "VmallocUsed:"), timeout_s=20.0)
-            ok_end, code_end, out_end, _, delta_end = q.exec_captured("/bin/p4-mm-test --info", timeout_s=20.0)
+            ok_end, code_end, out_end, _, delta_end = q.exec_captured("/bin/test-mm --info", timeout_s=20.0)
             info_line = next((ln.strip() for ln in (out_end + "\n" + delta_end).splitlines() if "MEM_INFO " in ln), "")
             clean_final = strip_ansi(q.text)
             no_panic = ("PANIC" not in clean_final and "Kernel EXCEPTION" not in clean_final and "[LOCKDEP]" not in clean_final)
@@ -363,10 +363,10 @@ def main():
                 "message": info_line if info_line else "procfs/meminfo check",
             })
 
-            # 8. Phase 3 t5: CoW/TLB stress, huge split, fail-inject, RLIMIT, kstats leak check
+            # 8. CoW/TLB stress, huge split, fail-inject, RLIMIT, kstats leak check
             print("[P4-STEP] 8/8 p4_cow_fail_stress...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p4-mm-test --stress", timeout_s=180.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-mm --stress", timeout_s=180.0)
             combined = out + "\n" + delta
             line = next((ln.strip() for ln in combined.splitlines() if "P4_STRESS " in ln), "")
             passed = ok and code == 0 and "P4_STRESS PASS" in combined

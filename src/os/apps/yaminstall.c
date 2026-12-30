@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 10 t1 — /bin/yaminstall: disk installer (TUI + answer file)
+ * YamOS — /bin/yaminstall: disk installer (TUI + answer file)
  *
  * Two front-ends over one install engine:
  *   yaminstall --answer <file>   unattended install from a key=value file
@@ -159,16 +159,16 @@ typedef struct {
     char net_gw[32];
     char net_dns[32];
     char profiles[64];       /* comma-separated: base,web,db,ops */
-    int  encrypt;            /* default ON (Phase 3 safe defaults) */
+    int  encrypt;            /* default ON */
     char vol_pass[64];
     u32  esp_mib;
     int  force;
     int  spid3rweb;          /* opt-in "Install Spid3rWeb", default ON */
     int  remote_tunnel;      /* opt-in "Remote tunnel", default OFF */
-    /* Phase 6 zero-touch signed provisioning */
+    /* zero-touch signed provisioning */
     char fleet_url[128];
-    char fleet_ministry[48];
-    char fleet_agency[48];
+    char fleet_org[48];
+    char fleet_tenant[48];
     char fleet_region[48];
     int  tpm_enroll;
     int  zero_root_password;
@@ -182,7 +182,7 @@ static void plan_defaults(install_plan_t *p) {
     strcpy(p->net_mode, "dhcp");
     strcpy(p->profiles, "base");
     p->esp_mib = 96;
-    /* Phase 3 p3-2 safe defaults: encryption on, Spid3rWeb opt-in on,
+    /* p3-2 safe defaults: encryption on, Spid3rWeb opt-in on,
      * remote tunnel strictly off (it is the only option that opens a path in). */
     p->encrypt = 1;
     p->spid3rweb = 1;
@@ -319,10 +319,10 @@ static int parse_answer_text(char *text, install_plan_t *p, char *err, usize err
             p->force = (strcmp(v, "yes") == 0 || strcmp(v, "1") == 0) ? 1 : 0;
         } else if (strcmp(k, "fleet_url") == 0) {
             strncpy(p->fleet_url, v, sizeof(p->fleet_url) - 1);
-        } else if (strcmp(k, "fleet_ministry") == 0) {
-            strncpy(p->fleet_ministry, v, sizeof(p->fleet_ministry) - 1);
-        } else if (strcmp(k, "fleet_agency") == 0) {
-            strncpy(p->fleet_agency, v, sizeof(p->fleet_agency) - 1);
+        } else if (strcmp(k, "fleet_org") == 0) {
+            strncpy(p->fleet_org, v, sizeof(p->fleet_org) - 1);
+        } else if (strcmp(k, "fleet_tenant") == 0) {
+            strncpy(p->fleet_tenant, v, sizeof(p->fleet_tenant) - 1);
         } else if (strcmp(k, "fleet_region") == 0) {
             strncpy(p->fleet_region, v, sizeof(p->fleet_region) - 1);
         } else if (strcmp(k, "tpm_enroll") == 0) {
@@ -820,9 +820,9 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
              p->remote_tunnel ? "yes" : "no");
     if (write_str_file("/mnt/target/etc/yamos/install.conf", buf) != 0) return -1;
 
-    /* Phase 3 p3-2: install-time opt-in switches are persisted as plain config
+    /* p3-2: install-time opt-in switches are persisted as plain config
      * only. They never start a daemon or open a listener here: spid3rwebd
-     * (Phase 4) and yamtunnel (Phase 5) are started explicitly by the admin. */
+     * and yamtunnel are started explicitly by the admin. */
     snprintf(buf, sizeof(buf),
              "# YamOS Spid3rWeb install option (written by yaminstall)\n"
              "# Service activation happens only when the admin enables it.\n"
@@ -983,7 +983,7 @@ static int install_run(const install_plan_t *p) {
 }
 
 /* ---- TUI ---------------------------------------------------------------
- * Phase 3 (p3-1/p3-2/p3-5): a step-based, keyboard-only installer that fits
+ * (p3-1/p3-2/p3-5): a step-based, keyboard-only installer that fits
  * an 80x24 console. Six rail steps: Disk > Network > Admin > Options > Review
  * > Install. Every screen validates live and prints readable errors; the
  * wizard edits the same `install_plan_t` the answer-file front-end parses and
@@ -1767,8 +1767,8 @@ int main(int argc, char **argv) {
                 printf("PLAN FAIL reason=bad_answer_sig rc=%d\n", vr);
                 return 1;
             }
-            printf("ANSWER_SIG PASS ed25519=1 fleet_url=%s ministry=%s tpm_enroll=%d zero_root_pw=%d\n",
-                   plan.fleet_url, plan.fleet_ministry, plan.tpm_enroll, plan.zero_root_password);
+            printf("ANSWER_SIG PASS ed25519=1 fleet_url=%s org=%s tpm_enroll=%d zero_root_pw=%d\n",
+                   plan.fleet_url, plan.fleet_org, plan.tpm_enroll, plan.zero_root_password);
         }
         print_plan(&plan);
         printf("PLAN PASS\n");

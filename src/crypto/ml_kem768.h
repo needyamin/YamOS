@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — NIST FIPS 203 ML-KEM-768
+ * YamOS Cryptographic Core — NIST FIPS 203 ML-KEM-768
  * Plus Hybrid X25519 + ML-KEM-768 Key Encapsulation Combiner.
  * Dual-mode pure-integer C11 (Ring-0 kernel + Ring-3/host).
  * ============================================================================ */

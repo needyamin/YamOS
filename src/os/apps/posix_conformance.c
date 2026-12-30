@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 6 — POSIX & Linux Compatibility Conformance Probe
+ * YamOS — POSIX & Linux Compatibility Conformance Probe
  *   (dynamic PIE: linked against libc.so + ld-yamos.so)
  *
  * Checks:
@@ -635,7 +635,7 @@ static int check_linux_abi(void) {
     return check_end(1, "");
 }
 
-/* ---- 7. Phase 0 Sovereign Foundation POSIX & Time Guard checks ---- */
+/* ---- 7. POSIX & Time Guard checks ---- */
 
 static int check_sovereign_posix(void) {
     check_begin("sovereign_posix");

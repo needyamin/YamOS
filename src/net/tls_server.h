@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — TLS server over the native TCP stack (Phase 7, stage C)
+ * YamOS — TLS server over the native TCP stack
  *
  * The client side of mbed TLS already ran inside the kernel (see https.c), so
  * there is no reason to reach for lwIP's altcp_tls: this wraps an accepted

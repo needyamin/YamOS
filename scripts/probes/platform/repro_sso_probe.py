@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 6 gate (`make verify-repro-sso`):
+"""gate (`make verify-repro-sso`):
   - Runs `scripts/release/verify_reproducible.py --two-host` (2 isolated build
     environments -> bit-for-bit identical hashes + SLSA v1.0 L3 provenance).
   - Starts a real host TLS LDAPS simulator responding with LDAPv3 BindResponse

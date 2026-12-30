@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Low-Speed Bus Framework (I2C / SMBus)
- * Phase 8 t5: controller registration, transfer API, devfs/ioctl surface.
+ * controller registration, transfer API, devfs/ioctl surface.
  * ============================================================================ */
 #ifndef _DRIVERS_BUS_I2C_H
 #define _DRIVERS_BUS_I2C_H

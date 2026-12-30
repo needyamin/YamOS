@@ -19,7 +19,7 @@ void power_idle(void);                /* Called from idle loop — picks best C-
 const power_state_t *power_get_state(void);
 void power_print_stats(void);
 
-/* Phase 4 t4: clean power transitions. power_acpi_s5() issues ACPI S5 via the
+/* clean power transitions. power_acpi_s5 issues ACPI S5 via the
  * FADT PM1a control block and falls back to the documented emulator ports; it
  * only returns false if the platform refused to power off. power_clean_reset()
  * resets the machine via PS/2 pulse, port 0xCF9, then triple fault. */

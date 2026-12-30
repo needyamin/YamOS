@@ -32,7 +32,7 @@ External cloud account uploads (`aws ec2 import-image`, `gcloud compute images i
 ## Fuzzing & Cloud Soak Engine
 
 - **In-guest fuzzer (`/bin/yam-fuzz`)**: `fuzz/yam_fuzz.c` fuzzes syscall argument boundaries (`copy_user_string()`, `uaccess_copy_safe` + canonical bounds in `src/cpu/syscall.c` and `src/fs/poll.c`) plus UDP, `socketpair`, and `YamFilter` packet paths (`cases=2048 net_pkts=384 crashes=0`).
-- **Cloud soak harness (`/bin/cloud-soak`)**: `src/os/apps/cloud_soak.c` exercises `YamGC`, `SQLite`, and `madvise` soak helpers (`yam_pal_p10_mono_us`, `yam_pal_p10_madvise_soak` in `src/os/lib/pal/yam_pal_p10.c`).
+- **Cloud soak harness (`/bin/cloud-soak`)**: `src/os/apps/cloud_soak.c` exercises `YamGC`, `SQLite`, and `madvise` soak helpers (`yam_pal_p10_mono_us`, `yam_pal_p10_madvise_soak` in `src/os/lib/pal/yam_pal_pods.c`).
 - **Bounded CI vs. 24-hour soak**: `make verify-lts` runs a bounded CI soak (`--soak-secs 8`, `CLOUD_SOAK PASS iters=126 pages=16128 max_stw_us=3163`); `make soak-24h` (`--duration 86400`) runs the full 24-hour certification profile.
 
 ## `1.0.0-LTS`, Bit-for-Bit Reproducibility & Signed SBOMs

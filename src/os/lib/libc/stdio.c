@@ -344,7 +344,7 @@ FILE *const stdin  = &g_files[0];
 FILE *const stdout = &g_files[1];
 FILE *const stderr = &g_files[2];
 
-/* ---- popen / pclose (Phase 6 t4: runs /bin/ysh -c <command>) ---- */
+/* ---- popen / pclose ---- */
 FILE *popen(const char *command, const char *type) {
     files_init();
     if (!command || !type || (type[0] != 'r' && type[0] != 'w')) {

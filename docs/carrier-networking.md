@@ -1,6 +1,6 @@
-# Carrier-Grade Networking, National Backbone Routing & DDoS Defense
+# Carrier-Grade Networking, Backbone Routing & DDoS Defense
 
-This document summarizes YamOS's dual-stack carrier networking architecture, dynamic routing control plane, zero Ring-0 TLS boundary, sovereign DNSSEC resolver, and multi-site WireGuard transport.
+This document summarizes YamOS's dual-stack carrier networking architecture, dynamic routing control plane, zero Ring-0 TLS boundary, DNSSEC resolver, and multi-site WireGuard transport.
 
 ## 1. Datapath: NAPI, Jumbo Mbuf Pool, RPS & Offloads (`src/net/mbuf.{h,c}`, `src/net/net.c`)
 
@@ -29,16 +29,16 @@ This document summarizes YamOS's dual-stack carrier networking architecture, dyn
 
 - **Ring-0 TLS Retired:** `src/net/tls_server.c` contains only safe retired stubs; `src/net/https.c` delegates outbound `https_get()` fetches to Ring-3 `/bin/tls-worker --client`.
 - **Automated Contract Gate:** `tools/ci/check_kernel_contracts.py` (`ring0_zero_tls_handshake`) fails CI if any `mbedtls_ssl_handshake(` call appears anywhere in `src/net/*.c`.
-- **Hardened Ring-3 `/bin/tls-worker`:** Runs non-root (`uid=1000, gid=1000`), enforces a strict AEAD-only FIPS/national cipher profile (TLS 1.3 AES-256-GCM / ChaCha20-Poly1305; TLS 1.2 ECDHE-GCM / ChaCha20), rotates TLS session tickets automatically with CSPRNG keys (`mbedtls_ssl_ticket_rotate`), loads OCSP stapling responses (`/etc/yamos/ocsp.der`), and seals itself under `SYS_SECCOMP_CTL` (`YAM_SECCOMP_PROFILE_MTLS_ADMIN`) after credential loading.
+- **Hardened Ring-3 `/bin/tls-worker`:** Runs non-root (`uid=1000, gid=1000`), enforces a strict AEAD-only FIPS AEAD cipher profile (TLS 1.3 AES-256-GCM / ChaCha20-Poly1305; TLS 1.2 ECDHE-GCM / ChaCha20), rotates TLS session tickets automatically with CSPRNG keys (`mbedtls_ssl_ticket_rotate`), loads OCSP stapling responses (`/etc/yamos/ocsp.der`), and seals itself under `SYS_SECCOMP_CTL` (`YAM_SECCOMP_PROFILE_MTLS_ADMIN`) after credential loading.
 
-## 5. Sovereign Dynamic Routing Daemon (`/bin/yamrouted`)
+## 5. Dynamic Routing Daemon (`/bin/yamrouted`)
 
 - **BGP-4 (RFC 4271) & MP-BGP IPv6 (RFC 4760):** Real wire-format `OPEN` (4-byte ASN, MP-BGP IPv6 cap `1`, Graceful Restart cap `64`), `UPDATE`, `KEEPALIVE`, best-path selection, and **RPKI ROA validation** (`VALID`/`NOT_FOUND`/`INVALID` — invalid hijacks are hard-rejected).
 - **OSPFv2/v3 & Dijkstra SPF:** Computes shortest-path next-hops and installs routes into the kernel FIB via `SYS_NET_CTL`.
 - **BFD (RFC 5880):** UDP/3784 control packets (`MinTx=100ms`, `DetectMult=3`, `300ms` failure detection < 1 second).
 - **Anycast VIP:** Advertises and withdraws `/32` VIPs on health-check state changes.
 
-## 6. Sovereign DNSSEC-Validating Resolver (`/bin/yamdnsd`, `src/net/dns.c`)
+## 6. Validating DNSSEC Resolver (`/bin/yamdnsd`, `src/net/dns.c`)
 
 - **DNSSEC (RFC 4034/4035):** Key-tag computation, `DS` SHA-256 digest check, and real `ECDSAP256SHA256` signature verification via mbedTLS (`AD=1 NOERROR` when valid, hard `SERVFAIL` on tampered signatures).
 - **Encrypted Upstreams:** DoT (RFC 7858, TLS + 2-byte length prefix) and DoH (RFC 8484, HTTPS POST `/dns-query`, `application/dns-message`) with zero plaintext UDP:53 upstream queries.

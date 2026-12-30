@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — UDP Socket Implementation (Phase 7)
+ * YamKernel — UDP Socket Implementation
  * ============================================================================ */
 #include "net.h"
 #include "ipv6.h"
@@ -104,7 +104,7 @@ int udp_close(int fd) {
     return 0;
 }
 
-/* ---- Phase 9 t1: IPv6 (AF_INET6) UDP ---- */
+/* ---- IPv6 (AF_INET6) UDP ---- */
 
 int udp_socket_v6(void) {
     int fd = udp_socket();

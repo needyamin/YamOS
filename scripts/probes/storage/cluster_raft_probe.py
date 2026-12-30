@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 gate (`make verify-cluster`):
+"""gate (`make verify-cluster`):
   - Starts a real host TLS Redfish BMC simulator accepting
     POST /redfish/v1/Systems/<node>/Actions/ComputerSystem.Reset ForceOff.
   - Boots YamOS QEMU with OS disk `vd0` + shared disk `vd1` (PR fencing).

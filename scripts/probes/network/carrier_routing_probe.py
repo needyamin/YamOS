@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 3 Carrier Routing, Fabric & YamFilter Automated QEMU Gate (`make verify-carrier`).
+"""Carrier Routing, Fabric & YamFilter Automated QEMU Gate (`make verify-carrier`).
 
 Verifies:
   1. `/proc/net_datapath` reports jumbo MTU 9000, zero-copy mbuf pool, RPS, GSO/GRO,

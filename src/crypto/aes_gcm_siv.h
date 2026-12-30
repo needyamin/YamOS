@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — RFC 8452 AES-256-GCM-SIV
+ * YamOS Cryptographic Core — RFC 8452 AES-256-GCM-SIV
  * Built strictly on vetted mbedTLS AES-256 block cipher (zero hand-rolled AES).
  * Dual-mode pure-integer C11 (Ring-0 kernel + Ring-3/host).
  * ============================================================================ */

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Poll & O(1) Epoll Subsystem (Phase 7)
+ * YamKernel — Poll & O(1) Epoll Subsystem
  * ============================================================================ */
 #ifndef _FS_POLL_H
 #define _FS_POLL_H

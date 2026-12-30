@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 4 gate (`make verify-pqc-hsm`):
+"""gate (`make verify-pqc-hsm`):
   1. Host ASan+UBSan PQC & RFC 8452 AES-256-GCM-SIV test (0 hits).
   2. Build host `pqc_sign_tool` + run 3-of-5 HSM quorum ceremony (`--verify-ceremony`).
   3. Boot YamOS ISO, run `/bin/yamattestd --pqc-hsm-selftest`,

@@ -446,7 +446,7 @@ bool ed25519_verify(const u8 *msg, usize msg_len,
     return diff == 0;
 }
 
-/* ---- RFC 8032 signing (Phase 7 t5: TPM quote attestation) ---- */
+/* ---- RFC 8032 signing ---- */
 
 /* out = (a * b) mod L, little-endian 32-byte scalars. */
 static void sc_mul_mod_l(u8 out[32], const u8 a[32], const u8 b[32]) {

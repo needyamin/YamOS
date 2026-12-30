@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Low-Speed Bus Framework (GPIO)
- * Phase 8 t5: controller registration, pin direction/value, devfs/ioctl.
+ * controller registration, pin direction/value, devfs/ioctl.
  * ============================================================================ */
 #ifndef _DRIVERS_BUS_GPIO_H
 #define _DRIVERS_BUS_GPIO_H

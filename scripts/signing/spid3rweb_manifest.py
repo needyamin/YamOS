@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sign / verify spid3r_web update manifests (YamOS 1.1 Phase 1).
+"""Sign / verify spid3r_web update manifests (YamOS — ).
 
 Canonical signing bytes (docs/spid3rweb.md §3, must match
 src/security/update_verify.c::upd_build_canonical):

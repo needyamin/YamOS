@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 multi-cell QEMU hardware verification matrix (`make verify-matrix`).
+"""multi-cell QEMU hardware verification matrix (`make verify-matrix`).
 
 Boots the YamOS ISO across a deterministic matrix covering:
 

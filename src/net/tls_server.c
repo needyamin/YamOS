@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — Ring-0 TLS server retired (Phase 3 / Zero Untrusted Ring-0 TLS)
+ * YamOS — Ring-0 TLS server retired
  *
  * All untrusted TLS 1.2/1.3 server handshakes run exclusively inside the
  * sandboxed, non-root, seccomp-sealed Ring-3 worker (`/bin/tls-worker`).

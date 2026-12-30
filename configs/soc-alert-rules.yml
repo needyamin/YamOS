@@ -1,12 +1,12 @@
 groups:
-  - name: yamos-national-soc
+  - name: yamos-soc
     rules:
       - alert: YamFilterDDoSSpike
         expr: rate(yamos_yamfilter_syn_drops_total[1m]) > 500
         for: 30s
         labels:
           severity: critical
-          team: national-soc
+          team: secops
         annotations:
           summary: "YamFilter SYN flood scrubber active"
           playbook: "docs/observability-soc-governance.md#ddos-playbook"
@@ -16,7 +16,7 @@ groups:
         for: 1m
         labels:
           severity: critical
-          team: national-noc
+          team: netops
         annotations:
           summary: "Node halted with possible kdump crash partition write"
           playbook: "docs/observability-soc-governance.md#kdump-playbook"
@@ -45,7 +45,7 @@ groups:
         for: 30s
         labels:
           severity: critical
-          team: national-noc
+          team: netops
         annotations:
           summary: "Cluster Raft quorum degraded"
 
@@ -54,6 +54,6 @@ groups:
         for: 2m
         labels:
           severity: warning
-          team: national-noc
+          team: netops
         annotations:
           summary: "Sustained memory PSI stall pressure"

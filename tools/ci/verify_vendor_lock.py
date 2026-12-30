@@ -171,7 +171,7 @@ def verify_update_trust(lock: dict, repo: str) -> tuple[list[dict], list[str]]:
             if src_key != key_id:
                 errors.append(f"{prefix}: key_id {key_id} != {macro} {src_key}")
 
-        pal_rel = e.get("source_pal", "src/os/lib/pal/yam_pal_p10.c")
+        pal_rel = e.get("source_pal", "src/os/lib/pal/yam_pal_pods.c")
         try:
             pal = open(os.path.join(repo, pal_rel), "r", encoding="utf-8").read()
         except OSError:

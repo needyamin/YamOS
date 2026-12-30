@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 10 PAL Bridges for Spid3r AOT
+ * YamOS PAL Bridges for Spid3r AOT
  *   - YamPods Namespaces (PID/MNT/NET/IPC/UTS/USER), chroot & ns_enter
  *   - Socket-activated daemon spawn & service/pod supervisor helpers
  *   - Pipeline shell executor (`cmd1 | cmd2 > out`)
@@ -575,7 +575,7 @@ int64_t yam_pal_p10_ed25519_verify_hex(const char *msg, const char *sig_hex, con
     return ed25519_verify((const u8 *)msg, strlen(msg), sig, pk) ? 1 : 0;
 }
 
-/* ---- Phase 1: spid3r_web signed update manifest verification ----------- */
+/* ---- spid3r_web signed update manifest verification ----------- */
 
 /* Slurp a file through raw syscalls into a NUL-terminated heap buffer. */
 static char *p10_slurp(const char *path, size_t max_bytes, size_t *out_len) {
@@ -901,7 +901,7 @@ int64_t yam_pal_p10_madvise_soak(int64_t kb) {
     return (int64_t)(bytes / 4096u);
 }
 
-/* ---- YamOS 1.1 Phase 2: VMware guest agent bridge (SYS_GUEST_CTL) ----
+/* ---- YamOS — VMware guest agent bridge (SYS_GUEST_CTL) ----
  * yamguestd (YAM_PROFILE_GUEST) reaches the kernel's bounded backdoor driver
  * through these calls only. The mock helpers exist for /bin/vmware-probe and
  * are refused by the kernel unless the caller also holds YAM_CAP_PROC write. */
@@ -1029,7 +1029,7 @@ const char *yam_pal_guest_mock_dump(void) {
     return out;
 }
 
-/* ---- YamOS 1.1 Phase 4: exact binary file I/O for signed source bundles -- */
+/* ---- YamOS — exact binary file I/O for signed source bundles -- */
 
 const char *yam_pal_p10_read_hex_file(const char *path, int64_t max_bytes) {
     if (!path || !path[0] || max_bytes <= 0) return "EOF";
@@ -1093,7 +1093,7 @@ int64_t yam_pal_p10_write_hex_file(const char *path, const char *hex) {
 }
 
 /* ============================================================================
- * Phase N2 — orchestrator helpers: atomic file write, exact-argv child capture
+ * orchestrator helpers: atomic file write, exact-argv child capture
  * and confined recursive tree removal. No shell is ever involved.
  * ============================================================================ */
 
@@ -1278,7 +1278,7 @@ int64_t yam_pal_stack_exit(int64_t code) {
 }
 
 /* ============================================================================
- * YamOS 1.1 Phase 5 — Proper HTTP/1.1 streaming client (redirects, status
+ * YamOS — Proper HTTP/1.1 streaming client (redirects, status
  * codes, SSRF checks, raw-byte chunked decoding) + RFC 1952 gzip / RFC 1951
  * DEFLATE + safe POSIX ustar archive extraction.
  * ============================================================================ */

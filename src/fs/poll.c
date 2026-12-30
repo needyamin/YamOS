@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Poll & O(1) Epoll Implementation (Phase 7)
+ * YamKernel — Poll & O(1) Epoll Implementation
  * Supports sys_poll + O(1) sys_epoll_{create1,ctl,wait} scaling to 100k+ FDs.
  * ============================================================================ */
 #include "poll.h"

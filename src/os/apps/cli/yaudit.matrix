@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 8 — Tamper-Evident Audit Log Verifier & CLI (/bin/yaudit)
+// YamOS — Tamper-Evident Audit Log Verifier & CLI (/bin/yaudit)
 // Usage:
 //   yaudit verify [path] [--json]
 //   yaudit count

@@ -42,7 +42,7 @@ typedef enum {
 #define SIGWINCH 28
 #define SIG_MAX  32
 
-/* Per-task ABI personality (Phase 6: opt-in Linux translation) */
+/* Per-task ABI personality */
 #define TASK_PERS_NATIVE 0u
 #define TASK_PERS_LINUX  1u
 #define TASK_GRAPH_NODE_INVALID ((u32)~0u)
@@ -128,13 +128,13 @@ typedef struct task {
     char          root_dir[256];
     u32           uid;
     u32           gid;
-    /* Phase 6: POSIX job control + ABI personality */
+    /* POSIX job control + ABI personality */
     u64           pgid;
     u64           sid;
     u32           personality;
     u64           jit_cap_edge;
     u64           syscall_rip;
-    u32           syscall_nr;        /* last syscall number issued (Phase 4 t2 diag) */
+    u32           syscall_nr;        /* last syscall number issued */
     u32           sec_flags;
     u8            cap_enforced;      /* 1 = YamGraph mandatory reference monitor active */
     u8            cap_profile;       /* yam_cap_profile_t */
@@ -144,11 +144,11 @@ typedef struct task {
 
 #define TASK_SEC_NO_JIT (1u << 0)
 
-    /* Phase 7 t3: seccomp-lite syscall sandbox policy (inherited on fork/exec) */
+    /* seccomp-lite syscall sandbox policy (inherited on fork/exec) */
     task_seccomp_t seccomp;
     /* One-shot: profile installed on the next child created by sched_spawn */
     u32           spawn_seccomp_profile;
-    /* Phase 4: YamGraph MAC security label (BLP/Biba + 64-bit ministry categories) */
+    /* YamGraph MAC security label (BLP/Biba + 64-bit compartment categories) */
     yam_mac_label_t mac_label;
 
     /* Thread group & POSIX robustness / signals */

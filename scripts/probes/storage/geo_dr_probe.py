@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 gate (`make verify-geo-dr`):
+"""gate (`make verify-geo-dr`):
   - Launches TWO simultaneous live YamOS QEMU VMs:
       * DC-1 Primary (active YSBASE DB + app workload)
       * DC-3 DR      (geographically separated standby, simulated >300km RTT)
@@ -148,15 +148,15 @@ def main() -> int:
             vm1.run_cmd("write /tmp/dr.key a1b2c3d4e5f60718293a4b5c6d7e8f90", timeout_s=10.0)
             vm3.run_cmd("write /tmp/dr.key a1b2c3d4e5f60718293a4b5c6d7e8f90", timeout_s=10.0)
             vm1.run_cmd("mkdir /tmp/dc1_app", timeout_s=10.0)
-            vm1.run_cmd("write /tmp/dc1_app/citizen.txt NAT_REGISTRY_DC1_COMMITTED_OK", timeout_s=10.0)
+            vm1.run_cmd("write /tmp/dc1_app/record.txt PRIMARY_DC1_COMMITTED_OK", timeout_s=10.0)
 
             # Seed YSBASE DB on DC-1
-            vm1.run_cmd("run /bin/yamdbctl db create national_registry", wait_marker='"ok":', timeout_s=25.0)
-            vm1.run_cmd("write /tmp/seed.sql CREATE TABLE citizens(id INT PRIMARY KEY, name TEXT); INSERT INTO citizens VALUES(1, 'Amina'); INSERT INTO citizens VALUES(2, 'Karim');", timeout_s=10.0)
-            vm1.run_cmd("run /bin/yamdbctl query --database national_registry --sql-file /tmp/seed.sql",
+            vm1.run_cmd("run /bin/yamdbctl db create primary_registry", wait_marker='"ok":', timeout_s=25.0)
+            vm1.run_cmd("write /tmp/seed.sql CREATE TABLE records(id INT PRIMARY KEY, name TEXT); INSERT INTO records VALUES(1, 'Amina'); INSERT INTO records VALUES(2, 'Karim');", timeout_s=10.0)
+            vm1.run_cmd("run /bin/yamdbctl query --database primary_registry --sql-file /tmp/seed.sql",
                         wait_marker='"ok":', timeout_s=25.0)
             pitr_arch_out = vm1.run_cmd(
-                "run /bin/yamdbctl pitr archive --db national_registry --vault /tmp/pitr_out --key-file /tmp/dr.key --worm-days 30",
+                "run /bin/yamdbctl pitr archive --db primary_registry --vault /tmp/pitr_out --key-file /tmp/dr.key --worm-days 30",
                 wait_marker='"encrypted":true', timeout_s=25.0,
             )
 
@@ -189,22 +189,22 @@ def main() -> int:
 
             # On DC-3: verify un-fenced promotion is strictly REFUSED
             promote_bad = vm3.run_cmd(
-                "run /bin/yamdbctl ha promote --db national_registry --epoch 2 --fence-verified 0",
+                "run /bin/yamdbctl ha promote --db primary_registry --epoch 2 --fence-verified 0",
                 wait_marker="promotion_refused_fence_not_verified", timeout_s=20.0,
             )
             # Fenced promotion + encrypted PITR restore-verify + app verify
             promote_ok = vm3.run_cmd(
-                "run /bin/yamdbctl ha promote --db national_registry --epoch 2 --fence-verified 1",
+                "run /bin/yamdbctl ha promote --db primary_registry --epoch 2 --fence-verified 1",
                 wait_marker='"role":"primary"', timeout_s=20.0,
             )
             restore_out = vm3.run_cmd(
                 "run /bin/yamdbctl pitr restore-verify --vault /tmp/dc3_pitr "
-                "--archive /tmp/dc3_pitr/national_registry.pitr "
-                "--target-db national_registry --key-file /tmp/dr.key",
+                "--archive /tmp/dc3_pitr/primary_registry.pitr "
+                "--target-db primary_registry --key-file /tmp/dr.key",
                 wait_marker='"integrity_ok":', timeout_s=30.0,
             )
-            app_cat = vm3.run_cmd("cat /tmp/dc3_app/citizen.txt",
-                                  wait_marker="NAT_REGISTRY_DC1_COMMITTED_OK", timeout_s=15.0)
+            app_cat = vm3.run_cmd("cat /tmp/dc3_app/record.txt",
+                                  wait_marker="PRIMARY_DC1_COMMITTED_OK", timeout_s=15.0)
             t_online = time.monotonic()
             rto_s = t_online - t_cutoff
             dc3_log = strip_ansi(vm3.snapshot())
@@ -232,7 +232,7 @@ def main() -> int:
         promote_bad.strip()[:140])
     rec("dc3_fenced_promote_and_restore_sha256",
         '"role":"primary"' in promote_ok and '"sha256_match":true' in restore_out
-        and '"integrity_ok":true' in restore_out and "NAT_REGISTRY_DC1_COMMITTED_OK" in app_cat,
+        and '"integrity_ok":true' in restore_out and "PRIMARY_DC1_COMMITTED_OK" in app_cat,
         next((l.strip() for l in restore_out.splitlines() if "sha256_match" in l), restore_out[:140]))
     rec("rpo_le_5s_rto_le_60s", rpo_s <= 5.0 and rto_s <= 60.0,
         f"RPO={rpo_s:.2f}s (<=5s) RTO={rto_s:.2f}s (<=60s)")

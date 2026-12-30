@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — NIST FIPS 204 ML-DSA-65 (Dilithium3)
+ * YamOS Cryptographic Core — NIST FIPS 204 ML-DSA-65 (Dilithium3)
  * Pure-integer NTT/INTT (q=8380417), streamed ExpandA, ExpandS, ExpandMask,
  * SampleInBall, Power2Round, Decompose, MakeHint/UseHint, exact FIPS 204
  * bit-packing (pk=1952, sk=4032, sig=3309). Low kernel stack (< 4 KiB).
@@ -774,7 +774,7 @@ int mldsa65_selftest(void) {
         rnd[i]     = (uint8_t)(0x99 ^ (i * 5));
         ed_seed[i] = (uint8_t)(0x21 + i * 7);
     }
-    static const uint8_t msg[] = "YamOS-National-Security-FIPS204-DualSig-Test";
+    static const uint8_t msg[] = "YamOS-FIPS204-DualSig-Test";
 
     int rc = 0;
     if (mldsa65_keygen(seed, pk, sk) != 0) rc = -2;

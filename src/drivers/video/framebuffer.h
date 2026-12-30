@@ -43,7 +43,7 @@ u32  fb_get_width(void);
 u32  fb_get_height(void);
 u32  fb_get_pitch(void);
 
-/* Phase 4: /dev/fb0 support. A headless serial boot has no GOP framebuffer,
+/* /dev/fb0 support. A headless serial boot has no GOP framebuffer,
  * so fb_is_ready() is false and fb_get_phys() returns 0. */
 bool  fb_is_ready(void);
 u32   fb_get_bpp(void);

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — NIST FIPS 203 ML-KEM-768
+ * YamOS Cryptographic Core — NIST FIPS 203 ML-KEM-768
  * Exact reference-faithful integer NTT/INTT, Montgomery reduction (q=3329),
  * SampleNTT, SamplePolyCBD_2, Compress/Decompress, ByteEncode/Decode,
  * FO transform with constant-time implicit rejection.

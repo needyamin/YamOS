@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — POSIX termios (User-Space libc, Phase 6 t1)
+ * YamKernel — POSIX termios (User-Space libc, t1)
  * Layout matches yam_termios_t in libyam/posix.h / kernel syscall.h.
  * ============================================================================ */
 #ifndef _LIBC_TERMIOS_H

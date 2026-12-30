@@ -380,7 +380,7 @@ static isize procfs_kstats(void *buf, usize count) {
     return len;
 }
 
-/* Phase 4 t2: machine-readable service health + task-crash diagnostics.
+/* machine-readable service health + task-crash diagnostics.
  * Whitespace-separated columns under a '#' header; must stay under 2 KiB. */
 static isize procfs_metrics(void *buf, usize count) {
     char tmp[3072];

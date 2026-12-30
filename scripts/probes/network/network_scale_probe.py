@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 9 Exit Gate Automated QEMU Verification (`make verify-p9-gate`)
+YamOS Exit Gate Automated QEMU Verification (`make verify-net-scale`)
 
-Boots YamOS and runs `/bin/p9-gate-test` to verify:
+Boots YamOS and runs `/bin/test-net-scale` to verify:
   1. t1 IPv6/ICMPv6/NDP/SLAAC/DHCPv6/DNS-AAAA + AF_INET6 UDP/TCP loopback I/O.
   2. t2 802.1Q VLAN sub-interfaces, tagged ARP roundtrip + unknown-VID drop.
   3. t3 WireGuard wg0 (Noise_IK, X25519, BLAKE2s, ChaCha20-Poly1305, anti-replay).
@@ -200,7 +200,7 @@ def run_one(label: str, extra: list[str], args, checks, record, markers: bool = 
             booted = vm.wait_boot(timeout_s=120.0)
             record(f"boot_{label}", booted, "boot complete" if booted else "boot timeout")
             if booted:
-                out = vm.run_cmd("run /bin/p9-gate-test", wait_marker="P9_GATE ",
+                out = vm.run_cmd("run /bin/test-net-scale", wait_marker="P9_GATE ",
                                  timeout_s=90.0)
             full = strip_ansi(vm.text)
     except Exception as exc:  # noqa: BLE001
@@ -284,7 +284,7 @@ def run(args) -> int:
         record("numa_zero_kernel_faults", faults3 == 0, f"faults={faults3}")
 
     dt = time.monotonic() - t0
-    write_reports("verify-p9-gate", checks, dt, os.path.join(REPO, "build"))
+    write_reports("verify-net-scale", checks, dt, os.path.join(REPO, "build"))
     total = len(checks)
     print(f"[P9-GATE] RESULT: {total - fail}/{total} passed in {dt:.1f}s")
     if fail:
@@ -295,7 +295,7 @@ def run(args) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="YamOS Phase 9 exit gate")
+    ap = argparse.ArgumentParser(description="YamOS dual-stack networking and scale gate")
     ap.add_argument("--iso", default="build/yamos.iso")
     ap.add_argument("--disk", default="build/yamos-fat32.disk")
     ap.add_argument("--only", default="all", choices=["all", "default", "la57on", "numa"])

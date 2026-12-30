@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 9 — Declarative Web & DB Hosting Control Plane (/bin/yamwebctl)
+// YamOS — Declarative Web & DB Hosting Control Plane (/bin/yamwebctl)
 // Supports:
 //   yamwebctl site add <host> --app <path> --db <pg16|mysql|sqlite> --tls <acme|local>
 //   yamwebctl site list [--json]
@@ -368,7 +368,7 @@ fn cmd_db_snap(argv: list, is_rollback: bool) -> int {
     return 1;
 }
 
-/* Phase 4: spid3rweb always-current pipeline control plane. */
+/* spid3rweb always-current pipeline control plane. */
 fn cmd_spid3rweb(argv: list) -> int {
     if argv.len() < 2 {
         println("yamwebctl spid3rweb status|check|update|rollback|enable|disable|secret");

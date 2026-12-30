@@ -162,7 +162,7 @@ void dhcp_receive(u32 src_ip, u16 src_port, const void *data, usize len) {
     }
 }
 
-/* Phase 5 fuzz harness entry point: parse an untrusted DHCP packet in dry-run
+/* fuzz harness entry point: parse an untrusted DHCP packet in dry-run
  * mode without mutating interface state or sending a REQUEST. */
 int dhcp_fuzz_packet(const void *data, usize len) {
     if (!data || len < sizeof(dhcp_pkt_t)) return -1;

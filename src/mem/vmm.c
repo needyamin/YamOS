@@ -61,7 +61,7 @@ static u64 g_sigtramp_phys = 0;
 /** Shared read-only zero page for anonymous read demand paging. */
 static u64 g_zero_page_phys = 0;
 
-/* Phase 4/5 VM fault & MADV telemetry */
+/* /5 VM fault & MADV telemetry */
 static u64 g_stat_zero_faults   = 0;
 static u64 g_stat_cow_faults    = 0;
 static u64 g_stat_huge_faults   = 0;
@@ -75,7 +75,7 @@ static u64 g_stat_swap_in_pages = 0;
 static u64 vmm_swap_out_mm_locked(mm_struct_t *mm, u64 budget_pages);
 static const vma_t *find_vma_locked(const mm_struct_t *mm, u64 addr);
 
-/* Page-fault allocation failure injection (Phase 3 t5) */
+/* Page-fault allocation failure injection */
 static u32 g_fail_inject_remaining = 0;
 static u64 g_fail_inject_fired = 0;
 
@@ -257,7 +257,7 @@ static bool vmm_cgroup_reserve_locked(mm_struct_t *mm, u64 pages, bool *relocked
         return true;
     }
 
-    /* Phase 8 t1: swap cold anonymous pages to zram before hitting OOM, but
+    /* swap cold anonymous pages to zram before hitting OOM, but
      * cap cgroup swap at mem_limit so a memory bomb cannot bypass its hard cap
      * indefinitely by dumping pages to zram0. */
     u64 cg_swap = __atomic_load_n(&cg->swap_pages, __ATOMIC_RELAXED);
@@ -1014,7 +1014,7 @@ bool vmm_update_flags(u64 *pml4, u64 virt, u64 new_flags) {
     return true;
 }
 
-/* ---- Phase 8 t1: swap PTE access + anonymous page swap-out ---- */
+/* ---- swap PTE access + anonymous page swap-out ---- */
 
 static u64 vmm_pte_read(u64 *pml4, u64 virt) {
     if (!pml4 || !(pml4[pml4_index(virt)] & VMM_FLAG_PRESENT)) return 0;
@@ -2083,7 +2083,7 @@ void *vmm_mm_mmap_fd(mm_struct_t *mm, void *addr, usize length, u32 prot, u32 fl
         }
         vmm_shootdown_mm_range(mm, vaddr, vaddr + size, false);
     } else if (fb_map) {
-        /* Phase 4 t5: map the Limine/GOP linear framebuffer pages directly.
+        /* map the Limine/GOP linear framebuffer pages directly.
          * DONT_FREE keeps munmap/exit from returning device memory to the PMM. */
         u64 pflags = VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_NX | VMM_FLAG_DONT_FREE;
         if (prot & PROT_WRITE) pflags |= VMM_FLAG_WRITE;
@@ -2721,7 +2721,7 @@ bool vmm_handle_page_fault(u64 fault_addr, u64 error_code) {
         return false;
     }
 
-    /* Phase 8 t1: non-present swap PTE -> swap-in compressed page from zram/disk */
+    /* non-present swap PTE -> swap-in compressed page from zram/disk */
     {
         u64 raw_pte = vmm_pte_read(mm->pml4, page_addr);
         if (vmm_pte_is_swap(raw_pte)) {
@@ -2985,7 +2985,7 @@ void vmm_get_stats(u64 *zero_faults, u64 *cow_faults, u64 *huge_faults,
     if (demand_faults) *demand_faults = __atomic_load_n(&g_stat_demand_faults, __ATOMIC_RELAXED);
 }
 
-/* ---- Phase 9 t6: LA57 (5-level paging) capability/state probe ---- */
+/* ---- LA57 (5-level paging) capability/state probe ---- */
 void vmm_la57_info(u32 *capable, u32 *active) {
     u32 eax = 7, ebx = 0, ecx = 0, edx = 0;
     __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
@@ -3010,7 +3010,7 @@ int vmm_la57_selftest(u64 *out_info) {
     return (aligned && walk_ok) ? 0 : -1;
 }
 
-/* ---- Phase 4: Kernel W^X enforcement & zero-RWX audit ---- */
+/* ---- Kernel W^X enforcement & zero-RWX audit ---- */
 extern char _text_start[];
 extern char _text_end[];
 

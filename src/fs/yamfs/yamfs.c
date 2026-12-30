@@ -257,7 +257,7 @@ static bool yamfs_member_write(yamfs_vol_t *v, u32 idx, u64 blk, const void *buf
     return m->dev->write(m->dev, lba, v->sec_per_blk, buf) == 0;
 }
 
-/* ---- Phase 5: GF(256) Reed-Solomon engine (primitive poly 0x11D, g=2) ---- */
+/* ---- GF(256) Reed-Solomon engine (primitive poly 0x11D, g=2) ---- */
 static u8   g_gf_exp[512];
 static u8   g_gf_log[256];
 static bool g_gf_ready = false;
@@ -901,7 +901,7 @@ static bool btree_read_verify(yamfs_vol_t *v, u64 blk, u8 *buf) {
     return true;
 }
 
-/* Phase 5 fuzz harness entry point: run superblock/block seal verification,
+/* fuzz harness entry point: run superblock/block seal verification,
  * structural B+tree node validation, and LZ4 decompression over an untrusted
  * block image without touching any on-disk state. Returns the number of parser
  * checks exercised (always > 0 on success). */
@@ -1845,7 +1845,7 @@ void yamfs_unmount(yamfs_vol_t *v) {
     kfree(v);
 }
 
-/* ---- Phase 7 t4: encrypted volume unlock / lock / format helpers ---- */
+/* ---- encrypted volume unlock / lock / format helpers ---- */
 
 static void yamfs_zeroize_local(void *p, usize n) {
     volatile u8 *v = (volatile u8 *)p;
@@ -1919,7 +1919,7 @@ void yamfs_volume_bind_keyring(yamfs_vol_t *vol, const char *volume) {
     vol->crypto_volume[i] = 0;
 }
 
-/* ---- Phase 7 t4 self-test: format/mount/IO/remount on a RAM device ---- */
+/* ---- self-test: format/mount/IO/remount on a RAM device ---- */
 
 typedef struct {
     u8 *data;
@@ -2045,12 +2045,12 @@ void yamfs_crypto_self_test(void) {
     kprintf_color(0xFF00FF88,
                   "[CRYPTO] YamFS encrypted volume self-test: PASS "
                   "(format/mount/write/read/remount, wrong key rejected, plaintext absent at rest, unmount zeroized)\n");
-    /* Phase 4 lifecycle self-test: AES-256-GCM-SIV KAT + TPM PCR seal/unseal + key rotation + crypto-shred */
+    /* lifecycle self-test: AES-256-GCM-SIV KAT + TPM PCR seal/unseal + key rotation + crypto-shred */
     if (aes256_gcm_siv_selftest() != 0) {
         kpanic("[CRYPTO] AES-256-GCM-SIV RFC 8452 self-test failed");
     }
     u8 *p4_backing = (u8 *)kmalloc(64u * 512u);
-    if (!p4_backing) kpanic("[CRYPTO] Phase 4 lifecycle self-test: OOM");
+    if (!p4_backing) kpanic("[CRYPTO] Volume lifecycle self-test: OOM");
     memset(p4_backing, 0, 64u * 512u);
     yamfs_ram_disk_t p4_disk = { .data = p4_backing, .sectors = 64, .sector_size = 512 };
     block_device_t p4_dev;
@@ -2099,7 +2099,7 @@ void yamfs_crypto_self_test(void) {
     yamfs_zeroize_local(unsealed, sizeof(unsealed));
     kfree(p4_backing);
     kprintf_color(0xFF00FF88,
-                  "[CRYPTO] Phase 4 lifecycle self-test: PASS "
+                  "[CRYPTO] Volume lifecycle self-test: PASS "
                   "(AES-256-GCM-SIV, online rotate, TPM PCR seal/unseal, crypto-shred)\n");
 }
 
@@ -2671,7 +2671,7 @@ static bool yamfs_read_extent_page(yamfs_vol_t *v, const yamfs_extent_val_t *ev,
         v->crc_errors++;
         kprintf("[YAMFS] CRC32C data mismatch block=%lu expected=0x%x got=0x%x\n",
                 ev->disk_block, ev->data_crc32c, crc);
-        /* Phase 8 t2: try to self-repair from a surviving mirror/parity copy. */
+        /* try to self-repair from a surviving mirror/parity copy. */
         if (v->member_count > 1 && v->pool_mode != 0 &&
             yamfs_pool_repair_block(v, ev->disk_block, ev->data_crc32c, stored_len) &&
             yamfs_dev_read_blk(v, ev->disk_block, disk_buf)) {
@@ -3171,7 +3171,7 @@ int yamfs_scrub(yamfs_vol_t *v, u64 *checked_blocks_out, u64 *errors_out) {
 }
 
 /* ============================================================================
- * Phase 8 t2: Multi-device YamFS pools (2-way/3-way mirror + RAID-Z1)
+ * Multi-device YamFS pools (2-way/3-way mirror + RAID-Z1)
  * ============================================================================
  * Layout:
  *  - Mirror: every logical block is written identically to all members.

@@ -92,7 +92,7 @@ void audit_init(void) {
     g_audit_init_done = true;
     spin_unlock_irqrestore(&g_audit_lock, fl);
 
-    audit_log("BOOT", 0, 0, "YamKernel Phase 8 audit chain initialized");
+    audit_log("BOOT", 0, 0, "YamKernel audit chain initialized");
 }
 
 void audit_log(const char *cat, u64 pid, u32 uid, const char *msg) {

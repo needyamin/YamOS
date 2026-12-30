@@ -4,7 +4,7 @@
 Covers the YamOS kernel (`src/`), Ring-3 core daemons (`authd`, `yamssh`, `mtls-admin`, `tls-worker`, `yamrouted`, `yamdnsd`, `yamattestd`), cryptographic core (`src/crypto/`), package manager (`ypkg3`), and official boot/release tooling (`scripts/signing/`, `scripts/release/`).
 
 ## 2. Intake & Reporting
-- **Encrypted intake:** Security researchers and national CERT partners submit reports encrypted with the published national security team Ed25519/X25519 (and hybrid ML-KEM-768) intake key.
+- **Encrypted intake:** Security researchers and CERT partners submit reports encrypted with the published security team Ed25519/X25519 (and hybrid ML-KEM-768) intake key.
 - **Acknowledgement SLA:** Within **24 hours** of receipt (**4 hours** for Critical active exploitation).
 - **Triage & CVE assignment:** Confirmed defects receive a canonical advisory ID (`YAMOS-SA-YYYY-NNNN`), CVSS v3.1 score, and affected version/architecture matrix (`x86_64`, `aarch64`, `riscv64`).
 

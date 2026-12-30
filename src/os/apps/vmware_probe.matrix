@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS 1.1 Phase 2 — /bin/vmware-probe: test harness helper for verify-vmware
+// YamOS — /bin/vmware-probe: test harness helper for verify-vmware
 //
 // Runs unconfined from the root console (YAM_PROFILE_USER) so it can drive the
 // kernel's verify-only mock host through SYS_GUEST_CTL. yamguestd itself runs

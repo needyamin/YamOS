@@ -509,7 +509,7 @@ void keyring_self_test(void) {
     kprintf_color(0xFF00FF88, "[KEYRING] Ed25519 RFC 8032 self-test: PASS (pinned SEC-B key active)\n");
 }
 
-/* ---- Phase 4 PQC Dual-Signature Trust Slot (ML-DSA-65 / FIPS 204) ---- */
+/* ---- PQC Dual-Signature Trust Slot (ML-DSA-65 / FIPS 204) ---- */
 static bool g_pqc_pk_set = false;
 static u32  g_pqc_key_id = 0;
 static u8   g_pqc_mldsa_pk[YAM_KEYRING_MLDSA65_PK_BYTES];

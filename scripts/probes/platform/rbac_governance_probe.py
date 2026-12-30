@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Phase 7 gate (`make verify-rbac-governance`):
+"""gate (`make verify-rbac-governance`):
   - Boots YamOS QEMU with HTTP admin API forwarded on localhost.
   - Logs in as `root` (default super_admin) and provisions scoped RBAC accounts
-    with Ed25519 keys: auditor1, op_health, op_finance, netadm, dbadm,
-    approver_health.
+    with Ed25519 keys: auditor1, op_payments, op_finance, netadm, dbadm,
+    approver_payments.
   - Red-team verifies:
       1) security_auditor can GET /overview + /audit (200) and is DENIED (403)
          on every mutating POST (/hostname, /firewall).
-      2) Cross-agency access denial: op_health (agency=health) is DENIED (403)
-         when targeting agency=finance.
+      2) Cross-tenant access denial: op_payments (tenant=payments) is DENIED (403)
+         when targeting tenant=core.
       3) Role boundaries: netadm DENIED /db/create (403); dbadm DENIED
          /firewall (403).
       4) Four-eyes cryptographic approval:
@@ -112,7 +112,7 @@ def main() -> int:
         if s_root[0] != 200:
             return 1
 
-        # Generate Ed25519 keys for approver_health and op_health
+        # Generate Ed25519 keys for approver_payments and op_payments
         sk_app = ed25519.Ed25519PrivateKey.generate()
         pk_app = sk_app.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
         sk_op = ed25519.Ed25519PrivateKey.generate()
@@ -120,10 +120,10 @@ def main() -> int:
 
         specs = [
             ("auditor1", "security_auditor", "ict", "*", "*", ""),
-            ("op_health", "regional_operator", "health", "health", "dhaka-1", pk_op),
-            ("approver_health", "regional_operator", "health", "health", "dhaka-1", pk_app),
+            ("op_payments", "regional_operator", "payments", "payments", "cluster-a", pk_op),
+            ("approver_payments", "regional_operator", "payments", "payments", "cluster-a", pk_app),
             ("netadm", "network_admin", "ict", "noc", "*", ""),
-            ("dbadm", "db_admin", "finance", "treasury", "*", ""),
+            ("dbadm", "db_admin", "core", "billing", "*", ""),
         ]
         all_prov = True
         for uname, role, min_s, ag_s, cl_s, pk_hex in specs:
@@ -131,14 +131,14 @@ def main() -> int:
                           {"action": "create", "user": uname, "password": PW, "admin": True})
             st2, _ = call(s_root, "POST", "/api/admin/rbac/roles",
                           {"action": "set", "user": uname, "role": role,
-                           "ministry": min_s, "agency": ag_s, "cluster": cl_s, "pubkey_hex": pk_hex})
+                           "org": min_s, "tenant": ag_s, "cluster": cl_s, "pubkey_hex": pk_hex})
             if st1 != 200 or st2 != 200:
                 all_prov = False
         rec("rbac_users_provisioned", all_prov, f"count={len(specs)}")
 
         s_aud = login("auditor1")
-        s_op = login("op_health")
-        s_app = login("approver_health")
+        s_op = login("op_payments")
+        s_app = login("approver_payments")
         s_net = login("netadm")
         s_db = login("dbadm")
 
@@ -150,25 +150,25 @@ def main() -> int:
         rec("security_auditor_readonly", st_ov == 200 and st_au == 200 and st_hn == 403 and st_fw == 403,
             f"get={st_ov}/{st_au} post={st_hn}/{st_fw}")
 
-        # 2. Cross-agency isolation
-        st_xg, _ = call(s_op, "GET", "/api/admin/overview?agency=finance")
+        # 2. Cross-tenant isolation
+        st_xg, _ = call(s_op, "GET", "/api/admin/overview?tenant=core")
         st_xp, _ = call(s_op, "POST", "/api/admin/governance/propose",
-                        {"action": "fw.global_flush", "target": "fin-edge", "agency": "finance", "reason": "bad"})
-        rec("cross_agency_denied_403", st_xg == 403 and st_xp == 403, f"get={st_xg} propose={st_xp}")
+                        {"action": "fw.global_flush", "target": "core-edge", "tenant": "core", "reason": "bad"})
+        rec("cross_tenant_denied_403", st_xg == 403 and st_xp == 403, f"get={st_xg} propose={st_xp}")
 
         # 3. Role boundaries
-        st_nd, _ = call(s_net, "POST", "/api/admin/db/create", {"db": "x", "agency": "noc"})
-        st_df, _ = call(s_db, "POST", "/api/admin/firewall", {"action": "flush", "agency": "treasury"})
+        st_nd, _ = call(s_net, "POST", "/api/admin/db/create", {"db": "x", "tenant": "netops"})
+        st_df, _ = call(s_db, "POST", "/api/admin/firewall", {"action": "flush", "tenant": "billing"})
         st_op_u, _ = call(s_op, "POST", "/api/admin/users", {"action": "create", "user": "eve", "password": PW})
         rec("role_boundaries_enforced_403", st_nd == 403 and st_df == 403 and st_op_u == 403,
             f"net_db={st_nd} db_fw={st_df} op_users={st_op_u}")
 
         # 4. Four-eyes cryptographic approval workflow
         st_pr, jp = call(s_op, "POST", "/api/admin/governance/propose",
-                         {"action": "fw.global_flush", "target": "health-edge", "agency": "health", "reason": "drill"})
+                         {"action": "fw.global_flush", "target": "pay-edge", "tenant": "payments", "reason": "drill"})
         tid = jp.get("id", "")
         psha = jp.get("payload_sha256", "")
-        canon = f"{tid}|fw.global_flush|health-edge|{psha}".encode("utf-8")
+        canon = f"{tid}|fw.global_flush|pay-edge|{psha}".encode("utf-8")
         st_unapp, _ = call(s_op, "POST", "/api/admin/governance/execute", {"id": tid})
         sig_self = sk_op.sign(canon).hex()
         st_self, _ = call(s_op, "POST", "/api/admin/governance/approve", {"id": tid, "signature_hex": sig_self})

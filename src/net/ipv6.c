@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Dual-Stack IPv6, ICMPv6, NDP, SLAAC, DHCPv6 (Phase 9 t1)
+ * YamKernel — Dual-Stack IPv6, ICMPv6, NDP, SLAAC, DHCPv6
  *
  * Pure-integer, freestanding implementation:
  *   - IPv6 header parse/build, pseudo-header checksum, interface addresses,

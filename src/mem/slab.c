@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Per-CPU SLUB Magazine Allocator (Phase 4)
+ * YamKernel — Per-CPU SLUB Magazine Allocator
  * Uses vmemmap page_t slab metadata (zero kmalloc slab headers) and lockless
  * per-CPU object magazines for fast-path SMP scaling.
  * ============================================================================ */

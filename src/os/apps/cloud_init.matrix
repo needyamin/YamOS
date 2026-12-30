@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 10 — /bin/cloud-init: EC2 IMDSv2, GCE Metadata & NoCloud Seed
+// YamOS — /bin/cloud-init: EC2 IMDSv2, GCE Metadata & NoCloud Seed
 // ============================================================================
 import "yamos";
 
@@ -171,7 +171,7 @@ fn run_nocloud(dir_p: string) -> int {
         }
     }
     if prov_user != "" && prov_pw != "" {
-        // P2-T6: provision accounts explicitly via authd; force rotation on first login.
+        // provision accounts explicitly via authd; force rotation on first login.
         let prc = yam_pal_account_set(prov_user, prov_pw, 1, 1);
         if prc == 0 {
             let _dh = dir_create("/home");

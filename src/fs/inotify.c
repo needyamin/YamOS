@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — inotify file-event notification (Phase 6 t2)
+ * YamKernel — inotify file-event notification
  * pollable event queues, epoll wakeups, IN_Q_OVERFLOW reporting.
  * ============================================================================ */
 #include "inotify.h"

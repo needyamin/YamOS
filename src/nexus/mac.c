@@ -78,11 +78,11 @@ void mac_init(void) {
     g_mac_enforce_denies = 0;
     g_mac_bundle_rejects = 0;
 
-    /* Default sovereign compartment rules (root/system daemons hold TOP_SECRET + ALL_CATS) */
+    /* Default compartment rules (root/system daemons hold TOP_SECRET + ALL_CATS) */
     static const struct { const char *p; u8 lvl; u8 integ; u64 cat; } defs[] = {
         { "/etc/yamos/classified", YAM_MAC_LVL_TOP_SECRET, YAM_MAC_INT_HIGH,   0x01ULL },
-        { "/var/ministry/finance", YAM_MAC_LVL_SECRET,     YAM_MAC_INT_MEDIUM, 0x02ULL },
-        { "/var/ministry/defense", YAM_MAC_LVL_TOP_SECRET, YAM_MAC_INT_HIGH,   0x04ULL },
+        { "/var/tenant/core", YAM_MAC_LVL_SECRET,     YAM_MAC_INT_MEDIUM, 0x02ULL },
+        { "/var/tenant/restricted", YAM_MAC_LVL_TOP_SECRET, YAM_MAC_INT_HIGH,   0x04ULL },
     };
     for (u32 i = 0; i < (u32)(sizeof(defs) / sizeof(defs[0])); i++) {
         strncpy(g_mac_rules[i].prefix, defs[i].p, YAM_MAC_PATH_MAX - 1);
@@ -159,7 +159,7 @@ int mac_set_obj_rule(const char *prefix, const yam_mac_label_t *label) {
     return -ENOSPC;
 }
 
-/* Bell-LaPadula (confidentiality) + Biba (integrity) + ministry categories.
+/* Bell-LaPadula (confidentiality) + Biba (integrity) + compartment categories.
  * Returns 0 if allowed, -EACCES if denied. */
 int mac_check_label(const yam_mac_label_t *subj, const yam_mac_label_t *obj, bool is_write) {
     if (!subj || !obj) return -EACCES;
@@ -312,8 +312,8 @@ int mac_self_test(void) {
 
     if (mac_check_label(&low, &high, false) == 0) return -1;       /* NRU */
     if (mac_check_label(&high, &low, true) == 0) return -2;        /* NWD */
-    if (mac_check_label(&high, &other_cat, false) == 0) return -3; /* Cross-ministry read */
-    if (mac_check_label(&high, &other_cat, true) == 0) return -4;  /* Cross-ministry write */
+    if (mac_check_label(&high, &other_cat, false) == 0) return -3; /* Cross-tenant read */
+    if (mac_check_label(&high, &other_cat, true) == 0) return -4;  /* Cross-tenant write */
     if (mac_check_label(&high, &high, false) != 0) return -5;      /* Same label ok */
 
     /* 2. Biba: No Read Down & No Write Up */
@@ -340,7 +340,7 @@ int mac_self_test(void) {
     hdr->count = 1u;
     hdr->key_id = tmp_kid;
     mac_wire_rule_t *wr = (mac_wire_rule_t *)(bundle + sizeof(mac_wire_hdr_t));
-    strncpy(wr->prefix, "/var/ministry/test", YAM_MAC_PATH_MAX - 1);
+    strncpy(wr->prefix, "/var/tenant/test", YAM_MAC_PATH_MAX - 1);
     wr->level = YAM_MAC_LVL_SECRET;
     wr->integrity = YAM_MAC_INT_HIGH;
     wr->categories = 0x08ULL;
@@ -362,6 +362,6 @@ int mac_self_test(void) {
     if (good_rc != 0 || down_rc == 0) return -10;
 
     kprintf_color(0xFF00FF88,
-                  "[MAC] BLP/Biba/ministry-compartment + signed-bundle self-test: PASS\n");
+                  "[MAC] BLP/Biba/compartment + signed-bundle self-test: PASS\n");
     return 0;
 }

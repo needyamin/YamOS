@@ -285,9 +285,9 @@ the routing is verifiable; other lines have no such check. Treat an
 - **ACPI AML scope.** Poweroff still uses FADT `PM1a_CNT_BLK` / DSDT scan. A bounded AML interpreter (`src/arch/x86_64/acpi_power.c`, step budget `AML_MAX_STEPS`) evaluates thermal zones (`_TMP`/`_CRT`), battery devices (`_HID` PNP0C0A, `_BIF`/`_BST`) and the power button, but it is not a full ACPICA evaluator.
 - **USB, I2C, SPI, SATA/AHCI.** `src/drivers/block/ahci.c` binds PCI `01:06:01` AHCI HBAs (DMA command list/FIS, READ/WRITE DMA EXT, hotplug poll), `src/drivers/usb/xhci.c` implements xHCI rings with USB Mass Storage BOT and boot HID keyboard/mouse plus hotplug/surprise removal, and `src/drivers/bus/{i2c,spi,gpio}.c` provide capability-gated frameworks with a simulated controller for machines without physical buses. Gate: `make verify-hw` (q35 AHCI + xHCI + monitor-driven unplug/replug).
 
-## Phase 1 hardware certification status (honest boundary)
+## hardware certification status (honest boundary)
 
-All Phase 1 server NIC, enterprise storage, RAS, BMC, watchdog, scaling, and
+All server NIC, enterprise storage, RAS, BMC, watchdog, scaling, and
 certification tooling changes are **QEMU-verified** (0 `identify-only` NIC
 entries remaining across 11 catalogued drivers):
 
@@ -306,10 +306,10 @@ AC power-pull testing on physical NVMe/RAID, and signed OEM dossiers across 3+
 server families (Dell/HPE/Supermicro) via
 `scripts/release/certify_baremetal_hcl.py --mode bare-metal`.
 
-## Phase 2 multi-architecture parity status (honest boundary)
+## multi-architecture parity status (honest boundary)
 
 See [multi-arch.md](multi-arch.md) for full details. All QEMU-verifiable
-Phase 2 deliverables pass cleanly:
+deliverables pass cleanly:
 
 - `make verify-arch`: **46/46** checks passing in `51.5s`, covering:
   - Expanded `src/arch/arch.h` HAL (`vtable_ops=31/31`), `src/kernel/main.c` binding, and `src/lib/spinlock.h` with zero raw `x86_64` inline asm.
@@ -320,14 +320,14 @@ Phase 2 deliverables pass cleanly:
 - `x86_64` regression checks: `make verify-log` **PASS** (`15/18` started, `0` failed, `3` disabled by policy), `make verify-posix` **9/9** (including `dlopen_cycle`), `make analyze` **142/142**, `inline-asm` **86/86 (430 statements)**, `check-contracts` **7/7**, `check-vendor-lock` **4/4**, `check-secrets` **623/623**.
 
 **Pending external work (not claimed complete):**
-- **`p2-t4` (Spid3r cross-targets & daemon port):** `spid3r` currently supports `x86_64-unknown-yamos` only; `aarch64-unknown-yamos` / `riscv64-unknown-yamos` compiler cross-targets and porting full core daemons (`authd`, `yamssh`, `httpd`, `YSBASE`) remain pending.
-- **`p2-g1` (Full daemon parity across 3 ISAs):** Depends on `p2-t4`.
+- **`` (Spid3r cross-targets & daemon port):** `spid3r` currently supports `x86_64-unknown-yamos` only; `aarch64-unknown-yamos` / `riscv64-unknown-yamos` compiler cross-targets and porting full core daemons (`authd`, `yamssh`, `httpd`, `YSBASE`) remain pending.
+- **`p2-g1` (Full daemon parity across 3 ISAs):** Depends on ``.
 - **`p2-g2` (Physical ARM64 / RISC-V 64 silicon):** Bare-metal validation on Ampere Altra / Graviton and SiFive/RISC-V 64 hardware, 24-hour soak, and physical UEFI Secure Boot DB/KEK enrollment have not been executed.
 
-## Phase 3 carrier networking & DDoS defense status (honest boundary)
+## carrier networking & DDoS defense status (honest boundary)
 
 See [carrier-networking.md](carrier-networking.md) for architecture details. All
-QEMU-verifiable Phase 3 deliverables pass cleanly:
+QEMU-verifiable deliverables pass cleanly:
 
 - `make verify-carrier`: **7/7** passing (`44.8s`) — `ring0_zero_tls`, `yfw_carrier_init` (`shards=64`, `ct_cap=1048576`), `/proc/net_datapath` (`max_mtu=9000 pool_cap=256`), `/bin/yamrouted` (`bgp=1 rpki=1(rej=1) ospf_spf=1(cost=20) bfd_detect_ms=300 anycast=1 fabric=0x3f yfw_carrier=0x1f live_bgp=1 bfd_failover_ms=312`), `yfw` CLI JSON status, `0` kernel faults.
 - `make verify-dnssec`: **4/4** passing (`29.6s`) — `/bin/yamdnsd` (`ds_sha256=1 keytag=18548 dnssec_ad1=1 tamper_servfail=1 split=1 rpz=1 neg_cache=1 rng=1`, DoT + DoH encrypted upstreams, `plaintext_udp53=0`).
@@ -341,17 +341,17 @@ QEMU-verifiable Phase 3 deliverables pass cleanly:
 **Pending physical hardware (not claimed complete):**
 - **`p3-g3` (Bare-metal 10/25GbE traffic-generator benchmark):** Sustained physical line-rate forwarding/TCP throughput, 1M+ live hardware stateful connections, and real volumetric SYN/UDP DDoS flood absorption while maintaining SSH/HTTPS p99 < 50ms require a physical 10/25GbE lab and traffic generator.
 
-## Phase 4 national-security crypto, PQC, PKI & hardware trust status (honest boundary)
+## cryptographic core, PQC, PKI & hardware trust status (honest boundary)
 
-See [national-security.md](national-security.md) and
+See [security-crypto.md](security-crypto.md) and
 [security/cvd-policy.md](security/cvd-policy.md) for architecture and CVD
 policy details. All offline, host-sanitizer, and QEMU/`swtpm`/OVMF-verifiable
-Phase 4 deliverables pass cleanly:
+deliverables pass cleanly:
 
 - `make verify-pqc-hsm`: **8/8** passing (`43.6s`) — host ASan+UBSan PQC KATs (`fips202`, `mlkem768_x25519_hybrid`, `mldsa65_ed25519_dual`, RFC 8452 `aes256_gcm_siv`), 3-of-5 Shamir GF(256) + Ed25519 + ML-DSA-65 quorum ceremony (`5/5` negative tests rejected), live `/bin/yamattestd --pqc-hsm-selftest` (`fips202=1 mlkem_hyb=1 mldsa_dual=1 hsm_p11_kmip=1 keyring_pqc=0 wg_pqc=0 mac=0`), `/bin/tls-worker --pqc-selftest` and `/bin/mtls-admin --pqc-selftest` (`group=X25519MLKEM768 downgrade_reject=1`), zero-RWX hardening audit (`rwx_kernel=0 rwx_user=0 cfi_endbr=1`), `0` kernel faults.
 - `make verify-attestation`: **5/5** passing (`37.1s`) — live `swtpm` (`tpm-crb`), `/bin/yamattestd --attest-drill` (`tpm_present=1 iface=1 events=4 chain=1 good=0 bad_rej=1 escrow_revoked=1 yfw_drop=2`), WORM seal + signed Merkle checkpoint streamed over TLS to host SIEM (`checkpoints=2 worm=1`, `SIEM_ACK`), `0` kernel faults.
 - `make verify-sanitizers`: **5/5** passing (`59.2s`) — `11/11` kernel units compiled with `-fsanitize=undefined -fno-sanitize-recover=all -DYAM_UBSAN -DYAM_KASAN`, linked into `build/san/yamkernel-san.elf`, packaged into `build/san/yamkernel-san.iso`, booted in QEMU running `/bin/yam-fuzz`, `ubsan_hits=0 kasan_hits=0`.
-- `make verify-security`: `verify-phase0` **29/29**, `verify-spid3rweb` **16/16** QEMU + host harness clean, and `verify-p8` **27/27** (`199s`) under live OVMF Secure Boot + `swtpm` TPM 2.0 + VT-d IOMMU (`79` signed modules pinned, `KASLR=0x3298000 SMEP=PASS SMAP=PASS`, `[AUDIT] SHA-256 hash-chain + signed Merkle checkpoint self-test: PASS`, `yaudit` `entries=135 ok=True`, YamSSH + SFTP v3, mTLS `8443`, `0` faults).
+- `make verify-security`: `verify-sec-baseline` **29/29**, `verify-spid3rweb` **16/16** QEMU + host harness clean, and `verify-security` **27/27** (`199s`) under live OVMF Secure Boot + `swtpm` TPM 2.0 + VT-d IOMMU (`79` signed modules pinned, `KASLR=0x3298000 SMEP=PASS SMAP=PASS`, `[AUDIT] SHA-256 hash-chain + signed Merkle checkpoint self-test: PASS`, `yaudit` `entries=135 ok=True`, YamSSH + SFTP v3, mTLS `8443`, `0` faults).
 - `make verify-fuzz`: **11/11** passing (`37.87s`) — `p4_extended_corpus` (`ipc=3 tls=4 bgp=4 wg=4 pqc=3`), `corpus_total=211`, `syscall_fault_storm` (`2048` cases, `0` crashes), `network_storm` (`384` packets, `0` crashes).
 - Regression & static checks: `make verify-log` **PASS** (`15/18` started, `3` skipped by policy, `0` failed, `0` LOCKDEP), `make verify-posix` **9/9** (`28.1s`), `make analyze` **150/150** (`0` warnings, `0` errors, `91.3s`), `tools/ci/check_inline_asm.py` **88/88** (`436` statements audited), `make check-contracts` **8/8**, `make check-vendor-lock` **4/4**, `make check-secrets` **623/623**.
 - Ring-0 / mbedTLS alignment fix: `src/crypto/aes_gcm_siv.c` wraps `mbedtls_aes_crypt_ecb` with `__attribute__((noinline, force_align_arg_pointer))` so SSE2-compiled `libmbedcrypto.a` cannot `#GP` on 8-byte-misaligned Ring-0 stack frames.
@@ -359,27 +359,27 @@ Phase 4 deliverables pass cleanly:
 **Pending external / long-duration gate (not claimed complete):**
 - **`p4-g4` (7-day continuous sanitizer/fuzzing + third-party human red-team pentest):** A 7-day continuous wall-clock sanitizer + coverage-guided fuzzing campaign and an independent third-party human red-team penetration test (0 Critical / 0 High open findings) have not been executed and remain unchecked in `plan.html`.
 
-## Phase 5 enterprise storage, clustering & disaster recovery status
+## enterprise storage, clustering & disaster recovery status
 
 See [enterprise-storage-dr.md](enterprise-storage-dr.md) and
 [dr-topology-3dc.conf](../configs/dr-topology-3dc.conf) for architecture and
-operational runbooks. All Phase 5 storage, Raft clustering, STONITH, and
+operational runbooks. All storage, Raft clustering, STONITH, and
 dual-VM Geo-DR deliverables pass cleanly:
 
 - `make verify-storage-ha`: **8/8** passing (`69.0s`) — 6-disk VirtIO-blk boot (`vd1..vd4` 4-disk **RAID-Z2** GF(256) `P`+`Q` pool + `vd5` hot spare), `/proc/yamfs_pools` telemetry, per-agency quotas (`/finance` over-quota write rejected), 2-disk silent bit-rot auto-repair (`yamfs pool-scrub checked=1024 repaired=4 errors=0`, both live payloads intact), disk-loss hot-spare auto-rebuild + online `fsck` (`errors=0`), WORM snapshot lock blocking rollback (`-EPERM` / `YAMFS_WORM_DENY`), encrypted incremental `YAMSEND1` `send`/`recv` (`skipped=1`, wrong-key AEAD tamper rejected), `0` kernel faults.
 - `make verify-cluster`: **5/5** passing (`34.8s`) — 5-node Raft consensus drill (`/bin/yamclusterd --cluster-drill`) with `MBEDTLS_SSL_VERIFY_REQUIRED` loopback mTLS RPC, topology anti-affinity, atomic SHA-256 term/log persistence (`unlink` before non-overwriting VFS `rename`), `election_ms=214`, `failover_ms=182`, `term=1->2`, live host TLS Redfish `ForceOff` STONITH received, kernel block PR fencing on `vd1` (`fenced_write_blocked=1`), `dup_vip=0`, `dual_primary_db=0`, membership reconfig, clean rejoin, `0` kernel faults.
 - `make verify-geo-dr`: **7/7** passing (`74.6s`) — two simultaneous live YamOS QEMU VMs (`DC-1` Primary & `DC-3` DR) connected via host WAN TCP relays injecting `15ms` delay; `DC-1` streams encrypted `YAMPITR1` `YSBASE` archive and encrypted `YAMSEND1` app files, then is hard-killed with `SIGKILL`; `DC-3` refuses un-fenced promotion (`promotion_refused_fence_not_verified`), promotes with `--fence-verified 1`, restores live `YSBASE` with **100% SHA-256 match** (`d09f3a8280f2215438f5fd1f6c00c8ad246699374e376be14a4a45132d656a50`), measured **`RPO=1.48s` (`<= 5s`)** and **`RTO=4.07s` (`<= 60s`)**, `0` faults on both VMs.
-- Storage & platform regressions: `make verify-storage` (`verify-p6`) **5/5** (`726.63s`, including 8-boot `SIGKILL` crash gate on NVMe & VirtIO-SCSI, `errors=0 rollback=ok`), `make verify-web` (`verify-p9`) **13/13** (`89.0s`), `verify-p4` **4/4** (`115.5s`), `make verify-hw` (`verify-p8-hw`) **14/14** (`54.9s`, mirror + RAID-Z1 pools + `ext4` `e2fsck`), `make verify-n5` **37/37**, `make verify-n6` **44/44**.
+- Storage & platform regressions: `make verify-storage` (`verify-storage`) **5/5** (`726.63s`, including 8-boot `SIGKILL` crash gate on NVMe & VirtIO-SCSI, `errors=0 rollback=ok`), `make verify-web` (`verify-web`) **13/13** (`89.0s`), `verify-memory` **4/4** (`115.5s`), `make verify-hw` (`verify-hw`) **14/14** (`54.9s`, mirror + RAID-Z1 pools + `ext4` `e2fsck`), `make verify-apps-db` **37/37**, `make verify-lifecycle` **44/44**.
 - System & static checks: `make verify-log` **PASS** (`15/18` started, `3` skipped by policy, `0` failed, `0` LOCKDEP), `make verify-posix` **9/9** (`26.67s`), `make analyze` **150/150** (`0` warnings, `0` errors, `90.6s`), `tools/ci/check_inline_asm.py` **91/91** (`439` statements audited), `make check-contracts` **8/8**, `make check-vendor-lock` **4/4**, `make check-secrets` **623/623**.
 - Fix recorded during verification: removed nested `g_vfs_lock` inside `vfs_format_yamfs_pools_proc()` (`src/fs/vfs.c`) caught by `YAM_LOCKDEP`; updated stale `yamfs_home` substring in `scripts/probes/boot/storage_probe.py` to match `src/fs/vfs.c:1173`.
 
 **Honest boundaries (not claimed complete):**
-- **`p5-g1` (`verify-n7` legacy migration probe):** `verify-n7` returned **8/24** due to pre-existing legacy SQLite/Postgres migration assertions colliding with the repository's YSBASE-only database policy (`"only ysbase engine is supported"`) and `ui_15_nav_preserved` (`count=16` vs expected `15`). `p5-g1` and `phase-5` remain unchecked in `plan.html` until `verify-n7` is updated for YSBASE-only expectations.
+- **`p5-g1` (`verify-migration` legacy migration probe):** `verify-migration` returned **8/24** due to pre-existing legacy SQLite/Postgres migration assertions colliding with the repository's YSBASE-only database policy (`"only ysbase engine is supported"`) and `ui_15_nav_preserved` (`count=16` vs expected `15`). `p5-g1` and `phase-5` remain unchecked in `plan.html` until `verify-migration` is updated for YSBASE-only expectations.
 - **Physical multi-DC hardware certification:** CI exercises live dual-VM QEMU with a simulated `15ms` WAN RTT relay and host TLS Redfish simulator; physical `> 300 km` dark-fiber/DWDM replication links and live OEM BMC `ForceOff` testing remain operational deployment steps.
 
-## Phase 6 national fleet, direct git-pull updates, supply chain & OTA status
+## enterprise fleet, direct git-pull updates, supply chain & OTA status
 
-Phase 6 introduces `/bin/yamfleetd` (hierarchical fleet control plane, mTLS relays, signed `YAMGITOPS1` drift auto-remediation, A/B canary ring rollout, sovereign SSO/FIDO2/PKI/LDAPS/ephemeral-SSH-cert drill, air-gapped bundle import, and direct native `git pull`/`git rollback`/`git bundle` deployment without `.json` manifests), signed zero-touch `yaminstall` answer files with PXE/iPXE/UEFI HTTP-Boot template [pxe-ipxe-uefi-boot.ipxe](../configs/pxe-ipxe-uefi-boot.ipxe), OpenVEX v0.2.0 + SLSA v1.0 Level 3+ provenance, and the Direct Git Pull & Air-Gapped Bundle card in `/admin/updates` (documented in [fleet-gitops-ota.md](fleet-gitops-ota.md)). Existing `/api/admin/updates/*` routes are preserved for backwards compatibility alongside the five new CSRF-protected `/api/admin/updates/git-*` routes.
+introduces `/bin/yamfleetd` (hierarchical fleet control plane, mTLS relays, signed `YAMGITOPS1` drift auto-remediation, A/B canary ring rollout, SSO/FIDO2/PKI/LDAPS/ephemeral-SSH-cert drill, air-gapped bundle import, and direct native `git pull`/`git rollback`/`git bundle` deployment without `.json` manifests), signed zero-touch `yaminstall` answer files with PXE/iPXE/UEFI HTTP-Boot template [pxe-ipxe-uefi-boot.ipxe](../configs/pxe-ipxe-uefi-boot.ipxe), OpenVEX v0.2.0 + SLSA v1.0 Level 3+ provenance, and the Direct Git Pull & Air-Gapped Bundle card in `/admin/updates` (documented in [fleet-gitops-ota.md](fleet-gitops-ota.md)). Existing `/api/admin/updates/*` routes are preserved for backwards compatibility alongside the five new CSRF-protected `/api/admin/updates/git-*` routes.
 
 Verified on the final ISO (`81` signed Limine boot modules, `167 MiB`):
 
@@ -394,24 +394,24 @@ Verified on the final ISO (`81` signed Limine boot modules, `167 MiB`):
 - `make sbom`: **4/4** vendor-lock trees verified; generated signed `yamos-1.1.0.{spdx.json,cdx.json,vex.json,slsa.intoto.jsonl}` + `.sig` (`47` hashed artifacts) in `build/sbom/`.
 - `make verify-admin`: **66/66 PASS**.
 - Regression & static hygiene: `verify-log` **PASS** (`15/18` services started, `0` failed), `verify-posix` **9/9** (`27.52s`), `analyze` **150/150** (`0` warnings, `94.2s`), `inline-asm` **92/92 (440 statements)**, `check-contracts` **8/8**, `check-vendor-lock` **4/4**, `check-secrets` **623/623**.
-- **Scope / honest limitations:** `verify_reproducible.py --two-host` simulates two isolated build environments (`builder-alpha` vs `builder-beta` with separate `HOME`/`TMPDIR`/`HOSTNAME`) on a single Docker host, and the fleet-scale and SSO/LDAPS/FIDO2 drills execute inside QEMU against a host TLS LDAPS simulator. Separate physical build machines, production ministry IdP/FIDO2/smartcard hardware, and live physical fleet rollouts remain deployment-site tasks (`p6-g4` and `phase-6` stay unchecked in `plan.html`).
+- **Scope / honest limitations:** `verify_reproducible.py --two-host` simulates two isolated build environments (`builder-alpha` vs `builder-beta` with separate `HOME`/`TMPDIR`/`HOSTNAME`) on a single Docker host, and the fleet-scale and SSO/LDAPS/FIDO2 drills execute inside QEMU against a host TLS LDAPS simulator. Separate physical build machines, production org IdP/FIDO2/smartcard hardware, and live physical fleet rollouts remain deployment-site tasks (`p6-g4` and `phase-6` stay unchecked in `plan.html`).
 
-## Phase 7 national observability, SOC telemetry & multi-tenant governance status
+## enterprise observability, SOC telemetry & multi-tenant governance status
 
-Phase 7 expands `/proc/metrics` (`src/kernel/metrics.c`), adds lockless CRC32C kernel crash-dump capture (`src/kernel/kdump.c` + [kdump_symbolicate.py](../scripts/tools/kdump_symbolicate.py)), introduces `/bin/yamobsd` (OpenMetrics, Prometheus remote-write protobuf, OTLP JSON export, centralized secret/PII redaction with rotation + zlib compression, and mTLS SIEM streaming with persistent spool and outage/replay), adds multi-tenant RBAC (`/etc/yamos/rbac.conf`, 6 roles, read-only auditor, cross-agency HTTP `403`) and four-eyes Ed25519 cryptographic approval (`/api/admin/governance/*`) in `src/os/services/httpd/admin_api.c`, and adds WCAG 2.1 AA landmarks plus UTF-8/RTL `en`/`bn`/`ar` localization in `src/os/services/httpd/admin_ui.html` (documented in [observability-soc-governance.md](observability-soc-governance.md) with alert rules in [soc-alert-rules.yml](../configs/soc-alert-rules.yml)).
+expands `/proc/metrics` (`src/kernel/metrics.c`), adds lockless CRC32C kernel crash-dump capture (`src/kernel/kdump.c` + [kdump_symbolicate.py](../scripts/tools/kdump_symbolicate.py)), introduces `/bin/yamobsd` (OpenMetrics, Prometheus remote-write protobuf, OTLP JSON export, centralized secret/PII redaction with rotation + zlib compression, and mTLS SIEM streaming with persistent spool and outage/replay), adds multi-tenant RBAC (`/etc/yamos/rbac.conf`, 6 roles, read-only auditor, cross-agency HTTP `403`) and four-eyes Ed25519 cryptographic approval (`/api/admin/governance/*`) in `src/os/services/httpd/admin_api.c`, and adds WCAG 2.1 AA landmarks plus UTF-8/RTL `en`/`bn`/`ar` localization in `src/os/services/httpd/admin_ui.html` (documented in [observability-soc-governance.md](observability-soc-governance.md) with alert rules in [soc-alert-rules.yml](../configs/soc-alert-rules.yml)).
 
 Verified on the final ISO (`82` signed Limine boot modules, `168 MiB`):
 
 - `make verify-rbac-governance`: **7/7 PASS** (`35.3s`, `security_auditor` read-only `403`, cross-agency `403`, role boundaries `403`, four-eyes self/auditor/bad-sig `403` → valid Ed25519 `200 approved` → `200 executed` → `409` replay, `0` kernel faults).
 - `make verify-kdump-siem`: **7/7 PASS** (`80.2s`, `11/11` OpenMetrics families, Prom remote-write + OTLP export, log redaction/rotation/zlib `0` leaks, mTLS SIEM outage/replay `50/50 lost=0`, real `kdump` panic capture + `kdump_symbolicate.py` resolving `kdump_trigger_test_panic` at `./src/kernel/kdump.c:219`, `crc=0xfc11722c`, `klog=80`).
 - `make verify-admin`: **66/66 PASS** (SPA `471155` bytes).
-- `make verify-n4`: **98/98 PASS** (updated `unified_ui_shell_probe.py` for `16` nav items, automated WCAG 2.1 AA + UTF-8/i18n/RTL checks, and `"YAMSTACKD READY"` boot wait).
+- `make verify-ui-shell`: **98/98 PASS** (updated `unified_ui_shell_probe.py` for `16` nav items, automated WCAG 2.1 AA + UTF-8/i18n/RTL checks, and `"YAMSTACKD READY"` boot wait).
 - Regression & static hygiene: `verify-log` **PASS** (`15/18` services started, `0` failed), `verify-posix` **9/9** (`26.76s`), `analyze` **151/151** (`0` warnings, `90.7s`), `inline-asm` **94/94 (443 statements)**, `check-contracts` **8/8**, `check-vendor-lock` **4/4**, `check-secrets` **623/623**.
-- **Scope / honest limitations:** Telemetry, mTLS SIEM outage/replay, `kdump`, and RBAC/four-eyes probes execute in QEMU against local host collectors. OTLP export uses OTLP/HTTP JSON (not gRPC), and existing `.matrix` daemons (`yamlog`, `authd`, `yamstackd`) remain host-built ELFs while Ring-0 `kdump.c`/`metrics.c`/`admin_api.c` and C11 `/bin/yamobsd` deliver the Phase 7 surfaces. Production SIEM integration and hardware bare-metal validation remain deployment-site tasks.
+- **Scope / honest limitations:** Telemetry, mTLS SIEM outage/replay, `kdump`, and RBAC/four-eyes probes execute in QEMU against local host collectors. OTLP export uses OTLP/HTTP JSON (not gRPC), and existing `.matrix` daemons (`yamlog`, `authd`, `yamstackd`) remain host-built ELFs while Ring-0 `kdump.c`/`metrics.c`/`admin_api.c` and C11 `/bin/yamobsd` deliver the surfaces. Production SIEM integration and hardware bare-metal validation remain deployment-site tasks.
 
-## Phase 8 multi-tenant workload platform, sovereign web scale & ecosystem status
+## multi-tenant workload platform, web scale & ecosystem status
 
-Phase 8 delivers `/bin/yampod-sched` (`src/os/apps/yampod_sched.c`, multi-node placement, zone spread/anti-affinity, real kernel `SYS_CGROUP_CTL` agency quotas, WireGuard overlay CIDRs, internal DNS service records, hard node-kill rescheduling, cross-agency ACL isolation, zero-downtime loopback rolling updates with automatic rollback, and HPA scaling), hardened `staging` and `airgap_dev` presets in `src/security/feature_policy.c` + [admin_api.c](../src/os/services/httpd/admin_api.c), audited offline agency starter templates in [agency-starter/README.md](../templates/agency-starter/README.md), the locked 5-year Standard / 10-year National LTS ABI contract ([abi-lts-contract.md](abi-lts-contract.md), `configs/abi-lts-v1.lock.json`, `tools/ci/check_abi_contract.py`), the offline operator enablement curriculum ([curriculum/README.md](curriculum/README.md)), and the bare-metal-ready web scale benchmark harness (`scripts/probes/platform/web_scale_bench.py`).
+delivers `/bin/yampod-sched` (`src/os/apps/yampod_sched.c`, multi-node placement, zone spread/anti-affinity, real kernel `SYS_CGROUP_CTL` agency quotas, WireGuard overlay CIDRs, internal DNS service records, hard node-kill rescheduling, cross-agency ACL isolation, zero-downtime loopback rolling updates with automatic rollback, and HPA scaling), hardened `staging` and `airgap_dev` presets in `src/security/feature_policy.c` + [admin_api.c](../src/os/services/httpd/admin_api.c), audited offline agency starter templates in [tenant-starter/README.md](../templates/tenant-starter/README.md), the locked 5-year Standard / 10-year LTS ABI contract ([abi-lts-contract.md](abi-lts-contract.md), `configs/abi-lts-v1.lock.json`, `tools/ci/check_abi_contract.py`), the offline operator enablement curriculum ([curriculum/README.md](curriculum/README.md)), and the bare-metal-ready web scale benchmark harness (`scripts/probes/platform/web_scale_bench.py`).
 
 Verified on the final ISO (`83` signed Limine boot modules, `168 MiB`):
 
@@ -427,24 +427,22 @@ Verified on the final ISO (`83` signed Limine boot modules, `168 MiB`):
 - Regression & static hygiene: `verify-log` **PASS** (`15/18` services started, `0` failed), `verify-admin` **66/66 PASS**, `analyze` **151/151** (`0` warnings, `93.1s`), `inline-asm` **94/94 (443 statements)**, `check-contracts` **8/8**, `check-vendor-lock` **4/4**, `check-secrets` **623/623**.
 - **Scope / honest limitations:** Non-emulated bare-metal **50,000+ RPS** (`p8-g3`) cannot be certified under QEMU TCG (`20.5 RPS` emulated baseline; `web_scale_bench.py --target-url ... --rps-target 50000` is ready for physical server certification). `verify-docker` remains `13/14` (`local_yampods_crud` list step). Therefore `p8-g1`, `p8-g3`, and `phase-8` remain **unchecked** in `plan.html`.
 
-## Phase 9 national certification, chaos engineering & country-wide rollout status
+## enterprise certification, chaos engineering & production rollout status
 
-See [compliance/README.md](compliance/README.md) and [rollout/national-rollout-plan.md](rollout/national-rollout-plan.md) for the ISO/IEC 27001, NIST SP 800-53 high-baseline, Common Criteria EAL4+ mappings, external sign-off checklist, and 4-stage progressive country-wide rollout plan. No kernel/ISO source changes were required in Phase 9 (ISO remains `83` signed Limine boot modules, `168 MiB`).
+See [compliance/README.md](compliance/README.md) and [rollout/production-rollout-plan.md](rollout/production-rollout-plan.md) for the ISO/IEC 27001, NIST SP 800-53 high-baseline, Common Criteria EAL4+ mappings, external sign-off checklist, and 4-stage progressive production rollout plan. No kernel/ISO source changes were required in (ISO remains `83` signed Limine boot modules, `168 MiB`).
 
-Automated CI/QEMU Phase 9 verification results:
+Automated CI/QEMU verification results:
 
 - `make verify-chaos-matrix`: **7/7 PASS** (`156.3s`, scenarios `(a)`–`(h)` — live dual-VM Geo-DR primary SIGKILL + inter-DC WAN fiber cut `7/7`, 5-node Raft quorum + TLS Redfish STONITH + PR fencing `5/5`, 4-disk RAID-Z2 bit-rot inject & scrub `checked=1024 repaired=3 errors=0 data_intact=True`, `yamrouted --selftest` BGP/RPKI/OSPF/BFD + `yfw_carrier=0x1f`, `yamattestd --pqc-hsm-selftest`, `0` kernel faults).
 - `make verify-soak`: **PASS** (`20s` bounded QEMU CI soak, `12` snapshots, `869` iters, `rss_delta_kb=992`, `slab_delta_kb=0`, `fd_delta=0`, `app_fd_delta=0`, `p99_us` `27321 -> 29525` ratio `1.081`, `0` errors, `health=PASS`).
-- `make verify-rollout-readiness`: **29/29 PASS** (`0.06s`, 21 compliance/rollout/SBOM/config artifacts, 7 required Makefile targets, external sign-off checklist; writes `build/national_readiness_summary.json`).
+- `make verify-rollout-readiness`: **29/29 PASS** (`0.06s`, 21 compliance/rollout/SBOM/config artifacts, 7 required Makefile targets, external sign-off checklist; writes `build/enterprise_readiness_summary.json`).
 - Regression & static hygiene: `make verify-log` **PASS** (`15/18` services started, `3` skipped by policy, `0` failed), `make verify-posix` **9/9 PASS** (`27.86s`), `make check-contracts` **8/8 PASS**, `make check-vendor-lock` **4/4 PASS**, `make check-secrets` **737/737 PASS**, `make check-abi` **PASS** (`syscalls=157 libc=233 ldso=12 pal=1943`), `make analyze` **151/151 PASS** (`0` warnings, `0` errors, `95.4s`), `tools/ci/check_inline_asm.py` **94/94 PASS** (`443` statements audited).
 
-Fixes and observations recorded during Phase 9:
-
-- **`scripts/probes/network/soak_probe.py`:** Added `--mode {qemu-ci,bare-metal}` and `--cluster-nodes <N>` (paired with the new `make soak-72h` target running `--duration 259200 --mode bare-metal --cluster-nodes 3`), plus a bounded daemon settle wait (`YAMSTACKD READY`, `YSBASE_LISTENING`, `Clock probe PASS`) before launching `/bin/cloud-soak` so boot-time daemon startup (`+29 MB` / `+5 FDs`) is not misread as steady-state leak drift.
+Fixes and observations recorded during - **`scripts/probes/network/soak_probe.py`:** Added `--mode {qemu-ci,bare-metal}` and `--cluster-nodes <N>` (paired with the new `make soak-72h` target running `--duration 259200 --mode bare-metal --cluster-nodes 3`), plus a bounded daemon settle wait (`YAMSTACKD READY`, `YSBASE_LISTENING`, `Clock probe PASS`) before launching `/bin/cloud-soak` so boot-time daemon startup (`+29 MB` / `+5 FDs`) is not misread as steady-state leak drift.
 - **`scripts/probes/platform/kdump_siem_probe.py`:** Split the synthetic PEM test line via string concatenation (matching `tools/ci/scan_secrets.py`) so `make check-secrets` passes cleanly (`737/737`).
 - **Observed mirror-mode scrub issue:** On a 2-disk `mirror` pool (`vd1`+`vd2`), `yamfsctl pool-corrupt-raw /mnt/cpool 0 auto` followed by `pool-scrub` reported `repaired=1 errors=0`, yet reading `/mnt/cpool/critical.dat` returned `[YAMFS] CRC32C data mismatch block=13`. Switching scenario `(d)` to 4-disk `raidz2` (`vd1..vd4`) repaired cleanly (`checked=1024 repaired=3 errors=0`, readback payload intact). Follow-up investigation on 2-disk mirror scrub remains open.
 
-**Honest external/hardware boundary (not claimed complete):** `p9-t1`–`p9-t7`, `p9-g1`–`p9-g4`, and `phase-9` remain **unchecked** in `plan.html` because the 72-hour bare-metal 3-node soak (`make soak-72h`), physical 10Gbps+ NIC flood absorption, independent third-party kernel source audit & penetration test, accredited regulator/Common Criteria certification, 30-day Stage 1 shadow lab traffic, 90-day Stage 2 regional pilot, and Stage 3/4 CNI cutovers require physical hardware, wall-clock duration, and human sign-off outside CI/QEMU.
+**Honest external/hardware boundary (not claimed complete):** ``–``, `p9-g1`–`p9-g4`, and `phase-9` remain **unchecked** in `plan.html` because the 72-hour bare-metal 3-node soak (`make soak-72h`), physical 10Gbps+ NIC flood absorption, independent third-party kernel source audit & penetration test, accredited regulator/Common Criteria certification, 30-day Stage 1 shadow lab traffic, 90-day Stage 2 regional pilot, and Stage 3/4 CNI cutovers require physical hardware, wall-clock duration, and human sign-off outside CI/QEMU.
 
 ## Environment constraints
 

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Minimal QR Code encoder (Phase 2, p2-6)
+ * YamKernel — Minimal QR Code encoder
  *
  * Byte mode, ECC level L, versions 1..4 (21x21 .. 33x33), fixed mask 0.
  * Enough for console URLs such as https://192.168.1.50/admin (max 78 bytes).

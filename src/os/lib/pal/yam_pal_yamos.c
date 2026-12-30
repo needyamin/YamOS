@@ -180,7 +180,7 @@ int64_t yam_pal_jit_cap(int64_t op) {
     return (int64_t)syscall1(SYS_JIT_CAP, (uint64_t)op);
 }
 
-/* ---- Phase 5: MADV / Cgroup v2 / Memory Pressure / PSI C-ABI Bridge ---- */
+/* ---- MADV / Cgroup v2 / Memory Pressure / PSI C-ABI Bridge ---- */
 int64_t yam_pal_madvise(uint64_t addr, int64_t len, int64_t advice) {
     if (len < 0) return -1;
     return (int64_t)syscall3(SYS_MADVISE, addr, (uint64_t)len, (uint64_t)advice);
@@ -279,7 +279,7 @@ int64_t yam_pal_psi_io_some_us(void) {
     return (int64_t)psi.io_some_us;
 }
 
-/* ---- Phase 7: YamRing, sendfile, NetCtl & YamFilter C-ABI Bridges ---- */
+/* ---- YamRing, sendfile, NetCtl & YamFilter C-ABI Bridges ---- */
 typedef struct {
     int                  fd;
     yamring_params_t     params;
@@ -519,7 +519,7 @@ int64_t yam_pal_net_tcp_stat(int64_t which) {
     }
 }
 
-/* ---- Phase 8: YamGraph Capabilities, UID/GID Drop, Audit Log & Privileged Exec ---- */
+/* ---- YamGraph Capabilities, UID/GID Drop, Audit Log & Privileged Exec ---- */
 int64_t yam_pal_cap_query(int64_t slot) {
     return (int64_t)syscall4(SYS_CAP_CTL, YAM_CAP_OP_QUERY, (uint64_t)slot, 0, 0);
 }
@@ -696,7 +696,7 @@ const char *yam_pal_exec_as(const char *cmd, int64_t uid, int64_t gid, int64_t s
     return outbuf;
 }
 
-/* ---- Phase 2 (P2-T6): credential provisioning via authd (NoCloud user-data) ---- */
+/* ---- : credential provisioning via authd (NoCloud user-data) ---- */
 static void pal_buf_append(char *dst, size_t cap, size_t *pos, const char *s) {
     while (s && *s && *pos + 1 < cap) dst[(*pos)++] = *s++;
     dst[*pos] = '\0';

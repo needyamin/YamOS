@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 10 — /bin/yamlog: Structured JSON Logs & OpenMetrics /metrics
+// YamOS — /bin/yamlog: Structured JSON Logs & OpenMetrics /metrics
 // ============================================================================
 import "yamos";
 

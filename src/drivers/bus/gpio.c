@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — GPIO controller framework (Phase 8 t5)
+ * YamKernel — GPIO controller framework
  * ============================================================================
  * Direction/value model with a 64-pin simulated bank on controller 0 so the
  * framework and devfs/ioctl surface can be verified without board-specific

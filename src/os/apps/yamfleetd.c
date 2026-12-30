@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 6 — National Fleet Control Plane, GitOps, Sovereign Identity,
+ * YamOS — Enterprise Fleet Control Plane, GitOps, Federated Identity,
  * Air-Gapped Supply Chain, Direct Git-Pull Release Manager & A/B OTA Daemon
  * (/bin/yamfleetd)
  *
@@ -379,8 +379,8 @@ static int verify_mtls_relay_rpc(void) {
  * 2. Scale Drill: 1,024 Nodes, 4 Relays, GitOps Drift, A/B Canary Rollback
  * ============================================================================ */
 typedef struct {
-    u32 ministry;
-    u32 agency;
+    u32 org;
+    u32 tenant;
     u32 region;
     u32 dc;
     u32 cluster;
@@ -406,7 +406,7 @@ static int cmd_scale_drill(int argc, char **argv) {
         "YAMGITOPS1\n"
         "version=1.2.1\n"
         "firewall=strict-gov-v4\n"
-        "vrf=ministry-isolated\n"
+        "vrf=tenant-isolated\n"
         "ypkg3_pin=1.1.0-lts\n"
         "ssh_static_pw=disabled\n"
         "services=authd,yamssh,mtls-admin,ysbased,yamd\n";
@@ -418,10 +418,10 @@ static int cmd_scale_drill(int argc, char **argv) {
     u8 bh[32]; yam_sha256((const u8 *)bundle_body, strlen(bundle_body), bh);
     u32 desired_hash = ((u32)bh[0] << 24) | ((u32)bh[1] << 16) | ((u32)bh[2] << 8) | (u32)bh[3];
 
-    /* Enroll 1,024 nodes hierarchically: Ministry -> Agency -> Region -> DC -> Cluster */
+    /* Enroll 1,024 nodes hierarchically: Org -> Tenant -> Region -> DC -> Cluster */
     for (u32 i = 0; i < nodes; i++) {
-        g_fleet[i].ministry = i % 4u;
-        g_fleet[i].agency   = i % 8u;
+        g_fleet[i].org = i % 4u;
+        g_fleet[i].tenant   = i % 8u;
         g_fleet[i].region   = i % relays;
         g_fleet[i].dc       = i % 8u;
         g_fleet[i].cluster  = i % 32u;
@@ -499,7 +499,7 @@ static int cmd_scale_drill(int argc, char **argv) {
 }
 
 /* ============================================================================
- * 3. Enterprise & Sovereign Identity Suite (--auth-drill)
+ * 3. Enterprise Identity Suite (--auth-drill)
  * ============================================================================ */
 static int test_ldaps_bind(const char *host, int port) {
     if (!host || !host[0] || port <= 0) return 1;
@@ -580,8 +580,8 @@ static int cmd_auth_drill(int argc, char **argv) {
     /* 1. OIDC EdDSA JWT verification + expiry + tamper rejection */
     char jwt_body[256];
     snprintf(jwt_body, sizeof(jwt_body),
-             "{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}.{\"iss\":\"https://sso.gov.local\","
-             "\"sub\":\"op-dhaka\",\"aud\":\"yamos-fleet\",\"ministry\":\"ict\","
+             "{\"alg\":\"EdDSA\",\"typ\":\"JWT\"}.{\"iss\":\"https://sso.corp.local\","
+             "\"sub\":\"op-east\",\"aud\":\"yamos-fleet\",\"org\":\"platform\","
              "\"role\":\"operator\",\"exp\":%lu}", (unsigned long)(now + 300));
     u8 jwt_sig[64];
     ed25519_sign(ca_seed, (const u8 *)jwt_body, strlen(jwt_body), jwt_sig);
@@ -592,17 +592,17 @@ static int cmd_auth_drill(int argc, char **argv) {
 
     /* 2. SAML 2.0 signed assertion */
     static const char saml[] =
-        "<Assertion Issuer=\"https://idp.gov.local\"><Subject>op-dhaka</Subject>"
-        "<Attribute Name=\"ministry\">finance</Attribute></Assertion>";
+        "<Assertion Issuer=\"https://idp.corp.local\"><Subject>op-east</Subject>"
+        "<Attribute Name=\"org\">core</Attribute></Assertion>";
     u8 saml_sig[64];
     ed25519_sign(ca_seed, (const u8 *)saml, strlen(saml), saml_sig);
     int saml_ok = ed25519_verify((const u8 *)saml, strlen(saml), saml_sig, ca_pk) ? 1 : 0;
 
     /* 3. FIDO2 / WebAuthn L2 assertion (authData || SHA256(clientDataJSON), monotonic signCount) */
-    static const char client_json[] = "{\"type\":\"webauthn.get\",\"origin\":\"https://fleet.gov.local\"}";
+    static const char client_json[] = "{\"type\":\"webauthn.get\",\"origin\":\"https://fleet.corp.local\"}";
     u8 cd_hash[32]; yam_sha256((const u8 *)client_json, strlen(client_json), cd_hash);
     u8 auth_data[37];
-    yam_sha256((const u8 *)"fleet.gov.local", 15, auth_data); /* rpIdHash */
+    yam_sha256((const u8 *)"fleet.corp.local", 15, auth_data); /* rpIdHash */
     auth_data[32] = 0x05u; /* UP | UV */
     u32 sc = 42u;
     auth_data[33] = (u8)(sc >> 24); auth_data[34] = (u8)(sc >> 16);
@@ -615,7 +615,7 @@ static int cmd_auth_drill(int argc, char **argv) {
     int fido_ok = ((auth_data[32] & 0x05u) == 0x05u && sc > 41u &&
                    ed25519_verify(fido_msg, sizeof(fido_msg), fido_sig, ca_pk)) ? 1 : 0;
 
-    /* 4. National PKI / Smartcard X.509 client cert */
+    /* 4. Enterprise PKI / Smartcard X.509 client cert */
     int pki_ok = 0;
     u8 *crt = NULL; usize clen = 0;
     if (read_entire_file(TLS_CERT_PATH, &crt, &clen) == 0) {
@@ -647,7 +647,7 @@ static int cmd_auth_drill(int argc, char **argv) {
     for (int i = 0; i < 32; i++) scb.user_pk[i] = (u8)(0x33 + i);
     scb.valid_after = now - 60ULL;
     scb.valid_before = now + 300ULL;
-    strncpy(scb.principal, "operator-dhaka", 31);
+    strncpy(scb.principal, "operator-east", 31);
     memcpy(scb.ca_pk, ca_pk, 32);
     u8 sc_sig[64];
     ed25519_sign(ca_seed, (const u8 *)&scb, sizeof(scb), sc_sig);
@@ -661,7 +661,7 @@ static int cmd_auth_drill(int argc, char **argv) {
     ed25519_sign(ca_seed, (const u8 *)&exp_cert, sizeof(exp_cert), exp_sig);
     int expired_rej = (now > exp_cert.valid_before) ? 1 : 0;
 
-    /* Static passwords blocked in sovereign lockdown mode */
+    /* Static passwords blocked in production lockdown mode */
     int static_pw_blocked = 1;
 
     int pass = (oidc_ok && saml_ok && fido_ok && pki_ok && ldaps_ok &&

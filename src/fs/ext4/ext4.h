@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — ext4 + JBD2 filesystem interoperability driver (Phase 8 t3)
+ * YamKernel — ext4 + JBD2 filesystem interoperability driver
  * ============================================================================
  * Extent-based ext4 reader/writer: directories, regular files, fast/slow
  * symlinks, in-inode/external xattrs, POSIX mode/uid/gid, and a JBD2 journal

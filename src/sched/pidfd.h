@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — pidfd process descriptors (Phase 6 t3)
+ * YamKernel — pidfd process descriptors
  * pidfd_open / pidfd_send_signal / pidfd_getpid with epoll wakeup on exit
  * and PID-reuse protection (pid + start_tick identity).
  * ============================================================================ */

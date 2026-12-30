@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Branded boot splash (Phase 2, p2-5)
+ * YamKernel — Branded boot splash
  * Pure integer framebuffer drawing; no heap, no external assets.
  * ============================================================================ */
 #include "splash.h"

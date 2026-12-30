@@ -32,7 +32,7 @@ TEMP_ELF=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 
-# Phase 7 t2: private keys are never committed. Resolve the active signing keys
+# private keys are never committed. Resolve the active signing keys
 # (external env/KMS or ephemeral dev keys under build/keys/) on demand.
 python3 "$REPO/scripts/signing/ensure_signing_keys.py" --ensure-ed25519 --ensure-ecdsa --quiet
 KEY="$(python3 "$REPO/scripts/signing/ensure_signing_keys.py" --print-ecdsa-key --quiet)"

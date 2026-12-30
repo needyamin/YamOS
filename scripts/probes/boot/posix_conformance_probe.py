@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 6 Exit Gate — POSIX & Linux Compatibility Conformance probe.
+"""YamOS Exit Gate — POSIX & Linux Compatibility Conformance probe.
 
 Boots the YamOS ISO in QEMU and runs `/bin/posix-conformance`, a dynamic PIE
 linked against `/lib/libc.so` + `/lib/ld-yamos.so` that exercises:
@@ -168,7 +168,7 @@ SUMMARY_RE = re.compile(r"POSIX_CONF\s+(PASS|FAIL)\s+(\d+)/(\d+)(?:\s+(.*))?")
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="YamOS Phase 6 POSIX conformance probe")
+    ap = argparse.ArgumentParser(description="YamOS POSIX conformance probe")
     ap.add_argument("--iso", default="build/yamkernel.iso")
     ap.add_argument("--disk", default="build/yamos-fat32.disk")
     ap.add_argument("--smp", type=int, default=4)

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 5 — Native Raft Consensus Cluster Daemon & STONITH Fencing
+ * YamOS — Native Raft Consensus Cluster Daemon & STONITH Fencing
  * (/bin/yamclusterd)
  *
  * Features:
@@ -594,7 +594,7 @@ static int run_cluster_drill(int argc, char **argv) {
     /* 2. Initialize topology-aware nodes (rack / az / region anti-affinity) */
     static const char *racks[]   = { "rack-a1", "rack-b1", "rack-c1", "rack-d1", "rack-e1", "rack-f1", "rack-g1" };
     static const char *azs[]     = { "az-1",    "az-2",    "az-3",    "az-1",    "az-2",    "az-3",    "az-1" };
-    static const char *regions[] = { "dhaka",   "dhaka",   "ctg",     "dhaka",   "khulna",  "ctg",     "dhaka" };
+    static const char *regions[] = { "region-a", "region-a", "region-b", "region-a", "region-c", "region-b", "region-a" };
     u32 full_mask = (1u << n) - 1u;
     memset(g_nodes, 0, sizeof(g_nodes));
     for (u32 i = 0; i < n; i++) {

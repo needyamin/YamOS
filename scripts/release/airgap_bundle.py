@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 6 — Air-Gapped Offline Supply-Chain Media Bundle Tool.
+"""YamOS — Air-Gapped Offline Supply-Chain Media Bundle Tool.
 
 Subcommands:
   --export --out <dir>      Creates a signed offline media bundle containing:
@@ -110,9 +110,9 @@ def do_export(out_dir: str, seed_file: str | None) -> int:
         "admin_user=root",
         "encrypt=no",
         "fleet_url=https://relay.airgap.local",
-        "fleet_ministry=defense",
-        "fleet_agency=cert",
-        "fleet_region=dhaka",
+        "fleet_org=defense",
+        "fleet_tenant=cert",
+        "fleet_region=region-a",
         "tpm_enroll=1",
         "zero_root_password=1",
     ]

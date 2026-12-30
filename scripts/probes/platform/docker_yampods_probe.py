@@ -381,7 +381,7 @@ def main() -> int:
 
             # 10. Local YamPods create / list / remove
             st_pc, _, r_pc = api("POST", "/api/admin/yampods/action",
-                                 {"action": "create", "name": "dpod1", "cmd": "/bin/spid3r-p10-test",
+                                 {"action": "create", "name": "dpod1", "cmd": "/bin/spid3r-cloud-test",
                                   "ip": "10.42.0.15/24", "mem_kb": "65536", "password": ADMIN_PASS},
                                  cookie=cookie, csrf=csrf)
             st_pls, _, r_pls = api("GET", "/api/admin/yampods", cookie=cookie)

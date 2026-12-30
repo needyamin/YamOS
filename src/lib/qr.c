@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Minimal QR Code encoder (Phase 2, p2-6)
+ * YamKernel — Minimal QR Code encoder
  * Byte mode, ECC level L, versions 1..4, mask 0.
  * ============================================================================ */
 #include "qr.h"

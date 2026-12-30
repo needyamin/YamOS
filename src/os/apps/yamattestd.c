@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 4 — Remote Attestation, PQC/HSM Drill & mTLS SIEM Streamer
+ * YamOS — Remote Attestation, PQC/HSM Drill & mTLS SIEM Streamer
  * (/bin/yamattestd)
  *
  * Modes:
@@ -133,7 +133,7 @@ static int run_attest_drill(void) {
     long ek_mask = (long)syscall3(SYS_TPM_CTL, YAM_TPM_CTL_EK_INFO,
                                   (u64)(uintptr_t)ekh, (u64)(uintptr_t)akp);
 
-    /* Validate node X.509 certificate chain against national root CA (/etc/yamos/admin-ca.crt) */
+    /* Validate node X.509 certificate chain against cluster root CA (/etc/yamos/admin-ca.crt) */
     int chain_ok = 0;
     {
         unsigned char ca_pem[4096], cert_pem[4096];

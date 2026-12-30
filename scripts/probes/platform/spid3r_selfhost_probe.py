@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 3 verification probes for YamOS:
-  1. p3_keyring_wx_cap:   /bin/p3-wx-test proves hard W^X, YAM_PERM_EXEC cap gate,
+"""End-to-end verification probes for YamOS:
+  1. p3_keyring_wx_cap:   /bin/test-wx proves hard W^X, YAM_PERM_EXEC cap gate,
                           and SYS_KEYRING_VERIFY valid + 1-bit tamper [SEC-AUDIT].
   2. p3_examples_25:      Runs all 25 Spid3r examples natively on YamOS (/usr/bin/spid3r)
                           and compares stdout & exit code byte-for-byte against host.
@@ -159,7 +159,7 @@ class QemuSession:
 
     def exec_captured(self, target_and_args: str, timeout_s: float = 120.0) -> tuple[bool, int, str, str, str]:
         ok, delta = self.run_cmd(
-            f"/bin/p3-exec {target_and_args}",
+            f"/bin/test-exec-elf {target_and_args}",
             ("P3_EXEC_BEGIN", "P3_EXEC_END"),
             ("P3_EXEC_ERR fork", "P3_EXEC_ERR waitpid", "P3_EXEC_ERR usage"),
             timeout_s=timeout_s,
@@ -195,7 +195,7 @@ def parse_kv(text: str) -> dict[str, str]:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default="build/yamkernel.iso")
-    ap.add_argument("--disk", default="build/p3-toolchain.disk")
+    ap.add_argument("--disk", default="build/toolchain.disk")
     ap.add_argument("--examples-manifest", default="build/p3_examples_expected.json")
     ap.add_argument("--log", default="build/p3_probe.log")
     args = ap.parse_args()
@@ -230,7 +230,7 @@ def main():
             # 1. p3_keyring_wx_cap
             print("[P3-STEP] 1/7 p3_keyring_wx_cap...", flush=True)
             tc = time.monotonic()
-            ok, code, out, err, delta = q.exec_captured("/bin/p3-wx-test", timeout_s=45.0)
+            ok, code, out, err, delta = q.exec_captured("/bin/test-wx", timeout_s=45.0)
             passed = ok and code == 0 and ("P3_WX_TEST: ALL PASS" in out or "P3_WX_TEST: ALL PASS" in delta) and "[SEC-AUDIT]" in delta
             if not passed:
                 ok_all = False
@@ -419,7 +419,7 @@ def main():
 
     total_s = round(time.monotonic() - t0, 2)
     flush_log()
-    write_reports("verify-p3", cases_out, total_s, os.path.join(REPO, "build"))
+    write_reports("verify-spid3r-selfhost", cases_out, total_s, os.path.join(REPO, "build"))
 
     for c in cases_out:
         status = "PASS" if c["passed"] else "FAIL"

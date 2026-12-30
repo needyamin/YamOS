@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamKernel — ypkg: manifest + HTTPS payload + SHA-256 + ECDSA signature
  *
- * Trust model (Phase 6):
+ * Trust model :
  *   - Transport: TLS with certificate verification against ISRG Root X1.
  *   - Integrity: SHA-256 of the payload must match the manifest.
  *   - Authenticity: the manifest must carry a detached ECDSA P-256 signature

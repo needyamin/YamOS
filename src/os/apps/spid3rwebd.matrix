@@ -1,12 +1,12 @@
 // ============================================================================
-// YamOS 1.1 Phase 4 — /bin/spid3rwebd: Spid3rWeb always-current pipeline
+// YamOS — /bin/spid3rwebd: Spid3rWeb always-current pipeline
 //
 // State machine (persisted in /var/lib/spid3rweb/state.json so a reboot
 // mid-update resumes safely):
 //   idle -> check -> verify -> stage -> build -> migrate -> health -> switch
 //        -> prune -> installed
 //
-// Security contract (docs/spid3rweb.md, Phase 1):
+// Security contract (docs/spid3rweb.md, ):
 //   * Only Ed25519-signed manifests from the pinned trust store are accepted.
 //   * The source tarball SHA-256 must match the signed digest.
 //   * Channels (stable/security) are pinned commits, never floating branches.
@@ -547,7 +547,7 @@ fn yamfs_rollback_snapshot(snap: string) -> bool {
 
 fn write_units(interval_ms: int) {
     let _d = dir_create(UNITS_DIR);
-    let timer = "# YamOS Spid3rWeb update timer (Phase 4, default-off until admin enable)\n" +
+    let timer = "# YamOS Spid3rWeb update timer (default-off until admin enable)\n" +
         "name = \"spid3rweb.timer\"\n" +
         "type = \"timer\"\n" +
         "after = \"spid3rweb.service\"\n" +
@@ -556,7 +556,7 @@ fn write_units(interval_ms: int) {
         "jitter_ms = 600000\n" +
         "critical = false\n" +
         "profile = \"spid3rweb\"\n";
-    let svc = "# YamOS Spid3rWeb update service (Phase 4, default-off until admin enable)\n" +
+    let svc = "# YamOS Spid3rWeb update service (default-off until admin enable)\n" +
         "name = \"spid3rweb.service\"\n" +
         "type = \"service\"\n" +
         "exec = \"/bin/spid3rwebd --serve\"\n" +

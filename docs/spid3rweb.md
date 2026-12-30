@@ -1,7 +1,6 @@
 # spid3r_web Signed Updates — Manifest, Trust Store &amp; Verification
 
-Phase 1 of the YamOS 1.1 plan. This is the contract the updater (Phase 4,
-`spid3rwebd`) and the installer rely on: an update is only real if it carries a
+of the YamOS 1.1 plan. This is the contract the updater and the installer rely on: an update is only real if it carries a
 valid Ed25519 signature from a pinned maintainer key over the canonical manifest
 bytes, the tarball matches the signed SHA-256, and the manifest is not older
 than what is already installed. When anything does not check out, YamOS
@@ -205,9 +204,9 @@ outside the auto-update path.
   new; rotation/revocation via trust file; local HTTP mirror serving good and
   tampered artifacts; lockfile mutation checks; static wiring of PAL helpers and
   `ypkg3 update-verify` audit events.
-- The gate is a prerequisite of `make verify-p8` / `make verify-security`.
+- The gate is a prerequisite of `make verify-security` / `make verify-security`.
 
-## 8. Phase 4 — `spid3rwebd` install &amp; always-current pipeline
+## 8. `spid3rwebd` install &amp; always-current pipeline
 
 `spid3rwebd` (`src/os/apps/spid3rwebd.matrix`) is a Ring-3 Spid3r service
 running under `yamd` with the `YAM_PROFILE_UPDATER` capability profile and the
@@ -264,9 +263,7 @@ backoff + 5-failure crash-loop quarantine) into `/etc/yamos/services/`.
   `SPID3RWEB_SWITCH`, `SPID3RWEB_PRUNE`, `SPID3RWEB_ROLLBACK`,
   `ADMIN_SPID3RWEB_*`.
 
-### Update Center page (Phase 6)
-
-`/admin/updates` (SPA route `/admin/updates`, nav **Update Center**) renders the
+### Update Center page `/admin/updates` (SPA route `/admin/updates`, nav **Update Center**) renders the
 Spid3rWeb update state from `GET /api/admin/updates/status` (alias of
 `/api/admin/apps/spid3rweb/status`, same CSRF/Origin/session gate):
 
@@ -311,7 +308,7 @@ and automatically rolls back to v1.1.1, with audit lines for each stage.
   and `/admin/updates` guides admins to configure a custom signed mirror URL or
   upload an offline signed bundle verified by the same pinned Ed25519 trust store.
 
-## Phase N6 — per-site release bindings, pre-migration DB snapshots & two-mode rollback
+## per-site release bindings, pre-migration DB snapshots & two-mode rollback
 
 - `spid3rwebd status` includes `sites[]` applicability (`framework`, `custom`, `pinned`),
   `update_targets[]`, `prev_upstream` / `prev_revision` / `prev_version` / `prev_commit`.

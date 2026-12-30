@@ -250,7 +250,7 @@ tr:last-child td{border-bottom:none}
 .chip:hover{color:var(--text);border-color:var(--border2)}
 .code-box{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font:12px/1.5 var(--mono);overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0}
 
-/* First-run onboarding checklist + guided wizard (Phase 3) */
+/* First-run onboarding checklist + guided wizard */
 .nav-badge{margin-left:auto;font-size:10px;padding:1px 6px;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;line-height:1.5}
 .ob-progress{height:8px;background:var(--panel3);border-radius:99px;overflow:hidden;margin:10px 0 6px}
 .ob-progress>i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .35s ease}
@@ -272,7 +272,7 @@ tr:last-child td{border-bottom:none}
 .ob-sub b{display:block;margin-bottom:6px;font-size:13px}
 a.btn{color:var(--text)}
 
-/* Design system: shared cards, tables, forms (Phase 6) */
+/* Design system: shared cards, tables, forms */
 .ds-card{background:var(--ds-card-bg);border:1px solid var(--ds-card-border);border-radius:var(--ds-radius);padding:16px 18px;margin-bottom:var(--ds-gap);box-shadow:0 2px 10px rgba(0,0,0,.08);min-width:0}
 .ds-card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
 .ds-card-h h3{margin:0;font-size:14px;font-weight:650;display:flex;align-items:center;gap:8px}
@@ -322,14 +322,14 @@ a.btn{color:var(--text)}
   .hide-sm{display:none!important}
   .topbar-r select{padding:5px 7px;font-size:12px}
 }
-/* Phase N3: global banners (net safe-apply countdown) */
+/* global banners (net safe-apply countdown) */
 .global-banners{padding:0 14px}
 .global-banners:empty{display:none}
 .gbanner{margin:10px 0 0;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:var(--card,#fff);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
 .gbanner.gb-warn{border-color:#d97706;background:rgba(217,119,6,.10)}
 .gbanner .dim{color:var(--muted,#64748b);font-size:12px}
 
-/* Phase N4: unified shell — jobs drawer, command palette, impact modal, detail drawer */
+/* unified shell — jobs drawer, command palette, impact modal, detail drawer */
 .kbd{font-family:var(--mono);font-size:10.5px;padding:1px 5px;border-radius:5px;border:1px solid var(--border);background:var(--panel3);color:var(--muted)}
 .jobs-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.42);z-index:111}
 .jobs-drawer{position:fixed;top:0;right:0;bottom:0;width:min(430px,94vw);background:var(--panel);border-left:1px solid var(--border);box-shadow:var(--shadow);z-index:112;display:flex;flex-direction:column}
@@ -946,7 +946,7 @@ function syncUrl(tab, replace){
     else history.pushState({tab:tab}, '', target);
   }catch(e){}
 }
-/* Phase N4: SPA deep-link router. navigate('databases', {db_urn:'urn:yamos:db:app'}) */
+/* SPA deep-link router. navigate('databases', {db_urn:'urn:yamos:db:app'}) */
 function navigate(tab, params, opts){
   opts = opts || {};
   tab = tab || S.tab;
@@ -1137,7 +1137,7 @@ async function api(path, opts){
   return data;
 }
 
-/* ---- Phase N4: Jobs drawer, adaptive poller, detail drawer, command palette, impact modal ---- */
+/* ---- Jobs drawer, adaptive poller, detail drawer, command palette, impact modal ---- */
 function timeAgoMs(ms){
   var n=Number(ms||0); if(!n) return 'just now';
   var s=Math.max(0, Math.floor((Date.now()-n)/1000));
@@ -1258,7 +1258,7 @@ function closeDetail(){
   $('detailBackdrop').classList.add('hidden');
 }
 
-/* ---- Phase N4: Command Palette (Ctrl+K / Cmd+K) ---- */
+/* ---- Command Palette (Ctrl+K / Cmd+K) ---- */
 var PAGES=[
   {tab:'onboarding',label:'Getting Started'},{tab:'overview',label:'Overview'},{tab:'services',label:'Services'},
   {tab:'tasks',label:'Processes'},{tab:'net',label:'Network & Firewall'},{tab:'storage',label:'Storage & Files'},
@@ -1358,7 +1358,7 @@ function paletteRunSel(){
   it.run();
 }
 
-/* ---- Phase N4: Universal Impact Modal ---- */
+/* ---- Universal Impact Modal ---- */
 function scopeForAction(action){
   if(action==='fw.flush') return 'fw.flush';
   if(action==='fw_rule.delete') return 'fw_rule.delete';
@@ -1676,7 +1676,7 @@ function showApp(sess){
   startBanners();
   refreshJobs(true);
 }
-/* ---- Phase N3: net safe-apply banner + elevation helper ---- */
+/* ---- net safe-apply banner + elevation helper ---- */
 function renderNetBanner(p){
   var el=$('globalBanners'); if(!el) return;
   if(!p || !p.active){
@@ -1757,7 +1757,7 @@ async function postWithElevation(path, scopes, body){
     throw e;
   }
 }
-/* Phase N6 helpers: promise-based single-line prompt and password+TOTP re-auth. */
+/* helpers: promise-based single-line prompt and password+TOTP re-auth. */
 function promptLineP(title,label,defVal,type){
   return new Promise(function(resolve){
     promptBox(title,label,defVal,type,function(v){ resolve(v); });
@@ -1771,7 +1771,7 @@ function askReauth(title){
   });
 }
 
-/* Phase N7: Orphans & Adoption Center, legacy isolation modal. Planner actions: orphan.adopt orphan.repair orphan.cleanup site.isolate */
+/* Orphans & Adoption Center, legacy isolation modal. Planner actions: orphan.adopt orphan.repair orphan.cleanup site.isolate */
 function orphansBannerHtml(){
   var o=S.orphansData||{findings:[]}; var fs=o.findings||[];
   if(!fs.length) return '';
@@ -2922,12 +2922,12 @@ async function loadUsers(){
   api('/api/admin/rbac/roles').then(function(rd){
     var el=$('rbacBody'); if(!el) return;
     var rs=rd.roles||[];
-    el.innerHTML=rs.length?rs.map(function(r){ return '<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">'+esc(r.user)+' &middot; '+esc(r.role)+' &middot; '+esc(r.ministry)+'/'+esc(r.agency)+'</div>'; }).join(''):'Default super_admin active; assign scoped roles via /api/admin/rbac/roles.';
+    el.innerHTML=rs.length?rs.map(function(r){ return '<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">'+esc(r.user)+' &middot; '+esc(r.role)+' &middot; '+esc(r.org)+'/'+esc(r.tenant)+'</div>'; }).join(''):'Default super_admin active; assign scoped roles via /api/admin/rbac/roles.';
   }).catch(function(){});
   api('/api/admin/governance/approvals').then(function(gd){
     var el=$('govBody'); if(!el) return;
     var ap=gd.approvals||[];
-    el.innerHTML=ap.length?ap.map(function(t){ return '<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">'+esc(t.id)+' '+esc(t.action)+' ['+esc(t.status)+'] ('+esc(t.agency)+')</div>'; }).join(''):'No pending four-eyes approval tickets.';
+    el.innerHTML=ap.length?ap.map(function(t){ return '<div class="mono" style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)">'+esc(t.id)+' '+esc(t.action)+' ['+esc(t.status)+'] ('+esc(t.tenant)+')</div>'; }).join(''):'No pending four-eyes approval tickets.';
   }).catch(function(){});
   $('uForm').onsubmit=async function(e){
     e.preventDefault();
@@ -3064,7 +3064,7 @@ function renderKlogText(){
     .map(function(x){ return '['+(x.ms/1000).toFixed(3).padStart(9,' ')+'] '+x.text; }).join('\n');
 }
 
-/* ---- Phase N6: URN-correlated unified logs (read-only audit guarantee) ---- */
+/* ---- URN-correlated unified logs (read-only audit guarantee) ---- */
 function uniEnsureState(){
   if(!S.uni){
     S.uni={srcs:{klog:true,audit:true,yamweb:true,yamd:true,job:true},
@@ -3222,7 +3222,7 @@ async function loadLogs(silent){
       '</div>'+
       '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 id="klogTitle"></h3><div class="row"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear kernel ring</button></div></div><pre id="klogPre" class="term"></pre></div>' +
       '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+') — append-only, never cleared from the UI</h3></div><pre id="audPre" class="term" style="height:240px"></pre></div>' +
-      '<div class="card" id="obsSocCard" style="margin-top:14px"><div class="card-h"><h3>National SOC Telemetry, Exporters &amp; Kdump</h3></div><p class="muted" style="font-size:12.5px;margin:0">Live Prometheus remote-write, OTLP metrics, centralized secret/PII log redaction, mTLS SIEM streaming, and CRC32C crash minidumps are served by <code>/bin/yamobsd</code> and <code>/proc/metrics</code>.</p></div>';
+      '<div class="card" id="obsSocCard" style="margin-top:14px"><div class="card-h"><h3>SOC Telemetry, Exporters &amp; Kdump</h3></div><p class="muted" style="font-size:12.5px;margin:0">Live Prometheus remote-write, OTLP metrics, centralized secret/PII log redaction, mTLS SIEM streaming, and CRC32C crash minidumps are served by <code>/bin/yamobsd</code> and <code>/proc/metrics</code>.</p></div>';
     $('lFilt').oninput=function(){ S.logFilter=this.value; renderKlogText(); };
     $('lFlush').onclick=async function(){ try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); } };
     $('lClr').onclick=async function(){ try{ await api('/api/admin/logs',{method:'POST',body:{action:'clear'}}); toast('Kernel log ring cleared (audit chain untouched)'); loadLogs(false); }catch(e){ toast(e.message,true); } };
@@ -5210,7 +5210,7 @@ async function loadDbStudio(silent, forceStatus){
 }
 
 
-/* ---- Getting Started: onboarding checklist + guided wizard (Phase 3) ---- */
+/* ---- Getting Started: onboarding checklist + guided wizard ---- */
 var OB_WIZ_IDS = ['hostname','password','totp','timezone','options'];
 var OB_TZ = ['UTC','Europe/London','Europe/Berlin','America/New_York','America/Los_Angeles','Asia/Dhaka','Asia/Kolkata','Asia/Tokyo','Australia/Sydney'];
 var OB_TITLES = { hostname:'Hostname', password:'Admin password', totp:'TOTP enrollment', timezone:'Timezone', options:'Spid3rWeb, tunnel & connectors' };
@@ -5671,7 +5671,7 @@ async function loadUpdates(silent){
   });
 }
 
-/* ---- Phase 6: Remote Access page ---- */
+/* ---- Remote Access page ---- */
 async function loadRemote(silent){
   if(silent) return;
   var res = await Promise.all([
@@ -5712,7 +5712,7 @@ async function loadRemote(silent){
       '<span class="dim mono" data-ytres="'+esc(h.id)+'" style="font-size:11.5px"></span></div></td></tr>';
   }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">No Docker connectors added yet.</td></tr>';
   var feedText = feed.length ? feed.join('\n') : 'No tunnel or connector audit events yet.';
-  /* Phase N6: Website Exposure table (published tunnel routes per site). */
+  /* Website Exposure table (published tunnel routes per site). */
   var ex = res[4] || {};
   var exSites = ex.sites || [];
   var pubCount = exSites.filter(function(sx){ return !!sx.published; }).length;
@@ -5924,7 +5924,7 @@ async function loadDocker(silent){
     '<form id="dkPodForm" class="ds-form hidden" style="background:var(--bg2);padding:12px;border-radius:8px;margin-bottom:10px">'+
       '<div class="ds-grid" style="margin-bottom:8px">'+
         '<div class="field"><label for="podName">Pod name</label><input id="podName" class="mono" value="pod1" required></div>'+
-        '<div class="field"><label for="podCmd">Command</label><input id="podCmd" class="mono" value="/bin/spid3r-p10-test" required></div>'+
+        '<div class="field"><label for="podCmd">Command</label><input id="podCmd" class="mono" value="/bin/spid3r-cloud-test" required></div>'+
         '<div class="field"><label for="podIp">IP CIDR</label><input id="podIp" class="mono" value="10.42.0.10/24" required></div>'+
         '<div class="field"><label for="podMem">Memory limit (KB)</label><input id="podMem" type="number" value="65536" min="8192" required></div>'+
       '</div>'+
@@ -6251,7 +6251,7 @@ async function loadDocker(silent){
         pb.querySelectorAll('[data-podexec]').forEach(function(b){
           b.onclick=async function(){
             var nm=b.dataset.podexec;
-            var cmd=await promptLineP('Exec in pod '+nm,'Command (absolute path)','/bin/spid3r-p10-test','text');
+            var cmd=await promptLineP('Exec in pod '+nm,'Command (absolute path)','/bin/spid3r-cloud-test','text');
             if(!cmd) return;
             var creds=await askReauth('Re-authenticate to exec in pod '+nm);
             if(!creds||!creds.password) return;
@@ -6460,7 +6460,7 @@ $('setupForm').onsubmit=async function(e){
   }catch(err){ $('authErr').textContent=err.message; $('authErr').classList.remove('hidden'); }
 };
 
-/* Phase 7: UTF-8 national-language i18n (EN / বাংলা / العربية RTL) + Intl formatters */
+/* UTF-8 multi-language i18n (EN / বাংলা / العربية RTL) + Intl formatters */
 var I18N = {
   en: { dir:'ltr', lang:'en', refresh:'Refresh', logout:'Logout', search:'Search', skip:'Skip to main content' },
   bn: { dir:'ltr', lang:'bn', refresh:'রিফ্রেশ', logout:'লগআউট', search:'অনুসন্ধান', skip:'মূল বিষয়বস্তুতে যান' },

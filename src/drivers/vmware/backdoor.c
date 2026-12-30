@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — VMware Backdoor Transport (Phase 2, p2-2)
+ * YamKernel — VMware Backdoor Transport
  *
  * Implements the bounded low-bandwidth backdoor on I/O port 0x5658:
  *   - GETVERSION (10)

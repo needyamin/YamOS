@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS 1.1 Phase 3 — first-run onboarding state implementation.
+ * YamOS — first-run onboarding state implementation.
  * Pure integer Ring-0 C11 (compiled with -Werror -DYAM_LOCKDEP).
  * ============================================================================ */
 #include "onboarding.h"
@@ -216,7 +216,7 @@ bool yam_onboarding_tunnel_enabled(void) {
 bool yam_onboarding_spid3rweb_set(bool enabled) {
     char buf[256];
     int n = ksnprintf(buf, sizeof(buf),
-        "# YamOS Spid3rWeb option (config only; Phase 4 service starts when enabled)\n"
+        "# YamOS Spid3rWeb option (config only; service starts when enabled)\n"
         "enabled=%d\nchannel=stable\ninstall_from_source=%d\n",
         enabled ? 1 : 0, enabled ? 1 : 0);
     if (n <= 0 || (usize)n >= sizeof(buf)) return false;

@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 8 — Spid3r Zero-Trust & Crypto Integration Self-Test
+// YamOS — Spid3r Zero-Trust & Crypto Integration Self-Test
 // ============================================================================
 import "yamos";
 
@@ -63,7 +63,7 @@ fn main() -> int {
         return 8;
     }
 
-    // 4. Phase 5 PAL fail-closed & TPM/mTLS/YamRing/fsync API smoke tests
+    // 4. PAL fail-closed & TPM/mTLS/YamRing/fsync API smoke tests
     if yamos_tls_srv_init_mtls("", "", "http/1.1", "", 1) >= 0 {
         println("P8_SPID3R FAIL mtls_init accepted empty cert/ca");
         return 11;

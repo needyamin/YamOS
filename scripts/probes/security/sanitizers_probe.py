@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 4 gate (`make verify-sanitizers`):
+"""gate (`make verify-sanitizers`):
   1. Compiles UBSAN + KASAN-lite instrumented kernel objects into `build/san/`
      with `-fsanitize=undefined -fno-sanitize-recover=all -DYAM_UBSAN -DYAM_KASAN`.
   2. Links `build/san/yamkernel-san.elf` by substituting those instrumented `.o`

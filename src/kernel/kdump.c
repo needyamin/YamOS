@@ -216,5 +216,5 @@ void kdump_capture(const interrupt_frame_t *frame, const char *msg, u64 rip, u64
 }
 
 __attribute__((noinline)) void kdump_trigger_test_panic(void) {
-    kpanic("kdump-test: induced panic for Phase 7 crash capture");
+    kpanic("kdump-test: induced panic for crash capture");
 }

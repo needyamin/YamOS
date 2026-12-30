@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 1 — Enterprise Storage HBA probe (`make verify-storage-hba`).
+"""YamOS — Enterprise Storage HBA probe (`make verify-storage-hba`).
 
 Boots QEMU (q35) with:
   - Multi-namespace NVMe (nvme-subsys + nvme + nvme-ns nsid=1, nsid=2)

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 4 t5 gate — /dev/fb0 framebuffer userland test.
+ * YamOS gate — /dev/fb0 framebuffer userland test.
  *
  * Verifies the Limine/UEFI GOP linear framebuffer device end to end:
  *   - ioctl(fd, YAM_FBIO_QUERY, &info) returns sane geometry/stride/size

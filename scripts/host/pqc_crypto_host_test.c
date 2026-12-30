@@ -1,5 +1,5 @@
 /* ============================================================================
- * Host ASan/UBSan test for YamOS Phase 4 PQC & AES-256-GCM-SIV Core
+ * Host ASan/UBSan test for YamOS PQC & AES-256-GCM-SIV Core
  * Compiled with: gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined
  * ============================================================================ */
 #include <stdio.h>

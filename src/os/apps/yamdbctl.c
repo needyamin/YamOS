@@ -1164,7 +1164,7 @@ static int cmd_db_verify(int argc, char **argv) {
 }
 
 
-/* ---- Phase 5: Sovereign YSBASE HA, Encrypted PITR & Geo-DR Orchestration ---- */
+/* ---- YSBASE HA, Encrypted PITR & Geo-DR Orchestration ---- */
 
 static void sha256_hex(const u8 h[32], char out[65]) {
     static const char hx[] = "0123456789abcdef";

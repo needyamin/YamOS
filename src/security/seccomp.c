@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Seccomp-lite per-task syscall sandbox (Phase 7 t3)
+ * YamKernel — Seccomp-lite per-task syscall sandbox
  * ============================================================================ */
 #include "seccomp.h"
 #include "audit.h"
@@ -66,13 +66,13 @@ static const u32 g_mtls_extra[] = { SYS_SETUID, SYS_AUDIT_LOG };
  * cur->seccomp.profile == YAM_SECCOMP_PROFILE_TUNNEL. */
 static const u32 g_tunnel_extra[] = { SYS_SHM_CTL, SYS_YAMRING_SETUP, SYS_YAMRING_ENTER,
                                       SYS_YAMRING_CTL, SYS_SETUID, SYS_NET_CTL, SYS_YFW_CTL };
-/* YamOS 1.1 Phase 2: yamguestd talks to the bounded VMware backdoor bridge
+/* YamOS — yamguestd talks to the bounded VMware backdoor bridge
  * through SYS_GUEST_CTL only (no port I/O, no MMIO, no NET). */
 static const u32 g_guest_extra[] = { SYS_GUEST_CTL };
-/* YamOS Phase N2: the Ring-3 lifecycle orchestrator (yamstackd) needs the
+/* YamOS — the Ring-3 lifecycle orchestrator (yamstackd) needs the
  * supervisor surface: cgroup control for worker units, read-only engine SHM
  * stats, and the YamFilter control plane for owner-tagged firewall rules
- * (Phase N3: site cascade fw.remove_owner). Raw MMIO, /dev/mem, boot control
+ * . Raw MMIO, /dev/mem, boot control
  * and network reconfiguration remain denied by the base profile. */
 static const u32 g_orchestrator_extra[] = { SYS_CGROUP_CTL, SYS_SHM_CTL, SYS_YFW_CTL };
 static const u32 g_ntpd_extra[] = { SYS_CLOCK_SETTIME };
@@ -421,7 +421,7 @@ void seccomp_self_test(void) {
         YAM_SECCOMP_PROFILE_NTPD,
     };
     bool prof_ok = true;
-    /* YamOS 1.1 (Phase 0): the three new daemons must resolve to their own
+    /* YamOS — the three new daemons must resolve to their own
      * sealed profiles by service name before any of them may spawn. */
     if (seccomp_profile_for_service("yamguestd") != YAM_SECCOMP_PROFILE_GUEST) prof_ok = false;
     if (seccomp_profile_for_service("spid3rwebd") != YAM_SECCOMP_PROFILE_UPDATER) prof_ok = false;

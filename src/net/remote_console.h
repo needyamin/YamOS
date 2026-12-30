@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — remote console transport (Phase 7, stage A)
+ * YamOS — remote console transport
  *
  * One console session, two transports. kprintf already mirrors output to COM1;
  * this mirrors it to a TCP connection too, and console_get_char() reads from

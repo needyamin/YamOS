@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Dual-Stack IPv6, ICMPv6/NDP/SLAAC/DHCPv6 (Phase 9 t1)
+ * YamKernel — Dual-Stack IPv6, ICMPv6/NDP/SLAAC/DHCPv6
  * ============================================================================ */
 #ifndef _NET_IPV6_H
 #define _NET_IPV6_H

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 6 t5 — curated static Linux x86_64 ELF fixture.
+ * YamOS — curated static Linux x86_64 ELF fixture.
  * Freestanding: speaks raw Linux x86_64 syscalls (no libc). Carries a
  * .note.ABI-tag (GNU ABI tag, os=Linux) so YamOS detects it via
  * elf_detect_linux_abi() and routes syscalls through linux_abi_dispatch().

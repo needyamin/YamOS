@@ -28,7 +28,7 @@ Always blocked by `src/os/services/dockerproxy/docker_policy.c`:
   immediate JSON snapshot instead of streaming indefinitely.
 - **Logs:** decodes `Transfer-Encoding: chunked` and demultiplexes 8-byte
   `application/vnd.docker.raw-stream` headers (`[1|2, 0, 0, 0, len_be32]`) in
-  binary C PAL (`yam_pal_p11.c`), preserving embedded NUL bytes safely.
+  binary C PAL (`yam_pal_tunnel.c`), preserving embedded NUL bytes safely.
 - **Inspect:** secrets matching common key names (`APP_KEY`, `*PASSWORD*`,
   `*SECRET*`, `*TOKEN*`) are masked to `***` before returning to the UI.
 

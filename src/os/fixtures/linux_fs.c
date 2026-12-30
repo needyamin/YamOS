@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 6 t5 — curated static Linux x86_64 ELF filesystem fixture.
+ * YamOS — curated static Linux x86_64 ELF filesystem fixture.
  * Exercises Linux openat/write/close/read/unlink/exit via the translation
  * table, plus .note.ABI-tag personality detection.
  * ============================================================================ */

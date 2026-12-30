@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 10 — /bin/cloud-soak: mixed-workload continuous soak driver
+ * YamOS — /bin/cloud-soak: mixed-workload continuous soak driver
  *
  * Replaces the Spid3r-host-built binary with an in-tree C application so the
  * 24h soak can be rebuilt from source in CI.  Each iteration exercises:

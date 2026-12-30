@@ -2,7 +2,7 @@
 
 | Family | Key Controls | YamOS Subsystem | Verification Gate |
 |---|---|---|---|
-| **AC** (Access Control) | AC-2, AC-3, AC-4, AC-6 | `src/nexus/mac.c`, `src/security/seccomp.c`, RBAC & cross-agency isolation in `admin_api.c`, `feature_policy.c` | `verify-rbac-governance`, `verify-devtools`, `verify-p8` |
+| **AC** (Access Control) | AC-2, AC-3, AC-4, AC-6 | `src/nexus/mac.c`, `src/security/seccomp.c`, RBAC & cross-agency isolation in `admin_api.c`, `feature_policy.c` | `verify-rbac-governance`, `verify-devtools`, `verify-security` |
 | **AU** (Audit & Accountability) | AU-2, AU-3, AU-6, AU-9, AU-11 | `src/security/audit.c` (SHA-256 chain + WORM seal + Merkle checkpoint), `/bin/yamobsd siem-stream` | `verify-kdump-siem`, `verify-attestation` |
 | **CM** (Configuration Mgmt) | CM-2, CM-3, CM-7 | `yamfleetd` signed GitOps convergence, `production` default lockdown, direct signed `git pull` | `verify-fleet-scale`, `verify-git-updates` |
 | **CP** (Contingency Planning) | CP-4, CP-9, CP-10 | `yamfsctl` RAID-Z2/WORM/encrypted send+recv, `yamdbctl` PITR, dual-VM Geo-DR failover | `verify-storage-ha`, `verify-geo-dr`, `verify-chaos-matrix` |

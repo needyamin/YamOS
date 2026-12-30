@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase N4 acceptance probe: unified UI shell, impact modal, palette/deep links,
+"""acceptance probe: unified UI shell, impact modal, palette/deep links,
 unified services model, and plan-gated destructive actions.
 
 Boots a fresh QEMU guest and verifies:
@@ -44,7 +44,7 @@ def static_ui_checks():
     nav_tabs = re.findall(r'data-tab="([a-z0-9_-]+)"', html)
     check("ui_16_nav_items", len(nav_tabs) == 16 and "onboarding" in nav_tabs and "features" in nav_tabs and "proxmox" not in nav_tabs,
           f"count={len(nav_tabs)}")
-    # Phase 7: automated WCAG 2.1 AA + UTF-8/i18n/RTL verification
+    # automated WCAG 2.1 AA + UTF-8/i18n/RTL verification
     check("wcag_no_utf8_replacement", "\ufffd" not in html, "")
     for wlabel, marker in (
         ("wcag_skip_link", "skip-link"),

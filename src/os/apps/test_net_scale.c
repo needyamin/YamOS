@@ -1,7 +1,7 @@
 /* ============================================================================
- * YamOS Phase 9 Gate Userspace Verification Utility (/bin/p9-gate-test)
+ * YamOS Gate Userspace Verification Utility (/bin/test-net-scale)
  *
- * Exercises the Phase 9 kernel/userland surfaces through capability-gated
+ * Exercises the kernel/userland surfaces through capability-gated
  * syscalls and linked userland libraries:
  *   t1  IPv6/ICMPv6/NDP/SLAAC/DHCPv6/DNS-AAAA + AF_INET6 UDP/TCP sockets
  *   t2  802.1Q VLAN sub-interfaces + isolation self-test

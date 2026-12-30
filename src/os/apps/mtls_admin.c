@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 8 — Mutual-TLS Admin API Daemon (/bin/mtls-admin, port 8443)
+ * YamOS — Mutual-TLS Admin API Daemon (/bin/mtls-admin, port 8443)
  *
  * - Drops UID/GID to 1000 (non-root Ring-3 service in YAM_PROFILE_NET_WORKER)
  * - Enforces mbedTLS MBEDTLS_SSL_VERIFY_REQUIRED against /etc/yamos/admin-ca.crt

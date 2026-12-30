@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 9 Automated QEMU Verification Gate (`make verify-p9` / P9-GATE)
+YamOS Automated QEMU Verification Gate (`make verify-web` / P9-GATE)
 
 Boots YamOS with NVMe storage (YamFS CoW), VirtIO-blk FAT32, and multi-queue
 VirtIO-net forwarding HTTP (18080->8080), HTTPS (18444->443), PG16 (15432->5432),
 and MySQL 8.4 (13306->3306), and verifies end-to-end:
   1. Native SQLite 3.46.1 WAL + PostgreSQL 16 (port 5432) + MySQL 8.4 (port 3306)
      with genuine 2 MiB HugePage shared buffers & WAL fsync() tuned on NVMe YamFS.
-  2. Spid3r AOT `/bin/spid3r-p9-test`: ACID DbPool PG16/MySQL/SQLite + 2M SHM + SCM_RIGHTS FD pass.
+  2. Spid3r AOT `/bin/spid3r-web-test`: ACID DbPool PG16/MySQL/SQLite + 2M SHM + SCM_RIGHTS FD pass.
   3. Declarative `yamwebctl site add api.example.com --app /bin/yamweb-app --db pg16 --tls acme`.
   4. YamWeb HTTP/1.1 keep-alive, static ETag/304, RFC 1952 gzip, WAF block, OpenMetrics `/metrics`.
   5. YamWeb HTTPS TLS 1.3 + ALPN `h2` multiplexed binary frames (concurrent streams) + `h2c`.
@@ -529,7 +529,7 @@ def main() -> int:
             record("yamfs_and_services", ("PASS" in ym) and ready_ys and ready_wa and ready_yw,
                    f"yamfs={'PASS' in ym} ysbased={ready_ys} app={ready_wa} yamweb={ready_yw}")
 
-            # 1b. Phase 4: structured /proc/services health matches live process state
+            # 1b. structured /proc/services health matches live process state
             svc_raw = q.run_cmd("cat /proc/services", wait_marker="# faults", timeout_s=15.0)
             procs_raw = q.run_cmd("cat /proc/procs", timeout_s=10.0)
             svc_rows = {}
@@ -582,15 +582,15 @@ def main() -> int:
                    f"ysbased={svc_row_ok('ysbased', 'running', 'always', '1', '1')} "
                    f"telnetd_skip={svc_rows.get('telnetd', [''] * 11)[10]}")
 
-            # 1c. Phase 4 t5: /dev/fb0 device node clean on this boot (PASS or -ENODEV)
-            fb_out = q.run_cmd("/bin/p4-fb-test", wait_marker="P4_FB ", timeout_s=25.0)
+            # 1c. /dev/fb0 device node clean on this boot (PASS or -ENODEV)
+            fb_out = q.run_cmd("/bin/test-fb", wait_marker="P4_FB ", timeout_s=25.0)
             fb_line = next((ln.strip() for ln in fb_out.splitlines() if "P4_FB " in ln), "")
             fb_ok = (("P4_FB PASS" in fb_out or "P4_FB ENODEV headless-ok" in fb_out) and
                      "P4_FB FAIL" not in fb_out)
             record("fb0_devfs_clean", fb_ok, fb_line if fb_line else "no P4_FB output")
 
             # 2. Spid3r AOT P9 self-test (SQLite WAL + PG16 DbPool + MySQL DbPool + 2M SHM + SCM_RIGHTS)
-            sp9 = q.run_cmd("/bin/spid3r-p9-test", wait_marker="P9_SPID3R ", timeout_s=40.0)
+            sp9 = q.run_cmd("/bin/spid3r-web-test", wait_marker="P9_SPID3R ", timeout_s=40.0)
             record("spid3r_p9_selftest", "P9_SPID3R PASS" in sp9, sp9.strip().splitlines()[-1] if sp9.strip() else "empty")
 
             # 3. Declarative yamwebctl provisioning
@@ -757,7 +757,7 @@ def main() -> int:
                 pass
 
     dt = time.monotonic() - t0
-    print(f"\n=== Phase 9 Gate Summary ({len(checks) - fail}/{len(checks)} passed in {dt:.1f}s) ===")
+    print(f"\n=== Web & DB Gate Summary ({len(checks) - fail}/{len(checks)} passed in {dt:.1f}s) ===")
     for name, st, det in checks:
         print(f"  {st:4s} {name:40s} {det}")
     return 0 if fail == 0 else 1

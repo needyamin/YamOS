@@ -48,7 +48,7 @@ void power_print_stats(void) {
                   g_power.c3_residency, g_power.total_idle_ticks);
 }
 
-/* ---- Phase 4 t4: clean shutdown / reset primitives ---- */
+/* ---- clean shutdown / reset primitives ---- */
 
 bool power_acpi_s5(void) {
     const acpi_info_t *ac = acpi_get();

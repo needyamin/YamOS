@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS cloud image publication pipeline (Phase 10 t2).
+"""YamOS cloud image publication pipeline .
 
 Verifies the signed cloud image set produced by
 `scripts/release/build_cloud_images.py` and drives provider uploads.

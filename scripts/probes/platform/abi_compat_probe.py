@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 8 gate (`make verify-abi-compat`):
+"""gate (`make verify-abi-compat`):
   1. Verifies `configs/abi-lts-v1.lock.json` via `tools/ci/check_abi_contract.py`
      (including negative drift self-test).
   2. Boots YamOS QEMU and runs `/bin/dyn-test` (dynamically-linked PIE ELF

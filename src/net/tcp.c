@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Hardened High-Scale TCP Stack (Phase 7)
+ * YamKernel — Hardened High-Scale TCP Stack
  * 131k-socket chunked slab + O(1) 4-tuple hash table, RFC 7323 Window Scaling
  * & Timestamps/PAWS, SACK, integer CUBIC congestion control, stateless
  * cryptographic SYN cookies, and sharded SO_REUSEPORT accept queues.
@@ -71,7 +71,7 @@ typedef struct tcp_sock {
     u32           net_ns_id;
     u32           local_ip;
     u32           remote_ip;
-    bool          is_v6;              /* Phase 9 t1: AF_INET6 socket */
+    bool          is_v6;              /* AF_INET6 socket */
     u8            local_v6[16];
     u8            remote_v6[16];
     u16           local_port;
@@ -101,7 +101,7 @@ typedef struct tcp_sock {
     u32           dup_acks;
     u32           last_ack_seen;
 
-    /* Phase 9 t4: pluggable congestion control + integer BBRv2 state */
+    /* pluggable congestion control + integer BBRv2 state */
     const tcp_cc_ops_t *cc;
     u8            cc_id;
     u64           cc_adjusts;
@@ -506,7 +506,7 @@ static void tcp_parse_options(const tcp_hdr_t *tcp, usize pkt_len, tcp_opts_t *o
     }
 }
 
-/* Phase 5 fuzz harness entry point: parse an untrusted TCP header + options
+/* fuzz harness entry point: parse an untrusted TCP header + options
  * buffer from the corpus, enforcing data_offset bounds against the actual
  * supplied length before touching the option bytes. A short blob that cannot
  * hold a TCP header is treated as a raw option-byte corpus entry and wrapped
@@ -566,7 +566,7 @@ static void tcp_send_raw(u32 ns_id, u32 src_ip, u32 dst_ip, u16 src_port, u16 ds
     if (buf != stack_buf) kfree(buf);
 }
 
-/* Phase 9 t1: IPv6 TCP segment transmission with RFC 8200 pseudo-header csum. */
+/* IPv6 TCP segment transmission with RFC 8200 pseudo-header csum. */
 static void tcp_send_raw_v6(u32 ns_id, const u8 src[16], const u8 dst[16],
                             u16 src_port, u16 dst_port,
                             u32 seq, u32 ack, u8 flags, u16 window,
@@ -688,7 +688,7 @@ static void tcp_send_reset_v6(u32 ns_id, const u8 local_v6[16], const u8 dst_v6[
     g_tcp_stats.rst_sent++;
 }
 
-/* ---- Pluggable Congestion Control Framework (Phase 9 t4) ----
+/* ---- Pluggable Congestion Control Framework ----
  *
  * Each algorithm implements tcp_cc_ops_t and is selected per-socket through
  * setsockopt(TCP_CONGESTION) or globally via SYS_NET_CTL YAM_NET_CTL_TCP_CC.
@@ -1217,7 +1217,7 @@ int tcp_get_local(int fd, u32 *ip_out, u16 *port_out) {
     return 0;
 }
 
-/* ---- Phase 9 t1: IPv6 socket entry points ---- */
+/* ---- IPv6 socket entry points ---- */
 
 int tcp_socket_v6(void) {
     int fd = tcp_socket();
@@ -1448,7 +1448,7 @@ int tcp_send(int fd, const void *data, usize len) {
         u8 flg = (sent + chunk >= len) ? (TCP_PSH | TCP_ACK) : TCP_ACK;
         tcp_send_segment(s, flg, p + sent, chunk);
         sent += chunk;
-        /* Phase 9 t4: BBR pacing — space segments by chunk / pacing_rate. */
+        /* BBR pacing — space segments by chunk / pacing_rate. */
         if (sent < len && s->cc && s->cc->pacing_rate) {
             u32 rate = s->cc->pacing_rate(s);
             if (rate > 0) {
@@ -2006,7 +2006,7 @@ void tcp_receive_v6(const u8 src[16], const u8 dst[16], const tcp_hdr_t *tcp,
     tcp_receive_core(0, 0, src, dst, tcp, data, data_len);
 }
 
-/* ---- Congestion Control Public API (Phase 9 t4) ---- */
+/* ---- Congestion Control Public API ---- */
 
 int tcp_set_congestion(int fd, const char *name) {
     const tcp_cc_ops_t *ops = tcp_cc_by_name(name);

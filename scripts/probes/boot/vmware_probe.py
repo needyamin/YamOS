@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS 1.1 Phase 2 — VMware guest integration & boot experience gate
+YamOS — VMware guest integration & boot experience gate
 (`make verify-vmware`).
 
 Boots QEMU with `-device vmxnet3` and asserts, without masking failures:
@@ -518,7 +518,7 @@ def run(args) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="YamOS Phase 2 VMware guest gate")
+    ap = argparse.ArgumentParser(description="YamOS VMware guest gate")
     ap.add_argument("--iso", default=os.path.join(REPO, "build/yamkernel.iso"))
     ap.add_argument("--disk", default=os.path.join(REPO, "build/yamos-fat32.disk"))
     ap.add_argument("--skip-storage", action="store_true",

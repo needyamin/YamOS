@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamKernel — USB 3.0 xHCI Host Controller Driver
  * ============================================================================
- * Phase 8 t4 implementation:
+ * implementation:
  *   - Controller reset (USBCMD.HCRST), CONFIG/DCBAAP setup
  *   - Command ring (Enable/Disable Slot, Address Device, Configure Endpoint)
  *   - Event ring with ERST + polling completion (interrupt-free)

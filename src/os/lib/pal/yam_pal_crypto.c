@@ -670,7 +670,7 @@ const char *yam_pal_crypto_hmac_sha1(const char *key_hex, const char *msg_hex) {
     return (ok && hex_out) ? hex_out : "ERR";
 }
 
-/* ---- Phase 5 (p5-t2): Zero-hex binary ptr+len crypto PAL APIs ---- */
+/* ---- : Zero-hex binary ptr+len crypto PAL APIs ---- */
 int64_t yam_pal_crypto_random_bin(uint8_t *out, int64_t nbytes) {
     if (nbytes < 0 || nbytes > (int64_t)PAL_CRYPTO_MAX_BYTES) return -1;
     if (nbytes > 0 && !out) return -1;
@@ -745,7 +745,7 @@ int64_t yam_pal_aes256_gcm_open_bin(const uint8_t *key32, const uint8_t *iv12,
     return pt_len;
 }
 
-/* ---- Phase 5 (p5-t7): TPM 2.0 PCR read & PCR-bound seal/unseal ---- */
+/* ---- : TPM 2.0 PCR read & PCR-bound seal/unseal ---- */
 static int pal_tpm_read_pcr_raw(uint32_t idx, uint8_t out32[32]) {
     if (!out32 || idx >= YAM_TPM_MAX_PCRS) return -1;
 #ifdef YAMOS_PAL_HOST_TEST

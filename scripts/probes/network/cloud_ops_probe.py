@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 10 Automated QEMU Verification Gate (`make verify-p10` / P10-GATE)
+YamOS Automated QEMU Verification Gate (`make verify-cloud-ops` / P10-GATE)
 
 Multi-boot cloud ops & isolation verification across NVMe (YamFS CoW),
 VirtIO-blk (FAT32), and VirtIO-net-mq (hostfwd + local mock IMDSv2/GCE/YPKG3):
-  1. Boot 1: YamFS NVMe mount, `/bin/spid3r-p10-test` baseline, `/bin/db-posix-test`
+  1. Boot 1: YamFS NVMe mount, `/bin/spid3r-cloud-test` baseline, `/bin/db-posix-test`
      (dladdr, locales, uname, SysV SHM, preadv/pwritev, MAP_SHARED+msync+fork).
   2. P10-1 `/sbin/yamd`: DAG unit startup (`net -> db -> tick`), socket activation,
      SIGKILL watchdog auto-restart `< 200ms`, cgroup v2 telemetry, JSON journal & stop-all.
@@ -350,7 +350,7 @@ def main() -> int:
 
             # 1. Mount YamFS on NVMe + Spid3r P10 self-test
             ym = q.run_cmd("yamfs mkfs nvme0n1 /mnt/yamfs", wait_marker="PASS", timeout_s=30.0)
-            sp10 = q.run_cmd("/bin/spid3r-p10-test", wait_marker="P10_SPID3R PASS", timeout_s=25.0)
+            sp10 = q.run_cmd("/bin/spid3r-cloud-test", wait_marker="P10_SPID3R PASS", timeout_s=25.0)
             record("yamfs_and_spid3r_p10", ("PASS" in ym) and ("P10_SPID3R PASS" in sp10),
                    f"yamfs={'PASS' in ym} spid3r={'P10_SPID3R PASS' in sp10}")
 
@@ -413,7 +413,7 @@ def main() -> int:
             record("yamd_dag_watchdog_restart", yamd_ok and lat_ok,
                    f"dag={'net->db->tick' if 'net\",\"db\",\"tick' in y_st1 else 'bad'} restart={'"restarts":1' in y_st2} lat_ms={m_lat.group(1) if m_lat else 'N/A'}")
 
-            # 3b. Phase 4: crash-loop quarantine + critical/optional + readiness metadata
+            # 3b. crash-loop quarantine + critical/optional + readiness metadata
             q.run_cmd("mkdir /etc/yamos/crashsvc", timeout_s=5.0)
             q.run_cmd('/bin/ysh -c echo name = "crash" > /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
             q.run_cmd('/bin/ysh -c echo type = "service" >> /etc/yamos/crashsvc/01-crash.toml', timeout_s=5.0)
@@ -454,7 +454,7 @@ def main() -> int:
 
             pod_sec = q.run_cmd("/bin/yamctl run --name secpod --hostname sec-host --ip 10.42.0.11/24 -- /bin/yamlog serve --port 19098",
                                 wait_marker="YAMPOD STARTED", timeout_s=25.0)
-            pod_exec = q.run_cmd("/bin/yamctl exec secpod -- /bin/spid3r-p10-test", wait_marker="P10_SPID3R PASS", timeout_s=20.0)
+            pod_exec = q.run_cmd("/bin/yamctl exec secpod -- /bin/spid3r-cloud-test", wait_marker="P10_SPID3R PASS", timeout_s=20.0)
             q.run_cmd("/bin/yamctl rm dbpod", wait_marker="YAMPOD REMOVED", timeout_s=10.0)
             q.run_cmd("/bin/yamctl rm secpod", wait_marker="YAMPOD REMOVED", timeout_s=10.0)
 
@@ -477,7 +477,7 @@ def main() -> int:
             ci_nc  = q.run_cmd("/bin/cloud-init --mode nocloud --nocloud-dir /etc/yamos/nocloud", wait_marker="CLOUD_INIT PASS", timeout_s=20.0)
             ak     = q.run_cmd("cat /etc/yamos/authorized_keys", timeout_s=10.0)
 
-            ysh_pipe = q.run_cmd('/bin/ysh -c /bin/spid3r-p10-test | /bin/yamlog metrics > /tmp/ysh_pipe.out', timeout_s=15.0)
+            ysh_pipe = q.run_cmd('/bin/ysh -c /bin/spid3r-cloud-test | /bin/yamlog metrics > /tmp/ysh_pipe.out', timeout_s=15.0)
             ysh_out  = q.run_cmd("cat /tmp/ysh_pipe.out", timeout_s=10.0)
             ylog_q   = q.run_cmd("/bin/yamlog query", wait_marker="entries", timeout_s=15.0)
             ylog_m   = q.run_cmd("/bin/yamlog metrics", wait_marker="yamos_cloud_init_runs_total", timeout_s=15.0)

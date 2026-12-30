@@ -461,7 +461,7 @@ static void cmd_top(void) {
 /* ============================================================================
  * COMMAND: reboot / restart
  * ============================================================================ */
-/* Phase 4 t4: privileged ordered reboot. A logged-in non-admin session is
+/* privileged ordered reboot. A logged-in non-admin session is
  * denied; the pre-login boot console remains the operator console (probes and
  * recovery rely on it). Services stop in reverse order and filesystems sync
  * before the clean reset. */
@@ -648,7 +648,7 @@ static void cmd_irq(const char *args) {
 }
 
 /* ============================================================================
- * Server console — networking (Phase 5)
+ * Server console — networking
  *
  * Everything here reports real state, and it reports it through
  * net_interface_t only: link state from g_net_iface.link_up, counters from
@@ -1139,7 +1139,7 @@ static void cmd_fs(void) {
 }
 
 /* ============================================================================
- * Server Console — user identity, profile, VFS commands (Phase 1)
+ * Server Console — user identity, profile, VFS commands
  * ============================================================================ */
 
 /* Console input multiplexer.
@@ -1152,7 +1152,7 @@ static void cmd_fs(void) {
  * because keyboard_get_char() blocks on `sti; hlt` until a key arrives, which
  * would (a) hide serial input forever and (b) let this task re-occupy the CPU
  * on every timer tick, starving the other services. */
-/* Console input multiplexer. A remote console client (phase 7, telnetd) feeds
+/* Console input multiplexer. A remote console client feeds
  * the same session through rc_input_pop(); it is checked first so a client that
  * has already typed does not have to wait behind an idle keyboard. */
 static int console_get_char(void) {
@@ -1230,7 +1230,7 @@ static bool sh_require_admin(const char *what) {
     return false;
 }
 
-/* P2-T6: wipe secret material from kernel stack buffers. */
+/* wipe secret material from kernel stack buffers. */
 static void sh_zero(void *p, usize n) {
     volatile u8 *v = (volatile u8 *)p;
     while (n--) *v++ = 0;
@@ -1421,7 +1421,7 @@ static void cmd_setup(char *args) {
 }
 
 /* ============================================================================
- * Phase 3 — first-run console wizard (`wizard`)
+ * first-run console wizard (`wizard`)
  *
  * Shares /etc/yamos/onboarding.conf with /admin: hostname, admin password,
  * TOTP enrollment, timezone, Spid3rWeb opt-in and Docker walkthrough.
@@ -2739,7 +2739,7 @@ static void parse_command_inner(char *cmd) {
         cmd_reboot();
     } else if (strcmp(cmd, "shutdown") == 0) {
         cmd_shutdown();
-    /* ---- Server console: identity (Phase 1) ---- */
+    /* ---- Server console: identity ---- */
     } else if (strcmp(cmd, "login") == 0) {
         cmd_login(NULL);
     } else if (strncmp(cmd, "login ", 6) == 0) {
@@ -2784,7 +2784,7 @@ static void parse_command_inner(char *cmd) {
         cmd_install_package(NULL);
     } else if (strncmp(cmd, "install ", 8) == 0) {
         cmd_install_package(cmd + 8);
-    /* ---- Server console: packages, logs, storage (Phase 6) ---- */
+    /* ---- Server console: packages, logs, storage ---- */
     } else if (strcmp(cmd, "ypkg") == 0) {
         cmd_ypkg(NULL);
     } else if (strncmp(cmd, "ypkg ", 5) == 0) {
@@ -2799,7 +2799,7 @@ static void parse_command_inner(char *cmd) {
         cmd_yamfs(NULL);
     } else if (strncmp(cmd, "yamfs ", 6) == 0) {
         cmd_yamfs(cmd + 6);
-    /* ---- Server console: users, hostname, services (Phase 4) ---- */
+    /* ---- Server console: users, hostname, services ---- */
     } else if (strcmp(cmd, "su") == 0) {
         cmd_su(NULL);
     } else if (strncmp(cmd, "su ", 3) == 0) {

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — NIST FIPS 204 ML-DSA-65 (Dilithium3)
+ * YamOS Cryptographic Core — NIST FIPS 204 ML-DSA-65 (Dilithium3)
  * Plus Dual-Signature Ed25519 + ML-DSA-65 verifier.
  * Dual-mode pure-integer C11 (Ring-0 kernel + Ring-3/host).
  * ============================================================================ */

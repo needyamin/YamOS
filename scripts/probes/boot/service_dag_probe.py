@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 0 Gate — PID-1 & yamd Service DAG + Cycle-Rejection Probe.
+"""YamOS Gate — PID-1 & yamd Service DAG + Cycle-Rejection Probe.
 
 Boots the YamOS ISO in QEMU and asserts:
   1. PID-1 logs `[INIT] Service DAG validated: nodes=<N> edges=<E> cycles=0`

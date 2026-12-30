@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Phase 8 gate (`make verify-yampods-multinode`):
+"""gate (`make verify-yampods-multinode`):
   - Boots YamOS QEMU with HTTP admin API forwarded.
   - Verifies `/bin/yampod-sched drill`:
-      * 3 nodes / 3 zones / 2 agencies
-      * real kernel SYS_CGROUP_CTL per-agency quotas
+      * 3 nodes / 3 zones / 2 tenants
+      * real kernel SYS_CGROUP_CTL per-tenant quotas
       * hard node kill -> automatic rescheduling
-      * zero cross-agency pod network leakage
+      * zero cross-tenant pod network leakage
       * WireGuard overlay CIDRs + internal DNS records
       * zero-downtime rolling update (24 real loopback HTTP reqs, 0 dropped)
       * failed readiness probe automatic rollback + HPA scale up/down
@@ -86,7 +86,7 @@ def main() -> int:
         log1 = ser.text()
         dline = next((l.strip() for l in log1.splitlines() if "[YAMPOD-SCHED] DRILL " in l), "missing")
         rec("multinode_yampods_drill",
-            "[YAMPOD-SCHED] DRILL PASS" in dline and "cross_agency_leaks=0" in dline and "http_dropped=0" in dline,
+            "[YAMPOD-SCHED] DRILL PASS" in dline and "cross_tenant_leaks=0" in dline and "http_dropped=0" in dline,
             dline)
 
         # 2. Verify hardened feature_policy presets via /api/admin/features

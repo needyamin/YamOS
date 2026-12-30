@@ -1,7 +1,7 @@
 /* ============================================================================
  * YamKernel — PCI AHCI (Serial ATA) Host Controller Driver
  * ============================================================================
- * Phase 8 t4: AHCI 1.3 HBA driver.
+ * AHCI 1.3 HBA driver.
  *   - HBA reset + global enable (GHC.AE), implemented-port scan (PI)
  *   - Per-port command engine start/stop, command list + FIS receive + command
  *     table DMA memory, bounce buffer for sector transfers

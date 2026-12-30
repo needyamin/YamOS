@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 9 PAL Bridges for Spid3r AOT (YamWeb, ACMEv2, SHM, FD-Pass)
+ * YamOS PAL Bridges for Spid3r AOT (YamWeb, ACMEv2, SHM, FD-Pass)
  * ============================================================================ */
 #include <stddef.h>
 #include <stdarg.h>
@@ -1257,7 +1257,7 @@ int64_t yam_pal_tls_srv_reload_cert(int64_t ctx_id, const char *sni_host,
     return (int64_t)nxt;
 }
 
-/* Phase N3: generate a self-signed per-site certificate (ECDSA P-256, SAN DNS)
+/* generate a self-signed per-site certificate (ECDSA P-256, SAN DNS)
  * and write PEM files. Used by yamstackd's cert adapter for tls=local sites
  * and as bootstrap cert material while an ACME order is pending. */
 int64_t yam_pal_tls_gen_self_signed(const char *domain, const char *cert_path,
@@ -1330,7 +1330,7 @@ out:
     return rc;
 }
 
-/* Phase N3: remove a per-site SNI entry from the TLS server context so a
+/* remove a per-site SNI entry from the TLS server context so a
  * deleted site no longer serves its certificate. Idempotent. */
 int64_t yam_pal_tls_srv_remove_sni(int64_t ctx_id, const char *sni_host) {
     int idx = (int)ctx_id - 1;
@@ -1963,7 +1963,7 @@ const char *yam_pal_acme_csr_b64u(const char *domain, const char *out_key_path) 
     return out;
 }
 
-/* ---- Phase 9 t5: QUIC/HTTP/3 + capability-sandboxed Wasm worker bridges ---- */
+/* ---- QUIC/HTTP/3 + capability-sandboxed Wasm worker bridges ---- */
 int64_t yam_pal_quic_h3_selftest(void) {
     uint64_t mask = 0;
     int rc = quic_h3_selftest(&mask);

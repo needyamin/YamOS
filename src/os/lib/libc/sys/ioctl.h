@@ -24,8 +24,8 @@ struct winsize {
     unsigned short ws_ypixel;
 };
 
-/* Phase 4 t5: /dev/fb0 mode/stride query ioctl. `arg` points to yam_fb_info_t.
- * Phase 6: all requests route through SYS_IOCTL (PTY termios/winsize/pgrp,
+/* /dev/fb0 mode/stride query ioctl. `arg` points to yam_fb_info_t.
+ * all requests route through SYS_IOCTL (PTY termios/winsize/pgrp,
  * FIONREAD, FIONBIO, FIOCLEX/FIONCLEX, framebuffer query). */
 static inline int ioctl(int fd, unsigned long request, ...) {
     __builtin_va_list ap;

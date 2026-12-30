@@ -44,7 +44,7 @@ jobs:
         run: make verify-log
 
       - name: Verify security foundation static gate
-        run: make verify-phase0
+        run: make verify-sec-baseline
 
       - name: Verify VMware guest integration & boot gate (QEMU)
         run: make verify-vmware

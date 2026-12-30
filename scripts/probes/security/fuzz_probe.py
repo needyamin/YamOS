@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 corpus-backed fuzz gate (`make verify-fuzz`).
+"""corpus-backed fuzz gate (`make verify-fuzz`).
 
 Boots the YamOS ISO, runs `/bin/yam-fuzz` (syscall fault storm, network storm,
 and the checked-in `fuzz/corpus/*` harnesses for path/symlink traversal, YamFS
@@ -49,7 +49,7 @@ def qemu_args(iso: str, disk: str, sock: str) -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="YamOS Phase 5 corpus fuzz gate")
+    ap = argparse.ArgumentParser(description="YamOS corpus fuzz gate")
     ap.add_argument("--iso", default=os.path.join(REPO, "build/yamkernel.iso"))
     ap.add_argument("--disk", default=os.path.join(REPO, "build/yamos-fat32.disk"))
     ap.add_argument("--iters", type=int, default=128)

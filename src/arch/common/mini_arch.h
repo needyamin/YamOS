@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS multi-arch bootstrap shared helpers (Phase 10 t5)
+ * YamOS multi-arch bootstrap shared helpers
  *
  * Freestanding, header-only code shared by the AArch64 and RISC-V 64 QEMU virt
  * bootstrap kernels: a minimal flattened-device-tree (FDT/DTB) parser and an

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — remote console transport (Phase 7, stage A/C)
+ * YamOS — remote console transport
  * See remote_console.h for the design note.
  * ============================================================================ */
 #include "remote_console.h"

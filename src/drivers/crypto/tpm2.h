@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — TPM 2.0 CRB/TIS measured boot & remote attestation (Phase 7 t5)
+ * YamKernel — TPM 2.0 CRB/TIS measured boot & remote attestation
  * ============================================================================ */
 #ifndef _DRIVERS_CRYPTO_TPM2_H
 #define _DRIVERS_CRYPTO_TPM2_H
@@ -29,7 +29,7 @@ int  tpm2_attest_verify(const yam_tpm_quote_t *q);
 bool tpm2_event_get(u32 index, yam_tpm_event_t *out);
 u32  tpm2_event_count(void);
 
-/* Phase 4: EK/AK metadata + PCR-bound key sealing/unsealing for unattended unlock */
+/* EK/AK metadata + PCR-bound key sealing/unsealing for unattended unlock */
 #define YAM_TPM_SEALED_KEY_BYTES 64u
 void tpm2_ek_info(u8 ek_pub_hash_out[32], u8 ak_pub_out[32], u32 *pcr_mask_out);
 int  tpm2_pcr_seal_key(u32 pcr_mask, const u8 key32[32], u8 blob_out[YAM_TPM_SEALED_KEY_BYTES]);

@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Kernel Heap & Unbounded vmalloc
- * Phase 4: Unbounded virtual vmalloc (VMALLOC_BASE..VMALLOC_END) + size-class
+ * Unbounded virtual vmalloc (VMALLOC_BASE..VMALLOC_END) + size-class
  *          buckets + auto-expanding heap without fixed region limits.
  * ============================================================================ */
 

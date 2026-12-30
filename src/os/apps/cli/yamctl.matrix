@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 10 — /bin/yamctl: Daemonless YamPods Container Runtime
+// YamOS — /bin/yamctl: Daemonless YamPods Container Runtime
 // Features:
 //   - Kernel Namespaces (PID, Mount/chroot, Net veth+podbr0, IPC SHM, UTS, User)
 //   - O(1) YamFS CoW snapshots/clones for instant layered pod rootfs
@@ -80,7 +80,7 @@ fn provision_pod_rootfs(root_dir: string, cmd: string) {
         let _cb = yam_pal_p10_copy_file(parts[0], root_dir + parts[0]);
     }
     if parts.len() >= 1 && parts[0] == "/bin/ysh" {
-        let _c4 = yam_pal_p10_copy_file("/bin/spid3r-p10-test", root_dir + "/bin/spid3r-p10-test");
+        let _c4 = yam_pal_p10_copy_file("/bin/spid3r-cloud-test", root_dir + "/bin/spid3r-cloud-test");
     }
     let _w = write_file(root_dir + "/etc/pod.info", "isolated=true\n");
 }
@@ -105,7 +105,7 @@ fn cmd_run(argv: list) -> int {
     let caps_drop = parse_int(flag_val(argv, "--caps-drop", "34"), 34); // Drop SHADOW (1<<1=2) + MMIO (1<<5=32)
     let wait_flag = has_flag(argv, "--wait");
     let cmd       = join_after_dashdash(argv);
-    if cmd == "" { cmd = "/bin/spid3r-p10-test"; }
+    if cmd == "" { cmd = "/bin/spid3r-cloud-test"; }
 
     let root_dir  = flag_val(argv, "--rootfs", "/mnt/yamfs/pods/" + name);
     if base_snap != "" {

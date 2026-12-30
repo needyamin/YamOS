@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 7 — Unprivileged Ring-3 TLS Termination Worker (/bin/tls-worker)
+ * YamOS — Unprivileged Ring-3 TLS Termination Worker (/bin/tls-worker)
  *
  * Replaces Ring-0 TLS termination in telnetd:
  *   - Runs in Ring-3 with non-root UID/GID (uid=1000, gid=1000)
@@ -32,7 +32,7 @@
 #define TLS_TICKET_LIFE_S  3600u
 #define AF_INET6_U         10
 
-/* Strict FIPS/national cipher profile: AEAD-only ECDHE/TLS1.3 (zero CBC/RSA-KEX) */
+/* Strict FIPS AEAD cipher profile: AEAD-only ECDHE/TLS1.3 (zero CBC/RSA-KEX) */
 static const int g_fips_ciphersuites[] = {
     MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
     MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,

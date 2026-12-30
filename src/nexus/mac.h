@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — YamGraph Mandatory Access Control (MAC) Engine
- * Bell-LaPadula confidentiality (NRU/NWD + 64-bit ministry categories),
+ * Bell-LaPadula confidentiality (NRU/NWD + 64-bit compartment categories),
  * Biba integrity (NRD/NWU), default-deny compartment table, audit vs enforcing
  * modes, and Ed25519-signed versioned policy bundles.
  * ============================================================================ */

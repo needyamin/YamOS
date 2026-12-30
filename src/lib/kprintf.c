@@ -281,7 +281,7 @@ void kprintf_panic_unlock(void) {
 /* Single emit path: console (serial + framebuffer), then the kernel ring that
  * backs `dmesg` and /var/log/messages. klog_append() is a no-op while the
  * shell has capture suspended, so command output does not flood the ring.
- * A remote console client (phase 7) is mirrored here too — rc_sink_write only
+ * A remote console client is mirrored here too — rc_sink_write only
  * queues bytes, it never touches the network stack from this context. */
 static void kprintf_emit(const char *buf, u32 color) {
     u64 f = spin_lock_irqsave(&g_kprintf_lock);

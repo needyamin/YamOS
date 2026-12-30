@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 4 gate (`make verify-attestation`):
+"""gate (`make verify-attestation`):
   - Launches `swtpm` + QEMU `tpm-crb` + host TLS SIEM collector.
   - Runs `/bin/yamattestd --attest-drill` (live PCR 12..15 quote, X.509 chain,
     1-byte tamper rejection, escrow key revocation, YFW drop rule, SOC alert).

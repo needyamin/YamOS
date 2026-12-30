@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — POSIX inotify (User-Space libc, Phase 6 t2)
+ * YamKernel — POSIX inotify (User-Space libc, t2)
  * ============================================================================ */
 #ifndef _LIBC_SYS_INOTIFY_H
 #define _LIBC_SYS_INOTIFY_H

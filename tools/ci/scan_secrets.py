@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 7 — Repository Secret Scan Gate (`make check-secrets`).
+YamOS — Repository Secret Scan Gate (`make check-secrets`).
 
 Fails when tracked repository files contain private signing material:
   * PEM private key blocks (RSA / EC / DSA / OpenSSH / PKCS#8),
@@ -27,7 +27,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"
 )
-# Retired committed dev keys (Phase 7 t2). Match on their secret material.
+# Retired committed dev keys . Match on their secret material.
 # Constructed via concatenation so this scanner file never false-positives on itself.
 RETIRED_SECRETS = [
     # tools/ypkg/spid3r-runtime-ed25519.seed (ASCII "YamOS-Spid3r-P3-Runtime-Dev-Key!")

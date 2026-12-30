@@ -84,7 +84,7 @@ extern fn yam_pal_crypto_aes256_gcm_enc(key_hex: string, iv12_hex: string, aad_h
 extern fn yam_pal_crypto_aes256_gcm_dec(key_hex: string, iv12_hex: string, aad_hex: string, ct_hex: string, tag_hex: string) -> string;
 extern fn yam_pal_crypto_hmac_sha1(key_hex: string, msg_hex: string) -> string;
 
-// Phase 9: Socket Passing, HugePage SHM, Raw TCP/Epoll, TLS 1.3 ALPN/SNI & ACMEv2
+// Socket Passing, HugePage SHM, Raw TCP/Epoll, TLS 1.3 ALPN/SNI & ACMEv2
 extern fn yam_pal_tcp_listen_fd(ip_str: string, port: int, reuseport: int) -> int;
 extern fn yam_pal_tcp_accept_fd(listen_fd: int) -> int;
 extern fn yam_pal_tcp_connect_fd(ip_str: string, port: int) -> int;
@@ -135,7 +135,7 @@ extern fn yam_pal_acme_jwk_json(priv_pem: string) -> string;
 extern fn yam_pal_acme_jws_es256(priv_pem: string, protected_json: string, payload_str: string) -> string;
 extern fn yam_pal_acme_csr_b64u(domain: string, out_key_path: string) -> string;
 
-// Phase 5: Thread-safe binary ptr+len crypto, positional disk I/O, binary SHM/TLS, mTLS, YamRing file SQEs & TPM 2.0
+// Thread-safe binary ptr+len crypto, positional disk I/O, binary SHM/TLS, mTLS, YamRing file SQEs & TPM 2.0
 extern fn yam_pal_crypto_random_bin(out: ptr, nbytes: int) -> int;
 extern fn yam_pal_aes256_gcm_seal_bin(key32: ptr, iv12: ptr, aad: ptr, aad_len: int, pt: ptr, pt_len: int, out_ct_tag: ptr, out_cap: int) -> int;
 extern fn yam_pal_aes256_gcm_open_bin(key32: ptr, iv12: ptr, aad: ptr, aad_len: int, ct_tag: ptr, ct_tag_len: int, out_pt: ptr, out_cap: int) -> int;
@@ -246,7 +246,7 @@ public fn yamos_yfw_flush() -> int { return yam_pal_yfw_flush(); }
 public fn yamos_yfw_stat(which: int) -> int { return yam_pal_yfw_stat(which); }
 public fn yamos_net_tcp_stat(which: int) -> int { return yam_pal_net_tcp_stat(which); }
 
-// Phase 8: YamGraph Capabilities, UID/GID Drop, Audit Log, Exec-As & PAL Crypto
+// YamGraph Capabilities, UID/GID Drop, Audit Log, Exec-As & PAL Crypto
 public fn yamos_cap_query(slot: int) -> int { return yam_pal_cap_query(slot); }
 public fn yamos_cap_drop(slot: int, drop_mask: int) -> int { return yam_pal_cap_drop(slot, drop_mask); }
 public fn yamos_cap_delegate(dst_pid: int, slot: int, perm_mask: int) -> int { return yam_pal_cap_delegate(dst_pid, slot, perm_mask); }
@@ -287,7 +287,7 @@ public fn yamos_hmac_sha1(key_hex: string, msg_hex: string) -> string {
     return yam_pal_crypto_hmac_sha1(key_hex, msg_hex);
 }
 
-// Phase 9: YamWeb, ACMEv2, Socket Passing & HugePage SHM
+// YamWeb, ACMEv2, Socket Passing & HugePage SHM
 
 public fn yamos_tcp_listen(ip_str: string, port: int, reuseport: int = 1) -> int {
     return yam_pal_tcp_listen_fd(ip_str, port, reuseport);
@@ -368,7 +368,7 @@ public fn yamos_acme_csr_b64u(domain: string, out_key_path: string) -> string {
     return yam_pal_acme_csr_b64u(domain, out_key_path);
 }
 
-// Phase 5: Binary ptr+len Crypto, Positional Disk I/O, Binary SHM/TLS, mTLS, YamRing File SQEs & TPM 2.0
+// Binary ptr+len Crypto, Positional Disk I/O, Binary SHM/TLS, mTLS, YamRing File SQEs & TPM 2.0
 public fn yamos_crypto_random_bin(out: ptr, nbytes: int) -> int {
     return yam_pal_crypto_random_bin(out, nbytes);
 }

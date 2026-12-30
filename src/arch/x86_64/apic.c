@@ -538,7 +538,7 @@ bool ioapic_isa_irq_routed(u8 isa_irq) {
     return (lo & 0x10000u) == 0 && (lo & 0xFFu) != 0;
 }
 
-/* ---- Routing introspection (plan2 Phase 1) -------------------------------
+/* ---- Routing introspection (plan2 ) -------------------------------
  *
  * "IRQ0/IRQ1 never arrive" was recorded as fact, but the evidence was a
  * keyboard that did not answer, not a reading of the routing table. A masked

@@ -1,7 +1,7 @@
 /* ============================================================================
- * YamOS Phase 7 Verification Suite (/bin/p7-net-test)
+ * YamOS Verification Suite (/bin/test-net)
  *
- * Tests all Phase 7 milestones inside live YamOS QEMU:
+ * Tests all milestones inside live YamOS QEMU:
  *   1. Cloud NIC Trio (VirtIO-net Multi-Queue, AWS ENA selftest, Google gVNIC selftest)
  *   2. Multi-Interface IPv4 LPM Routing, Loopback lo, NetNS, L2 Bridge, veth pairs
  *   3. Loopback TCP, SO_REUSEPORT, getsockname/getpeername, shutdown, SYS_SENDFILE

@@ -337,7 +337,7 @@ static int vfs_find_mount(const char *path, const char **rel_path,
 static ramfs_node_t *ramfs_find(ramfs_t *fs, const char *path);
 static bool procfs_exists(const char *path);
 
-/* ---- Phase 2: POSIX DAC attributes, canonical path resolution & checks ---- */
+/* ---- POSIX DAC attributes, canonical path resolution & checks ---- */
 
 #define VFS_DAC_R 4u
 #define VFS_DAC_W 2u
@@ -1158,7 +1158,7 @@ static void vfs_promote_server_tree_to_yamfs(vfs_mount_t *src) {
     (void)vfs_replace_mount_with_yamfs_alias("/var", src, "/var");
     (void)vfs_replace_mount_with_yamfs_alias("/usr/local", src, "/usr/local");
     (void)vfs_replace_mount_with_yamfs_alias("/etc/yamos", src, "/etc/yamos");
-    /* Phase 10 t1: expose the primary YamFS volume root at /mnt/yamfs too.
+    /* expose the primary YamFS volume root at /mnt/yamfs too.
      * ysbased/yamwebctl/ypkg3 look for this canonical mount and store
      * their databases/packages through it; it is also the path operators use
      * for snapshots/rollback. Keep an explicit mount at /mnt/yamfs if one
@@ -1174,7 +1174,7 @@ static void vfs_promote_server_tree_to_yamfs(vfs_mount_t *src) {
             src->block_dev ? src->block_dev->name : "blk");
 }
 
-/* Phase 3: boot-time passphrase prompt for an encrypted YamFS data volume.
+/* boot-time passphrase prompt for an encrypted YamFS data volume.
  * Runs during vfs_init() before the scheduler, so it polls COM1 directly
  * (serial_read_char) with a monotonic-clock timeout.
  * Returns:
@@ -1258,7 +1258,7 @@ static void vfs_mount_block_devices(void) {
             for (u32 p = 0; p < gpt.count; p++) {
                 const gpt_part_info_t *part = &gpt.parts[p];
                 if (part->kind == GPT_PART_ESP) {
-                    /* Strict Phase 6 rule: FatFs scoped exclusively to /boot/efi */
+                    /* Strict rule: FatFs scoped exclusively to /boot/efi */
                     if (!g_has_esp_mount &&
                         vfs_mount_fat32_block(dev, part->first_lba, part->sector_count, "/boot/efi")) {
                         g_has_esp_mount = true;
@@ -1280,7 +1280,7 @@ static void vfs_mount_block_devices(void) {
                     continue;
                 }
                 if (part->kind == GPT_PART_YAMFS) {
-                    /* Phase 3: an encrypted volume fails the raw probe above.
+                    /* an encrypted volume fails the raw probe above.
                      * Ask for the passphrase before ever formatting, so a
                      * wrong/missing passphrase can never wipe user data. */
                     int urc = vfs_unlock_encrypted_volume(dev, part->first_lba,
@@ -2383,7 +2383,7 @@ int sys_open(const char *pathname, u32 flags) {
         return -EPERM;
     }
 
-    /* Phase 6: pseudo-terminal master/slave devices get per-instance fops. */
+    /* pseudo-terminal master/slave devices get per-instance fops. */
     if (strcmp(abs, "/dev/ptmx") == 0) {
         return pty_open_master_fd(flags);
     }
@@ -3709,7 +3709,7 @@ void vfs_init(void) {
     kprintf_color(0xFF00FF88, "[VFS] Ready: %d mount points active\n", g_mount_count);
 }
 
-/* ---- Phase 6: POSIX Semantics (Locks, Symlinks, Hardlinks, Perms, Sync, Xattrs) & YamFS Ctl ---- */
+/* ---- POSIX Semantics (Locks, Symlinks, Hardlinks, Perms, Sync, Xattrs) & YamFS Ctl ---- */
 
 static bool vfs_file_identity(file_t *f, int *midx_out, u64 *ino_out, i64 *sz_out) {
     if (!f || f->mount_idx < 0 || !f->path[0]) return false;
@@ -4528,7 +4528,7 @@ usize vfs_format_yamfs_pools_proc(char *buf, usize cap) {
 }
 
 /* ============================================================================
- * Phase 10 t1: installer filesystem helpers
+ * installer filesystem helpers
  *
  * Format a partition (FAT32 ESP or YamFS data volume, optionally wrapped in
  * ChaCha20-Poly1305 volume encryption) and mount it so the userland installer
@@ -4614,7 +4614,7 @@ i64 sys_yamfs_ctl(u32 op, yamfs_ctl_arg_t *arg, void *extra, usize extra_len) {
     }
     u64 vflags = spin_lock_irqsave(&g_vfs_lock);
 
-    /* Phase 8 t2: multi-device pool format/mount. pool_dev[] carries the
+    /* multi-device pool format/mount. pool_dev[] carries the
      * member block-device names, pool_mode selects mirror/RAID-Z1, and
      * name (optional) is the mount point (default /mnt/pool). */
     if (op == YAMFS_CTL_FENCE_RESERVE) {

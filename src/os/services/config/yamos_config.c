@@ -71,7 +71,7 @@ bool yam_cfg_valid_schema(const char *buf, usize len) {
     return true;
 }
 
-/* ---- Secure zeroization (P2-T6) ---- */
+/* ---- Secure zeroization ---- */
 
 static void cfg_secure_zero(void *p, usize n) {
     volatile u8 *v = (volatile u8 *)p;
@@ -189,7 +189,7 @@ bool yam_account_lookup(const char *user, yam_account_t *out) {
     return cfg_find_account(user, out, NULL, NULL);
 }
 
-/* ---- Phase 8: Route credential verification & updates through Ring-3 authd IPC ---- */
+/* ---- Route credential verification & updates through Ring-3 authd IPC ---- */
 
 static bool cfg_authd_rpc(const char *req, char *rep_out, usize rep_cap) {
     if (!req || !rep_out || rep_cap == 0) return false;
@@ -323,7 +323,7 @@ u32 yam_account_next_uid(void) {
 bool yam_account_set_ex(const char *user, const char *password, bool admin, bool must_change) {
     if (!user || !*user || !password || !*password) return false;
 
-    /* P2-T6: all credential writes go through authd (Argon2id). There is no
+    /* all credential writes go through authd (Argon2id). There is no
      * local SHA-256 or cleartext fallback — fail closed if authd is down. */
     char req[240], rep[256];
     ksnprintf(req, sizeof(req), "SET|%s|%s|%d|%d",

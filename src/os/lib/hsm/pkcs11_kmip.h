@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security HSM Layer — RFC 7512 PKCS#11 v2.40 & KMIP 1.4 TTLV
+ * YamOS HSM Client Layer — RFC 7512 PKCS#11 v2.40 & KMIP 1.4 TTLV
  * Pure C11, non-exportable private key boundary, freestanding Ring-3 compatible.
  * ============================================================================ */
 #ifndef _OS_LIB_HSM_PKCS11_KMIP_H

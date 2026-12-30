@@ -37,7 +37,7 @@ extern void devfs_rng_bytes(u8 *out, usize len);
 extern bool admin_net_pending_tick(void);
 extern void admin_exec_async_tick(void);
 
-/* Phase N3: per-boot identifier used by the safe network apply watcher to
+/* per-boot identifier used by the safe network apply watcher to
  * detect a reboot during a pending window (stale pending -> revert). */
 static char g_boot_id[40];
 
@@ -149,7 +149,7 @@ static usize g_dag_order[SERVICE_COUNT];
 static usize g_dag_count = 0;
 static int   g_dag_edges = 0;
 
-/* ---- Phase 4 t1/t2: supervision metadata, restart policy, readiness ----
+/* ---- t1/t2: supervision metadata, restart policy, readiness ----
  * The manifest keeps its 3-argument YAM_SERVICE(name, fn, autostart) form for
  * the contract checker; restart/critical/readiness policy lives in this table
  * keyed by service name. */
@@ -162,7 +162,7 @@ static int   g_dag_edges = 0;
 #define SERVICE_QUARANTINE_AFTER   5u
 #define SERVICE_STABLE_MS          10000u
 
-/* Syslog destination (Phase 4 t3/t4: rotation + flush on shutdown). */
+/* Syslog destination . */
 #define SYSLOG_PATH        "/var/log/messages"
 #define SYSLOG_DIR         "/var/log"
 #define SYSLOG_ROTATE_AT   (32u * 1024u)
@@ -360,7 +360,7 @@ bool yam_service_get(int index, yam_service_info_t *out) {
     return true;
 }
 
-/* Phase 4 t2: machine-readable status for /proc/services. Must not touch the
+/* machine-readable status for /proc/services. Must not touch the
  * VFS (procfs reads run under the VFS lock), so enabled state comes from the
  * cached g_service_enabled[] snapshot. */
 bool yam_service_status(int index, yam_service_status_t *out) {
@@ -533,7 +533,7 @@ int yam_service_restart(const char *name) {
     return yam_service_start(name);
 }
 
-/* Phase 4 t4: ordered graceful shutdown.
+/* ordered graceful shutdown.
  *
  * 1. Disarm the supervisor so nothing restarts during teardown.
  * 2. Stop supervised services in reverse manifest (dependency) order:
@@ -678,7 +678,7 @@ static void init_yamssh_task(void *arg) {
     init_spawn_daemon("/bin/yamssh", (usize)arg);
 }
 
-/* VMware guest agent (Phase 2). It has no network listener and only talks to
+/* VMware guest agent . It has no network listener and only talks to
  * the kernel's bounded backdoor bridge; on non-VMware machines the backdoor
  * probe fails and the agent stays idle. */
 static void init_yamguestd_task(void *arg) {
@@ -723,7 +723,7 @@ static void init_yamweb_app_task(void *arg) {
     init_spawn_daemon("/bin/yamweb-app", (usize)arg);
 }
 
-/* Phase N2: Ring-3 lifecycle orchestrator (yamstackd). */
+/* Ring-3 lifecycle orchestrator (yamstackd). */
 static void init_yamstackd_task(void *arg) {
     const char *argv[] = { "run", NULL };
     init_spawn_daemon_argv("/bin/yamstackd", argv, (usize)arg);
@@ -1254,7 +1254,7 @@ static void init_orphan_cleanup_probe_task(void *arg) {
     }
 }
 
-/* ---- Phase 2: first-boot welcome banner (p2-6) ----
+/* ---- first-boot welcome banner (p2-6) ----
  * Styled console welcome with hostname, IP, dashboard URL and a QR code to
  * http://<ip>/admin (matching kernel httpd on TCP port 80). Shown once per
  * installation; the marker is persisted on the YamFS root so later boots go
@@ -1335,7 +1335,7 @@ static bool init_file_exists(const char *path) {
     return true;
 }
 
-/* ---- TLS console credentials (Phase 7 stage C) ---- */
+/* ---- TLS console credentials ---- */
 
 /* The build embeds a self-signed pair (see the xxd rules in the Makefile); this
  * is what puts it under /etc/yamos so the path documented for operators is the
@@ -1695,7 +1695,7 @@ void init_task(void *arg) {
     init_publish_services_json();
 
     if (!yam_accounts_exist()) {
-        /* P2-T6: no unconditional default credentials. authd provisions either
+        /* no unconditional default credentials. authd provisions either
          * a locked root, an explicit CI test-seed root, or NoCloud/setup users. */
         kprintf_color(0xFFFFAA44,
                       "[ WARN ] accounts: none provisioned - run `setup <host> <user> <pw>` "
@@ -1711,7 +1711,7 @@ void init_task(void *arg) {
     kprintf_color(0xFF00FF88, "[INIT] System ready - %d/%lu services started\n",
                   started, (u64)SERVICE_COUNT);
 
-    /* Phase 2: finish the boot splash and show the first-boot banner once the
+    /* finish the boot splash and show the first-boot banner once the
      * network has an address (the banner task waits for the DHCP lease). */
     splash_stage(SPLASH_STAGE_SERVICES);
     task_sleep_ms(250);

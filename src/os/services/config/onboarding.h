@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS 1.1 Phase 3 — first-run onboarding state (shared by /admin and the
+ * YamOS — first-run onboarding state (shared by /admin and the
  * console `wizard` command).
  *
  * Single plain-text state file: /etc/yamos/onboarding.conf. Both front-ends

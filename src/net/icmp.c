@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — ICMP (Internet Control Message Protocol) (Phase 7)
+ * YamKernel — ICMP (Internet Control Message Protocol)
  * Multi-interface & loopback echo request/reply (ping).
  * ============================================================================ */
 #include "net.h"

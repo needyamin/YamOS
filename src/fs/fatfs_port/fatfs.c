@@ -40,7 +40,7 @@ int  fatfs_disk_register(struct block_device *dev, u64 start_lba);
 void fatfs_disk_unregister(int pdrv);
 void fatfs_disk_set_limit(int pdrv, u64 sectors);
 
-/* Phase 10 t1: format a FAT32 partition in place (installer ESP). */
+/* format a FAT32 partition in place (installer ESP). */
 static BYTE g_fatfs_mkfs_work[8192];
 
 bool fatfs_format(struct block_device *dev, u64 start_lba, u64 sector_count) {

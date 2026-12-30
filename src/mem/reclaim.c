@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Unified Radix File Page Cache, Async Writeback & Clean Reclaim
- * Phase 4:
+ *
  *   - 64-ary XArray/Radix tree per address_space (file & block device unified)
  *   - Two-list Active/Inactive second-chance LRU for clean page eviction
  *   - Asynchronous dirty writeback daemon + pressure-triggered shrink
@@ -750,7 +750,7 @@ u64 reclaim_shrink(u64 target_pages) {
 }
 
 static u64 pmm_reclaim_hook(u64 target_pages) {
-    /* Phase 8 t1: swap anonymous pages to zram0 first, then MADV_FREE, then
+    /* swap anonymous pages to zram0 first, then MADV_FREE, then
      * clean page-cache eviction. PSI pressure notifications stay wired. */
     u64 sw = vmm_reclaim_swap(target_pages);
     if (sw >= target_pages) {

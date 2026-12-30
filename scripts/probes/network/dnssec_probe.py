@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 3 Sovereign DNSSEC + DoT/DoH Encrypted Upstream Gate (`make verify-dnssec`).
+"""Validating DNSSEC + DoT/DoH Encrypted Upstream Gate (`make verify-dnssec`).
 
 Spins up real host-side TLS servers for:
   - DoT (RFC 7858, TCP+TLS with 2-byte length prefix)

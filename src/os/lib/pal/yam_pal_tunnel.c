@@ -839,7 +839,7 @@ int64_t yam_pal_yfw_del_rule(int64_t id) {
     return (int64_t)syscall4(SYS_YFW_CTL, YFW_CTL_DEL_RULE, (uint64_t)(uintptr_t)&arg, 0, 0);
 }
 
-/* ---------------- Phase N3: orchestrator firewall adapter helpers ---------------- */
+/* ---------------- orchestrator firewall adapter helpers ---------------- */
 int64_t yam_pal_stack_fw_del(int64_t id) {
     return yam_pal_yfw_del_rule(id);
 }
@@ -920,7 +920,7 @@ int64_t yam_pal_wg_peer_status(const char *pub_hex) {
     return (int64_t)syscall3(SYS_NET_CTL, YAM_NET_CTL_WG_PEER_STATUS, (uint64_t)(uintptr_t)&arg, 0);
 }
 
-/* ---------------- Phase N2: generic AF_UNIX one-shot request ---------------- */
+/* ---------------- generic AF_UNIX one-shot request ---------------- */
 /* Sends req_str on an AF_UNIX stream socket and reads until the peer closes
  * (or max_bytes is reached). Used by yamstackctl/yamwebctl/yamstackd clients
  * for /run/yamos/stackd.sock and /run/yamos/yamd.sock. */

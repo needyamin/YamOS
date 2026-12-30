@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Seccomp-lite per-task syscall sandbox (Phase 7 t3)
+ * YamKernel — Seccomp-lite per-task syscall sandbox
  *
  * A sealable, inherited syscall policy made of a 256-bit allow bitmap plus a
  * small rule table for ERRNO / KILL / AUDIT overrides. Once sealed the policy

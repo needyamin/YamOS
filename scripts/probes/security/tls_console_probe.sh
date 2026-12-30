@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# Phase 7 stage C â€” prove the console listener on 2323 actually speaks TLS.
+# stage C â€” prove the console listener on 2323 actually speaks TLS.
 #
 # verify-log cannot cover this: it boots without host forwarding, so no client
 # ever reaches the port. This boots a second time with tcp::2323 forwarded and
@@ -50,7 +50,7 @@ rm -f "$LOG" "$OUT" "$HS"
 if command -v mdel >/dev/null 2>&1; then
     mdel -i "$DISK" ::/etc/yamos/server.crt >/dev/null 2>&1 || true
     mdel -i "$DISK" ::/etc/yamos/server.key >/dev/null 2>&1 || true
-    # Port 2323 telnetd is retired/disabled by default in Phase 8; opt in only for legacy P7 verify-tls*.
+    # Port 2323 telnetd is retired/disabled by default in ; opt in only for legacy P7 verify-tls*.
     mmd -i "$DISK" ::/etc >/dev/null 2>&1 || true
     mmd -i "$DISK" ::/etc/yamos >/dev/null 2>&1 || true
     printf 'telnetd=1\n' > build/tls-probe-services.conf

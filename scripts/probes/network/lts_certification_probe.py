@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 11 Automated Cloud Certification & 1.0-LTS Release Gate (`make verify-p11`)."""
+"""YamOS Automated Cloud Certification & 1.0-LTS Release Gate (`make verify-lts`)."""
 import argparse
 import hashlib
 import json

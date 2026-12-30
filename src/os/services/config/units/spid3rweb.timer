@@ -1,4 +1,4 @@
-# YamOS 1.1 Phase 4 — Spid3rWeb update timer (6 h, default-off until admin enable)
+# YamOS — Spid3rWeb update timer (6 h, default-off until admin enable)
 # Installed by `/bin/spid3rwebd enable` into /etc/yamos/services/.
 name = "spid3rweb.timer"
 type = "timer"

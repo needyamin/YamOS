@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 9 — National Rollout Readiness Checker (`make verify-rollout-readiness`).
+"""Production Rollout Readiness Checker (`make verify-rollout-readiness`).
 
 Verifies all required compliance dossiers, rollout playbooks, ABI lockfiles,
 SOC alert rules, DR topology configs, signed SBOM/OpenVEX/SLSA artifacts, and
@@ -22,7 +22,7 @@ REQUIRED_FILES = [
     "docs/compliance/iso27001-matrix.md",
     "docs/compliance/nist-800-53-high.md",
     "docs/compliance/common-criteria-eal4.md",
-    "docs/rollout/national-rollout-plan.md",
+    "docs/rollout/production-rollout-plan.md",
     "docs/abi-lts-contract.md",
     "docs/observability-soc-governance.md",
     "docs/fleet-gitops-ota.md",
@@ -86,7 +86,7 @@ def main() -> int:
         "checks": checks,
     }
     (REPO / "build").mkdir(parents=True, exist_ok=True)
-    (REPO / "build/national_readiness_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    (REPO / "build/rollout_readiness_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     write_reports("verify-rollout-readiness", checks, dt, str(REPO / "build"))
     print(f"[READINESS] RESULT: {passed}/{len(checks)} passed in {dt:.2f}s")
     return 0 if passed == len(checks) else 1

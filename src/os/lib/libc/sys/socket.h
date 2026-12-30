@@ -14,7 +14,7 @@
 #define IPPROTO_UDP 17
 #define IPPROTO_IPV6 41
 
-/* Socket option levels / TCP options (Phase 9 t4) */
+/* Socket option levels / TCP options */
 #define SOL_SOCKET     1
 #define SO_REUSEADDR   2
 #define SO_REUSEPORT   15

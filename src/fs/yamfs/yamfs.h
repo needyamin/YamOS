@@ -88,7 +88,7 @@ void  yamfs_select_subvol(yamfs_vol_t *vol, int snap_idx);
 void  yamfs_get_info(yamfs_vol_t *vol, yamfs_info_t *out);
 int   yamfs_corrupt_extent_for_test(yamfs_vol_t *vol, const char *path, u64 offset);
 int   yamfs_scrub(yamfs_vol_t *vol, u64 *checked_blocks_out, u64 *errors_out);
-/* Phase 8 t2 + Phase 5: multi-device pools (mirror / RAID-Z1/Z2/Z3 / RAID-10),
+/* + multi-device pools (mirror / RAID-Z1/Z2/Z3 / RAID-10),
  * continuous scrub with 1-2 disk bit-rot repair, hot-spare auto-rebuild,
  * per-agency quotas, online fsck, and WORM snapshot retention locks. */
 #define YAMFS_POOL_SINGLE      0u
@@ -123,16 +123,16 @@ usize yamfs_pool_format_proc(yamfs_vol_t *vol, char *buf, usize cap);
 block_device_t *yamfs_volume_device(yamfs_vol_t *vol);
 int   yamfs_volume_set_member_offline(yamfs_vol_t *vol, u32 slot);
 
-/* Phase 5: per-agency quotas, online fsck, and WORM snapshot locks */
+/* per-agency quotas, online fsck, and WORM snapshot locks */
 int   yamfs_quota_set(yamfs_vol_t *vol, const char *prefix, u64 limit_bytes, u64 reserve_bytes);
 int   yamfs_quota_get(yamfs_vol_t *vol, const char *prefix, u64 *limit_out, u64 *reserve_out, u64 *used_out);
 int   yamfs_fsck(yamfs_vol_t *vol, u64 *nodes_out, u64 *inodes_out, u64 *errors_out);
 int   yamfs_snapshot_set_worm(yamfs_vol_t *vol, const char *name, u64 days);
 
-/* Phase 5 corpus fuzz harness: parse an untrusted 4 KiB block in memory. */
+/* corpus fuzz harness: parse an untrusted 4 KiB block in memory. */
 int   yamfs_fuzz_parse(const u8 *data, usize len);
 
-/* Phase 7 t4: authenticated encrypted volumes (block-layer ChaCha20-Poly1305).
+/* authenticated encrypted volumes (block-layer ChaCha20-Poly1305).
  * Keys come from the kernel keyring (access controlled, zeroized on lock). */
 bool  yamfs_format_encrypted(block_device_t *dev, u64 part_start_lba, u64 part_sectors,
                              const u8 key[32]);

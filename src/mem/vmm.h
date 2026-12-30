@@ -22,7 +22,7 @@
 #define VMM_FLAG_COW        (1ULL << 9)   /* Bit 9: OS-defined — Copy-on-Write */
 #define VMM_FLAG_DONT_FREE  (1ULL << 10)  /* Bit 10: OS-specific, don't free phys */
 #define VMM_FLAG_MADV_FREE  (1ULL << 11)  /* Bit 11: OS-specific — MADV_FREE lazy reclaimable */
-/* Phase 8 t1: non-present swap PTE encoding.
+/* non-present swap PTE encoding.
  * bit 0 = 0, bit 1 = backend type (0 zram0, 1 disk), bit 12 = swap marker,
  * bits 13..51 = swap slot index. */
 #define VMM_FLAG_SWAP       (1ULL << 12)
@@ -218,7 +218,7 @@ bool         vmm_mm_get_rlimit(mm_struct_t *mm, int resource, u64 *cur, u64 *max
 bool         vmm_mm_set_rlimit(mm_struct_t *mm, int resource, u64 cur, u64 max);
 u64          vmm_mm_rlimit_nproc(mm_struct_t *mm);
 
-/* Page-fault allocation failure injection (Phase 3 t5) */
+/* Page-fault allocation failure injection */
 void         vmm_fail_inject_set(u32 count);
 void         vmm_fail_inject_get(u64 *fired, u32 *remaining);
 
@@ -239,7 +239,7 @@ bool  vmm_clone_task_vmas(struct task *dst, const struct task *src);
 u64   vmm_map_shared_phys(mm_struct_t *mm, u64 phys_base, usize pages);
 u64   vmm_map_shm_pages(mm_struct_t *mm, const u64 *phys_list, usize chunk_count, bool hugepage, u32 prot);
 
-/* Phase 4: Kernel W^X hardening & zero-RWX audit */
+/* Kernel W^X hardening & zero-RWX audit */
 void  vmm_harden_kernel_wx(void);
 void  vmm_audit_zero_rwx(u64 *out_kern_rwx, u64 *out_user_rwx);
 

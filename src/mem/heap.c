@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Kernel Heap & Unbounded vmalloc (Phase 4)
+ * YamKernel — Kernel Heap & Unbounded vmalloc
  * Size-class buckets for small allocs, free-list for large, unbounded vmalloc
  * ============================================================================ */
 

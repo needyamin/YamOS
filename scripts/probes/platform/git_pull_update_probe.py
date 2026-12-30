@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 6 gate (`make verify-git-updates`):
+"""gate (`make verify-git-updates`):
   - Starts BOTH real host HTTPS TLS 1.3 smart-Git server AND real host SSHv2
     smart-Git server serving a bare Git repository with ZERO `.json` manifests.
   - Creates a real offline `git bundle` (delta-free PACK v2) with a signed commit.
@@ -98,8 +98,8 @@ def main() -> int:
         subprocess.run(["git", "init", "-b", "main", str(work)], check=True, stdout=subprocess.DEVNULL)
         env = dict(os.environ)
         env.update({
-            "GIT_AUTHOR_NAME": "GovRel", "GIT_AUTHOR_EMAIL": "rel@gov.local",
-            "GIT_COMMITTER_NAME": "GovRel", "GIT_COMMITTER_EMAIL": "rel@gov.local",
+            "GIT_AUTHOR_NAME": "ReleaseBot", "GIT_AUTHOR_EMAIL": "rel@corp.local",
+            "GIT_COMMITTER_NAME": "ReleaseBot", "GIT_COMMITTER_EMAIL": "rel@corp.local",
         })
         sha1 = sign_commit_message(work, env, "release v1.0", "<h1>Gov v1.0</h1>\n", sk)
         subprocess.run(["git", "-C", str(work), "push", str(bare), "main"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

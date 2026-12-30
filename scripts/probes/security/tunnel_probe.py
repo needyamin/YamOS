@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS 1.1 Phase 5 — YamTunnel verification gate (`make verify-tunnel`).
+YamOS — YamTunnel verification gate (`make verify-tunnel`).
 
 Three layers, no mocks in production code paths:
   1. Static wiring & default-off checks (Makefile, limine.conf, init service
@@ -151,7 +151,7 @@ def main() -> int:
            '"yamtunnel"' not in read_rel("src/os/bin/services_manifest.def") and
            "strstr(path, \"yamtunnel\")" in init_c)
     record("static_pal_policy_sources",
-           "yam_pal_p11.c" in mk and
+           "yam_pal_tunnel.c" in mk and
            "src/os/services/dockerproxy/docker_policy.c" in mk and
            "pve_policy.c" not in mk)
     record("static_seccomp_tunnel_profile",

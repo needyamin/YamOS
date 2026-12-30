@@ -46,7 +46,7 @@ static const char *exception_names[] = {
     "Control Protection",         /* 21 */
 };
 
-/* Phase 4 t2: per-subsystem user-task crash counters. */
+/* per-subsystem user-task crash counters. */
 static idt_fault_stats_t g_fault_stats;
 
 void idt_get_fault_stats(idt_fault_stats_t *out) {
@@ -208,7 +208,7 @@ static void default_exception_handler(interrupt_frame_t *frame) {
             kprintf_color(0xFFFFAA33,
                 "[EXC] user task '%s' (pid=%lu) killed by exception #%lu err=0x%lx rip=0x%lx\n",
                 cur->name, cur->id, frame->int_no, frame->error_code, frame->rip);
-            /* Phase 4 t2: structured crash diagnostics to syslog + per-subsystem
+            /* structured crash diagnostics to syslog + per-subsystem
              * error counters readable from /proc/services. */
             klog_event("[EXC-DIAG]",
                        "task=%s pid=%lu vec=%lu err=0x%lx cr2=0x%lx rip=0x%lx syscall_nr=%u syscall_rip=0x%lx",

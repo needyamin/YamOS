@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 0 runtime verification probes for YamOS:
+"""End-to-end runtime verification probes for YamOS:
   1. vfs_dedup:       ls /, /mnt, /etc, /etc/yamos, /usr have strictly unique entries.
   2. rename_persist:  64 KiB cross-dir rename persists intact across ACPI S5 power cycle.
   3. clock_drift:     clock_gettime() monotonic ns + wall-clock drift ppm check.
@@ -308,7 +308,7 @@ def main() -> int:
         if not ok:
             all_ok = False
 
-    write_reports("verify-p0", checks, time.monotonic() - t0, os.path.join(REPO, "build"))
+    write_reports("verify-runtime", checks, time.monotonic() - t0, os.path.join(REPO, "build"))
     if not all_ok:
         print("[P0-PROBE] FAILED")
         return 1

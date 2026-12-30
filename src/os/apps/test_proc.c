@@ -242,7 +242,7 @@ static int test_signals(void) {
     return 0;
 }
 
-/* ---- 4. Per-thread TLS errno isolation (Phase 3 t1/gate) ---- */
+/* ---- 4. Per-thread TLS errno isolation ---- */
 typedef struct {
     int id;
     int err;
@@ -298,7 +298,7 @@ static int test_errno_isolation(void) {
     return 0;
 }
 
-/* ---- 5. Hostile-pointer syscall fuzzing (Phase 3 t2/gate) ---- */
+/* ---- 5. Hostile-pointer syscall fuzzing ---- */
 static int test_hostile_usercopy(void) {
     long rc;
     struct stat st;

@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — inotify file-event notification (Phase 6 t2)
+ * YamKernel — inotify file-event notification
  * ============================================================================ */
 #ifndef _FS_INOTIFY_H
 #define _FS_INOTIFY_H

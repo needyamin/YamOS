@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — IPv4 Implementation (Phase 7)
+ * YamKernel — IPv4 Implementation
  * Multi-interface LPM routing, zero-copy loopback, bridge/veth forwarding,
  * Toeplitz TX queue selection, and YamFilter hook integration.
  * ============================================================================ */

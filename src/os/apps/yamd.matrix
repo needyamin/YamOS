@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 10 — /sbin/yamd: Declarative DAG Service & System Manager
+// YamOS — /sbin/yamd: Declarative DAG Service & System Manager
 // Features:
 //   - Parses /etc/yamos/services/*.toml units (service, socket, timer)
 //   - Topological DAG dependency resolution (`after = "a,b"`)

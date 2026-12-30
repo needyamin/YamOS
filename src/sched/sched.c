@@ -682,7 +682,7 @@ void sched_exit_current(i32 code) {
         __atomic_fetch_add(&lifetime_fd_tables_closed, 1, __ATOMIC_RELAXED);
     }
     cur->exit_code = code;
-    /* Phase 6: wake pidfd pollers before the PID can be recycled. */
+    /* wake pidfd pollers before the PID can be recycled. */
     pidfd_notify_exit(cur->id, code);
 
     u64 tf = spin_lock_irqsave(&g_task_tree_lock);
@@ -766,7 +766,7 @@ void sched_kill_task(u64 id) {
     }
 }
 
-/* Phase 4 t4: queue a non-fatal signal (e.g. SIGTERM) for graceful shutdown. */
+/* queue a non-fatal signal (e.g. SIGTERM) for graceful shutdown. */
 void sched_send_signal(u64 id, u32 sig) {
     if (id == 0 || id == 1 || id == 2) return;
     if (sig == 0 || sig >= 32) return;
@@ -825,7 +825,7 @@ void sched_signal_pgrp(u64 pgid, u32 sig) {
     (void)sched_send_signal_pgrp(pgid, sig);
 }
 
-/* Phase 6: job control syscall backend (setpgid/getpgrp/setsid/getsid). */
+/* job control syscall backend (setpgid/getpgrp/setsid/getsid). */
 i64 sched_job_ctl(u32 op, u64 a1, u64 a2) {
     task_t *cur = sched_current();
     if (!cur) return -1;
@@ -1163,7 +1163,7 @@ static task_t *sched_steal_task(u32 dst_cpu, task_t *dead_picked[16], u32 *dead_
     u32 best_victim = MAX_CPUS;
     u32 best_cnt = 0;
 
-    /* Phase 1: check local 4-CPU LLC cluster */
+    /* check local 4-CPU LLC cluster */
     u32 cluster_base = dst_cpu & ~3u;
     u32 cluster_end = cluster_base + 4u;
     if (cluster_end > sched_cpus) cluster_end = sched_cpus;
@@ -1175,7 +1175,7 @@ static task_t *sched_steal_task(u32 dst_cpu, task_t *dead_picked[16], u32 *dead_
         if (cnt > best_cnt) { best_cnt = cnt; best_victim = c; }
     }
 
-    /* Phase 2: check all other online CPUs */
+    /* check all other online CPUs */
     if (best_victim == MAX_CPUS) {
         for (u32 c = 0; c < sched_cpus; c++) {
             if (c == dst_cpu) continue;
@@ -1320,7 +1320,7 @@ void sched_unblock(task_t *t) {
     sched_enqueue_task(t, true);
 }
 
-/* Phase 9 t6: periodic active-CPU load balancer (complements idle steal). */
+/* periodic active-CPU load balancer (complements idle steal). */
 static void sched_balance_once(void) {
     u32 ncpus = smp_sched_cpu_count();
     if (ncpus < 2) return;

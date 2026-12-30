@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase N5 acceptance probe: Spid3rWeb Apps & YamDB Studio flagship flows.
+"""acceptance probe: Spid3rWeb Apps & YamDB Studio flagship flows.
 
 Boots a fresh QEMU guest and verifies:
   1. Static admin_ui.html markers for Site Workspace, New Website wizard,

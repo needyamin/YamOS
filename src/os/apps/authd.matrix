@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 8 — Ring-3 Authentication & Shadow Credential Daemon (/bin/authd)
+// YamOS — Ring-3 Authentication & Shadow Credential Daemon (/bin/authd)
 //
 // Runs exclusively in YAM_PROFILE_AUTHD (`YAM_CAP_SHADOW | YAM_CAP_VFS | YAM_CAP_IPC`).
 // Owns /etc/yamos/shadow (Argon2id + RFC 6238 TOTP + Ed25519 SSH user pubkeys)
@@ -282,7 +282,7 @@ fn ensure_bootstrap_accounts() {
         }
     }
     if not have_root {
-        // P2-T6: never seed an unconditional default password. Accounts must be
+        // never seed an unconditional default password. Accounts must be
         // provisioned explicitly: interactive `setup`, NoCloud user-data, or an
         // explicit CI test-seed config file (`root=<password>`).
         let seed_pw = "";

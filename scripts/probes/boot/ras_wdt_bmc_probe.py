@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 1 — RAS (MCE/EDAC/AER), IPMI KCS, Redfish BMC & Watchdog probe (`make verify-ras`).
+"""YamOS — RAS (MCE/EDAC/AER), IPMI KCS, Redfish BMC & Watchdog probe (`make verify-ras`).
 
 Boots QEMU (q35, -cpu max) with:
   - -device ipmi-bmc-sim,id=bmc0 -device isa-ipmi-kcs,bmc=bmc0

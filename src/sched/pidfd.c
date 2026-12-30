@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — pidfd process descriptors (Phase 6 t3)
+ * YamKernel — pidfd process descriptors
  * ============================================================================ */
 #include "pidfd.h"
 #include "sched.h"

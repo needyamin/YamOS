@@ -36,3 +36,10 @@ Whenever you create, edit, move, or depend on any file inside `C:\Users\needyami
 - Whenever launching a local Docker/QEMU test instance (`yamos-live`) for YamOS, always pre-seed `/etc/yamos/test-seed` on the local runtime FAT32 disk (`build/yamos-live.disk`) with `root=root` so `http://localhost:8080/admin/` and `ssh -p 2222 root@127.0.0.1` immediately accept username `root` and password `root`.
 - Keep default passwords disabled in the production ISO / `src/os/apps/authd.matrix` and never commit `build/yamos-live.disk` or any seed file to git.
 - Standard host port mapping for `yamos-live`: `8080->80` (Admin Dashboard), `8081->8080` (YamWeb), `2222->22` (YamSSH), `5432->5432`, `6379->6379`.
+
+## 4. Professional Evergreen Naming Policy (Permanent)
+
+- **No roadmap or phase labels in the codebase:** Never name files, directories, binaries, `Makefile` targets, CI gates, or source comments after temporary plan numbering (e.g., `phase0`, `p1_`, `p9-`, `Phase 4`, `N2`, `t1`). Use durable, domain-based names (`test_smp.c`, `yam_pal_web.c`, `verify-smp`, `verify-ui-shell`).
+- **No imaginary deployment/scenario branding:** Do not embed fictional or scenario-specific wording (e.g., `national`, `nationwide`, `country-wide`, `ministry`, `citizen`, `sovereign`, mock city names like `dhaka`/`ctg`/`khulna`, or `gov.local`) in code, configs, templates, UI copy, or documentation. Use neutral, timeless engineering terminology (`org`, `tenant`, `region-a`/`region-b`, `node-{i}`, `corp.local`, `enterprise`, `production`, `soc`/`noc`).
+- Keep standard IANA timezone database entries (e.g., `Asia/Dhaka` alongside `Europe/London`, `America/New_York`) intact.
+

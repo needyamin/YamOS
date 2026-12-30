@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Swap Core (zram0 compressed swap + optional disk swap)
- * Phase 8 t1: slot allocator with refcounted swap entries (shared across
+ * slot allocator with refcounted swap entries (shared across
  * fork), zram0 backend, optional raw block-device swap partition.
  * ============================================================================ */
 #ifndef _MEM_SWAP_H

@@ -52,7 +52,7 @@ int  keyring_key_count(void);
 bool keyring_key_get(u32 index, yam_keyring_key_info_t *out);
 u32  keyring_generation(void);
 
-/* Access-controlled symmetric volume keys (Phase 7 t4). Keys are owned by the
+/* Access-controlled symmetric volume keys . Keys are owned by the
  * UID that unlocked them; root may read any key, other UIDs are denied.
  * `zeroize` overwrites key material with a volatile wipe and drops the slot. */
 int  keyring_volume_key_set(const char *volume, const u8 key[32], u32 owner_uid);
@@ -66,7 +66,7 @@ u32  keyring_volume_key_zeroize_count(void);
 const u8 *keyring_spid3r_pubkey(void);
 void keyring_self_test(void);
 
-/* Phase 4 PQC dual-signature trust anchor (ML-DSA-65 / FIPS 204 + Ed25519). */
+/* PQC dual-signature trust anchor (ML-DSA-65 / FIPS 204 + Ed25519). */
 #define YAM_KEYRING_MLDSA65_PK_BYTES 1952u
 #define YAM_KEYRING_MLDSA65_SIG_BYTES 3309u
 

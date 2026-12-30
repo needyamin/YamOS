@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS 1.1 Phase 1 — Signed Update Manifest Verification (spid3r_web)
+ * YamOS — Signed Update Manifest Verification (spid3r_web)
  * ============================================================================ */
 #include "update_verify.h"
 #include "../crypto/ed25519.h"

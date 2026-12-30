@@ -1,6 +1,4 @@
-# YamOS 1.1 — VMware Guest Integration & Boot Experience (Phase 2)
-
-This document covers what Phase 2 implements, how it is verified without an ESXi
+# YamOS 1.1 — VMware Guest Integration & Boot Experience This document covers what implements, how it is verified without an ESXi
 host in CI, and which parts are deliberately out of scope.
 
 ## 1. What ships
@@ -113,7 +111,7 @@ fails and the service stays idle. When the backdoor answers it:
 | Controller | Driver | Install + boot validation |
 | --- | --- | --- |
 | SATA AHCI (q35 ICH9 AHCI) | `src/drivers/block/ahci.c` | **Verified** by `verify-vmware`: unattended install to `ahci0`, then BIOS (Limine) and UEFI (OVMF) boot with signed modules + YamFS mount |
-| NVMe | `src/drivers/block/nvme.c` | Supported by the kernel block layer; not exercised by the Phase 2 gate |
+| NVMe | `src/drivers/block/nvme.c` | Supported by the kernel block layer; not exercised by the gate |
 | LSI Logic SAS (`mptsas1068` / `mptsas`) | none | **Not supported** — no driver in this release; VMware guests configured with LSI Logic SAS will not see a disk |
 | PVSCSI (`pvscsi`) | none | **Not supported** (planned follow-up; listed as "if feasible" in the plan) |
 
@@ -161,7 +159,7 @@ confinement and start; guestinfo publish of exactly the five allow-listed keys
 and QR known-answer; splash static invariants and boot-log integrity; AHCI
 SATA install + BIOS/UEFI boot; docs and static security checks.
 
-The Phase 2 gate also requires `make verify-log` and `make verify-installer` to
+The gate also requires `make verify-log` and `make verify-installer` to
 keep passing.
 
 ## 5. Reproducible VMware OVA (`make vmware-ova`)

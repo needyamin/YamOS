@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — TPM 2.0 CRB/TIS measured boot & remote attestation (Phase 7 t5)
+ * YamKernel — TPM 2.0 CRB/TIS measured boot & remote attestation
  *
  * Talks to a TPM 2.0 over the ACPI-described CRB (QEMU tpm-crb / swtpm) or
  * TIS FIFO interface. Measures the kernel image, signed boot manifest,

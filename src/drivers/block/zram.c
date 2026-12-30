@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — zram0: LZ4-lite integer-only compressed RAM swap (Phase 8 t1)
+ * YamKernel — zram0: LZ4-lite integer-only compressed RAM swap
  * ============================================================================
  * The compressor emits standard LZ4 block tokens (literal-length nibble,
  * 2-byte little-endian match offsets, 4-byte minimum matches, extended

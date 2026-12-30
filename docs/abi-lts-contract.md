@@ -1,8 +1,8 @@
-# YamOS 5-Year Standard / 10-Year National LTS ABI Stability Contract
+# YamOS 5-Year Standard / 10-Year LTS ABI Stability Contract
 
 This document defines the locked binary compatibility guarantee for YamOS `1.x`:
 
-- **Support windows:** **5 years** Standard Enterprise / **10 years** National LTS.
+- **Support windows:** **5 years** Standard Enterprise / **10 years** LTS.
 - **Covered surfaces:**
   1. **Kernel syscall ABI (`src/kernel/api/syscall.h`)** — append-only numbering (`0..176` frozen in `configs/abi-lts-v1.lock.json`). Existing syscall numbers and names are never reused, renumbered, or deleted.
   2. **`libc.so`** — every locked exported symbol remains present with stable calling convention.

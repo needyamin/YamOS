@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — VMware vmxnet3 Paravirtual NIC Driver (Phase 2, p2-1)
+ * YamKernel — VMware vmxnet3 Paravirtual NIC Driver
  *
  * Polled single-queue driver behind the net_interface_t seam. No interrupts:
  * all 25 interrupt lines are masked and the rings are drained from poll().

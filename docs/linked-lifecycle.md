@@ -1,6 +1,4 @@
-# Linked lifecycle across Updates, Remote Access, Docker, Proxmox, Logs & Console (Phase N6)
-
-Phase N6 removes the remaining isolated silos in the admin experience: every page that
+# Linked lifecycle across Updates, Remote Access, Docker, Proxmox, Logs & Console removes the remaining isolated silos in the admin experience: every page that
 observes or controls a resource bound to a website or database now consumes and produces
 the same graph edges, planner actions and audit trail.
 
@@ -127,7 +125,7 @@ byte-identical to `/api/admin/plan` for the same `graph_rev`. `job run` submits 
 durable queue (cascade rules, pre-delete snapshots) with audit attribution
 `actor=cli:<uid>`, and requires `--yes` for actions with a confirmation phrase.
 
-## Phase N7 — Legacy migration, adoption & drift self-healing at scale
+## Legacy migration, adoption & drift self-healing at scale
 
 - **One-time idempotent migration** (`graph_migration_v1`, meta
   `migration_state=v1`): on first boot after upgrade scans `/etc/yamos/sites/*.toml`,

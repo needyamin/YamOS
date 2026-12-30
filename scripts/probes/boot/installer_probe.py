@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 10 t1 + 1.1 Phase 3 — Disk installer verification gate
+YamOS + 1.1 Disk installer verification gate
 (`make verify-installer`).
 
 Exercises the real installer (`/bin/yaminstall`) end to end on fresh blank
@@ -9,7 +9,7 @@ virtio disks under QEMU:
   A. Unattended answer-file install (`--answer`):
        * plan validation (`--print-plan`) and negative validation (bad answer
          file must fail closed),
-       * Phase 3 safe defaults: encryption on by default (an answer file
+       * safe defaults: encryption on by default (an answer file
          without `encrypt=` must fail without a passphrase), `spid3rweb=yes`
          and `remote_tunnel=no` defaults, bad booleans rejected,
        * GPT partitioning (ESP + BIOS boot + YamFS), Limine BIOS stage install,
@@ -20,15 +20,15 @@ virtio disks under QEMU:
          from install.conf applied, `install.conf`/`services.conf`/`net.conf`
          contents, admin login verified through authd (Argon2id), DB/web
          service profiles enabled,
-       * Phase 3 opt-in config files (`spid3rweb.toml` enabled=1,
+       * opt-in config files (`spid3rweb.toml` enabled=1,
          `yamtunnel.toml` enabled=0) and default-off guarantee (no new
          service entries in services.conf / /proc/services),
-       * Phase 3 console first-run wizard (`wizard`): skip + quit/resume,
+       * console first-run wizard (`wizard`): skip + quit/resume,
          password change, timezone, Spid3rWeb opt-in, tunnel default off,
          persisted state in onboarding.conf, login with the new password.
   C. Boot the installed disk under UEFI (OVMF) to prove the deployed
        `BOOTX64.EFI` + `limine.conf` path works too.
-  D. Phase 3 step-based TUI install (`--tui`) driven over the serial console:
+  D. step-based TUI install (`--tui`) driven over the serial console:
        * branded header + 6-step rail, keyboard-only navigation,
        * live validation error for an empty volume passphrase,
        * Esc back + Tab forward, review summary, default-safe options,
@@ -209,7 +209,7 @@ def run(args) -> int:
     bad_answer = (
         "disk=vd0\nhostname=bad\nadmin_user=admin\nadmin_password=short\n"
     )
-    # Phase 3: no encrypt= key -> encryption defaults ON, so a passphrase is required.
+    # no encrypt= key -> encryption defaults ON, so a passphrase is required.
     enc_default_answer = (
         "disk=vd0\nhostname=encdef\nadmin_user=admin\n"
         "admin_password=Install-Pass-2026\nnetwork=dhcp\nprofiles=base\n"
@@ -231,7 +231,7 @@ def run(args) -> int:
         "esp_mib=96\n"
     )
 
-    # ---- static Phase 3 checks (no QEMU needed) ----
+    # ---- static checks (no QEMU needed) ----
     try:
         src = open(os.path.join(REPO, "src/os/apps/yaminstall.c"), encoding="utf-8").read()
     except OSError:
@@ -345,7 +345,7 @@ def run(args) -> int:
             b_login = wait_text(q, "Login ok:", 20.0, start)
             time.sleep(0.4)
 
-            # ---- Phase 3 console wizard: skip, quit/resume, complete ----
+            # ---- console wizard: skip, quit/resume, complete ----
             since = len(q.snapshot())
             send_line(q, "wizard")
             wait_new(q, "first-run wizard", 10.0, since)

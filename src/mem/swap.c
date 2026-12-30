@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Swap Core (Phase 8 t1)
+ * YamKernel — Swap Core
  * ============================================================================
  * Swap entries live in non-present PTEs: bit 12 marks a swap entry, bit 1
  * selects the backend (0 = zram0, 1 = disk), and bits 13..51 carry the slot

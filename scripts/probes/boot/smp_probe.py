@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 1 verification probes for YamOS:
-  1. smp4_dyn_fd_proc:   -smp 4 runs /bin/dyn-test, /bin/p1-fd-test, /bin/p1-proc-test
-  2. smp8_smp_tlb_gate:  -smp 8 runs /bin/p1-smp-test, /bin/p1-tlb-test, /bin/p1-gate-torture 20 1000
-  3. smp16_scale_gate:   -smp 16 runs /bin/p1-smp-test 2048, /bin/p1-gate-torture 20 1000
+"""End-to-end verification probes for YamOS:
+  1. smp4_dyn_fd_proc:   -smp 4 runs /bin/dyn-test, /bin/test-fd, /bin/test-proc
+  2. smp8_smp_tlb_gate:  -smp 8 runs /bin/test-smp, /bin/test-tlb, /bin/test-sched-stress 20 1000
+  3. smp16_scale_gate:   -smp 16 runs /bin/test-smp 2048, /bin/test-sched-stress 20 1000
 """
 import argparse
 import codecs
@@ -110,6 +110,7 @@ class QemuSession:
                     return False
             if ("for commands." in clean and
                 "Clock probe PASS" in clean and
+                "YAMSTACKD READY" in clean and
                 cpu_banner in clean and
                 (time.monotonic() - last_rx) >= 0.8):
                 return True
@@ -137,8 +138,8 @@ class QemuSession:
         return False, f"{cmd} timed out after {timeout_s}s; output:\n{seg[-1000:]}"
 
 
-def run_phase1_battery(iso: str, disk: str, smp: int, commands: list[tuple[str, str, str, float]]) -> tuple[bool, str]:
-    sock_path = f"/tmp/yamos-p1-smp{smp}.sock"
+def run_smp_battery(iso: str, disk: str, smp: int, commands: list[tuple[str, str, str, float]]) -> tuple[bool, str]:
+    sock_path = f"/tmp/yamos-smp{smp}.sock"
     with QemuSession(iso, disk, sock_path, smp=smp, mem="512M") as qs:
         if not qs.wait_boot(timeout_s=100.0):
             tail = strip_ansi(qs.text)[-1200:]
@@ -156,7 +157,7 @@ def run_phase1_battery(iso: str, disk: str, smp: int, commands: list[tuple[str, 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="YamOS Phase 1 verification probes")
+    ap = argparse.ArgumentParser(description="YamOS SMP and process verification probes")
     ap.add_argument("--iso", default=os.path.join(REPO, "build", "yamkernel.iso"))
     ap.add_argument("--disk", default=os.path.join(REPO, "build", "yamos-fat32.disk"))
     ap.add_argument("--only", choices=("all", "smp4", "smp8", "smp16"), default="all")
@@ -165,17 +166,17 @@ def main() -> int:
     suites = {
         "smp4": (4, [
             ("/bin/dyn-test", "DYN_TEST PASS", "DYN_TEST FAIL", 30.0),
-            ("/bin/p1-fd-test", "P1_FD_TEST PASS", "P1_FD_TEST FAIL", 120.0),
-            ("/bin/p1-proc-test", "P1_PROC_TEST PASS", "P1_PROC_TEST FAIL", 45.0),
+            ("/bin/test-fd", "P1_FD_TEST PASS", "P1_FD_TEST FAIL", 120.0),
+            ("/bin/test-proc", "P1_PROC_TEST PASS", "P1_PROC_TEST FAIL", 45.0),
         ]),
         "smp8": (8, [
-            ("/bin/p1-smp-test 128", "P1_SMP_TEST PASS", "P1_SMP_TEST FAIL", 60.0),
-            ("/bin/p1-tlb-test 100000", "P1_TLB_TEST PASS", "P1_TLB_TEST FAIL", 120.0),
-            ("/bin/p1-gate-torture 20 1000", "P1_GATE_TORTURE PASS", "P1_GATE_TORTURE FAIL", 240.0),
+            ("/bin/test-smp 128", "P1_SMP_TEST PASS", "P1_SMP_TEST FAIL", 60.0),
+            ("/bin/test-tlb 100000", "P1_TLB_TEST PASS", "P1_TLB_TEST FAIL", 120.0),
+            ("/bin/test-sched-stress 20 1000", "P1_GATE_TORTURE PASS", "P1_GATE_TORTURE FAIL", 240.0),
         ]),
         "smp16": (16, [
-            ("/bin/p1-smp-test 2048", "P1_SMP_TEST PASS", "P1_SMP_TEST FAIL", 150.0),
-            ("/bin/p1-gate-torture 20 1000", "P1_GATE_TORTURE PASS", "P1_GATE_TORTURE FAIL", 300.0),
+            ("/bin/test-smp 2048", "P1_SMP_TEST PASS", "P1_SMP_TEST FAIL", 150.0),
+            ("/bin/test-sched-stress 20 1000", "P1_GATE_TORTURE PASS", "P1_GATE_TORTURE FAIL", 300.0),
         ]),
     }
 
@@ -187,7 +188,7 @@ def main() -> int:
         smp, cmds = suites[name]
         print(f"[P1] Running {name} (-smp {smp})...", flush=True)
         t0 = time.monotonic()
-        ok, detail = run_phase1_battery(args.iso, args.disk, smp, cmds)
+        ok, detail = run_smp_battery(args.iso, args.disk, smp, cmds)
         dt = time.monotonic() - t0
         results.append({
             "name": name,
@@ -201,7 +202,7 @@ def main() -> int:
             all_ok = False
 
     write_reports(
-        "verify-p1",
+        "verify-smp",
         results,
         time.monotonic() - suite_t0,
         os.path.join(REPO, "build"),

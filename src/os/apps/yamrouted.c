@@ -1,7 +1,7 @@
 /* ============================================================================
- * YamOS — /bin/yamrouted: Sovereign Dynamic Routing Daemon
+ * YamOS — /bin/yamrouted: Dynamic Routing Daemon
  *
- * Implements real wire-protocol control-plane routing for national backbones:
+ * Implements real wire-protocol control-plane routing for backbone networks:
  *   - BGP-4 (RFC 4271) + MP-BGP IPv6 (RFC 4760) OPEN/UPDATE/KEEPALIVE/NOTIF
  *   - 4-byte ASN & Graceful Restart capabilities + BGP best-path selection
  *   - RPKI ROA validation (VALID / NOT_FOUND / INVALID -> hard-rejected)
@@ -605,7 +605,7 @@ static int run_selftest(void) {
 
 static int run_serve(u32 my_asn, u32 router_id, u32 peer_ip, u32 peer_asn,
                      u32 adv_pfx, u8 adv_plen, u32 vrf_id) {
-    /* Load example RPKI ROAs covering national prefix & reject rogue AS66666 */
+    /* Load example RPKI ROAs covering local prefix & reject rogue AS66666 */
     if (adv_pfx) roa_add4(adv_pfx, adv_plen, adv_plen, my_asn);
     roa_add4(0xCB007100u, 24, 24, 65001u);
 

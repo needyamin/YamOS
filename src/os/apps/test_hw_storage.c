@@ -1,8 +1,8 @@
 /* ============================================================================
- * YamOS Phase 8 Userspace Hardware & Storage Verification Utility
- * (/bin/p8-hw-test)
+ * YamOS Userspace Hardware & Storage Verification Utility
+ * (/bin/test-hw-storage)
  *
- * Exercises the Phase 8 kernel surfaces through capability-gated syscalls:
+ * Exercises the kernel surfaces through capability-gated syscalls:
  *   t1  SYS_SWAP_CTL      zram0 / swap / MGLRU telemetry
  *   t2  SYS_YAMFS_CTL     multi-disk YamFS mirror + RAID-Z pools, degraded
  *                         read after member offline, hot rebuild, pool scrub

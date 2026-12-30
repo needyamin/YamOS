@@ -108,7 +108,7 @@ done_name:
     g_dns_done = true;
 }
 
-/* Phase 5 fuzz harness entry point: run the DNS response parser over an
+/* fuzz harness entry point: run the DNS response parser over an
  * untrusted packet without leaking resolver state between corpus entries. */
 int dns_fuzz_packet(const void *data, usize len) {
     if (!data || len < sizeof(dns_hdr_t)) return -1;

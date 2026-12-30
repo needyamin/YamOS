@@ -243,7 +243,7 @@ static isize devtty_write(const char *path, const void *buf, usize count) {
     return (isize)count;
 }
 
-/* ---- /dev/fb0 (Limine/UEFI GOP linear framebuffer, Phase 4 t5) ----
+/* ---- /dev/fb0 (Limine/UEFI GOP linear framebuffer, t5) ----
  * Bounds-checked byte access into the linear framebuffer. Headless serial
  * boots have no GOP framebuffer and return -ENODEV. */
 static isize devfb_read(const char *p, void *buf, usize count, usize off) {

@@ -87,7 +87,7 @@ make sbom
 # 4. Run focused or full verification gates
 make analyze                # GCC -fanalyzer + inline-asm audit
 make check-contracts        # Version, syscall ABI, manifest, stub, docs & PAL parity gate
-make verify-phase0          # Security foundation, seccomp/cap profiles & default-off invariants
+make verify-sec-baseline          # Security foundation, seccomp/cap profiles & default-off invariants
 make verify-vmware          # vmxnet3, backdoor mock gate, yamguestd, banner/QR & AHCI BIOS/UEFI
 make verify-spid3rweb       # Signed updates, 302/chunked .tar.gz, 404 diagnostic, offline upload & rollback
 make verify-tunnel          # WireGuard, pinned TLS, gateway red-team & seccomp confinement

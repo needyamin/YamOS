@@ -1,4 +1,4 @@
-# YamOS National Observability, SOC Telemetry & Multi-Tenant Governance
+# YamOS Observability, SOC Telemetry & Multi-Tenant Governance
 
 ## 1. Telemetry & Exporters (`/bin/yamobsd` + `/proc/metrics`)
 `src/kernel/metrics.c` expands `/proc/metrics` with live PMM, PSI, RAS/ECC/AER, TCP, YamFilter DDoS scrubber, storage/NVMe SMART, and `kdump` readiness counters while preserving all existing histogram and trace-ring lines.
@@ -19,17 +19,17 @@
   ```
 
 ## 3. Multi-Tenant RBAC & Four-Eyes Governance
-Roles stored in `/etc/yamos/rbac.conf` (`user:role:ministry:agency:cluster:ed25519_pub_hex`):
-- `super_admin` — full national control (default for legacy `root`/`admin` accounts without an RBAC override).
+Roles stored in `/etc/yamos/rbac.conf` (`user:role:org:tenant:cluster:ed25519_pub_hex`):
+- `super_admin` — full global control (default for legacy `root`/`admin` accounts without an RBAC override).
 - `security_auditor` — read-only across all views; every mutating POST returns HTTP `403` (`RBAC_READONLY_DENY`).
-- `regional_operator` — scoped to assigned `agency`/`ministry`; denied global user/RBAC/feature/power routes.
+- `regional_operator` — scoped to assigned `tenant`/`org`; denied global user/RBAC/feature/power routes.
 - `network_admin` — mutating scope restricted to `/api/admin/{net,firewall,exposure,tunnel,reauth}*`.
 - `db_admin` — mutating scope restricted to `/api/admin/{db/,reauth}*`.
 - `app_deployer` — mutating scope restricted to `/api/admin/{apps,sites,updates,reauth}*`.
 
 Cross-agency requests (`?agency=` or JSON `"agency"`) return HTTP `403` (`RBAC_CROSS_AGENCY_DENY`).
 
-High-blast-radius national operations (`fleet.rollout`, `pki.root_ca_rotate`, `cluster.fence_destroy`, `fw.global_flush`, `db.national_drop`, `audit.export_bundle`) require four-eyes approval via:
+High-blast-radius operations (`fleet.rollout`, `pki.root_ca_rotate`, `cluster.fence_destroy`, `fw.global_flush`, `db.global_drop`, `audit.export_bundle`) require four-eyes approval via:
 - `GET /api/admin/governance/approvals`
 - `POST /api/admin/governance/propose`
 - `POST /api/admin/governance/approve` (independent operator + Ed25519 signature over `<id>|<action>|<target>|<payload_sha256>`)

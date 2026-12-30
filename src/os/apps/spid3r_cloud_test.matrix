@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 10 — /bin/spid3r-p10-test: Spid3r AOT Cloud Ops Integration Probe
+// YamOS — /bin/spid3r-cloud-test: Spid3r AOT Cloud Ops Integration Probe
 // ============================================================================
 import "yamos";
 

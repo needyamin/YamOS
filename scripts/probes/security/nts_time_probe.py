@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 0 Gate — Native NTS (RFC 8915 + RFC 5297 AES-SIV-CMAC-256) Time Sync Probe.
+"""YamOS Gate — Native NTS (RFC 8915 + RFC 5297 AES-SIV-CMAC-256) Time Sync Probe.
 
 Starts an ephemeral CA + real TLS 1.3 NTS-KE TCP server (ALPN `ntske/1`) and a
 real RFC 5297 AEAD_AES_SIV_CMAC_256 NTPv4 UDP Stratum-1 server on localhost,

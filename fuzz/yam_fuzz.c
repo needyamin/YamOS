@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 11/Phase 5 — /bin/yam-fuzz: Syscall, Network & Corpus Fuzzer
+ * YamOS //bin/yam-fuzz: Syscall, Network & Corpus Fuzzer
  * Exercises invalid pointers, boundary FDs, overflowing sizes, malformed
  * datagrams, socket reset storms, and PMM/FD leak invariance, plus corpus-
  * backed harnesses for path/symlink traversal, YamFS B+tree/superblock
@@ -285,7 +285,7 @@ int main(int argc, char **argv) {
         int tcp = 0, dns = 0, dhcp = 0;
         int net_total = fuzz_run_net_parsers(&tcp, &dns, &dhcp);
         int yfw = fuzz_run_yfw();
-        /* Phase 4 extended corpus harnesses: IPC, TLS records, BGP-4, WireGuard, PQC blobs */
+        /* extended corpus harnesses: IPC, TLS records, BGP-4, WireGuard, PQC blobs */
         int ipc_n = 0, tls_n = 0, bgp_n = 0, wg_n = 0, pqc_n = 0;
         for (usize i = 0; i < fuzz_corpus_ipc_msgs_count; i++) {
             const fuzz_blob_t *b = &fuzz_corpus_ipc_msgs[i];

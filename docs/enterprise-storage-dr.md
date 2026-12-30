@@ -1,6 +1,6 @@
-# Enterprise Storage, Active-Active Clustering & National Disaster Recovery
+# Enterprise Storage, Active-Active Clustering & Disaster Recovery
 
-This document specifies YamOS Phase 5's sovereign storage, Raft consensus HA,
+This document specifies YamOS storage, Raft consensus HA,
 STONITH fencing, and 3-datacenter Disaster Recovery architecture. Engine
 internals for `YSBASE` remain strictly in the `YSBASE` repository; `YamOS`
 handles OS-level storage, replication, quorum fencing, encrypted PITR archiving,
@@ -8,13 +8,13 @@ and automated failover/recovery orchestration via native pgwire (`:5432`).
 
 Configuration baseline: [dr-topology-3dc.conf](../configs/dr-topology-3dc.conf).
 
-## 1. 3-Datacenter National Reference Topology
+## 1. 3-Datacenter Reference Topology
 
 | Site | Role | Region / AZ | Raft Voters | RTT / Distance | Replication | Target RPO | Target RTO |
 | --- | --- | --- | ---: | --- | --- | ---: | ---: |
-| **DC-1** | Primary (Active) | `dhaka-central` / `az-1` | 2 | Local | — | — | — |
-| **DC-2** | Metro Sync Standby | `dhaka-north` / `az-2` | 2 | `< 5 ms` RTT | Synchronous encrypted | **0 s** | **<= 15 s** |
-| **DC-3** | Geo-DR Standby | `chattogram-dr` / `az-3` | 1 | `> 300 km` (`<= 25 ms` RTT) | Async encrypted (`YAMSEND1` + `YAMPITR1`) | **<= 5 s** | **<= 60 s** |
+| **DC-1** | Primary (Active) | `region-a-central` / `az-1` | 2 | Local | — | — | — |
+| **DC-2** | Metro Sync Standby | `region-a-north` / `az-2` | 2 | `< 5 ms` RTT | Synchronous encrypted | **0 s** | **<= 15 s** |
+| **DC-3** | Geo-DR Standby | `region-b-dr` / `az-3` | 1 | `> 300 km` (`<= 25 ms` RTT) | Async encrypted (`YAMSEND1` + `YAMPITR1`) | **<= 5 s** | **<= 60 s** |
 
 Total quorum: **5 voters** (quorum = 3). Loss of any single rack, AZ, or node
 keeps a live majority quorum with automatic leader election (`< 2s`).
@@ -36,7 +36,7 @@ keeps a live majority quorum with automatic leader election (`< 2s`).
   degraded operation. Armed hot spares (`yamfsctl pool-spare <vol> <dev>`)
   automatically rebuild failed slots online when a member goes offline.
 - **Per-Agency Quotas:** `yamfsctl quota-set <vol> <prefix> <limit> [reserve]`
-  isolates ministries/tenants on shared pools, rejecting over-quota writes with
+  isolates tenants on shared pools, rejecting over-quota writes with
   `-ENOSPC`.
 - **Online `fsck` & WORM Snapshots:** `yamfsctl fsck <vol>` checks superblock
   CRC, B+tree extents, and allocation bitmap consistency online.
@@ -74,7 +74,7 @@ sequence + length):
   2. Kernel block Persistent Reservation preemption (`YAMFS_CTL_FENCE_RESERVE` /
      `block_pr_reserve`), rejecting stale writes from fenced keys with `-EPERM`.
 
-## 5. Sovereign `YSBASE` HA & Encrypted PITR (`/bin/yamdbctl`)
+## 5. `YSBASE` HA & Encrypted PITR (`/bin/yamdbctl`)
 
 - `yamdbctl ha status --db <db>` — inspects role, epoch, fence state, and SHA-256.
 - `yamdbctl ha sync-replicate --db <src> --dst-db <dst> [--dst-host H --dst-port P] --mode sync|async --epoch <E>` — consistent pgwire dump/apply + canonical SHA-256 parity check.
@@ -103,7 +103,7 @@ sequence + length):
 4. Restore latest immutable encrypted PITR vault archive and verify digest:
    `yamdbctl pitr restore-verify --vault /var/lib/yamos/pitr --archive <file> --target-db <db> --key-file <kf>`.
 5. Apply latest encrypted `yamfsctl recv` stream for application files.
-6. Confirm measured `RPO <= 5s`, `RTO <= 60s`, and cut over national traffic.
+6. Confirm measured `RPO <= 5s`, `RTO <= 60s`, and cut over enterprise traffic.
 
 ### 6.3 Disk Failure & Silent Bit-Rot Recovery
 1. Inspect `/proc/yamfs_pools` and `yamfsctl pool-info /mnt/pool`.

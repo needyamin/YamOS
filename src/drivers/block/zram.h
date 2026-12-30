@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — zram0 compressed RAM swap device (Phase 8 t1)
+ * YamKernel — zram0 compressed RAM swap device
  * Integer-only LZ4-lite compressor (no floating point / SSE) backed by a
  * fixed slot table. Exposed both as a page-granular swap backend and as a
  * block device (sector_size=512, 8 sectors per 4096-byte page).

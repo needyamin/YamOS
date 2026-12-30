@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Physical Memory Manager (Sparse 2 MiB vmemmap + Buddy + PCP)
- * Phase 4: Up to 64 TiB physical RAM (4-level vmemmap), order-0..11 binary
+ * Up to 64 TiB physical RAM (4-level vmemmap), order-0..11 binary
  *          buddy allocator, lockless per-CPU page-frame caches (PCP).
  * ============================================================================ */
 
@@ -68,7 +68,7 @@ typedef struct {
 #define PAGE_FLAG_REFERENCED (1u << 9)  /* Second-chance access bit */
 #define PAGE_FLAG_WRITEBACK  (1u << 10) /* Dirty writeback in progress */
 #define PAGE_FLAG_HWPOISON   (1u << 11) /* Hardware ECC/MCE poisoned page — never allocate */
-/* Phase 8 t1: MGLRU generation (0 = youngest .. 3 = oldest) in flags bits 16-19 */
+/* MGLRU generation (0 = youngest .. 3 = oldest) in flags bits 16-19 */
 #define PAGE_GEN_SHIFT       16
 #define PAGE_GEN_MASK        (0xFu << PAGE_GEN_SHIFT)
 #define MGLRU_NR_GENS        4
@@ -151,7 +151,7 @@ void pmm_free_pages(u64 phys_addr, u64 count);
 /* Zone-aware and order-aware allocation */
 u64  pmm_alloc_page_zone(mem_zone_type_t zone);
 u64  pmm_alloc_pages_zone(u64 count, mem_zone_type_t zone);
-/* Phase 9 t6: NUMA node-local allocation + self-test */
+/* NUMA node-local allocation + self-test */
 u64  pmm_alloc_page_numa(u32 node, u64 *out_node);
 int  pmm_numa_selftest(u64 *out_pages, u64 *out_ok);
 u64  pmm_alloc_order(u8 order, mem_zone_type_t zone, bool zone_strict);
@@ -191,7 +191,7 @@ void pmm_drain_all_pcp(void);
 bool pmm_sparse_register_test_region(u64 phys_base, u64 size, bool usable);
 void pmm_sparse_unregister_test_region(u64 phys_base, u64 size);
 
-/* Phase 1 RAS: bad-page offlining (hard = UE/HWPOISON, soft = CE threshold) */
+/* RAS: bad-page offlining (hard = UE/HWPOISON, soft = CE threshold) */
 int  pmm_offline_page(u64 phys_addr, bool hard);
 u64  pmm_poisoned_page_count(void);
 

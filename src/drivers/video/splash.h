@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Branded boot splash (Phase 2, p2-5)
+ * YamKernel — Branded boot splash
  *
  * Framebuffer-only boot splash with the YamOS mark and three progress stages
  * (kernel -> init -> services ready). Serial output is untouched, and on

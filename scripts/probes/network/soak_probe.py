@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS 24h+ mixed-workload soak runner & leak/latency drift reporter (Phase 10 t3).
+"""YamOS 24h+ mixed-workload soak runner & leak/latency drift reporter .
 
 Boots YamOS in QEMU, runs `/bin/cloud-soak --duration <N>` and analyses the
 periodic `SOAK_SNAP` snapshots emitted by the guest for RSS, slab, open-file

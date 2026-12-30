@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase N7 acceptance probe: legacy migration, isolation, orphan center,
+"""acceptance probe: legacy migration, isolation, orphan center,
 recovery archive hardening, scale/pagination, concurrency and hard-poweroff
 crash convergence.
 

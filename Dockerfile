@@ -1,6 +1,6 @@
 # ============================================================================
 # YamOS CI build container — compiles the kernel/ISO and runs the verify gates
-# including live OVMF UEFI Secure Boot and swtpm TPM 2.0 probes (Phase 7).
+# including live OVMF UEFI Secure Boot and swtpm TPM 2.0 probes .
 # ============================================================================
 FROM ubuntu:24.04
 

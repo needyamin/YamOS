@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Networking Stack Framework (Phase 7)
+ * YamKernel — Networking Stack Framework
  * Multi-interface registry, loopback (lo), LPM IPv4 routing, netns,
  * L2 software bridges with MAC FDB, container veth pairs, NAPI & Toeplitz RSS.
  * ============================================================================ */
@@ -42,7 +42,7 @@ typedef struct {
     u8   support;          /* 0 = datapath, 1 = identify baseline */
 } nic_driver_t;
 
-/* Phase 10 t4: probe order and HCL catalog.  Order matters: the first driver
+/* probe order and HCL catalog. Order matters: the first driver
  * that matches a present PCI device binds.  Server NIC families (igb 1GbE,
  * ixgbe 10GbE, ice 25/100GbE) are appended after the existing drivers. */
 static const nic_driver_t g_nics[] = {
@@ -834,7 +834,7 @@ void net_if_tx(net_if_t *nif, u16 qid, const void *buf, usize len) {
     }
 }
 
-/* ---- Phase 9 t2: IEEE 802.1Q VLAN virtual interfaces ---- */
+/* ---- IEEE 802.1Q VLAN virtual interfaces ---- */
 
 static u64 g_vlan_tagged_tx = 0;
 static u64 g_vlan_stripped_rx = 0;
@@ -1068,7 +1068,7 @@ void net_receive_if(net_if_t *nif, const void *buf, usize len) {
         }
     }
 
-    /* Phase 9 t2: 802.1Q tag strip + VLAN sub-interface dispatch */
+    /* 802.1Q tag strip + VLAN sub-interface dispatch */
     if (type == ETH_TYPE_VLAN) {
         if (payload_len < VLAN_HLEN + 2u) {
             g_vlan_unknown_drops++;

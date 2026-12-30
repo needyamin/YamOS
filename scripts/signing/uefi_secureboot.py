@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 8 — UEFI Secure Boot Key Hierarchy (PK/KEK/DB + ESL + Authenticode)
+YamOS — UEFI Secure Boot Key Hierarchy (PK/KEK/DB + ESL + Authenticode)
 
 Generates PK, KEK, and DB X.509 certificates + EFI Signature Lists (.esl),
 computes the real PE/COFF Authenticode SHA-256 digest of BOOTX64.EFI, embeds a

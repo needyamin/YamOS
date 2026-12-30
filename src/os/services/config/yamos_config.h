@@ -11,7 +11,7 @@
  *   /etc/yamos/services.conf  name=0|1   (autostart on next boot)
  *   /etc/yamos/net.conf       mode/address/gateway/dns for eth0
  *
- * Phase 2 (P2-T6): Password verification/derivation lives exclusively in the
+ * : Password verification/derivation lives exclusively in the
  * Ring-3 authd service (Argon2id). The kernel-side SHA-256 verifier has been
  * retired; credential operations fail closed when authd is unavailable.
  * ============================================================================ */
@@ -56,7 +56,7 @@ bool yam_account_set(const char *user, const char *password, bool admin);
 bool yam_account_set_ex(const char *user, const char *password, bool admin, bool must_change);
 bool yam_account_set_admin(const char *user, bool admin);
 bool yam_account_set_totp(const char *user, const char *secret_hex);
-/* Phase 3: verify a 6-digit code against a candidate TOTP secret without
+/* verify a 6-digit code against a candidate TOTP secret without
  * persisting it (authd TOTP_VERIFY). Used by TOTP enrollment before TOTP_SET. */
 bool yam_account_totp_verify(const char *user, const char *secret_hex, const char *code);
 bool yam_account_set_sshkey(const char *user, const char *pubkey_hex);

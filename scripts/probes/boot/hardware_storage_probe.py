@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 8 Hardware & Storage Automated QEMU Verification Gate
-(`make verify-p8-hw` / P8-HW-GATE)
+YamOS Hardware & Storage Automated QEMU Verification Gate
+(`make verify-hw` / P8-HW-GATE)
 
 Verifies on a q35 VM with AHCI SATA, xHCI USB (MSC + HID keyboard), extra
 virtio-blk scratch disks, and a host-created ext4 image:
@@ -316,7 +316,7 @@ def run(args) -> int:
                    "AHCI+xHCI banners" if boot_has else "missing AHCI/XHCI boot banner")
 
             out = vm.run_cmd(
-                "run /bin/p8-hw-test --scratch vd1,vd2,vd3,vd4 --ext4 vd5 "
+                "run /bin/test-hw-storage --scratch vd1,vd2,vd3,vd4 --ext4 vd5 "
                 "--ahci ahci0 --usb usb0",
                 wait_marker="P8_HW_TEST ", timeout_s=240.0)
             record("swap_zram_mglru", marker_pass(out, "SWAP"), marker_line(out, "SWAP"))
@@ -338,7 +338,7 @@ def run(args) -> int:
             if mon_ok:
                 mon.cmd("device_del usbmsc0")
             time.sleep(1.0)
-            p1_out = vm.run_cmd("run /bin/p8-hw-test --poll", wait_marker="P8_POLL ",
+            p1_out = vm.run_cmd("run /bin/test-hw-storage --poll", wait_marker="P8_POLL ",
                                 timeout_s=40.0)
             p1 = parse_poll(p1_out)
             removed_ok = (mon_ok and p1.get("xhci_msc") == 0 and
@@ -353,7 +353,7 @@ def run(args) -> int:
                 mon.cmd(f"drive_add 0 if=none,id=usbdisk2,file={usb_img},format=raw")
                 mon.cmd("device_add usb-storage,drive=usbdisk2,id=usbmsc0,bus=xhci.0")
             time.sleep(2.0)
-            p2_out = vm.run_cmd("run /bin/p8-hw-test --poll", wait_marker="P8_POLL ",
+            p2_out = vm.run_cmd("run /bin/test-hw-storage --poll", wait_marker="P8_POLL ",
                                 timeout_s=40.0)
             p2 = parse_poll(p2_out)
             attached_ok = (mon_ok and p2.get("xhci_msc") == 1 and
@@ -397,7 +397,7 @@ def run(args) -> int:
 
 def finish(checks, fail, t0, args) -> int:
     dt = time.monotonic() - t0
-    write_reports("verify-p8-hw", checks, dt, os.path.join(REPO, "build"))
+    write_reports("verify-hw", checks, dt, os.path.join(REPO, "build"))
     total = len(checks)
     print(f"[P8-HW-GATE] RESULT: {total - fail}/{total} passed in {dt:.1f}s")
     if fail:
@@ -408,7 +408,7 @@ def finish(checks, fail, t0, args) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="YamOS Phase 8 hardware/storage gate")
+    ap = argparse.ArgumentParser(description="YamOS hardware and storage gate")
     ap.add_argument("--iso", default="build/yamos.iso")
     ap.add_argument("--disk", default="build/yamos-fat32.disk")
     args = ap.parse_args()

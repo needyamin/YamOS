@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — ACPI Power, Thermal, Battery & Bounded AML Evaluator (Phase 8 t5)
+ * YamKernel — ACPI Power, Thermal, Battery & Bounded AML Evaluator
  * ============================================================================
  * Parses DSDT/SSDT namespace objects (Scope, Device, ThermalZone, Method,
  * Name, OperationRegion, Field) and evaluates a bounded subset of AML used by
@@ -1709,7 +1709,7 @@ static bool aml_parse_tables(void) {
     return g_aml_tables > 0;
 }
 
-/* ---- Phase 1 Datacenter Thermal/Fan Enumeration (PNP0C0B / _FST / _FIF) ---- */
+/* ---- Datacenter Thermal/Fan Enumeration (PNP0C0B / _FST / _FIF) ---- */
 static acpi_fan_t g_acpi_fans[ACPI_MAX_FANS];
 static int g_acpi_fan_count = 0;
 

@@ -1,4 +1,4 @@
-# First-run experience (YamOS 1.1, Phase 3)
+# First-run experience (YamOS 1.1, )
 
 The path from "insert ISO" to "I'm in the dashboard" is three surfaces sharing
 one state file:
@@ -56,7 +56,7 @@ The installer persists:
 
 `services.conf` is written explicitly for every switchable service and never
 contains `spid3rwebd` or `yamtunnel`; a fresh install therefore adds no inbound
-port. `spid3rwebd` (Phase 4) and `yamtunnel` (Phase 5) start only when the admin
+port. `spid3rwebd` and `yamtunnel` start only when the admin
 enables them.
 
 ### Encryption on by default
@@ -178,11 +178,11 @@ Timezone is stored as a preference; the kernel RTC remains UTC.
   config-only setup, tunnel default-off/opt-in, connector walkthrough
   (`listen=0`), dismiss/reopen, all steps complete, no new listeners/services,
   and UI/token/a11y parity.
-- `make verify-phase0` — static security invariants (unchanged, still green).
+- `make verify-sec-baseline` — static security invariants (unchanged, still green).
 
 ## 6. Known limits
 
 - Boot-time volume unlock reads the serial console only (pre-scheduler).
 - Console `login` does not prompt for a TOTP code; `/admin` login does.
 - Spid3rWeb, tunnel and connector opt-ins are persisted configuration only
-  until their Phase 4/5 daemons land.
+  until their /5 daemons land.

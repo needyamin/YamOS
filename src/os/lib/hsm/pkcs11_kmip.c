@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security HSM Layer — RFC 7512 PKCS#11 v2.40 & KMIP 1.4 TTLV
+ * YamOS HSM Client Layer — RFC 7512 PKCS#11 v2.40 & KMIP 1.4 TTLV
  * Private key material stays strictly inside the HSM token slot; any attempt
  * to extract raw private key bytes returns CKR_KEY_UNEXTRACTABLE.
  * ============================================================================ */
@@ -62,8 +62,8 @@ CK_RV yam_C_Initialize(void) {
 CK_RV yam_C_GetTokenInfo(ck_token_info_t *info) {
     if (!info || !g_p11_inited) return CKR_ARGUMENTS_BAD;
     memset(info, 0, sizeof(*info));
-    memcpy(info->label, "YamOS-National-HSM", 18);
-    memcpy(info->manufacturer, "YamOS-Sovereign", 15);
+    memcpy(info->label, "YamOS-Enterprise-HSM", 18);
+    memcpy(info->manufacturer, "YamOS-Security", 15);
     info->flags = 0x0000040Du; /* TOKEN_INITIALIZED | LOGIN_REQUIRED | RNG */
     info->session_count = g_p11_sessions;
     return CKR_OK;
@@ -215,8 +215,8 @@ int kmip_decode_request(const uint8_t *buf, size_t len,
 
 int hsm_pkcs11_kmip_selftest(void) {
     p11_uri_t uri;
-    if (p11_parse_uri("pkcs11:token=YamOS-National-HSM;object=root-ca;type=private", &uri) != 0) return -1;
-    if (strcmp(uri.token, "YamOS-National-HSM") != 0 || strcmp(uri.object, "root-ca") != 0) return -2;
+    if (p11_parse_uri("pkcs11:token=YamOS-Enterprise-HSM;object=root-ca;type=private", &uri) != 0) return -1;
+    if (strcmp(uri.token, "YamOS-Enterprise-HSM") != 0 || strcmp(uri.object, "root-ca") != 0) return -2;
 
     if (yam_C_Initialize() != CKR_OK) return -3;
     CK_SESSION_HANDLE hs = 0;
@@ -224,7 +224,7 @@ int hsm_pkcs11_kmip_selftest(void) {
     if (yam_C_Login(hs, "so-pin-verified") != CKR_OK) return -5;
     if (yam_C_ExportPrivateKeyAttempt(hs, 1u) != CKR_KEY_UNEXTRACTABLE) return -6;
 
-    static const uint8_t msg[] = "YAM-NATIONAL-ROOT-CA-SIGN-TEST";
+    static const uint8_t msg[] = "YAM-ROOT-CA-SIGN-TEST";
     uint8_t sig[64]; size_t slen = 0;
     if (yam_C_SignInit(hs, 1u) != CKR_OK) return -7;
     if (yam_C_Sign(hs, msg, sizeof(msg) - 1, sig, &slen) != CKR_OK || slen != 64u) return -8;
@@ -238,10 +238,10 @@ int hsm_pkcs11_kmip_selftest(void) {
     if (yam_C_UnwrapKey(hs, kek, wrap, unwrap) == CKR_OK) return -12;
 
     uint8_t ttlv[256];
-    int elen = kmip_encode_request(KMIP_OP_SIGN, "national-ca-key-01", msg, sizeof(msg) - 1, ttlv, sizeof(ttlv));
+    int elen = kmip_encode_request(KMIP_OP_SIGN, "root-ca-key-01", msg, sizeof(msg) - 1, ttlv, sizeof(ttlv));
     if (elen <= 0) return -13;
     uint32_t op = 0; char id[64]; const uint8_t *pl = NULL; size_t plen = 0;
     if (kmip_decode_request(ttlv, (size_t)elen, &op, id, sizeof(id), &pl, &plen) != 0) return -14;
-    if (op != KMIP_OP_SIGN || strcmp(id, "national-ca-key-01") != 0 || plen != sizeof(msg) - 1) return -15;
+    if (op != KMIP_OP_SIGN || strcmp(id, "root-ca-key-01") != 0 || plen != sizeof(msg) - 1) return -15;
     return 0;
 }

@@ -1,4 +1,4 @@
-/* YamKernel — Per-CPU SLUB Magazine Slab Allocator (Phase 4) */
+/* YamKernel — Per-CPU SLUB Magazine Slab Allocator */
 #ifndef _MEM_SLAB_H
 #define _MEM_SLAB_H
 

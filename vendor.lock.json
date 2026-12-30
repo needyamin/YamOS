@@ -39,7 +39,7 @@
       "source_anchor": "src/security/update_verify.c",
       "source_header": "src/security/update_verify.h",
       "source_keyid_macro": "YAM_UPDATE_KEYID_SPID3RWEB",
-      "source_pal": "src/os/lib/pal/yam_pal_p10.c"
+      "source_pal": "src/os/lib/pal/yam_pal_pods.c"
     }
   ],
   "vendors": [

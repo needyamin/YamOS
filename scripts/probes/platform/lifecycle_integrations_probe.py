@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase N6 acceptance probe: cross-entity lifecycle on Updates, Remote, Docker,
+"""acceptance probe: cross-entity lifecycle on Updates, Remote, Docker,
 Proxmox, Logs and Console.
 
 Boots a fresh QEMU guest and verifies:
@@ -585,7 +585,7 @@ def main():
 
         # YamPods: list API + launch via yamctl + link + re-auth gates
         st_pods0, pods0 = get("/api/admin/yampods", timeout=15)
-        st_pe, j_pe = post("/api/admin/yampods/action", {"action": "exec", "name": "n6pod", "cmd": "/bin/spid3r-p10-test"}, timeout=15)
+        st_pe, j_pe = post("/api/admin/yampods/action", {"action": "exec", "name": "n6pod", "cmd": "/bin/spid3r-cloud-test"}, timeout=15)
         st_pr0, j_pr0 = post("/api/admin/yampods/action", {"action": "remove", "name": "n6pod"}, timeout=15)
         st_launch, j_launch = exec_cmd("yamctl run --name n6pod", timeout=20)
         pod_started = "YAMPOD STARTED" in j_launch.get("output", "") or "YAMPOD RUN" in j_launch.get("output", "")
@@ -597,7 +597,7 @@ def main():
         st_plink, j_plink = post("/api/admin/dependencies/link",
                                  {"src": APP_URN, "dst": pod_urn, "role": "upstream_backend"}, timeout=15)
         st_pexec_ok, j_pexec_ok = post("/api/admin/yampods/action",
-                                       {"action": "exec", "name": "n6pod", "cmd": "/bin/spid3r-p10-test", "password": PW}, timeout=25)
+                                       {"action": "exec", "name": "n6pod", "cmd": "/bin/spid3r-cloud-test", "password": PW}, timeout=25)
         st_plogs, j_plogs = post("/api/admin/yampods/action", {"action": "logs", "name": "n6pod"}, timeout=15)
         st_prm, j_prm = post("/api/admin/yampods/action", {"action": "remove", "name": "n6pod", "password": PW}, timeout=20)
         st_pods2, pods2 = get("/api/admin/yampods", timeout=15)

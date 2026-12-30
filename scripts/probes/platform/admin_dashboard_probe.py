@@ -17,13 +17,13 @@ account exist on a scratch copy of the disk, and verifies:
  11. Hostname update + service restart (cron)
  12. POST /api/admin/exec (ver & spid3r-hello)
  13. Zero PANIC, EXCEPTION, or [LOCKDEP] diagnostics in serial output
- 14. Phase 3: onboarding checklist API, wizard skip/resume, timezone allowlist,
+ 14. onboarding checklist API, wizard skip/resume, timezone allowlist,
      hostname step, TOTP enroll + password change + TOTP login, Spid3rWeb
      config-only setup, tunnel default-off/opt-in, Docker/Proxmox walkthrough,
      dismiss/reopen, no new listeners/services (default-off guarantee)
- 15. Phase 3: /admin/onboarding SPA route, onboarding UI, a11y + brand token
+ 15. /admin/onboarding SPA route, onboarding UI, a11y + brand token
      parity with assets/branding/tokens.css
- 16. Phase 6: Update Center page/API (history, latest manifest, channel,
+ 16. Update Center page/API (history, latest manifest, channel,
      auto-update toggle, CSRF), Remote Access page/API (peers, enrollment
      token + inline QR SVG, kill-switch, connectors, audit feed), Docker and
      Proxmox read-only views over a real AF_UNIX mock daemon and pinned HTTPS
@@ -1065,7 +1065,7 @@ def main():
         serial_cmd("/bin/yamdbctl db drop mig_n1_rest --engine ysbase", '"dropped":"mig_n1_rest"')
         http_req(http_port, "POST", "/api/admin/fs/delete", {"path": "/tmp/n1mig/backup.sql"}, cookie=cookie, csrf=csrf)
 
-        # ---- Phase 6: Update Center, Remote Access, Docker/Proxmox views, design system ----
+        # ---- Update Center, Remote Access, Docker/Proxmox views, design system ----
         try:
             tokens_css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
                                            "assets/branding/tokens.css"), encoding="utf-8").read()
@@ -1293,7 +1293,7 @@ def main():
         check("design_system_tokens_responsive_no_cdn", ds_ok,
               f"tokens={all(t in tokens_css for t in ds_tokens)} cdn_free={ds_ok}")
 
-        # Secret hygiene across Phase 6 JSON/HTML/audit responses
+        # Secret hygiene across JSON/HTML/audit responses
         secret_leaks = []
         if tok and tok in audit_txt:
             secret_leaks.append("enroll_token_in_audit")
@@ -1304,7 +1304,7 @@ def main():
         check("phase6_no_secret_in_html_or_json", not secret_leaks,
               "leaks=" + ",".join(secret_leaks) if secret_leaks else "masked/redacted everywhere")
 
-        # ---- Phase 3: onboarding checklist, wizard, default-off guarantees ----
+        # ---- onboarding checklist, wizard, default-off guarantees ----
         def listener_ports():
             _, _, nraw = http_req(http_port, "GET", "/api/admin/net", cookie=cookie)
             socks = json.loads(nraw).get("sockets", []) if nraw.strip().startswith("{") else []

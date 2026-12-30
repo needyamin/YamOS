@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5 gate (`make verify-storage-ha`):
+"""gate (`make verify-storage-ha`):
   - Boots YamOS QEMU with OS disk `vd0` + 5 raw VirtIO-blk disks:
     `vd1..vd4` form a 4-disk RAID-Z2 pool (GF(256) P+Q), `vd5` is hot spare.
   - Verifies:

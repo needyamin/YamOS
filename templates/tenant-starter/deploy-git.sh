@@ -2,7 +2,7 @@
 # Audited direct Git-pull deployment (zero .json manifests required).
 # Usage: deploy-git.sh <site> <repo_url> <branch> <allowed_signers>
 set -eu
-SITE="${1:-citizen-portal}"
+SITE="${1:-web-portal}"
 REPO="${2:?repo URL required}"
 BRANCH="${3:-main}"
 SIGNERS="${4:-/etc/yamos/git-allowed-signers}"

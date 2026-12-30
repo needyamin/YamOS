@@ -1,4 +1,4 @@
-# YamOS 1.1 Phase 4 — Spid3rWeb update service (default-off until admin enable)
+# YamOS — Spid3rWeb update service (default-off until admin enable)
 # Restart backoff + yamd crash-loop quarantine (5 rapid failures).
 name = "spid3rweb.service"
 type = "service"

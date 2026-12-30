@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 5 verification probes for YamOS:
+"""End-to-end verification probes for YamOS:
   1. p5_madvise_reclaim: SYS_MADVISE (MADV_FREE O(1) zero-#PF reuse + pressure reclaim,
                          MADV_DONTNEED >95% immediate RSS release, HUGEPAGE/WILLNEED).
   2. p5_spid3r_yamgc3:   Spid3r runtime on YamOS (/usr/bin/spid3r): Zero-GC IoBuf + ArenaSlice
@@ -150,7 +150,7 @@ class QemuSession:
 
     def exec_captured(self, target_and_args: str, timeout_s: float = 90.0):
         ok, delta = self.run_cmd(
-            f"/bin/p3-exec {target_and_args}",
+            f"/bin/test-exec-elf {target_and_args}",
             ("P3_EXEC_BEGIN", "P3_EXEC_END"),
             timeout_s=timeout_s,
         )
@@ -228,7 +228,7 @@ print("P5_SPID3R PASS iobuf_gc_delta=0 card_marks=" + string(st2["total_card_mar
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default=os.path.join(REPO, "build/yamos.iso"))
-    ap.add_argument("--disk", default=os.path.join(REPO, "build/p3-toolchain.disk"))
+    ap.add_argument("--disk", default=os.path.join(REPO, "build/toolchain.disk"))
     ap.add_argument("--mem", default="1024M")
     ap.add_argument("--smp", type=int, default=4)
     args = ap.parse_args()
@@ -257,7 +257,7 @@ def main():
         # 1. P5-1: SYS_MADVISE
         print("[P5-STEP] 1/6 p5_madvise_reclaim...", flush=True)
         tc = time.monotonic()
-        ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --madvise", timeout_s=45.0)
+        ok, code, out, err, delta = q.exec_captured("/bin/test-overload --madvise", timeout_s=45.0)
         combined = out + "\n" + delta
         line = next((ln.strip() for ln in combined.splitlines() if "P5_MADVISE " in ln), "")
         passed = ok and code == 0 and "P5_MADVISE PASS" in combined
@@ -271,7 +271,7 @@ def main():
         # 2. P5-5: Kernel YAM_NODE_MEMORY pressure
         print("[P5-STEP] 2/6 p5_kernel_pressure...", flush=True)
         tc = time.monotonic()
-        ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --pressure", timeout_s=45.0)
+        ok, code, out, err, delta = q.exec_captured("/bin/test-overload --pressure", timeout_s=45.0)
         combined = out + "\n" + delta
         line = next((ln.strip() for ln in combined.splitlines() if "P5_PRESSURE " in ln), "")
         passed = ok and code == 0 and "P5_PRESSURE PASS" in combined
@@ -285,7 +285,7 @@ def main():
         # 3. P5-6: Cgroup v2 quotas + PSI + OOM Reaper Isolation
         print("[P5-STEP] 3/6 p5_cgroup_psi_oom...", flush=True)
         tc = time.monotonic()
-        ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --cgroup-psi", timeout_s=60.0)
+        ok, code, out, err, delta = q.exec_captured("/bin/test-overload --cgroup-psi", timeout_s=60.0)
         combined = out + "\n" + delta
         line = next((ln.strip() for ln in combined.splitlines() if "P5_CGROUP " in ln), "")
         passed = ok and code == 0 and "P5_CGROUP PASS" in combined
@@ -296,10 +296,10 @@ def main():
         print(f"[P5-STEP] 3/6 done: passed={passed} ({time.monotonic()-tc:.1f}s) {line}", flush=True)
         cases_out.append({"name": "p5_cgroup_psi_oom", "passed": passed, "duration_s": round(time.monotonic() - tc, 2), "message": line or f"code={code}"})
 
-        # 3b. Phase 3 t5: Uniform cgroup v2 + RLIMIT enforcement across fork/mmap/brk/FD
+        # 3b. Uniform cgroup v2 + RLIMIT enforcement across fork/mmap/brk/FD
         print("[P5-STEP] 3b/6 p5_limits_uniform...", flush=True)
         tc = time.monotonic()
-        ok, code, out, err, delta = q.exec_captured("/bin/p5-overload-test --limits", timeout_s=60.0)
+        ok, code, out, err, delta = q.exec_captured("/bin/test-overload --limits", timeout_s=60.0)
         combined = out + "\n" + delta
         line = next((ln.strip() for ln in combined.splitlines() if "P5_LIMITS " in ln), "")
         passed = ok and code == 0 and "P5_LIMITS PASS" in combined
@@ -313,7 +313,7 @@ def main():
         # 4. P5-2..P5-5: Spid3r runtime YamGC 3.0 + Zero-GC IoBuf/ArenaSlice (AOT & VM) on YamOS
         print("[P5-STEP] 4/6 p5_spid3r_yamgc3...", flush=True)
         tc = time.monotonic()
-        ok_aot, code_aot, out_aot, err_aot, d_aot = q.exec_captured("/bin/spid3r-p5-test", timeout_s=60.0)
+        ok_aot, code_aot, out_aot, err_aot, d_aot = q.exec_captured("/bin/spid3r-mem-test", timeout_s=60.0)
         ok_vm, code_vm, out_vm, err_vm, d_vm = q.exec_captured("/usr/bin/spid3r run /usr/share/spid3r/p3/p5_yamgc3.matrix", timeout_s=90.0)
         c_aot = out_aot + "\n" + d_aot
         c_vm = out_vm + "\n" + d_vm

@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Physical Memory Manager (Sparse 2 MiB vmemmap + Buddy + PCP)
- * Phase 4:
+ *
  *   - Sparse 2 MiB-mapped vmemmap supporting up to 64 TiB physical RAM (4-level)
  *   - Order-0..order-11 (4 KiB .. 8 MiB) per-zone binary buddy allocator
  *   - Lockless Per-CPU Page-Frame Caches (PCP) for order-0 and order-2 fast path
@@ -737,7 +737,7 @@ static u64 pmm_alloc_order_from_zone(mem_zone_type_t z, u8 order) {
 
 extern u32 acpi_numa_node_for_phys(u64 phys);
 
-/* Phase 9 t6: allocate an order-0 page whose SRAT range belongs to `node`. */
+/* allocate an order-0 page whose SRAT range belongs to `node`. */
 static page_t *buddy_alloc_node_order0_locked(mem_zone_type_t z, u32 node) {
     for (u8 cur = 0; cur <= BUDDY_MAX_ORDER; cur++) {
         page_t *pg = free_areas[z][cur].head;

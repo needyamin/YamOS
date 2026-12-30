@@ -6,7 +6,7 @@
 | --- | --- |
 | `tokens.css` | Colour, spacing, typography, focus-ring and design-system (`--ds-*`) tokens shared by the `/admin` dashboard and docs. `admin_ui.html` is self-contained and embeds the same declarations; `scripts/probes/platform/admin_dashboard_probe.py` checks parity. |
 
-## Accessibility contract (Phase 3, first-run UX)
+## Accessibility contract
 
 - **Focus states:** every interactive control shows a visible `:focus-visible`
   ring (`--focus-ring`). The ring is never removed for keyboard users.
@@ -20,10 +20,10 @@
   (labels/badges accompany colour).
 - **Default-off safety:** first-run opt-ins (Spid3rWeb, remote tunnel,
   Docker/Proxmox walkthrough) write configuration only. No new listener or
-  service is started until the corresponding Phase 4/5 daemon is explicitly
+  service is started until the corresponding /5 daemon is explicitly
   enabled by an administrator.
 
-## Design system (Phase 6)
+## Design system
 
 The dashboard uses shared `--ds-*` tokens (`--ds-card-bg`, `--ds-card-border`,
 `--ds-table-head`, `--ds-table-hover`, `--ds-form-bg`, `--ds-form-border`,

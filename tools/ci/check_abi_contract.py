@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 8 — 5-Year Standard / 10-Year National LTS ABI Stability Checker.
+"""YamOS 5-Year Standard / 10-Year LTS ABI Stability Checker.
 
 Locks and enforces append-only ABI compatibility across:
   - Kernel syscall numbers & names (`src/kernel/api/syscall.h`)
@@ -63,7 +63,7 @@ def build_snapshot() -> dict:
     return {
         "schema": "yamos-abi-lts-v1",
         "standard_support_years": 5,
-        "national_lts_support_years": 10,
+        "lts_support_years": 10,
         "policy": "append-only; existing syscall numbers and exported symbols MUST NOT be removed or renumbered",
         "syscalls": parse_syscalls(sc_h),
         "libraries": {

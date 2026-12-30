@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — telnetd: the stage A remote console (Phase 7)
+ * YamOS — telnetd: the stage A remote console
  *
  * Listens on TCP 2323 and bridges the connection to the single console session
  * through the remote_console rings. Plain text, no PTY, no per-connection

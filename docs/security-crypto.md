@@ -1,6 +1,6 @@
-# National-Security Crypto Core, PKI, PQC & Hardware Trust
+# Cryptographic Core, PKI, PQC & Hardware Trust
 
-This document summarizes YamOS's sovereign hardware-rooted trust, post-quantum cryptography (PQC), mandatory access control (MAC), cryptographic storage lifecycle, audit immutability, hardware control-flow hardening, and sanitizer/fuzzing architecture.
+This document summarizes YamOS's hardware-rooted trust, post-quantum cryptography (PQC), mandatory access control (MAC), cryptographic storage lifecycle, audit immutability, hardware control-flow hardening, and sanitizer/fuzzing architecture.
 
 ## 1. Post-Quantum Cryptography (FIPS 202 / 203 / 204)
 - **FIPS 202 (`src/crypto/pqc_fips202.{h,c}`):** Pure-integer Keccak-f[1600] sponge implementing SHA3-256, SHA3-512, SHAKE128, and SHAKE256, verified against official NIST empty-message KAT vectors.
@@ -13,7 +13,7 @@ This document summarizes YamOS's sovereign hardware-rooted trust, post-quantum c
 - **3-of-5 Quorum Ceremony (`scripts/signing/hsm_quorum_ceremony.py`):** GF(256) Shamir secret sharing + 3 distinct officer Ed25519 approval signatures, ephemeral signing key derivation (never written to disk), dual Ed25519 + ML-DSA-65 release signature via `build/host/pqc_sign_tool`, and SHA-256 hash-chained audit transcript.
 
 ## 3. YamGraph MAC Engine (`src/nexus/mac.{h,c}`)
-- Bell-LaPadula confidentiality (`No Read Up` / `No Write Down` + 64-bit ministry category isolation) and Biba integrity (`No Read Down` / `No Write Up`).
+- Bell-LaPadula confidentiality (`No Read Up` / `No Write Down` + 64-bit compartment category isolation) and Biba integrity (`No Read Down` / `No Write Up`).
 - Enforcing, audit-only, and off modes; Ed25519-signed versioned policy bundles (`YMCPOL01`) with anti-downgrade and tamper rejection; exposed at `/proc/mac_policy` and `SYS_CAP_CTL` (`10..15`).
 
 ## 4. Enterprise Cryptographic Storage & TPM 2.0 Extended Attestation

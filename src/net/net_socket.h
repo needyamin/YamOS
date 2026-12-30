@@ -31,7 +31,7 @@
 #define TCP_CONGESTION 13
 #define TCP_CC_INFO   0x1001   /* YamOS: per-socket congestion-control telemetry */
 
-/* Congestion-control algorithm identifiers (Phase 9 t4) */
+/* Congestion-control algorithm identifiers */
 #define TCP_CC_CUBIC  0
 #define TCP_CC_BBR2   1
 #define TCP_CC_COUNT  2
@@ -84,7 +84,7 @@ typedef struct {
     u8       sin_zero[8];
 } sockaddr_in_t;
 
-/* IPv6 address structure (Phase 9 t1) */
+/* IPv6 address structure */
 typedef struct {
     u16 sin6_family;   /* AF_INET6 */
     u16 sin6_port;     /* Network byte order */

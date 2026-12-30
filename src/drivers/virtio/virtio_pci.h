@@ -8,7 +8,7 @@
  *
  * This is the LEGACY interface: IO BAR0, port I/O, PFN-based queue setup, and a
  * device-specific config block at offset 0x14. A modern (virtio 1.x) device
- * uses the PCI capability list and MMIO instead — see plan2 Phase 4. Do not add
+ * uses the PCI capability list and MMIO instead — see plan2 . Do not add
  * modern support by growing this header; it is a different transport.
  * ============================================================================ */
 #ifndef YAM_DRIVERS_VIRTIO_PCI_H

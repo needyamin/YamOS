@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — NIST FIPS 202 (SHA-3 / SHAKE)
+ * YamOS Cryptographic Core — NIST FIPS 202 (SHA-3 / SHAKE)
  * Dual-mode pure-integer C11 (Ring-0 kernel + Ring-3/host).
  * ============================================================================ */
 #ifndef _CRYPTO_PQC_FIPS202_H

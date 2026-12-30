@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — POSIX spawn (User-Space libc, Phase 6 t3)
+ * YamKernel — POSIX spawn (User-Space libc, t3)
  * ============================================================================ */
 #ifndef _LIBC_SPAWN_H
 #define _LIBC_SPAWN_H

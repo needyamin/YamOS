@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end Phase 6 Cloud Storage & Crash-Safe YamFS verification probes:
+"""End-to-end Cloud Storage & Crash-Safe YamFS verification probes:
   1. p6_pcie_ecam_msix:
      QEMU `-M q35` with ACPI MCFG ECAM (> 0xFF config space), multi-queue PCIe NVMe,
      VirtIO-SCSI (0x1048), and Modern VirtIO-blk (0x1042) with active MSI-X vectors.
@@ -396,7 +396,7 @@ def run_probes(args) -> int:
                 t1 = time.monotonic()
                 snap_out = q.run_cmd("yamfs snapshot create cli_s0", "yamfs snapshot create cli_s0 PASS")
                 clone_out = q.run_cmd("yamfs snapshot clone cli_s0 cli_c0", "yamfs snapshot clone cli_s0 -> cli_c0")
-                stor_out = q.run_cmd("run /bin/p6-storage-test --full /home", "P6_STORAGE PASS", timeout_s=45.0)
+                stor_out = q.run_cmd("run /bin/test-storage --full /home", "P6_STORAGE PASS", timeout_s=45.0)
                 p4_ok = ("yamfs snapshot create cli_s0 PASS" in snap_out and
                          "PASS" in clone_out and
                          "P6_STORAGE PASS" in stor_out and
@@ -461,7 +461,7 @@ def run_probes(args) -> int:
                         gate_notes.append(f"{dev_label}-c{cyc} boot fail")
                         break
                     start_idx = len(q.text)
-                    q.sock.sendall(f"run /bin/p6-storage-test --crash-writer {target_path}\r".encode())
+                    q.sock.sendall(f"run /bin/test-storage --crash-writer {target_path}\r".encode())
                     if not q.wait_for("P6_CRASH_COMMIT seq=", start_idx=start_idx, timeout_s=30.0):
                         print(f"[P6-DBG] {dev_label}-c{cyc} writer tail:\n{strip_ansi(q.text)[-1000:]}", flush=True)
                         gate_ok = False
@@ -488,7 +488,7 @@ def run_probes(args) -> int:
                     gate_ok = False
                     gate_notes.append(f"{dev_label} recovery boot timeout")
                 else:
-                    ver = q.run_cmd(f"run /bin/p6-storage-test --crash-verify {target_path}",
+                    ver = q.run_cmd(f"run /bin/test-storage --crash-verify {target_path}",
                                     "P6_CRASH_VERIFY", timeout_s=35.0)
                     ok_v = ("P6_CRASH_VERIFY PASS" in ver and "errors=0 rollback=ok" in ver and
                             check_clean_log(strip_ansi(q.text)))

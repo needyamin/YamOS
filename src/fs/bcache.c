@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Unified Block Cache (Phase 4)
+ * YamKernel — Unified Block Cache
  * Backed by the shared radix-tree Page Cache (address_space) and clean
  * LRU page reclaim in src/mem/reclaim.c instead of a fixed 1 MiB array.
  * ============================================================================ */

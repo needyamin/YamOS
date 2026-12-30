@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 1 — Out-of-Band BMC & Redfish Client (/bin/yam-bmc)
+ * YamOS — Out-of-Band BMC & Redfish Client (/bin/yam-bmc)
  *
  * Commands:
  *   yam-bmc ipmi

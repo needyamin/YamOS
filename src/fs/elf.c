@@ -66,10 +66,10 @@ static yam_cap_profile_t elf_profile_for_name(const char *name) {
         strcmp(name, "mtls-admin") == 0 || strcmp(name, "/bin/mtls-admin") == 0) {
         return YAM_PROFILE_NET_WORKER;
     }
-    if (strcmp(name, "p8-hw-test") == 0 || strcmp(name, "/bin/p8-hw-test") == 0) {
+    if (strcmp(name, "test-hw-storage") == 0 || strcmp(name, "/bin/test-hw-storage") == 0) {
         return YAM_PROFILE_HW_PROBE;
     }
-    /* YamOS 1.1 (Phase 0): least-privilege profiles for the new daemons. */
+    /* Least-privilege seccomp/capability profiles for OS daemons. */
     if (strcmp(name, "yamguestd") == 0 || strcmp(name, "/bin/yamguestd") == 0) {
         return YAM_PROFILE_GUEST;
     }
@@ -290,7 +290,7 @@ static const elf64_phdr_t *elf_find_phdr(const elf64_ehdr_t *ehdr, const u8 *bas
   return NULL;
 }
 
-/* P6-t5: detect standard Linux x86_64 binaries via ELFOSABI_LINUX (3) or a
+/* detect standard Linux x86_64 binaries via ELFOSABI_LINUX (3) or a
  * PT_NOTE .note.ABI-tag (NT_GNU_ABI_TAG, name "GNU\0", os == 0 ELF_OSABI_LINUX).
  * YamOS native binaries carry e_osabi == 0 and no GNU ABI tag, so they stay on
  * the native personality. */

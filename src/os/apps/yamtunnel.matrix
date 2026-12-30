@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS 1.1 Phase 5 — /bin/yamtunnel: YamTunnel (WireGuard + filtered gateway)
+// YamOS — /bin/yamtunnel: YamTunnel (WireGuard + filtered gateway)
 //
 // Default-off: never started by boot, never listens on the physical NIC.
 //   * WireGuard wg0 driven through SYS_NET_CTL (outbound-only client by default:
@@ -979,7 +979,7 @@ fn host_update(hid: string, allow_ctrl_s: string, new_name: string, new_ep: stri
     return res;
 }
 
-/* ---------------- Phase N3: published site exposure routes ---------------- */
+/* ---------------- published site exposure routes ---------------- */
 
 fn route_host_ok(h: string) -> bool {
     if h == "" || h.len() > 253 { return false; }

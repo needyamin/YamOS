@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 10 — /bin/ypkg3: Unified Package Manager (SAT Solver + Ed25519)
+// YamOS — /bin/ypkg3: Unified Package Manager (SAT Solver + Ed25519)
 // & Atomic YamFS A/B Boot Environment Manager
 // ============================================================================
 import "yamos";
@@ -333,7 +333,7 @@ fn cmd_boot(argv: list) -> int {
     return 2;
 }
 
-// ---- Phase 1: signed spid3r_web update manifest verification ------------
+// ---- signed spid3r_web update manifest verification ------------
 
 fn fetch_manifest_text(src: string) -> string {
     if src.starts_with("https://") || src.starts_with("http://") {

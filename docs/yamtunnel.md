@@ -28,7 +28,7 @@ on YamOS, encrypted at rest, and are never handed to the browser.
 
 `yamtunnel` drives the in-kernel WireGuard implementation (`src/net/wireguard.c`,
 Noise_IKpsk2 + BLAKE2s + ChaCha20-Poly1305) through `SYS_NET_CTL` operations
-wrapped by PAL helpers in `src/os/lib/pal/yam_pal_p11.c`.
+wrapped by PAL helpers in `src/os/lib/pal/yam_pal_tunnel.c`.
 
 - Static X25519 keypair: generated on first `init`/`enable` into
   `/etc/yamos/tunnel/wg.key` (`0600`); private key never appears in `status`, admin

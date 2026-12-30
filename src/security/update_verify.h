@@ -1,7 +1,7 @@
 /* ============================================================================
- * YamOS 1.1 Phase 1 — Signed Update Manifest Verification (spid3r_web)
+ * YamOS — Signed Update Manifest Verification (spid3r_web)
  *
- * Portable, zero-heap verifier shared by the Ring-3 PAL (yam_pal_p10.c) and the
+ * Portable, zero-heap verifier shared by the Ring-3 PAL (yam_pal_pods.c) and the
  * host tamper harness (scripts/host/update_verify_host.c). It verifies the
  * Ed25519 signature over the canonical manifest bytes, pins/rotates/revokes
  * maintainer keys (same model as the kernel keyring), refuses replayed older
@@ -77,7 +77,7 @@ int yam_update_verify_manifest_json(const char *json,
 int yam_update_verify_tarball_bytes(const u8 *data, usize len,
                                     const char *expected_sha256_hex);
 
-/* Phase 4 PQC dual-signature verification (Ed25519 + ML-DSA-65).
+/* PQC dual-signature verification (Ed25519 + ML-DSA-65).
  * Both signatures MUST verify; returns YAM_UPDATE_OK or YAM_UPDATE_ERR_SIG. */
 int yam_update_verify_dual_pqc(const u8 *msg, usize msg_len,
                                const u8 ed_pk[32],

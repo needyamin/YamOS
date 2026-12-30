@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — VMware vmxnet3 Paravirtual NIC Driver (Phase 2, p2-1)
+ * YamKernel — VMware vmxnet3 Paravirtual NIC Driver
  *
  * Polled single-queue driver (1 TX + 1 RX queue) behind net_interface_t.
  * BAR0 = PT registers (IMR/TXPROD/RXPROD), BAR1 = VD registers

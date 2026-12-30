@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Phase 4 exit-gate probe: /dev/fb0 framebuffer + graceful shutdown persistence.
+"""exit-gate probe: /dev/fb0 framebuffer + graceful shutdown persistence.
 
-Verifies the Phase 4 exit criteria that need their own QEMU lifecycle:
+Verifies the exit criteria that need their own QEMU lifecycle:
   1. Graphical QEMU (`-vga std -display none`): boot clean, run
-     `/bin/p4-fb-test` and require `P4_FB PASS` (ioctl query + pread/pwrite +
+     `/bin/test-fb` and require `P4_FB PASS` (ioctl query + pread/pwrite +
      MAP_SHARED mmap coherence + bounds check).
   2. Write-then-graceful-shutdown: create YamFS on NVMe, write a marker file,
      issue `shutdown`, require QEMU to exit via ACPI S5 and the serial log to
@@ -12,7 +12,7 @@ Verifies the Phase 4 exit criteria that need their own QEMU lifecycle:
   3. Reboot a fresh QEMU on the same NVMe image and verify the YamFS file
      survived with identical content.
   4. Headless serial boot (`-vga none`): boot stays clean (no `[ FAIL ]`,
-     PANIC, LOCKDEP, exception) and `/bin/p4-fb-test` reports
+     PANIC, LOCKDEP, exception) and `/bin/test-fb` reports
      `P4_FB ENODEV headless-ok`.
 
 usage: fb_shutdown_probe.py [ISO] [DISK]
@@ -216,7 +216,7 @@ def main() -> int:
                       sock1, os.path.join(REPO, "build", "p4_gate_graphical.log")) as q:
             gfx_boot_ok = q.wait_boot(120.0)
             if gfx_boot_ok:
-                fb_out = q.run_cmd("/bin/p4-fb-test", wait_marker="P4_FB ", timeout_s=25.0)
+                fb_out = q.run_cmd("/bin/test-fb", wait_marker="P4_FB ", timeout_s=25.0)
                 fb_line = next((ln.strip() for ln in fb_out.splitlines() if "P4_FB " in ln), "")
                 gfx_fb_ok = ("P4_FB PASS" in fb_out and "mmap=ok" in fb_out and
                              "pwrite=ok" in fb_out and "bounds=ok" in fb_out)
@@ -284,7 +284,7 @@ def main() -> int:
                                      headless=True, allow_shutdown=False),
                       sock3, os.path.join(REPO, "build", "p4_gate_headless.log")) as q:
             boot_ok = q.wait_boot(120.0)
-            fb_out = q.run_cmd("/bin/p4-fb-test", wait_marker="P4_FB ", timeout_s=25.0) if boot_ok else ""
+            fb_out = q.run_cmd("/bin/test-fb", wait_marker="P4_FB ", timeout_s=25.0) if boot_ok else ""
             fb_line = next((ln.strip() for ln in fb_out.splitlines() if "P4_FB " in ln), "")
             log3 = strip_ansi(q.text)
             ok = boot_ok and "P4_FB ENODEV headless-ok" in fb_out and clean_log(log3)

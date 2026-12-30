@@ -232,7 +232,7 @@ static void klog_format_line(char *out, usize cap, u64 ms, const char *text) {
               (unsigned long)frac, klog_level_for(text), text);
 }
 
-/* Phase 4 t3: ENOSPC-safe, atomic-rotation syslog flush.
+/* ENOSPC-safe, atomic-rotation syslog flush.
  *
  * Writes only complete lines and advances the sequence watermark per line, so
  * a full or short-writing volume never drops or duplicates entries: the flush

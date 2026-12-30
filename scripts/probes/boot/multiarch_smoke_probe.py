@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 2: Full multi-arch parity gate (x86_64 HAL + AArch64 + RISC-V 64).
+"""Full multi-arch parity gate (x86_64 HAL + AArch64 + RISC-V 64).
 
 Builds the cross-compiled Ring-3 dynamic ELF userland and freestanding
 multi-core kernels for AArch64 and RISC-V 64, verifies bit-for-bit build

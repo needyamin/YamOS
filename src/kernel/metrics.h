@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — /proc/metrics latency histograms + bounded trace ring
- * Phase 9 t6
+ * t6
  * ============================================================================ */
 #ifndef _KERNEL_METRICS_H
 #define _KERNEL_METRICS_H

@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Low-Speed Bus Framework (SPI)
- * Phase 8 t5: controller registration, full-duplex transfer, devfs/ioctl.
+ * controller registration, full-duplex transfer, devfs/ioctl.
  * ============================================================================ */
 #ifndef _DRIVERS_BUS_SPI_H
 #define _DRIVERS_BUS_SPI_H

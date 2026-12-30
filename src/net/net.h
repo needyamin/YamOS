@@ -62,7 +62,7 @@ typedef struct {
 /* Global default interface (synchronized with primary NIC net_if_t) */
 extern net_interface_t g_net_iface;
 
-/* ---- Phase 7: Multi-Interface, NetNS, Bridge, Veth, LPM Routing, NAPI & RSS ---- */
+/* ---- Multi-Interface, NetNS, Bridge, Veth, LPM Routing, NAPI & RSS ---- */
 #define NET_MAX_IFACES   16
 #define NET_MAX_ROUTES   64
 #define NET_MAX_NETNS    16
@@ -100,10 +100,10 @@ typedef struct net_if {
     u16  tx_queues;
     u32  bridge_id;     /* 0 if not enslaved, else bridge net_if_t.id */
     u32  peer_if_id;    /* 0 if not veth, else peer net_if_t.id */
-    u32  parent_if_id;  /* Phase 9 t2: VLAN parent net_if_t.id (0 if none) */
-    u16  vlan_id;       /* Phase 9 t2: VLAN VID (1..4094) or VLAN_VID_NONE */
-    u16  s_vlan_id;     /* Phase 3: 802.1ad outer S-VLAN VID (0 if single-tag) */
-    u16  vlan_pcp;      /* Phase 9 t2: 802.1p priority (0..7) */
+    u32  parent_if_id;  /* VLAN parent net_if_t.id (0 if none) */
+    u16  vlan_id;       /* VLAN VID (1..4094) or VLAN_VID_NONE */
+    u16  s_vlan_id;     /* 802.1ad outer S-VLAN VID (0 if single-tag) */
+    u16  vlan_pcp;      /* 802.1p priority (0..7) */
     u64  rx_packets;
     u64  rx_bytes;
     u64  rx_errors;
@@ -275,11 +275,11 @@ int  net_veth_create_pair(const char *name_a, u32 ns_a, u32 ip_a, u8 pfx_a,
                           const char *name_b, u32 ns_b, u32 ip_b, u8 pfx_b);
 void net_if_tx(net_if_t *nif, u16 qid, const void *buf, usize len);
 
-/* ---- Phase 9 t3: WireGuard-compatible tunnel interfaces (wg0) ---- */
+/* ---- WireGuard-compatible tunnel interfaces (wg0) ---- */
 void wireguard_init(void);
 void wireguard_poll(void);
 
-/* ---- Phase 9 t2: IEEE 802.1Q VLAN virtual interfaces ---- */
+/* ---- IEEE 802.1Q VLAN virtual interfaces ---- */
 int  net_vlan_create(u32 parent_if_id, u16 vid, const char *name_override);
 int  net_vlan_delete(u32 if_id);
 int  net_vlan_snapshot(net_if_t *out, int max);
@@ -297,7 +297,7 @@ void net_napi_schedule(net_napi_t *n);
 int  net_napi_poll_all(void);
 int  net_napi_stats(net_napi_t *out, int max);
 
-/* ---- Phase 10 t4: NIC Hardware Compatibility List probe ---- */
+/* ---- NIC Hardware Compatibility List probe ---- */
 typedef struct {
     char name[16];
     char devices[48];
@@ -361,7 +361,7 @@ void udp_unregister_callback(u16 port, udp_callback_t cb);
 u16  udp_local_port(int fd);
 void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usize len);
 
-/* Phase 9 t1: IPv6 (AF_INET6) UDP sockets */
+/* IPv6 (AF_INET6) UDP sockets */
 int  udp_socket_v6(void);
 int  udp_set_v6(int fd);
 int  udp_bind_v6(int fd, const u8 addr[16], u16 port);
@@ -398,7 +398,7 @@ int  tcp_close(int fd);
 void tcp_timer_tick(void);
 void tcp_receive(const ip_hdr_t *ip, const tcp_hdr_t *tcp, const void *data, usize data_len);
 
-/* Phase 9 t1: IPv6 (AF_INET6) TCP sockets */
+/* IPv6 (AF_INET6) TCP sockets */
 int  tcp_socket_v6(void);
 int  tcp_set_v6(int fd);
 bool tcp_is_v6(int fd);
@@ -410,7 +410,7 @@ int  tcp_listen_v6(int fd, u16 port);
 /* Returns the IPv6 address the stack would use to reach dst on the route's iface. */
 void ipv6_pick_src(u32 ns_id, const u8 dst[16], u8 src_out[16], u32 *out_if_id);
 
-/* TCP Phase 7 telemetry & tuning */
+/* TCP telemetry & tuning */
 typedef struct {
     u64 active_sockets;
     u64 max_sockets;
@@ -431,7 +431,7 @@ void tcp_set_syncookies_force(bool force);
 bool tcp_get_syncookies_force(void);
 void tcp_register_notify_hook(void (*fn)(int tcp_fd, u32 events));
 
-/* Phase 9 t4: pluggable TCP congestion control + integer BBRv2 pacing */
+/* pluggable TCP congestion control + integer BBRv2 pacing */
 typedef struct {
     u8   cc_id;         /* TCP_CC_CUBIC / TCP_CC_BBR2 */
     u8   cc_mode;       /* BBR mode: 0 startup, 1 drain, 2 probe_bw, 3 probe_rtt */
@@ -495,7 +495,7 @@ u8   net_prefix_from_mask(u32 mask);
 u32  net_mask_from_prefix(u8 prefix);
 const char *net_proto_name(u8 proto);
 
-/* Phase 5 corpus fuzz entry points (bounds-checked parsers, no state leak). */
+/* corpus fuzz entry points (bounds-checked parsers, no state leak). */
 int tcp_fuzz_options(const u8 *pkt, usize len);
 int dns_fuzz_packet(const void *data, usize len);
 int dhcp_fuzz_packet(const void *data, usize len);

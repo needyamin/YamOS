@@ -186,7 +186,7 @@ static void register_extra_boot_module(const char *path, void *addr, usize size)
     usize blen = strlen(base);
     boot_initrd_mod_t *m = &g_extra_boot_mods[g_extra_boot_mod_count];
     memset(m, 0, sizeof(*m));
-    /* Phase 10 t1: install media payload. The installer copies these to the
+    /* Install media payload. The installer copies these to the
      * target ESP; they are not pinned by modules.manifest (only .elf/.so
      * modules are verified there). */
     const char *special = NULL;
@@ -320,7 +320,7 @@ static bool sb_verify_boot_modules(struct limine_module_response *resp) {
             if (*p == '/') base = p + 1;
         }
         usize blen = strlen(base);
-        /* Phase 10 t1: the install media exposes a copy of the running kernel
+        /* The install media exposes a copy of the running kernel
          * as a module so the installer can deploy it to the target ESP. The
          * kernel image is the root of trust here (it is what verifies this
          * manifest), so it is not pinned inside the manifest itself. */
@@ -359,19 +359,19 @@ static bool sb_verify_boot_modules(struct limine_module_response *resp) {
 __attribute__((no_stack_protector))
 void kernel_main(void) {
     ssp_init();
-    /* ---- Phase 1: Early console (serial only) ---- */
+    /* ---- Stage 1: Early console (serial only) ---- */
     serial_init();
     KINFO("BOOT", "=== YamOS Boot Start ===");
     KINFO("BOOT", "Serial console initialized");
 
-    /* ---- Phase 2: Validate bootloader response ---- */
+    /* ---- Stage 2: Validate bootloader response ---- */
     if (limine_base_revision[2] != 0) {
         KERR("BOOT", "Limine base revision mismatch! Halting.");
         for (;;) hlt();
     }
     KINFO("BOOT", "Limine base revision OK");
 
-    /* ---- Phase 3: Framebuffer ---- */
+    /* ---- Stage 3: Framebuffer ---- */
     if (fb_request.response && fb_request.response->framebuffer_count > 0) {
         struct limine_framebuffer *fb = fb_request.response->framebuffers[0];
         fb_init(fb);
@@ -391,7 +391,7 @@ void kernel_main(void) {
     }
     KINFO("BOOT", "User chose boot mode %d (safe=%d)", (int)choice, g_yamboot_safe);
 
-    /* ---- Phase 2: branded boot splash (framebuffer only; serial untouched) ---- */
+    /* ---- Boot splash (framebuffer only; serial untouched) ---- */
     splash_show();
 
     /* ---- Boot modules: userspace app images only (no splash assets) ---- */
@@ -451,9 +451,9 @@ void kernel_main(void) {
                       hal->security_features ? hal->security_features() : 0u);
     }
 
-    /* ---- Phase 4: CPU Setup ---- */
-    KINFO("INIT", "Phase 1: CPU Setup");
-    kprintf_color(0xFFFFDD00, "=== Phase 1: CPU Setup ===\n");
+    /* ---- Stage 4: CPU Setup ---- */
+    KINFO("INIT", "Stage 1: CPU Setup");
+    kprintf_color(0xFFFFDD00, "=== Stage 1: CPU Setup ===\n");
     gdt_init(0);
     KTRACE("INIT", "GDT OK");
     idt_init();
@@ -466,9 +466,9 @@ void kernel_main(void) {
     security_init();
     KTRACE("INIT", "Security OK");
 
-    /* ---- Phase 5: Memory Management ---- */
-    KINFO("INIT", "Phase 2: Memory Management");
-    kprintf_color(0xFFFFDD00, "\n=== Phase 2: Memory (Cell Allocator) ===\n");
+    /* ---- Stage 5: Memory Management ---- */
+    KINFO("INIT", "Stage 2: Memory Management");
+    kprintf_color(0xFFFFDD00, "\n=== Stage 2: Memory (Cell Allocator) ===\n");
     
     if (!hhdm_request.response) {
         kpanic("HHDM request not fulfilled by bootloader");
@@ -494,9 +494,9 @@ void kernel_main(void) {
     pagecache_init();
     KTRACE("INIT", "PageCache OK");
 
-    /* ---- Phase 5b: Modern interrupt + SMP topology ---- */
-    KINFO("INIT", "Phase 2b: ACPI / APIC / SMP");
-    kprintf_color(0xFFFFDD00, "\n=== Phase 2b: ACPI / APIC / SMP ===\n");
+    /* ---- Stage 5b: Modern interrupt + SMP topology ---- */
+    KINFO("INIT", "Stage 2b: ACPI / APIC / SMP");
+    kprintf_color(0xFFFFDD00, "\n=== Stage 2b: ACPI / APIC / SMP ===\n");
     acpi_init(rsdp_request.response ? rsdp_request.response->address : NULL,
               hhdm_offset);
     metrics_init();
@@ -532,9 +532,9 @@ void kernel_main(void) {
     syscall_init();
     KTRACE("INIT", "Syscall OK");
 
-    /* ---- Phase 6: YamGraph Core ---- */
-    KINFO("INIT", "Phase 3: YamGraph Resource Graph");
-    kprintf_color(0xFFFFDD00, "\n=== Phase 3: YamGraph Resource Graph ===\n");
+    /* ---- Stage 6: YamGraph Core ---- */
+    KINFO("INIT", "Stage 3: YamGraph Resource Graph");
+    kprintf_color(0xFFFFDD00, "\n=== Stage 3: YamGraph Resource Graph ===\n");
     yamgraph_init();
     yam_ns_init();
 
@@ -554,9 +554,9 @@ void kernel_main(void) {
     kprintf("[YAMGRAPH] Kernel subsystems registered: nodes=%u, edges=%u\n",
             yamgraph_node_count(), yamgraph_edge_count());
 
-    /* ---- Phase 7: Self-Tests ---- */
-    KINFO("INIT", "Phase 4: Self-Tests");
-    kprintf_color(0xFFFFDD00, "\n=== Phase 4: Self-Tests ===\n");
+    /* ---- Stage 7: Self-Tests ---- */
+    KINFO("INIT", "Stage 4: Self-Tests");
+    kprintf_color(0xFFFFDD00, "\n=== Stage 4: Self-Tests ===\n");
     kprintf_self_test();
     ksyms_self_test();
     clock_self_test();
@@ -597,13 +597,13 @@ void kernel_main(void) {
     }
     KINFO("INIT", "Self-tests passed");
 
-    /* ---- Phase 8: System Ready ---- */
+    /* ---- Stage 8: System Ready ---- */
     /* No box: the version string comes from one header, and a hand-padded
      * fixed-width box breaks every time that string changes length. */
     kprintf_color(0xFF00FF88, "\n  " YAMOS_VERSION_LINE " — boot complete\n\n");
 
-    /* ---- Phase 9: Drivers, Subsystems & Input ---- */
-    KINFO("INIT", "Phase 5: Drivers & Subsystems");
+    /* ---- Stage 9: Drivers, Subsystems & Input ---- */
+    KINFO("INIT", "Stage 5: Drivers & Subsystems");
     pit_init(100);
     keyboard_init();
     app_registry_init();
@@ -615,7 +615,7 @@ void kernel_main(void) {
         driver_bind_pci_inventory();
         ipmi_init();
         wdt_init();
-        /* Phase 8 t5: low-speed bus frameworks + ext4 interop banner */
+        /* Low-speed bus frameworks + ext4 interop banner */
         i2c_init();
         spi_init();
         gpio_init();
@@ -631,14 +631,14 @@ void kernel_main(void) {
         virtio_blk_init_all();
         virtio_scsi_init_all();
         nvme_init_all();
-        /* Phase 8 t4: PCI AHCI SATA + USB 3.0 xHCI storage/HID + SAS/RAID/NVMe-TCP */
+        /* PCI AHCI SATA + USB 3.0 xHCI storage/HID + SAS/RAID/NVMe-TCP */
         ahci_init_all();
         megaraid_sas_init_all();
         mpt3sas_init_all();
         nvme_tcp_init();
         ice_selftest();
         xhci_init_all();
-        /* Phase 8 t1: zram0 compressed swap device + swap core self-test */
+        /* zram0 compressed swap device + swap core self-test */
         swap_init();
         zram_self_test();
         swap_self_test();
@@ -655,8 +655,8 @@ void kernel_main(void) {
         evdev_init();
     }
 
-    /* ---- Phase 10: Multitasking & Services ---- */
-    KINFO("INIT", "Phase 6: Scheduler & Core Services");
+    /* ---- Stage 10: Multitasking & Services ---- */
+    KINFO("INIT", "Stage 6: Scheduler & Core Services");
     sched_init();
     seccomp_self_test();
     sched_install_timer();
@@ -681,7 +681,7 @@ void kernel_main(void) {
     }
     splash_stage(SPLASH_STAGE_INIT);
 
-    /* ---- Phase 11: System Init (PID 1) ---- */
+    /* ---- Stage 11: System Init (PID 1) ---- */
     KINFO("BOOT", "Spawning PID 1...");
     extern void init_task(void *);
     sched_spawn("init", init_task, NULL, 0);

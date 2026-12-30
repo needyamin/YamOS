@@ -517,7 +517,7 @@ void freeaddrinfo(void *res) { (void)res; }
 const char *gai_strerror(int errcode) { (void)errcode; return "DNS lookup unavailable"; }
 int __res_init(void) { return 0; }
 
-/* ---- Real Kernel epoll + sendfile (Phase 7) ---- */
+/* ---- Real Kernel epoll + sendfile ---- */
 int epoll_create1(int flags) {
     int rc = (int)syscall1(SYS_EPOLL_CREATE1, (uint64_t)flags);
     if (rc < 0) { *__errno_location() = -rc; return -1; }

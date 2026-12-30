@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Pseudo-terminal subsystem (Phase 6 t1)
+ * YamKernel — Pseudo-terminal subsystem
  * ============================================================================ */
 #include "pty.h"
 #include "../../fs/vfs.h"

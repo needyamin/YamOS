@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 8 — Ring-3 Red-Team Exploit, ASLR, W^X, DAC & Capability Test (-fPIE -pie)
+ * YamOS — Ring-3 Red-Team Exploit, ASLR, W^X, DAC & Capability Test (-fPIE -pie)
  * ============================================================================ */
 #include "stdio.h"
 #include "stdlib.h"
@@ -106,7 +106,7 @@ int main(int argc, char **argv) {
         passed++;
     }
 
-    /* 4. Phase 2: chroot confinement — ".." and absolute paths must not escape
+    /* 4. chroot confinement — ".." and absolute paths must not escape
      * task->root_dir. Runs as root before dropping UID. */
     i64 jail_mk = (i64)syscall2(SYS_MKDIR, (u64)(uintptr_t)"/tmp/p2jail", 0755);
     i64 chroot_in = -1, esc_dotdot = -2, esc_abs = -2, chroot_back = -1;
@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
         passed++;
     }
 
-    /* 6. Phase 2: POSIX DAC negative tests as UID 1000. /etc/yamos/passwd is
+    /* 6. POSIX DAC negative tests as UID 1000. /etc/yamos/passwd is
      * root-owned 0644; /etc/yamos is root-owned 0755 on the boot volume. */
     i64 audit_before = (i64)syscall3(SYS_AUDIT_LOG, 2, 0, 0);
 
@@ -239,7 +239,7 @@ int main(int argc, char **argv) {
         passed++;
     }
 
-    /* 10. Phase 2: all mutating control-plane opcodes denied for UID 1000 */
+    /* 10. all mutating control-plane opcodes denied for UID 1000 */
     static u8 ctl_arg[512];
     memset(ctl_arg, 0, sizeof(ctl_arg));
     const char *cg_name = "p2cg";

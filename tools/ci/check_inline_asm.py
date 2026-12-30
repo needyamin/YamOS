@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inline-assembly audit for YamOS kernel/user sources (Phase 5).
+"""Inline-assembly audit for YamOS kernel/user sources .
 
 Scans every .c/.h under src/ (excluding third_party/build) for inline asm and
 enforces:

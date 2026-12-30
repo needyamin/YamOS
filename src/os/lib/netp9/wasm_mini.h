@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 9 t5 — fuel/memory-bounded Wasm edge worker interpreter
+ * YamOS — fuel/memory-bounded Wasm edge worker interpreter
  * ============================================================================ */
 #ifndef _NETP9_WASM_MINI_H
 #define _NETP9_WASM_MINI_H

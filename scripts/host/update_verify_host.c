@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS 1.1 Phase 1 — Host tamper harness for src/security/update_verify.c
+ * YamOS — Host tamper harness for src/security/update_verify.c
  *
  * Compiled and driven by scripts/probes/platform/spid3rweb_update_probe.py with the host C compiler:
  *   cc -std=c11 -O2 -Isrc -Isrc/include scripts/host/update_verify_host.c \

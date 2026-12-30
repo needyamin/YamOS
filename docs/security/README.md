@@ -1,6 +1,6 @@
 # YamOS 1.1 — Security Documentation
 
-Phase 0 of [`implementation_plan.html`](../../implementation_plan.html) defines the security
+of [`implementation_plan.html`](../../implementation_plan.html) defines the security
 contract for the three 1.1 features before any of them ships:
 
 | Feature | Daemon | Profile | Phase |
@@ -19,9 +19,9 @@ contract for the three 1.1 features before any of them ships:
 
 Security is not a doc-only promise here. The invariants below are checked mechanically:
 
-- `make verify-phase0` (`scripts/probes/security/security_baseline_probe.py`) runs on every `make verify-security`
+- `make verify-sec-baseline` (`scripts/probes/security/security_baseline_probe.py`) runs on every `make verify-security`
   and fails if any profile mapping, default-off rule or admin hardening invariant is missing.
-- `make verify-security` (Phase 8 red-team gate) boots QEMU and exercises the admin API,
+- `make verify-security` boots QEMU and exercises the admin API,
   seccomp profiles, capability attenuation and the audit chain live.
 - `make check-contracts` keeps the kernel and userland syscall headers in sync.
 
@@ -29,8 +29,7 @@ Security is not a doc-only promise here. The invariants below are checked mechan
 
 No 1.1 feature adds a listener, an autostart service or a network peer on a fresh install.
 `spid3rwebd` and `yamtunnel` are **absent from the boot service table** until their phase
-lands, and when they do land they start disabled or opt-in. `yamguestd` landed with Phase 2:
-PID 1 starts it, but it binds no network listener and stays idle unless the VMware backdoor
+lands, and when they do land they start disabled or opt-in. `yamguestd` landed with PID 1 starts it, but it binds no network listener and stays idle unless the VMware backdoor
 answers:
 
 - `yamguestd` — no network listener (VMware backdoor only; `SYS_GUEST_CTL` bounded bridge).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 8 — Sovereign Web Scale Benchmark Harness (`make verify-web-scale`).
+"""YamWeb Scale Benchmark Harness (`make verify-web-scale`).
 
 Modes:
   1. Bare-metal certification:

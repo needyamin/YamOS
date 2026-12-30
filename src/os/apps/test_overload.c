@@ -411,7 +411,7 @@ static int test_cgroup_psi(void) {
     return 0;
 }
 
-/* ---- 4. Phase 3 t5: Uniform cgroup v2 + RLIMIT across fork/mmap/brk/FD ---- */
+/* ---- 4. Uniform cgroup v2 + RLIMIT across fork/mmap/brk/FD ---- */
 
 static int test_limits_uniform(void) {
     i64 cg = (i64)syscall3(SYS_CGROUP_CTL, YAM_CG_CREATE, (u64)(usize)"limit_cg", 0);

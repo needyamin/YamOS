@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-YamOS 1.1 Phase 0 — Security Foundation Gate (`make verify-phase0`)
+YamOS — Security Foundation Gate (`make verify-sec-baseline`)
 
-Static, fail-closed verification of the Phase 0 security contract defined in
-`docs/security/` and wired into `make verify-security` (verify-p8). It does not
+Static, fail-closed verification of the security contract defined in
+`docs/security/` and wired into `make verify-security` (verify-security). It does not
 boot QEMU; the live red-team run follows in `scripts/probes/security/security_redteam_probe.py`.
 
 Checks:
@@ -15,7 +15,7 @@ Checks:
      daemons (no SHADOW, no MMIO) and elf.c maps their binary names.
   5. init.c maps the daemons to their seccomp profiles. `spid3rwebd` and
      `yamtunnel` stay out of the boot service table until their phases land;
-     `yamguestd` (Phase 2, landed) must have no network listener and no
+     `yamguestd` must have no network listener and no
      default services.conf entry (default-off: zero new listeners).
   6. admin_api.c keeps the hardening invariants: HttpOnly/SameSite=Strict cookie,
      per-session CSRF on every POST, Origin/Host match, 5-fail lockout, session
@@ -145,7 +145,7 @@ def main() -> int:
     init_ok = all(re.search(r'strstr\(path,\s*"' + n + r'"\).*' + p, init) for n, p in init_pairs)
     check("init_seccomp_mapping", init_ok, "init_seccomp_profile_for missing a daemon mapping")
     # Default-off: daemons whose phase has not landed stay out of the boot
-    # service table. yamguestd landed with Phase 2, but it may not open a
+    # service table. yamguestd landed with , but it may not open a
     # network listener (VMware backdoor only) — checked below.
     boot_entries = []
     for n in ("spid3rwebd", "yamtunnel"):

@@ -508,7 +508,7 @@ static int test_pagecache_reclaim(void) {
     return 0;
 }
 
-/* ---- 6. Phase 3 t5: CoW/TLB stress, huge split, fail-inject, RLIMIT, kstats ---- */
+/* ---- 6. CoW/TLB stress, huge split, fail-inject, RLIMIT, kstats ---- */
 
 typedef struct {
     u64 file_allocs, file_frees;

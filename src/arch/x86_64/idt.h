@@ -44,7 +44,7 @@ void idt_register_handler(u8 vector, isr_handler_t handler);
 /* Load the IDT on the current CPU (used by APs) */
 void idt_load(void);
 
-/* Phase 4 t2: user-task crash diagnostics, exposed via /proc/services. */
+/* user-task crash diagnostics, exposed via /proc/services. */
 typedef struct {
     u64 total;
     u64 per_vector[32];

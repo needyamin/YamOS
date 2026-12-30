@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 10 t4 — NIC Hardware Compatibility List (HCL) probe gate.
+YamOS — NIC Hardware Compatibility List (HCL) probe gate.
 
-Boots the YamOS ISO twice under QEMU and exercises the Phase 10 t4 server NIC
+Boots the YamOS ISO twice under QEMU and exercises the server NIC
 catalog:
 
   1. `-device igb` (Intel 82576, 8086:10c9): the physical server NIC family

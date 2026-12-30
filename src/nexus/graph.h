@@ -35,7 +35,7 @@ typedef enum {
     /* Root-run hardware/driver diagnostic utilities (e.g. p8-hw-test) that
      * exercise SYS_BUS_CTL / SYS_ACPI_CTL telemetry and self-tests. */
     YAM_PROFILE_HW_PROBE   = 5,
-    /* YamOS 1.1 (Phase 0): least-privilege profiles for the new daemons.
+    /* YamOS — least-privilege profiles for the new daemons.
      * Defaults live in cap_profile_defaults(); never grant SHADOW or MMIO. */
     YAM_PROFILE_GUEST      = 6, /* yamguestd: VMware backdoor guest agent, no net */
     YAM_PROFILE_UPDATER    = 7, /* spid3rwebd: verified updater, net + vfs + spawn */
@@ -104,7 +104,7 @@ bool          yamgraph_has_permission(yam_node_id_t src, yam_node_id_t dst, yam_
 u32           yamgraph_node_count(void);
 u32           yamgraph_edge_count(void);
 
-/* Reference Monitor & O(1) Epoch Capability Cache (Phase 8) */
+/* Reference Monitor & O(1) Epoch Capability Cache */
 u64           yamgraph_cap_epoch(void);
 void          yamgraph_cap_bump_epoch(void);
 yam_node_id_t yamgraph_cap_node(yam_cap_slot_t slot);

@@ -15,7 +15,7 @@ typedef struct {
     bool smep_fault_caught;
     bool smap_fault_caught;
     u64  kaslr_slide;
-    /* Phase 4 hardware control-flow & side-channel hardening */
+    /* hardware control-flow & side-channel hardening */
     bool cet_ibt_supported;
     bool cet_ibt_enabled;
     bool cet_ss_supported;

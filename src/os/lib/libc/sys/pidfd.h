@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — POSIX pidfd (User-Space libc, Phase 6 t3)
+ * YamKernel — POSIX pidfd (User-Space libc, t3)
  * ============================================================================ */
 #ifndef _LIBC_SYS_PIDFD_H
 #define _LIBC_SYS_PIDFD_H

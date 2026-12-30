@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS 1.1 Phase 2 — /bin/yamguestd: VMware guest agent (Native Spid3r)
+// YamOS — /bin/yamguestd: VMware guest agent (Native Spid3r)
 //
 // Runs under YAM_PROFILE_GUEST (VFS+IPC, no NET, no MMIO) and
 // YAM_SECCOMP_PROFILE_GUEST. All hardware access goes through SYS_GUEST_CTL's

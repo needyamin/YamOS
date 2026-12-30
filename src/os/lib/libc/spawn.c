@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — POSIX compatibility surface (User-Space libc, Phase 6)
+ * YamKernel — POSIX compatibility surface (User-Space libc, )
  *   - PTY: posix_openpt / grantpt / unlockpt / ptsname(_r) / termios
  *   - inotify: init/init1/add_watch/rm_watch
  *   - pidfd: open/send_signal/getpid + posix_spawn/posix_spawnp

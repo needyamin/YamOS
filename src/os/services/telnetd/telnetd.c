@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS — telnetd: remote console backend (Phase 7)
+ * YamOS — telnetd: remote console backend
  *
  * Ring-0 TLS termination has been moved out to the unprivileged Ring-3 worker
  * (/bin/tls-worker, uid=1000, gid=1000), which terminates TLS 1.2/1.3 on port

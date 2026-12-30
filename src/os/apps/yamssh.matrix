@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase 8 — YamSSH Daemon (SSHv2 + SFTP v3 in Native Spid3r)
+// YamOS — YamSSH Daemon (SSHv2 + SFTP v3 in Native Spid3r)
 //
 // Port: 22 (replaces unauthenticated port 2323 telnetd)
 // KEX:  curve25519-sha256, curve25519-sha256@libssh.org

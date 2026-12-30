@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YamOS Phase 7 — Offline kdump CRC32C Validator & ELF Symbolicator.
+"""YamOS — Offline kdump CRC32C Validator & ELF Symbolicator.
 
 Parses a 16 KiB `YAMKDMP1` minidump captured from a kernel crash partition
 (e.g., raw `vd1` disk image), verifies its Castagnoli CRC32C checksum, and

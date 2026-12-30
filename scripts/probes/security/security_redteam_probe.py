@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 8 Automated QEMU Verification & Red-Team Gate (`make verify-p8` / P8-GATE)
+YamOS Automated QEMU Verification & Red-Team Gate (`make verify-security` / P8-GATE)
 
 Boots `-machine q35 -cpu max -device intel-iommu,intremap=off -device edu` with host
 forwarding for YamSSH (12222->22) and mTLS Admin (18443->8443) and verifies:
@@ -13,7 +13,7 @@ forwarding for YamSSH (12222->22) and mTLS Admin (18443->8443) and verifies:
   5. PIE user ASLR randomization (distinct main + stack addresses across consecutive runs),
      strict W^X denial, UID drop + `setuid(0)` escalation block, MMIO denial,
      and hierarchical YamGraph capability attenuation + transitive revocation.
-  6. Spid3r Phase 8 self-test (`/bin/spid3r-p8-test` + `/bin/yaudit verify --json`).
+  6. Spid3r self-test (`/bin/spid3r-sec-test` + `/bin/yaudit verify --json`).
   7. Live YamSSH over TCP:22 (both `chacha20-poly1305@openssh.com` and `aes256-gcm@openssh.com`,
      `curve25519-sha256`, `ssh-ed25519` host + user pubkey auth, password auth, wrong-pw reject,
      PTY/`exec` UID drop, `auth-agent-req@openssh.com`, and SFTP v3 READ/WRITE/STAT/READDIR).
@@ -772,7 +772,7 @@ def main() -> int:
     if os.path.isfile(disk):
         for p in ("::/etc/yamos/services.conf", "::/etc/yamos/server.crt", "::/etc/yamos/server.key", "::/etc/yamos/admin-ca.crt", "::/etc/yamos/passwd", "::/etc/yamos/shadow"):
             subprocess.run(["mdel", "-i", disk, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # P2-T6: explicit CI test-seed config. Default root credentials are never
+        # explicit CI test-seed config. Default root credentials are never
         # seeded unconditionally; this marker provisions root only for this probe.
         seed_path = os.path.join(REPO, "build/test-seed")
         os.makedirs(os.path.dirname(seed_path), exist_ok=True)
@@ -937,8 +937,8 @@ def main() -> int:
                f"bad_rej={'Login incorrect' in bad_login} root_ok={'Login ok:' in good_login} alice={'useradd: created alice' in ua_out} sshkey={'sshkey: enrolled' in sk_out}")
 
         # 4. Run C -fPIE -pie red-team exploit suite TWICE to prove ASLR address randomization
-        rt1 = vm.run_cmd("run /bin/p8-redteam-test", wait_marker="P8_REDTEAM ", timeout_s=30.0)
-        rt2 = vm.run_cmd("run /bin/p8-redteam-test", wait_marker="P8_REDTEAM ", timeout_s=30.0)
+        rt1 = vm.run_cmd("run /bin/test-security-redteam", wait_marker="P8_REDTEAM ", timeout_s=30.0)
+        rt2 = vm.run_cmd("run /bin/test-security-redteam", wait_marker="P8_REDTEAM ", timeout_s=30.0)
         m1 = re.search(r"P8_PIE_ADDR main=0x([0-9a-fA-F]+) rsp=0x([0-9a-fA-F]+)", rt1)
         m2 = re.search(r"P8_PIE_ADDR main=0x([0-9a-fA-F]+) rsp=0x([0-9a-fA-F]+)", rt2)
         aslr_diff = bool(m1 and m2 and m1.group(1) != m2.group(1) and m1.group(2) != m2.group(2))
@@ -948,8 +948,8 @@ def main() -> int:
                "P8_REDTEAM PASS" in rt1 and "P8_REDTEAM PASS" in rt2,
                next((l for l in rt1.splitlines() if "P8_REDTEAM" in l), "missing"))
 
-        # 5. Run Spid3r Phase 8 self-test + yaudit verifier
-        sp8 = vm.run_cmd("run /bin/spid3r-p8-test", wait_marker="P8_SPID3R ", timeout_s=25.0)
+        # 5. Run Spid3r self-test + yaudit verifier
+        sp8 = vm.run_cmd("run /bin/spid3r-sec-test", wait_marker="P8_SPID3R ", timeout_s=25.0)
         record("spid3r_p8_runtime_test", "P8_SPID3R PASS" in sp8,
                next((l for l in sp8.splitlines() if "P8_SPID3R" in l), "missing"))
 
@@ -1071,7 +1071,7 @@ def main() -> int:
 
     # Clean up test user disk artifacts cleanly? Leaving disk coherent or clean check ok
     dt = int(time.monotonic() - t0)
-    report_cmd = ["python3", os.path.join(REPO, "scripts/lib/test_report.py"), "--suite", "verify-p8",
+    report_cmd = ["python3", os.path.join(REPO, "scripts/lib/test_report.py"), "--suite", "verify-security",
                   "--duration", str(dt), "--out-dir", os.path.join(REPO, "build")]
     for name, st, detail in checks:
         report_cmd.extend(["--check", f"{name}={st}:{detail.replace(chr(10), ' ').strip()[:100]}"])

@@ -411,7 +411,7 @@ u64 clock_realtime_ns(void) {
     return (u64)eff_off + mono;
 }
 
-/* Phase 2: step the wall clock from an authoritative host time (VMware
+/* step the wall clock from an authoritative host time (VMware
  * GETTIMEFULL). Monotonic time is never touched; only the realtime offset. */
 void clock_realtime_set_epoch(u64 epoch_sec) {
     if (epoch_sec < 1700000000ULL) return;

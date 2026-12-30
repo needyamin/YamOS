@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel - Block Device Core + Transparent Volume AEAD (Phase 7 t4)
+ * YamKernel - Block Device Core + Transparent Volume AEAD
  * ============================================================================
  * When a volume is unlocked, every sector written through the device is
  * sealed with ChaCha20-Poly1305 (RFC 8439) using a nonce derived from a
@@ -95,7 +95,7 @@ void block_dump(void) {
     }
 }
 
-/* ---- Phase 7 t4: transparent sector AEAD ---- */
+/* ---- transparent sector AEAD ---- */
 
 static void crypto_zeroize(void *p, usize n) {
     volatile u8 *v = (volatile u8 *)p;
@@ -610,7 +610,7 @@ void block_crypto_self_test(void) {
                   "(ChaCha20-Poly1305 detached tags, tamper/tag rejected, sealed-key wrap, keys zeroized)\n");
 }
 
-/* ---- Phase 5: Persistent Reservation (PR) storage fencing ---- */
+/* ---- Persistent Reservation (PR) storage fencing ---- */
 
 int block_pr_reserve(block_device_t *dev, u64 owner_key, u64 fence_victim_key, u64 *gen_out) {
     if (!dev || owner_key == 0) return -EINVAL;

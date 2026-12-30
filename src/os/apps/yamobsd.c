@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 7 — National Observability, Structured Logging Redaction &
+ * YamOS — Observability, Structured Logging Redaction &
  * mTLS SOC SIEM Streaming Daemon (/bin/yamobsd)
  *
  * Subcommands:
@@ -287,7 +287,7 @@ static int collect_metrics(metric_sample_t *out, int max_out) {
 static int cmd_metrics(void) {
     metric_sample_t ms[48];
     int cnt = collect_metrics(ms, 48);
-    printf("# YamOS Phase 7 National Observability OpenMetrics\n");
+    printf("# YamOS Observability OpenMetrics\n");
     for (int i = 0; i < cnt; i++) {
         printf("# TYPE %s gauge\n%s %lu\n", ms[i].name, ms[i].name, (unsigned long)ms[i].uval);
     }
@@ -404,7 +404,7 @@ static int cmd_prom_rw(int argc, char **argv) {
         u8 tsb[384]; pb_t tp = { tsb, 0, sizeof(tsb) };
         pb_label(&tp, "__name__", ms[i].name);
         pb_label(&tp, "host", "yamos-node");
-        pb_label(&tp, "env", "national");
+        pb_label(&tp, "env", "production");
         pb_sample(&tp, ms[i].value, now_ms);
         pb_bytes(&wp, 1, tsb, tp.len);
     }

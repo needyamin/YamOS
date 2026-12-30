@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Phase N3 acceptance probe: bindings (secrets/cert/SNI, firewall ownership,
+"""acceptance probe: bindings (secrets/cert/SNI, firewall ownership,
 network safe-apply, tunnel exposure, elevation tokens).
 
-Boots a fresh QEMU guest and verifies the Phase N3 acceptance gate:
+Boots a fresh QEMU guest and verifies the acceptance gate:
   1. Site create with tls=acme issues per-site cert/key + graph cert node and
      publishes SNI; alias-sharing sites reference-count the same cert_id.
   2. Deleting a site with a published tunnel route removes its cert/key/SNI

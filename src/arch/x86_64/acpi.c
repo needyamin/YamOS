@@ -249,7 +249,7 @@ static void parse_ivrs(sdt_hdr_t *t) {
     }
 }
 
-/* ---- Phase 9 t6: SRAT / SLIT NUMA topology ---- */
+/* ---- SRAT / SLIT NUMA topology ---- */
 static void parse_slit(sdt_hdr_t *t) {
     if (!t || t->length < 44) return;
     const u8 *b = (const u8 *)t;

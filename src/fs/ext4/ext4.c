@@ -1,10 +1,10 @@
 /* ============================================================================
- * YamKernel — ext4 + JBD2 filesystem driver (Phase 8 t3)
+ * YamKernel — ext4 + JBD2 filesystem driver
  * ============================================================================
  * Extent-based ext4 reader/writer with a JBD2 journal for crash-safe metadata
  * and data writes.  Supports directories, regular files, fast/slow symlinks,
  * in-inode and external xattrs, POSIX mode/uid/gid, and journal replay on
- * mount.  Images are validated with host `e2fsck -fn` in the Phase 8 gate.
+ * mount. Images are validated with host `e2fsck -fn` in the gate.
  * ============================================================================ */
 #include "ext4.h"
 #include <nexus/panic.h>

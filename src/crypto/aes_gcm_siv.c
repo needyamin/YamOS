@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS National-Security Crypto Core — RFC 8452 AES-256-GCM-SIV
+ * YamOS Cryptographic Core — RFC 8452 AES-256-GCM-SIV
  * Uses vetted mbedTLS `mbedtls_aes_context` (AES-NI accelerated when available)
  * + RFC 8452 POLYVAL over GF(2^128) + constant-time tag verification.
  * ============================================================================ */

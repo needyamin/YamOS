@@ -54,7 +54,7 @@ def main() -> int:
     ap.add_argument("--version", default="1.1.0")
     args = ap.parse_args()
 
-    # Phase 5: vendor trees must match the checked-in SHA-256 lockfile before
+    # vendor trees must match the checked-in SHA-256 lockfile before
     # an SBOM is emitted, so the bill of materials can never describe a
     # different third_party snapshot than the one that was built.
     vlock = os.path.join(REPO, DEFAULT_LOCK)
@@ -192,7 +192,7 @@ def main() -> int:
     vex_doc = {
         "@context": "https://openvex.dev/ns/v0.2.0",
         "@id": f"https://yamos.local/vex/yamos-{args.version}-{args.epoch}",
-        "author": "YamOS National Security Release Team",
+        "author": "YamOS Release Engineering",
         "timestamp": created,
         "version": 1,
         "statements": [
@@ -252,7 +252,7 @@ def main() -> int:
             },
             "runDetails": {
                 "builder": {
-                    "id": "https://yamos.local/builders/sovereign-ci-xarch-v1",
+                    "id": "https://yamos.local/builders/yamos-ci-xarch-v1",
                     "version": {"yamos-ci": "1.1.0"},
                 },
                 "metadata": {

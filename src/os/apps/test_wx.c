@@ -119,7 +119,7 @@ int main(void) {
 
     /* 9. SYS_KEYRING_VERIFY positive + 1-bit tampered negative check.
      * Uses the public RFC 8032 §7.1 test vector 1 with an explicit pubkey so
-     * the probe does not depend on whichever build/dev key is pinned (Phase 7
+     * the probe does not depend on whichever build/dev key is pinned (
      * t2 externalises private signing seeds out of the tree). The pinned path
      * is still exercised: a wrong message under the pinned selector must fail. */
     static const uint8_t tv_sig[64] = {

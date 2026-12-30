@@ -1,5 +1,5 @@
 // ============================================================================
-// YamOS Phase N2 — /bin/yamstackd: Ring-3 lifecycle orchestrator
+// YamOS — /bin/yamstackd: Ring-3 lifecycle orchestrator
 //
 // Single brain for linked resource operations:
 //   * Durable YSBASE graph + job journal in database _yamos_stack
@@ -942,7 +942,7 @@ fn make_create_ctx(h: int, body: map) -> map {
     );
 }
 
-/* --------------------------- Phase N4 planners ---------------------------- */
+/* --------------------------- planners ---------------------------- */
 
 fn valid_unit_name(s: string) -> bool {
     if s.len() == 0 || s.len() > 47 { return false; }
@@ -2866,7 +2866,7 @@ fn op_recovery_record(h: int, job: map, p: map) -> map {
     return ok_res("recovery recorded", map("dir", rec));
 }
 
-/* --------------------------- Phase N3: cert adapter ------------------------ */
+/* --------------------------- cert adapter ------------------------ */
 
 fn op_cert_issue(p: map) -> map {
     let tls = string(p["tls"]);
@@ -2988,7 +2988,7 @@ fn comp_cert_restore(p: map) -> bool {
     return true;
 }
 
-/* ------------------------- Phase N3: exposure adapter ---------------------- */
+/* ------------------------- exposure adapter ---------------------- */
 
 fn op_expose_publish(p: map) -> map {
     let host = string(p["host"]);
@@ -3041,7 +3041,7 @@ fn op_graph_unexpose(h: int, p: map) -> map {
     return ok_res("exposes edge removed", map("host", host));
 }
 
-/* ---------------------- Phase N3: firewall owner registry ------------------ */
+/* ---------------------- firewall owner registry ------------------ */
 
 fn fw_owners_export(h: int) {
     let rows = sqjson(h, "SELECT rule_key, rule_id, urn FROM fw_owners ORDER BY rule_key", []);
@@ -3242,7 +3242,7 @@ fn op_yamd_unit_apply(p: map) -> map {
     return ok_res("unit " + word + " (" + uname + ")", map());
 }
 
-/* ---------------------- Phase N6: cross-entity adapters ------------------- */
+/* ---------------------- cross-entity adapters ------------------- */
 
 fn op_update_rollback(p: map) -> map {
     let mode = o_str(p, "mode", "code_and_db");
@@ -3320,7 +3320,7 @@ fn op_docker_container_stop(p: map) -> map {
     return fail_res("reauth_required", "container stop executes through /api/admin/connectors/docker/action with re-authentication", 0);
 }
 
-/* ---------------------- Phase N7: isolate & orphan adapters --------------- */
+/* ---------------------- isolate & orphan adapters --------------- */
 
 fn list_has_str(lst: list, s: string) -> bool {
     for x in lst { if string(x) == s { return true; } }
@@ -4269,7 +4269,7 @@ fn job_submit_response(h: int, job_id: string, run_res: map) -> map {
 /* -------------------------------- reconciler ------------------------------- */
 
 /* ============================================================================
- * Phase N7 — one-time idempotent legacy graph migration (migration_state=v1)
+ * one-time idempotent legacy graph migration (migration_state=v1)
  * ============================================================================ */
 
 fn env_files_add_ref(refs: map, text: string, owner: string) {
@@ -4576,7 +4576,7 @@ fn boot_recover(h: int) {
 }
 
 /* ============================================================================
- * Phase N5 — unified DB catalog, per-DB backups/restore, Studio adapters,
+ * unified DB catalog, per-DB backups/restore, Studio adapters,
  * site workspace aggregate, recovery bin and DB credential rotation.
  * ============================================================================ */
 
@@ -5402,7 +5402,7 @@ fn req_db_impact(h: int, body: map) -> map {
     return out;
 }
 
-/* ---------------------- Phase N5: site aggregate & actions ---------------- */
+/* ---------------------- site aggregate & actions ---------------- */
 
 fn recovery_rows(h: int) -> list {
     let rows = sqjson(h, "SELECT urn,site_id,orig_host,manifest_json,snapshot_ref,created_ms,expires_ms FROM recovery ORDER BY created_ms DESC", []);
@@ -5936,7 +5936,7 @@ fn req_db_role_rotate(h: int, body: map) -> map {
                "sites", rotated, "sites_count", rotated.len());
 }
 
-/* ------------------------- Phase N5: job step adapters --------------------- */
+/* ------------------------- job step adapters --------------------- */
 
 fn create_standalone_db(job: map, name: string, eng: string, dbp: string, label: string,
                         seed: string, user: string, sec: string) -> map {
@@ -6506,7 +6506,7 @@ fn op_recovery_remove(h: int, p: map) -> map {
     return ok_res("recovery snapshot removed", map("urn", urn));
 }
 
-/* --------------------- Phase N5: step compensations ------------------------ */
+/* --------------------- step compensations ------------------------ */
 
 fn comp_drop_created_db(p: map, undo: map) -> bool {
     let created = o_bool(undo, "created", false);
@@ -7013,7 +7013,7 @@ fn req_exposure_get(h: int) -> map {
                "graph_rev", rev_get(h));
 }
 
-/* ---------------------- Phase N6: graph extensions ------------------------ */
+/* ---------------------- graph extensions ------------------------ */
 
 fn req_graph_orphans(h: int) -> map {
     let out = [];

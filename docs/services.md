@@ -121,9 +121,7 @@ See [cloud-ops-yampods.md](cloud-ops-yampods.md).
 `NO_HZ` tickless idle (`lapic-oneshot` under QEMU TCG / `IA32_TSC_DEADLINE` + `kvm-clock` when exposed by KVM), `virtio-rng` ChaCha20 CSPRNG seeding, `/proc/{mounts,hypervisor,timer_stats,entropy}`, `make cloud-images`, `/bin/yam-fuzz`, `/bin/cloud-soak` (`make soak-24h`), `make verify-reproducible`, and `make sbom` are shipped under `YAMOS_VERSION` `"1.0.0-LTS"`.
 See [cloud-certification-lts.md](cloud-certification-lts.md).
 
-## Bindings (Phase N3)
-
-- **Firewall ownership** — `fw_owners` rows in `graph.db` map a stable rule
+## Bindings - **Firewall ownership** — `fw_owners` rows in `graph.db` map a stable rule
   signature (`v1|dir|proto|src_u32|src_mask_u32|dst_u32|dst_mask_u32|dst_port|action`,
   SHA-256 hex) + current `rule_id` to an `owner_urn`. `GET /api/admin/firewall`
   reports `sig_hash`, `owner_urn` and `managed`; managed deletes and the default
@@ -161,9 +159,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   attempts lock the IP out for 30 s; logout or `/api/admin/reauth/revoke` kills
   the tokens.
 
-## Unified UI Shell & Guarded Units (Phase N4)
-
-- **Shared shell** — `admin_ui.html` adds `#jobsBtn` + `#jobsCount` + slide-over
+## Unified UI Shell & Guarded Units - **Shared shell** — `admin_ui.html` adds `#jobsBtn` + `#jobsCount` + slide-over
   `#jobsDrawer`, `#globalSearchBtn` + `#cmdPalette` (`Ctrl+K` / `Cmd+K`, index from
   `/api/admin/graph?summary=1` plus pages/actions), and `#impactModal` +
   `openImpact({action, target_urn, extra, options, mapOption})`. The adaptive jobs
@@ -200,7 +196,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   `plan_hash` + `confirm_text`. Results appear under `job-local-*` ids in
   `/api/admin/jobs`.
 
-## Phase N5 — Spid3rWeb Apps & YamDB Studio
+## Spid3rWeb Apps & YamDB Studio
 
 - **yamstackd (`src/os/apps/yamstackd.matrix`)** — new ops: `db.catalog` (unified logical DB list
   across YSBASE databases with ownership, sites, managed, engine_up), `db.resolve`,
@@ -256,7 +252,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   card with owner links/backup/delete, guarded SQL execution (`runGuardedSql` uses
   `db.sql_impact` + typed confirmation), per-DB Backups tab (sandbox / overwrite restore),
   Access &amp; Users tab (rotate DB password), Connections tab, read-only SQL session and history.
-- **Tests** — `scripts/probes/platform/apps_db_studio_probe.py` + `make verify-n5` (38 checks).
+- **Tests** — `scripts/probes/platform/apps_db_studio_probe.py` + `make verify-apps-db` (38 checks).
 
 ## Cross-entity lifecycle (Updates, Remote, Docker, Logs, Console)
 
@@ -304,9 +300,9 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   timeline (URN chip, source/level/text/time filters, pause-follow pill, JSONL export, detail
   cross-links) preserving `klogPre`/`audPre`; Console context selector, read-only guard,
   async streaming, Tab completion and auto-reconcile.
-- **Tests** — `scripts/probes/platform/lifecycle_integrations_probe.py` + `make verify-n6` (45 checks).
+- **Tests** — `scripts/probes/platform/lifecycle_integrations_probe.py` + `make verify-lifecycle` (45 checks).
 
-## Phase N7 — Legacy migration, adoption & drift self-healing at scale
+## Legacy migration, adoption & drift self-healing at scale
 
 - **`yamstackd.matrix`** — `graph_migration_v1` (meta `migration_state=v1`) scans legacy
   TOMLs/env and YSBASE databases, mints `s_<8hex>` site IDs, applies conservative
@@ -330,7 +326,7 @@ See [cloud-certification-lts.md](cloud-certification-lts.md).
   banner injection on Overview/Apps/Studio/Storage, isolate legacy site modal with table
   picker (clone selected tables vs fresh DB), legacy banner on Apps, Apps pagination
   Previous/Next, recovery strip verified-ready badges + "Restore + rotate APP_KEY".
-- **Tests** — `scripts/probes/platform/migration_resilience_probe.py` + `make verify-n7` (24 checks).
+- **Tests** — `scripts/probes/platform/migration_resilience_probe.py` + `make verify-migration` (24 checks).
 
 ## Files
 

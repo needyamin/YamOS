@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamOS Phase 10 t4 — /bin/hcl-probe: live Hardware Compatibility List probe
+ * YamOS — /bin/hcl-probe: live Hardware Compatibility List probe
  *
  * Queries the kernel NIC HCL catalog (YAM_NET_CTL_HCL_COUNT / HCL_GET) and
  * prints one machine-readable line per catalogued driver plus a PASS/FAIL

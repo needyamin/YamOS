@@ -132,9 +132,7 @@ Anything that is not a builtin is resolved as an ELF against
 | `src/drivers/serial/serial.c` | COM1 |
 | `src/drivers/input/keyboard.c` | PS/2 (decorative — IRQ1 never arrives) |
 
-## Web Console API & yamstackctl (Phase N6)
-
-`POST /api/admin/exec` keeps the legacy synchronous `{cmd}` contract and adds:
+## Web Console API & yamstackctl `POST /api/admin/exec` keeps the legacy synchronous `{cmd}` contract and adds:
 
 - `cwd`: per-session working directory (also `pwd` / `cd <path>` built-ins, relative
   `ls`/`cat`).

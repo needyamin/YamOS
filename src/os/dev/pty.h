@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — Pseudo-terminal subsystem (/dev/ptmx, /dev/pts/N) (Phase 6 t1)
+ * YamKernel — Pseudo-terminal subsystem (/dev/ptmx, /dev/pts/N)
  * Master/slave ring buffers, termios canonical/raw line discipline, winsize,
  * foreground process groups and job-control signal generation.
  * ============================================================================ */

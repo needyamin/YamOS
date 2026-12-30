@@ -1,5 +1,5 @@
 /* ============================================================================
- * YamKernel — ARP (Address Resolution Protocol) (Phase 7)
+ * YamKernel — ARP (Address Resolution Protocol)
  * Multi-interface ARP cache, request/reply, packet dispatch.
  * ============================================================================ */
 #include "net.h"

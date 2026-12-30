@@ -53,6 +53,6 @@ make verify-arch                                   # Full 3-ISA parity gate (rep
 ## Honest Boundary (Pending External Work)
 
 The following items are **not** claimed complete and remain unchecked in `plan.html`:
-- **`p2-t4` (Spid3r cross-targets & full daemon port):** `C:\Users\needyamin\OneDrive\Desktop\spid3r` currently supports `x86_64-unknown-yamos` only; `aarch64-unknown-yamos` and `riscv64-unknown-yamos` compiler targets and porting all core daemons (`authd`, `yamssh`, `httpd`, `YSBASE`) to ARM64/RISC-V remain future work.
-- **`p2-g1` (Full daemon parity across all 3 ISAs):** QEMU verifies Ring-3 dynamic ELF execution (`/bin/dyn-test`), SMP 4/4, VirtIO-blk persistence, VirtIO-net DHCP, SHA-256 self-test, and serial shell on AArch64 and RISC-V 64; full `YamFS`, TLS, `authd`, `yamssh`, and `httpd` parity on ARM64/RISC-V depends on `p2-t4`.
+- **`` (Spid3r cross-targets & full daemon port):** `C:\Users\needyamin\OneDrive\Desktop\spid3r` currently supports `x86_64-unknown-yamos` only; `aarch64-unknown-yamos` and `riscv64-unknown-yamos` compiler targets and porting all core daemons (`authd`, `yamssh`, `httpd`, `YSBASE`) to ARM64/RISC-V remain future work.
+- **`p2-g1` (Full daemon parity across all 3 ISAs):** QEMU verifies Ring-3 dynamic ELF execution (`/bin/dyn-test`), SMP 4/4, VirtIO-blk persistence, VirtIO-net DHCP, SHA-256 self-test, and serial shell on AArch64 and RISC-V 64; full `YamFS`, TLS, `authd`, `yamssh`, and `httpd` parity on ARM64/RISC-V depends on ``.
 - **`p2-g2` (Physical ARM64 / RISC-V 64 silicon):** Bare-metal validation on physical Ampere Altra / Graviton and SiFive/RISC-V 64 servers (including 24-hour soak and storage crash testing) has not been executed.

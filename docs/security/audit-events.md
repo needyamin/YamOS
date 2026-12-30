@@ -1,6 +1,6 @@
 # YamOS 1.1 — Audit Event Schema
 
-Phase 0 (P0-6). The audit log is the only record of who enabled the tunnel, what the
+(P0-6). The audit log is the only record of who enabled the tunnel, what the
 updater verified, and which connector request was served. This file fixes the schema
 and the required event names before those features exist.
 
@@ -52,9 +52,7 @@ and the required event names before those features exist.
 
 ## 5. Required events for 1.1
 
-### Guest (Phase 2, `yamguestd`)
-
-| Event | When | `detail` fields |
+### Guest | Event | When | `detail` fields |
 | --- | --- | --- |
 | `GUEST_AGENT_START` | daemon starts, backdoor version detected | `backdoor=0x…` |
 | `GUESTINFO_SET` | a `guestinfo.*` value is published | `key=…` (value only if non-secret: ip/hostname/version) |
@@ -74,9 +72,7 @@ and the required event names before those features exist.
 | `UPDATE_ROLLBACK` | previous snapshot restored | `to=<sha7> reason=…` |
 | `UPDATE_AUTO_TOGGLE` | auto-update enabled/disabled | `enabled=0\|1` |
 
-### Tunnel &amp; connectors (Phase 5, `yamtunnel`)
-
-| Event | When | `detail` fields |
+### Tunnel &amp; connectors | Event | When | `detail` fields |
 | --- | --- | --- |
 | `TUNNEL_KEYGEN` | WireGuard static keypair generated at `0600` | `path=… mode=0600` (never key bytes) |
 | `TUNNEL_ENABLE` / `TUNNEL_DISABLE` | admin toggles the tunnel | `mode=… outbound_only=… listener_physical_nic=0` / `wg0_down=1` |
@@ -104,9 +100,7 @@ and the required event names before those features exist.
 Secrets (`token_secret`, WG private key, session `sid`) and one-time plaintext
 enrollment tokens are never written to the audit log.
 
-### Onboarding (Phase 3)
-
-| Event | When | `detail` fields |
+### Onboarding | Event | When | `detail` fields |
 | --- | --- | --- |
 | `ONBOARD_STEP` | checklist step marked complete | `step=<id>` |
 | `ONBOARD_DISMISS` / `ONBOARD_REOPEN` | checklist dismissed or reopened | admin user |
@@ -146,9 +140,7 @@ enrollment tokens are never written to the audit log.
 - CI: `make verify-security` asserts the chain self-test passes and that admin deny
   events appear in the log during the red-team run.
 
-## 7. Enforcement in Phase 0
-
-`scripts/probes/security/security_baseline_probe.py` checks that:
+## 7. Enforcement in `scripts/probes/security/security_baseline_probe.py` checks that:
 
 - this schema document exists and names every event the later phases must emit;
 - `audit_log` remains the single write path (no raw writes to `/var/log/audit.yamlog`

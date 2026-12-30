@@ -81,7 +81,7 @@ typedef struct {
     bool          has_tpm2;
     u64           tpm2_base;
     u32           tpm2_start_method; /* 6 = MMIO/TIS, 7 = CRB */
-    /* Phase 8 t5: DSDT/SSDT tables, PM1 event block, GPE0 block */
+    /* DSDT/SSDT tables, PM1 event block, GPE0 block */
     u64           dsdt_phys;
     u64           dsdt_len;
     u32           ssdt_count;
@@ -96,7 +96,7 @@ typedef struct {
     u8            gpe0_len;
     u8            gpe1_len;
     u32           dsdt_count;
-    /* Phase 9 t6: NUMA topology (ACPI SRAT + SLIT) */
+    /* NUMA topology (ACPI SRAT + SLIT) */
     u32           numa_node_count;
     bool          numa_srat_present;
     bool          numa_slit_present;
@@ -118,7 +118,7 @@ const acpi_iso_t  *acpi_iso_for(u8 isa_irq);
  * no FADT or the machine did not power off; on success it does not return. */
 bool               acpi_poweroff(void);
 
-/* ---- Phase 8 t5: bounded AML evaluation, thermal zones, battery, power button ---- */
+/* ---- bounded AML evaluation, thermal zones, battery, power button ---- */
 typedef struct {
     u32 index;
     u32 kind;          /* 1 = thermal zone, 2 = battery */
@@ -171,7 +171,7 @@ typedef struct {
 int  acpi_fan_count(void);
 bool acpi_get_fan(u32 index, acpi_fan_t *out);
 
-/* Phase 9 t6: NUMA topology helpers */
+/* NUMA topology helpers */
 u32  acpi_numa_node_for_phys(u64 phys);
 int  acpi_numa_selftest(u64 *out_nodes, u64 *out_mem_mb);
 

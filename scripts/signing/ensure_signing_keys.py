@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-YamOS Phase 7 — Signing Key Resolver (external KMS/env or ephemeral dev keys).
+YamOS — Signing Key Resolver (external KMS/env or ephemeral dev keys).
 
 Private release signing keys are no longer committed to the repository. This
 helper materialises the active build keys under `build/keys/` (gitignored) from,
