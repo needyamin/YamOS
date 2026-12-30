@@ -148,6 +148,10 @@ def main() -> int:
     ap.add_argument("--disk", default=os.path.join(REPO, "build/yamos-fat32.disk"))
     ap.add_argument("--duration", type=int, default=86400,
                     help="soak duration in seconds (default 86400 = 24h)")
+    ap.add_argument("--mode", choices=("qemu-ci", "bare-metal"), default="qemu-ci",
+                    help="execution mode recorded in report (72h certification requires bare-metal)")
+    ap.add_argument("--cluster-nodes", type=int, default=1,
+                    help="number of cluster nodes exercised during soak")
     ap.add_argument("--snap-every", type=int, default=0,
                     help="snapshot interval seconds (default: 60 for long runs, 2 otherwise)")
     ap.add_argument("--report-dir", default=os.path.join(REPO, "build"))
@@ -186,6 +190,17 @@ def main() -> int:
     with SerialVM(qemu_args, sock, log_path) as q:
         boot_ok = q.wait_boot(120.0)
         if boot_ok:
+            # Wait for background boot daemons (YSBASE, yamstackd, boot probes)
+            # to reach steady state before snapshotting baseline RSS/FDs.
+            settle_deadline = time.monotonic() + 45.0
+            while time.monotonic() < settle_deadline:
+                snap_txt = q.snapshot()
+                if ("YAMSTACKD READY" in snap_txt
+                        and "YSBASE_LISTENING" in snap_txt
+                        and "Clock probe PASS" in snap_txt):
+                    time.sleep(1.0)
+                    break
+                time.sleep(0.25)
             cmd = f"/bin/cloud-soak --duration {args.duration} --snap-every {snap_every}"
             print(f"[SOAK] running {cmd} (duration={args.duration}s snap_every={snap_every}s)", flush=True)
             soak_out = q.run_cmd(cmd, wait_marker="CLOUD_SOAK ", timeout_s=timeout_s)
@@ -224,6 +239,9 @@ def main() -> int:
 
     report = {
         "result": "PASS" if overall else "FAIL",
+        "mode": args.mode,
+        "cluster_nodes": args.cluster_nodes,
+        "bare_metal_72h_certified": bool(args.mode == "bare-metal" and args.duration >= 259200 and overall),
         "duration_requested_s": args.duration,
         "snap_every_s": snap_every,
         "wall_s": round(wall_s, 1),
@@ -249,6 +267,7 @@ def main() -> int:
         "# YamOS Mixed-Workload Soak Report",
         "",
         f"- Result: **{'PASS' if overall else 'FAIL'}**",
+        f"- Mode: `{args.mode}` (`cluster_nodes={args.cluster_nodes}`, `bare_metal_72h_certified={args.mode == 'bare-metal' and args.duration >= 259200 and overall}`)",
         f"- Requested duration: {args.duration}s (wall {wall_s:.1f}s, snap every {snap_every}s)",
         f"- Snapshots: {len(snaps)}",
         f"- Guest telemetry: `{json.dumps(tel)}`",

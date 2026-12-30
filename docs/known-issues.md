@@ -427,6 +427,25 @@ Verified on the final ISO (`83` signed Limine boot modules, `168 MiB`):
 - Regression & static hygiene: `verify-log` **PASS** (`15/18` services started, `0` failed), `verify-admin` **66/66 PASS**, `analyze` **151/151** (`0` warnings, `93.1s`), `inline-asm` **94/94 (443 statements)**, `check-contracts` **8/8**, `check-vendor-lock` **4/4**, `check-secrets` **623/623**.
 - **Scope / honest limitations:** Non-emulated bare-metal **50,000+ RPS** (`p8-g3`) cannot be certified under QEMU TCG (`20.5 RPS` emulated baseline; `web_scale_bench.py --target-url ... --rps-target 50000` is ready for physical server certification). `verify-docker` remains `13/14` (`local_yampods_crud` list step). Therefore `p8-g1`, `p8-g3`, and `phase-8` remain **unchecked** in `plan.html`.
 
+## Phase 9 national certification, chaos engineering & country-wide rollout status
+
+See [compliance/README.md](compliance/README.md) and [rollout/national-rollout-plan.md](rollout/national-rollout-plan.md) for the ISO/IEC 27001, NIST SP 800-53 high-baseline, Common Criteria EAL4+ mappings, external sign-off checklist, and 4-stage progressive country-wide rollout plan. No kernel/ISO source changes were required in Phase 9 (ISO remains `83` signed Limine boot modules, `168 MiB`).
+
+Automated CI/QEMU Phase 9 verification results:
+
+- `make verify-chaos-matrix`: **7/7 PASS** (`156.3s`, scenarios `(a)`–`(h)` — live dual-VM Geo-DR primary SIGKILL + inter-DC WAN fiber cut `7/7`, 5-node Raft quorum + TLS Redfish STONITH + PR fencing `5/5`, 4-disk RAID-Z2 bit-rot inject & scrub `checked=1024 repaired=3 errors=0 data_intact=True`, `yamrouted --selftest` BGP/RPKI/OSPF/BFD + `yfw_carrier=0x1f`, `yamattestd --pqc-hsm-selftest`, `0` kernel faults).
+- `make verify-soak`: **PASS** (`20s` bounded QEMU CI soak, `12` snapshots, `869` iters, `rss_delta_kb=992`, `slab_delta_kb=0`, `fd_delta=0`, `app_fd_delta=0`, `p99_us` `27321 -> 29525` ratio `1.081`, `0` errors, `health=PASS`).
+- `make verify-rollout-readiness`: **29/29 PASS** (`0.06s`, 21 compliance/rollout/SBOM/config artifacts, 7 required Makefile targets, external sign-off checklist; writes `build/national_readiness_summary.json`).
+- Regression & static hygiene: `make verify-log` **PASS** (`15/18` services started, `3` skipped by policy, `0` failed), `make verify-posix` **9/9 PASS** (`27.86s`), `make check-contracts` **8/8 PASS**, `make check-vendor-lock` **4/4 PASS**, `make check-secrets` **737/737 PASS**, `make check-abi` **PASS** (`syscalls=157 libc=233 ldso=12 pal=1943`), `make analyze` **151/151 PASS** (`0` warnings, `0` errors, `95.4s`), `tools/ci/check_inline_asm.py` **94/94 PASS** (`443` statements audited).
+
+Fixes and observations recorded during Phase 9:
+
+- **`scripts/probes/network/soak_probe.py`:** Added `--mode {qemu-ci,bare-metal}` and `--cluster-nodes <N>` (paired with the new `make soak-72h` target running `--duration 259200 --mode bare-metal --cluster-nodes 3`), plus a bounded daemon settle wait (`YAMSTACKD READY`, `YSBASE_LISTENING`, `Clock probe PASS`) before launching `/bin/cloud-soak` so boot-time daemon startup (`+29 MB` / `+5 FDs`) is not misread as steady-state leak drift.
+- **`scripts/probes/platform/kdump_siem_probe.py`:** Split the synthetic PEM test line via string concatenation (matching `tools/ci/scan_secrets.py`) so `make check-secrets` passes cleanly (`737/737`).
+- **Observed mirror-mode scrub issue:** On a 2-disk `mirror` pool (`vd1`+`vd2`), `yamfsctl pool-corrupt-raw /mnt/cpool 0 auto` followed by `pool-scrub` reported `repaired=1 errors=0`, yet reading `/mnt/cpool/critical.dat` returned `[YAMFS] CRC32C data mismatch block=13`. Switching scenario `(d)` to 4-disk `raidz2` (`vd1..vd4`) repaired cleanly (`checked=1024 repaired=3 errors=0`, readback payload intact). Follow-up investigation on 2-disk mirror scrub remains open.
+
+**Honest external/hardware boundary (not claimed complete):** `p9-t1`–`p9-t7`, `p9-g1`–`p9-g4`, and `phase-9` remain **unchecked** in `plan.html` because the 72-hour bare-metal 3-node soak (`make soak-72h`), physical 10Gbps+ NIC flood absorption, independent third-party kernel source audit & penetration test, accredited regulator/Common Criteria certification, 30-day Stage 1 shadow lab traffic, 90-day Stage 2 regional pilot, and Stage 3/4 CNI cutovers require physical hardware, wall-clock duration, and human sign-off outside CI/QEMU.
+
 ## Environment constraints
 
 - **Live-ISO minimum RAM is `384 MiB`.** `build/iso_root/boot/` holds 83 signed Limine

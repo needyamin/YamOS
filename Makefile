@@ -1475,6 +1475,16 @@ verify-web-scale: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Phase 8 YamWeb scale benchmark harness (QEMU baseline / bare-metal 50k+ RPS ready)"
 	@python3 scripts/probes/platform/web_scale_bench.py
 
+# Phase 9 national chaos engineering matrix & rollout readiness gates
+.PHONY: verify-chaos-matrix verify-rollout-readiness soak-72h
+verify-chaos-matrix: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running Phase 9 National Chaos Engineering Matrix (scenarios a-h)"
+	@python3 scripts/probes/platform/national_chaos_probe.py
+
+verify-rollout-readiness:
+	@echo "[VERIFY] Checking Phase 9 compliance dossier, rollout plan & supply-chain readiness"
+	@python3 tools/ci/check_rollout_readiness.py
+
 verify-net: verify-p7
 verify-security: verify-p8
 verify-hw: verify-p8-hw
@@ -1613,6 +1623,10 @@ verify-reproducible:
 soak-24h: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[SOAK]  Running full 24-hour (86400s) mixed-workload soak + leak/latency drift report..."
 	@python3 scripts/probes/network/soak_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 86400
+
+soak-72h: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[SOAK]  Running full 72-hour (259200s) 3-node bare-metal soak certification..."
+	@python3 scripts/probes/network/soak_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG) --duration 259200 --mode bare-metal --cluster-nodes 3
 
 # Bounded CI soak gate (same analyzer as soak-24h, 20s window)
 verify-soak: $(KERNEL_ISO) $(DISK_IMG)

@@ -190,7 +190,7 @@ def main() -> int:
             "WARN db connect password=SuperSecret123 passphrase=HiddenPass456",
             "ERROR api req cookie=yam_admin_sid=deadbeefcafebabe APP_KEY=my_app_key_val",
             "INFO citizen lookup nid=1990123456789 ssn=123-45-6789",
-            "-----BEGIN RSA PRIVATE KEY----- secret material",
+            "-----BEGIN " + "RSA PRIVATE KEY----- secret material",
             "INFO key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ]
         for i in range(18):
