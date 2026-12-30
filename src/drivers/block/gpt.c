@@ -71,6 +71,12 @@ static const u8 GUID_LINUX_FS[16] = {
     0x8E, 0x79, 0x3D, 0x69, 0xD8, 0x47, 0x7D, 0xE4
 };
 
+/* Swap Partition Type GUID: 0657FD6D-A4AB-43C4-84E5-0933C84B4F4F */
+static const u8 GUID_SWAP[16] = {
+    0x6D, 0xFD, 0x57, 0x06, 0xAB, 0xA4, 0xC4, 0x43,
+    0x84, 0xE5, 0x09, 0x33, 0xC8, 0x4B, 0x4F, 0x4F
+};
+
 u32 gpt_crc32_ieee(const void *data, usize len) {
     const u8 *p = (const u8 *)data;
     u32 crc = 0xFFFFFFFFu;
@@ -96,6 +102,7 @@ static gpt_part_kind_t classify_guid(const u8 g[16]) {
     if (memcmp(g, GUID_YAMFS, 16) == 0)      return GPT_PART_YAMFS;
     if (memcmp(g, GUID_LINUX_FS, 16) == 0)   return GPT_PART_YAMFS;
     if (memcmp(g, GUID_BASIC_DATA, 16) == 0) return GPT_PART_BASIC_DATA;
+    if (memcmp(g, GUID_SWAP, 16) == 0)       return GPT_PART_SWAP;
     return GPT_PART_UNKNOWN;
 }
 

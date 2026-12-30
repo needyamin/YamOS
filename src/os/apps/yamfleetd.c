@@ -1112,16 +1112,28 @@ static int cmd_git_pull(int argc, char **argv) {
     if (!repo_url[0]) { printf("[YAMFLEETD] GIT_PULL FAIL reason=missing_repo\n"); return 2; }
     mkdir_p(root);
 
-    char head_p[340];
+    char head_p[340], cfg_p[340], ref_chk[360], cfg_buf[1024];
     snprintf(head_p, sizeof(head_p), "%s/HEAD", gitdir);
+    snprintf(cfg_p, sizeof(cfg_p), "%s/config", gitdir);
+    if (tag[0]) snprintf(ref_chk, sizeof(ref_chk), "%s/refs/tags/%s", gitdir, tag);
+    else snprintf(ref_chk, sizeof(ref_chk), "%s/refs/heads/%s", gitdir, branch);
     int hfd = open(head_p, O_RDONLY);
-    int exists = (hfd >= 0);
+    int head_ok = (hfd >= 0);
     if (hfd >= 0) close(hfd);
+    int rfd = open(ref_chk, O_RDONLY);
+    int ref_ok = (rfd >= 0);
+    if (rfd >= 0) close(rfd);
+    int repo_matches = 0;
+    if (head_ok && ref_ok && read_text_small(cfg_p, cfg_buf, sizeof(cfg_buf)) > 0) {
+        if (strstr(cfg_buf, repo_url) != NULL) repo_matches = 1;
+    }
+    int exists = (head_ok && ref_ok && repo_matches);
     int grc = 0;
     if (!exists) {
-        char *cargv[16]; int ci = 0;
+        char *cargv[20]; int ci = 0;
         cargv[ci++] = "/bin/yamgit";
         cargv[ci++] = "clone";
+        cargv[ci++] = "--depth"; cargv[ci++] = "1";
         if (ca[0])  { cargv[ci++] = "--ca"; cargv[ci++] = (char *)ca; }
         if (key[0]) { cargv[ci++] = "-i"; cargv[ci++] = (char *)key; }
         if (kh[0])  { cargv[ci++] = "--known-hosts"; cargv[ci++] = (char *)kh; }
@@ -1130,10 +1142,11 @@ static int cmd_git_pull(int argc, char **argv) {
         cargv[ci] = NULL;
         grc = spawn_wait("/bin/yamgit", cargv);
     } else {
-        char *pargv[16]; int pi = 0;
+        char *pargv[20]; int pi = 0;
         pargv[pi++] = "/bin/yamgit";
         pargv[pi++] = "-C"; pargv[pi++] = repodir;
         pargv[pi++] = "pull";
+        pargv[pi++] = "--depth"; pargv[pi++] = "1";
         if (ca[0])  { pargv[pi++] = "--ca"; pargv[pi++] = (char *)ca; }
         if (key[0]) { pargv[pi++] = "-i"; pargv[pi++] = (char *)key; }
         if (kh[0])  { pargv[pi++] = "--known-hosts"; pargv[pi++] = (char *)kh; }
@@ -1143,7 +1156,11 @@ static int cmd_git_pull(int argc, char **argv) {
         grc = spawn_wait("/bin/yamgit", pargv);
     }
     if (grc != 0) {
-        printf("[YAMFLEETD] GIT_PULL FAIL reason=yamgit_rc_%d\n", grc);
+        if (grc == 127) {
+            printf("[YAMFLEETD] GIT_PULL FAIL reason=yamgit_exec_blocked_or_missing (enable dev_git in /admin/features)\n");
+        } else {
+            printf("[YAMFLEETD] GIT_PULL FAIL reason=yamgit_rc_%d\n", grc);
+        }
         return 1;
     }
 
@@ -1171,9 +1188,21 @@ static int cmd_git_pull(int argc, char **argv) {
     snprintf(curp, sizeof(curp), "%s/current.sha", root);
     prev_sha[0] = '\0';
     (void)read_text_small(curp, prev_sha, sizeof(prev_sha));
+    usize pl = strlen(prev_sha);
+    while (pl > 0 && (prev_sha[pl - 1] == '\n' || prev_sha[pl - 1] == '\r' || prev_sha[pl - 1] == ' ')) {
+        prev_sha[--pl] = '\0';
+    }
 
     char rdir[320];
     snprintf(rdir, sizeof(rdir), "%s/releases/%s", root, commit_oid);
+    if (strcmp(prev_sha, commit_oid) == 0) {
+        yam_dirent_t de; memset(&de, 0, sizeof(de));
+        if (syscall3(SYS_READDIR, (u64)(uintptr_t)rdir, 0, (u64)(uintptr_t)&de) == 0 && de.name[0]) {
+            printf("[YAMFLEETD] GIT_PULL PASS site=%s sha=%s prev=%s signed=%d up_to_date=1\n",
+                   site, commit_oid, prev_sha, req_sig);
+            return 0;
+        }
+    }
     int staged = copy_dir_simple(repodir, rdir);
     if (staged <= 0) (void)stage_commit_release(gitdir, commit_oid, rdir);
 

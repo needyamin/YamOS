@@ -9,6 +9,8 @@ import "yamos";
 
 const PASSWD_PATH = "/etc/yamos/passwd";
 const SHADOW_PATH = "/etc/yamos/shadow";
+const RECOVERY_PATH = "/etc/yamos/totp_recovery";
+const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const ARGON2_PASSES = 2;
 const ARGON2_MEM_KIB = 256;
 const ARGON2_LANES = 1;
@@ -66,24 +68,187 @@ fn totp_at_step(secret_hex: string, step: int) -> string {
     return s;
 }
 
-fn verify_totp_code(secret_hex: string, code: string) -> bool {
-    if secret_hex == "-" || secret_hex == "" {
-        return true;
-    }
-    if code.len() != 6 {
-        return false;
+fn verify_totp_step(secret_hex: string, code: string) -> int {
+    if secret_hex == "-" || secret_hex == "" || code.len() != 6 {
+        return -1;
     }
     let now_s = yamos_unix_time();
     let step = now_s / 30;
     let delta = -1;
     while delta <= 1 {
-        let expect = totp_at_step(secret_hex, step + delta);
-        if secure_compare(expect, code) {
-            return true;
+        let cand = step + delta;
+        if cand >= 0 {
+            let expect = totp_at_step(secret_hex, cand);
+            if secure_compare(expect, code) {
+                return cand;
+            }
         }
         delta = delta + 1;
     }
-    return false;
+    return -1;
+}
+
+fn verify_totp_code(secret_hex: string, code: string) -> bool {
+    if secret_hex == "-" || secret_hex == "" {
+        return true;
+    }
+    return verify_totp_step(secret_hex, code) >= 0;
+}
+
+fn normalize_recovery_code(raw: string) -> string {
+    let out = "";
+    let i = 0;
+    while i < raw.len() {
+        let ch = raw.slice(i, i + 1);
+        let c = ord(ch);
+        if c == 45 || c == 32 || c == 9 {
+            i = i + 1;
+            continue;
+        }
+        if c >= 97 && c <= 122 {
+            // Convert lowercase ASCII to uppercase
+            let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            out = out + alpha.slice(c - 97, c - 96);
+        } else {
+            out = out + ch;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn recovery_hash(user: string, norm_code: string) -> string {
+    return yamos_sha256_b64u(user + ":" + norm_code);
+}
+
+fn parse_recovery_rows() -> list {
+    let rows = [];
+    let raw = read_text_or_empty(RECOVERY_PATH);
+    for ln in raw.split("\n") {
+        let s = ln.trim();
+        if s == "" || s.starts_with("#") {
+            continue;
+        }
+        let cols = s.split(":");
+        if cols.len() >= 2 && cols[0] != "" && cols[1] != "" {
+            let m = map();
+            m["name"] = cols[0];
+            m["hash"] = cols[1];
+            rows.push(m);
+        }
+    }
+    return rows;
+}
+
+fn save_recovery_rows(rows: list) -> bool {
+    let _d = dir_create("/etc");
+    let _d2 = dir_create("/etc/yamos");
+    let out = "# YamOS TOTP recovery hashes (authd only): name:sha256_b64u(name:CODE)\n";
+    for r in rows {
+        out = out + r["name"] + ":" + r["hash"] + "\n";
+    }
+    let wr = write_file(RECOVERY_PATH, out);
+    return wr.is_ok();
+}
+
+fn count_recovery_codes(user: string) -> int {
+    let n = 0;
+    for r in parse_recovery_rows() {
+        if r["name"] == user {
+            n = n + 1;
+        }
+    }
+    return n;
+}
+
+fn delete_recovery_codes(user: string) -> bool {
+    let keep = [];
+    for r in parse_recovery_rows() {
+        if r["name"] != user {
+            keep.push(r);
+        }
+    }
+    return save_recovery_rows(keep);
+}
+
+fn gen_single_recovery_code() -> string {
+    let rnd_hex = yamos_crypto_random_hex(8);
+    if rnd_hex == "" || rnd_hex.len() < 16 {
+        return "";
+    }
+    let rb = hex_decode(rnd_hex);
+    if rb.len() < 8 {
+        return "";
+    }
+    let part1 = "";
+    let part2 = "";
+    let i = 0;
+    while i < 8 {
+        let idx = rb[i] & 31;
+        let ch = RECOVERY_ALPHABET.slice(idx, idx + 1);
+        if i < 4 {
+            part1 = part1 + ch;
+        } else {
+            part2 = part2 + ch;
+        }
+        i = i + 1;
+    }
+    return part1 + "-" + part2;
+}
+
+fn generate_recovery_codes_for(user: string) -> string {
+    let keep = [];
+    for r in parse_recovery_rows() {
+        if r["name"] != user {
+            keep.push(r);
+        }
+    }
+    let codes_csv = "";
+    let i = 0;
+    while i < 8 {
+        let code = gen_single_recovery_code();
+        if code == "" {
+            return "";
+        }
+        let norm = normalize_recovery_code(code);
+        let m = map();
+        m["name"] = user;
+        m["hash"] = recovery_hash(user, norm);
+        keep.push(m);
+        if i > 0 {
+            codes_csv = codes_csv + ",";
+        }
+        codes_csv = codes_csv + code;
+        i = i + 1;
+    }
+    if not save_recovery_rows(keep) {
+        return "";
+    }
+    let _a = yamos_audit_log("AUTH_TOTP", "recovery codes generated user=" + user);
+    return codes_csv;
+}
+
+fn consume_recovery_code(user: string, raw_code: string) -> bool {
+    let norm = normalize_recovery_code(raw_code);
+    if norm.len() != 8 {
+        return false;
+    }
+    let want = recovery_hash(user, norm);
+    let rows = parse_recovery_rows();
+    let keep = [];
+    let matched = false;
+    for r in rows {
+        if not matched && r["name"] == user && secure_compare(r["hash"], want) {
+            matched = true;
+        } else {
+            keep.push(r);
+        }
+    }
+    if not matched {
+        return false;
+    }
+    let _ok = save_recovery_rows(keep);
+    return true;
 }
 
 fn read_text_or_empty(path: string) -> string {
@@ -347,6 +512,7 @@ fn ensure_bootstrap_accounts() {
 }
 
 let g_ssh_buf = map();
+let g_last_totp_step = map();
 
 fn handle_request(body: string) -> string {
     let parts = body.split("|");
@@ -392,11 +558,38 @@ fn handle_request(body: string) -> string {
             return "ERR|account locked";
         }
         let got = hash_argon2id(pass, sr[0]["salt"]);
-        if not secure_compare(got, sr[0]["hash"]) || not verify_totp_code(sr[0]["totp"], code) {
-            let _a = yamos_audit_log("AUTH_FAIL", "bad password/totp user=" + user);
+        if not secure_compare(got, sr[0]["hash"]) {
+            let _a = yamos_audit_log("AUTH_FAIL", "bad password user=" + user);
             return "ERR|invalid credentials";
         }
-        let _a = yamos_audit_log("AUTH_OK", "password+totp verified user=" + user);
+        let sec = sr[0]["totp"];
+        if sec != "-" && sec != "" {
+            if code == "-" || code == "" {
+                let _a = yamos_audit_log("AUTH_FAIL", "totp required user=" + user);
+                return "ERR|totp required";
+            }
+            let matched_step = verify_totp_step(sec, code);
+            if matched_step >= 0 {
+                let last_s = g_last_totp_step[user];
+                if last_s != null && last_s != "" {
+                    let last_step = parse_uint(last_s, -1);
+                    if last_step >= 0 && matched_step <= last_step {
+                        let _a = yamos_audit_log("AUTH_FAIL", "totp replayed user=" + user);
+                        return "ERR|totp replayed";
+                    }
+                }
+                g_last_totp_step[user] = string(matched_step);
+                let _a = yamos_audit_log("AUTH_OK", "password+totp verified user=" + user);
+                return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
+            }
+            if consume_recovery_code(user, code) {
+                let _a = yamos_audit_log("AUTH_RECOVERY", "recovery code used user=" + user);
+                return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
+            }
+            let _a = yamos_audit_log("AUTH_FAIL", "bad totp/recovery user=" + user);
+            return "ERR|invalid credentials";
+        }
+        let _a = yamos_audit_log("AUTH_OK", "password verified user=" + user);
         return "OK|" + pr[0]["uid"] + "|" + pr[0]["gid"] + "|" + pr[0]["home"] + "|" + pr[0]["admin"] + "|" + sr[0]["must_change"];
     }
 
@@ -451,6 +644,8 @@ fn handle_request(body: string) -> string {
         if not save_passwd_rows(np) || not save_shadow_rows(ns) {
             return "ERR|write failed";
         }
+        let _rc = delete_recovery_codes(user);
+        g_last_totp_step[user] = "";
         let _a = yamos_audit_log("AUTH_DEL", "deleted user=" + user);
         return "OK|deleted";
     }
@@ -479,8 +674,36 @@ fn handle_request(body: string) -> string {
         if not updated || not save_shadow_rows(new_rows) {
             return "ERR|unknown user";
         }
+        g_last_totp_step[user] = "";
+        if sec_hex == "-" || sec_hex == "" {
+            let _rc = delete_recovery_codes(user);
+        }
         let _a = yamos_audit_log("AUTH_TOTP", "totp secret updated user=" + user);
         return "OK|totp_set";
+    }
+
+    if op == "TOTP_STATUS" && parts.len() >= 2 {
+        let user = parts[1];
+        let sr = find_shadow(user);
+        if sr.len() == 0 {
+            return "ERR|unknown user";
+        }
+        let enabled = if sr[0]["totp"] != "-" && sr[0]["totp"] != "" { "1" } else { "0" };
+        let rc_count = count_recovery_codes(user);
+        return "OK|" + enabled + "|" + string(rc_count);
+    }
+
+    if op == "TOTP_RECOVERY_GEN" && parts.len() >= 2 {
+        let user = parts[1];
+        let sr = find_shadow(user);
+        if sr.len() == 0 {
+            return "ERR|unknown user";
+        }
+        let csv = generate_recovery_codes_for(user);
+        if csv == "" {
+            return "ERR|recovery gen failed";
+        }
+        return "OK|" + csv;
     }
 
     if op == "TOTP_VERIFY" && parts.len() >= 4 {
@@ -490,7 +713,7 @@ fn handle_request(body: string) -> string {
         if sec_hex == "-" || sec_hex == "" || sec_hex.len() != 40 || code.len() != 6 {
             return "ERR|bad totp input";
         }
-        if verify_totp_code(sec_hex, code) {
+        if verify_totp_step(sec_hex, code) >= 0 {
             let _a = yamos_audit_log("AUTH_TOTP", "totp enrollment code verified user=" + user);
             return "OK|totp_verified";
         }

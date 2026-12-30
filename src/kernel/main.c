@@ -157,6 +157,19 @@ static volatile struct limine_module_request module_request = {
     .revision = 0
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_efi_system_table_request efi_st_request = {
+    .id = LIMINE_EFI_SYSTEM_TABLE_REQUEST,
+    .revision = 0
+};
+
+bool g_boot_installer_mode = false;
+
+bool kernel_is_uefi_boot(void) {
+    return (efi_st_request.response != NULL &&
+            efi_st_request.response->address != 0);
+}
+
 /* ============================================================================
  * Global module pointers
  * ============================================================================ */
@@ -389,7 +402,17 @@ void kernel_main(void) {
         outb(0x64, 0xFE);
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    KINFO("BOOT", "User chose boot mode %d (safe=%d)", (int)choice, g_yamboot_safe);
+    if (choice == YAMBOOT_INSTALLER || g_yamboot_installer) {
+        g_boot_installer_mode = true;
+    }
+    if (kfile_request.response && kfile_request.response->kernel_file &&
+        kfile_request.response->kernel_file->cmdline &&
+        strstr(kfile_request.response->kernel_file->cmdline, "yamos.installer=1")) {
+        g_boot_installer_mode = true;
+    }
+    KINFO("BOOT", "User chose boot mode %d (safe=%d installer=%d uefi=%d)",
+          (int)choice, g_yamboot_safe, g_boot_installer_mode ? 1 : 0,
+          kernel_is_uefi_boot() ? 1 : 0);
 
     /* ---- Boot splash (framebuffer only; serial untouched) ---- */
     splash_show();

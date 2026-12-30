@@ -10,9 +10,11 @@ typedef enum {
     YAMBOOT_NORMAL = 1,
     YAMBOOT_SAFE   = 2,
     YAMBOOT_REBOOT = 3,
+    YAMBOOT_INSTALLER = 4,
 } yamboot_choice_t;
 
 extern int g_yamboot_safe;
+extern int g_yamboot_installer;
 
 yamboot_choice_t yamboot_show(void);
 

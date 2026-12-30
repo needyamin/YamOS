@@ -11,6 +11,7 @@ typedef enum {
     GPT_PART_ESP,
     GPT_PART_YAMFS,
     GPT_PART_BASIC_DATA,
+    GPT_PART_SWAP,
 } gpt_part_kind_t;
 
 typedef struct {

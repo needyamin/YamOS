@@ -345,16 +345,42 @@ static int parse_ref_advertisement(pkt_reader_t *r,
     return 0;
 }
 
+static size_t fmt_deepen_line(int depth, char out[32]) {
+    memcpy(out, "deepen ", 7u);
+    char rev[16];
+    size_t rn = 0;
+    unsigned int v = (unsigned int)depth;
+    do {
+        rev[rn++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v > 0u && rn < sizeof(rev));
+    size_t p = 7u;
+    while (rn > 0u) out[p++] = rev[--rn];
+    out[p++] = '\n';
+    return p;
+}
+
 static int read_pack_with_sideband(pkt_reader_t *r, int use_sideband,
                                    pbuf_t *pack_out, yam_git_ctx_t *ctx) {
+    int saw_shallow = 0;
     for (;;) {
         uint8_t *line = NULL;
         size_t llen = 0;
         int rc = pkt_read_next(r, &line, &llen);
-        if (rc == 0 || rc == -2) break;
+        if (rc == 0) {
+            if (saw_shallow && pack_out->len == 0) { saw_shallow = 0; continue; }
+            break;
+        }
+        if (rc == -2) break;
         if (rc < 0) return -1;
         if (llen == 0) { free(line); continue; }
 
+        if ((llen >= 8u && memcmp(line, "shallow ", 8u) == 0) ||
+            (llen >= 10u && memcmp(line, "unshallow ", 10u) == 0)) {
+            saw_shallow = 1;
+            free(line);
+            continue;
+        }
         if (llen >= 3u && memcmp(line, "NAK", 3u) == 0) {
             free(line);
             continue;
@@ -877,6 +903,11 @@ int yam_git_remote_fetch_pack(const char *gitdir, const char *url,
             *n_refs_out = n_refs;
             return 0;
         }
+        if (ctx->depth > 0) {
+            char dline[32];
+            size_t dn = fmt_deepen_line(ctx->depth, dline);
+            (void)pkt_append(&req, dline, dn);
+        }
         (void)pkt_append_flush(&req);
         for (size_t i = 0; i < n_haves; i++) {
             char hex[41];
@@ -967,6 +998,11 @@ int yam_git_remote_fetch_pack(const char *gitdir, const char *url,
             *refs_out = refs;
             *n_refs_out = n_refs;
             return 0;
+        }
+        if (ctx->depth > 0) {
+            char dline[32];
+            size_t dn = fmt_deepen_line(ctx->depth, dline);
+            (void)pkt_append(&req, dline, dn);
         }
         (void)pkt_append_flush(&req);
         for (size_t i = 0; i < n_haves; i++) {

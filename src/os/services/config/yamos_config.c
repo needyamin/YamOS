@@ -277,11 +277,8 @@ static bool cfg_parse_auth_ok(const char *user, const char *rep, yam_account_t *
 bool yam_account_verify_totp(const char *user, const char *password, const char *totp_code, yam_account_t *out) {
     if (!user || !*user || !password) return false;
     char req[220], rep[256];
-    if (totp_code && *totp_code) {
-        ksnprintf(req, sizeof(req), "VERIFY_TOTP|%s|%s|%s", user, password, totp_code);
-    } else {
-        ksnprintf(req, sizeof(req), "VERIFY|%s|%s", user, password);
-    }
+    const char *code = (totp_code && *totp_code) ? totp_code : "-";
+    ksnprintf(req, sizeof(req), "VERIFY_TOTP|%s|%s|%s", user, password, code);
     bool ok = false;
     if (cfg_authd_rpc(req, rep, sizeof(rep))) {
         ok = cfg_parse_auth_ok(user, rep, out);
@@ -292,7 +289,16 @@ bool yam_account_verify_totp(const char *user, const char *password, const char 
 }
 
 bool yam_account_verify(const char *user, const char *password, yam_account_t *out) {
-    return yam_account_verify_totp(user, password, NULL, out);
+    if (!user || !*user || !password) return false;
+    char req[220], rep[256];
+    ksnprintf(req, sizeof(req), "VERIFY|%s|%s", user, password);
+    bool ok = false;
+    if (cfg_authd_rpc(req, rep, sizeof(rep))) {
+        ok = cfg_parse_auth_ok(user, rep, out);
+    }
+    cfg_secure_zero(req, sizeof(req));
+    cfg_secure_zero(rep, sizeof(rep));
+    return ok;
 }
 
 u32 yam_account_next_uid(void) {
@@ -380,6 +386,46 @@ bool yam_account_totp_verify(const char *user, const char *secret_hex, const cha
     bool ok = false;
     if (cfg_authd_rpc(req, rep, sizeof(rep))) {
         ok = (strncmp(rep, "OK|", 3) == 0);
+    }
+    cfg_secure_zero(req, sizeof(req));
+    cfg_secure_zero(rep, sizeof(rep));
+    return ok;
+}
+
+bool yam_account_totp_status(const char *user, bool *out_enabled, int *out_recovery_remaining) {
+    if (out_enabled) *out_enabled = false;
+    if (out_recovery_remaining) *out_recovery_remaining = 0;
+    if (!user || !*user) return false;
+    char req[128], rep[128];
+    ksnprintf(req, sizeof(req), "TOTP_STATUS|%s", user);
+    if (!cfg_authd_rpc(req, rep, sizeof(rep)) || strncmp(rep, "OK|", 3) != 0) {
+        return false;
+    }
+    const char *p = rep + 3;
+    if (out_enabled) *out_enabled = (*p == '1');
+    const char *bar = strchr(p, '|');
+    if (out_recovery_remaining && bar) {
+        int val = 0;
+        for (const char *q = bar + 1; *q >= '0' && *q <= '9'; q++) {
+            val = val * 10 + (*q - '0');
+        }
+        *out_recovery_remaining = val;
+    }
+    return true;
+}
+
+bool yam_account_totp_gen_recovery(const char *user, char *out_csv, usize cap) {
+    if (!user || !*user || !out_csv || cap < 16) return false;
+    out_csv[0] = 0;
+    char req[128], rep[256];
+    ksnprintf(req, sizeof(req), "TOTP_RECOVERY_GEN|%s", user);
+    bool ok = false;
+    if (cfg_authd_rpc(req, rep, sizeof(rep)) && strncmp(rep, "OK|", 3) == 0) {
+        usize n = strlen(rep + 3);
+        if (n + 1 <= cap) {
+            memcpy(out_csv, rep + 3, n + 1);
+            ok = true;
+        }
     }
     cfg_secure_zero(req, sizeof(req));
     cfg_secure_zero(rep, sizeof(rep));

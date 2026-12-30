@@ -379,7 +379,7 @@ def run(args) -> int:
             wait_new(q, "[WIZARD] complete", 15.0, since)
             wiz_out = q.snapshot()[wiz_start:]
             wiz_state = q.run_cmd("cat /etc/yamos/onboarding.conf",
-                                  wait_marker="proxmox_endpoint=", timeout_s=20.0)
+                                  wait_marker="docker_endpoint=", timeout_s=20.0)
             wiz_tz = q.run_cmd("cat /etc/yamos/timezone",
                                wait_marker="offset_min=", timeout_s=20.0)
             # prove the new password works

@@ -72,7 +72,7 @@ SIG_HEX=$(od -An -v -tx1 "$SIG_FILE" | tr -d ' \n')
 
 ED_SIG_HEX=$(python3 - "$ED_SEED" "$SHA" <<'PY'
 import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "..", "..", "scripts", "signing"))
 from sign_runtime_manifest import ed25519_sign
 seed = bytes.fromhex(open(sys.argv[1]).read().strip())
 digest = bytes.fromhex(sys.argv[2])

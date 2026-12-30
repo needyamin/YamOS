@@ -3087,6 +3087,11 @@ static void handle_users_get(int fd) {
         jb_raw(&jb, ",\"home\":"); jb_esc(&jb, g_accts[i].home);
         jb_raw(&jb, ",\"admin\":"); jb_bool(&jb, g_accts[i].admin);
         jb_raw(&jb, ",\"must_change\":"); jb_bool(&jb, g_accts[i].must_change);
+        bool u_totp = false;
+        int u_rec = 0;
+        (void)yam_account_totp_status(g_accts[i].name, &u_totp, &u_rec);
+        jb_raw(&jb, ",\"totp_enabled\":"); jb_bool(&jb, u_totp);
+        jb_raw(&jb, ",\"recovery_remaining\":"); jb_u64(&jb, (u64)(u_rec > 0 ? u_rec : 0));
         jb_raw(&jb, ",\"sessions\":[");
         int sc = 0;
         for (int k = 0; k < ADMIN_MAX_SESSIONS; k++) {
@@ -6574,8 +6579,240 @@ static void handle_recovery_purge_post(int fd, admin_session_t *sess, const http
  * first-run onboarding checklist + guided wizard
  * ============================================================================ */
 
+#define ADMIN_2FA_CONF "/etc/yamos/2fa.conf"
+
+static void qr_svg_build(const char *text, char *out, usize cap);
+
 static char g_onb_totp_secret[41];
 static char g_onb_totp_user[YAM_ACCOUNT_NAME_MAX];
+static char g_totp_qr_svg[16384];
+static char g_totp_recovery_csv[160];
+
+static bool totp_policy_get(void) {
+    char buf[128];
+    usize n = read_small_file(ADMIN_2FA_CONF, buf, sizeof(buf));
+    if (n == 0) return false;
+    return strstr(buf, "require_admin_2fa=1") != NULL;
+}
+
+static bool totp_policy_set(bool require_2fa) {
+    char out[96];
+    int n = ksnprintf(out, sizeof(out),
+                      "# schema=yamos.config/v1\nrequire_admin_2fa=%d\n",
+                      require_2fa ? 1 : 0);
+    if (n <= 0 || (usize)n >= sizeof(out)) return false;
+    return write_whole_file(ADMIN_2FA_CONF, out, (usize)n);
+}
+
+static void totp_build_uri(const char *user, const char *b32, char *out, usize cap) {
+    ksnprintf(out, cap, "otpauth://totp/YamOS:%s?secret=%s&issuer=YamOS",
+              user ? user : "admin", b32 ? b32 : "");
+}
+
+static void jb_recovery_codes_array(jbuf_t *jb, const char *csv) {
+    jb_ch(jb, '[');
+    if (csv && *csv) {
+        const char *p = csv;
+        bool first = true;
+        while (*p) {
+            const char *comma = strchr(p, ',');
+            usize len = comma ? (usize)(comma - p) : strlen(p);
+            if (len > 0) {
+                if (!first) jb_ch(jb, ',');
+                first = false;
+                jb_esc_len(jb, p, len);
+            }
+            if (!comma) break;
+            p = comma + 1;
+        }
+    }
+    jb_ch(jb, ']');
+}
+
+static void handle_2fa_get(int fd, admin_session_t *sess) {
+    bool enabled = false;
+    int rec_rem = 0;
+    (void)yam_account_totp_status(sess->user, &enabled, &rec_rem);
+    bool pol = totp_policy_get();
+    jbuf_t jb;
+    jb_init(&jb, g_json, sizeof(g_json));
+    jb_raw(&jb, "{\"ok\":true,\"user\":"); jb_esc(&jb, sess->user);
+    jb_raw(&jb, ",\"totp_enabled\":"); jb_bool(&jb, enabled);
+    jb_raw(&jb, ",\"recovery_remaining\":"); jb_u64(&jb, (u64)(rec_rem > 0 ? rec_rem : 0));
+    jb_raw(&jb, ",\"policy_require_admin_2fa\":"); jb_bool(&jb, pol);
+    jb_raw(&jb, "}\n");
+    httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+}
+
+static void handle_2fa_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    if (!json_get_str(req->body, "action", g_s1, sizeof(g_s1)) || !g_s1[0]) {
+        reply_err(fd, "400 Bad Request", "action required");
+        return;
+    }
+
+    if (strcmp(g_s1, "begin") == 0) {
+        yam_onboarding_random_hex(g_onb_totp_secret, 20);
+        ksnprintf(g_onb_totp_user, sizeof(g_onb_totp_user), "%s", sess->user);
+        char b32[64];
+        yam_onboarding_base32_from_hex(g_onb_totp_secret, b32, sizeof(b32));
+        char uri[192];
+        totp_build_uri(sess->user, b32, uri, sizeof(uri));
+        qr_svg_build(uri, g_totp_qr_svg, sizeof(g_totp_qr_svg));
+        audit_log("ADMIN_2FA_BEGIN", 0, sess->uid, sess->user);
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"secret_hex\":"); jb_esc(&jb, g_onb_totp_secret);
+        jb_raw(&jb, ",\"secret_base32\":"); jb_esc(&jb, b32);
+        jb_raw(&jb, ",\"otpauth_uri\":"); jb_esc(&jb, uri);
+        jb_raw(&jb, ",\"qr_svg\":"); jb_esc(&jb, g_totp_qr_svg);
+        jb_raw(&jb, "}\n");
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
+    }
+
+    if (strcmp(g_s1, "confirm") == 0) {
+        if (!json_get_str(req->body, "code", g_s2, sizeof(g_s2))) g_s2[0] = 0;
+        if (!g_onb_totp_secret[0] || strcmp(g_onb_totp_user, sess->user) != 0) {
+            reply_err(fd, "400 Bad Request", "no pending TOTP enrollment - start with begin");
+            return;
+        }
+        if (!yam_account_totp_verify(sess->user, g_onb_totp_secret, g_s2)) {
+            audit_log("ADMIN_2FA_FAIL", 0, sess->uid, sess->user);
+            reply_err(fd, "400 Bad Request", "invalid 6-digit verification code");
+            return;
+        }
+        bool stored = yam_account_set_totp(sess->user, g_onb_totp_secret);
+        secure_zero(g_onb_totp_secret, sizeof(g_onb_totp_secret));
+        g_onb_totp_user[0] = 0;
+        if (!stored) {
+            reply_err(fd, "500 Internal Server Error", "failed to store TOTP secret");
+            return;
+        }
+        g_totp_recovery_csv[0] = 0;
+        (void)yam_account_totp_gen_recovery(sess->user, g_totp_recovery_csv, sizeof(g_totp_recovery_csv));
+        static yam_onboarding_t st_onb;
+        yam_onboarding_load(&st_onb);
+        st_onb.totp_done = true;
+        (void)yam_onboarding_save(&st_onb);
+        audit_log("ADMIN_2FA_ENABLE", 0, sess->uid, sess->user);
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"totp_enabled\":true,\"recovery_codes\":");
+        jb_recovery_codes_array(&jb, g_totp_recovery_csv);
+        jb_raw(&jb, "}\n");
+        secure_zero(g_totp_recovery_csv, sizeof(g_totp_recovery_csv));
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
+    }
+
+    if (strcmp(g_s1, "regen_recovery") == 0) {
+        g_pw[0] = 0;
+        g_totp[0] = 0;
+        (void)json_get_str(req->body, "password", g_pw, sizeof(g_pw));
+        (void)json_get_str(req->body, "totp", g_totp, sizeof(g_totp));
+        yam_account_t acct;
+        memset(&acct, 0, sizeof(acct));
+        bool ok = g_pw[0] && yam_account_verify_totp(sess->user, g_pw, g_totp[0] ? g_totp : NULL, &acct);
+        secure_zero(g_pw, sizeof(g_pw));
+        secure_zero(g_totp, sizeof(g_totp));
+        if (!ok) {
+            audit_log("ADMIN_2FA_FAIL", 0, sess->uid, "regen_recovery");
+            reply_err(fd, "401 Unauthorized", "invalid password or authenticator code");
+            return;
+        }
+        g_totp_recovery_csv[0] = 0;
+        if (!yam_account_totp_gen_recovery(sess->user, g_totp_recovery_csv, sizeof(g_totp_recovery_csv))) {
+            reply_err(fd, "500 Internal Server Error", "failed to generate recovery codes");
+            return;
+        }
+        audit_log("ADMIN_2FA_RECOVERY_GEN", 0, sess->uid, sess->user);
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"recovery_codes\":");
+        jb_recovery_codes_array(&jb, g_totp_recovery_csv);
+        jb_raw(&jb, "}\n");
+        secure_zero(g_totp_recovery_csv, sizeof(g_totp_recovery_csv));
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
+    }
+
+    if (strcmp(g_s1, "disable") == 0) {
+        g_pw[0] = 0;
+        g_totp[0] = 0;
+        g_s2[0] = 0;
+        (void)json_get_str(req->body, "password", g_pw, sizeof(g_pw));
+        (void)json_get_str(req->body, "totp", g_totp, sizeof(g_totp));
+        (void)json_get_str(req->body, "user", g_s2, sizeof(g_s2));
+        const char *target = g_s2[0] ? g_s2 : sess->user;
+        bool other = (strcmp(target, sess->user) != 0);
+        if (other && strcmp(sess->role, "super_admin") != 0) {
+            secure_zero(g_pw, sizeof(g_pw));
+            secure_zero(g_totp, sizeof(g_totp));
+            reply_err(fd, "403 Forbidden", "super_admin required to reset another user's 2FA");
+            return;
+        }
+        if (other && !username_valid(target)) {
+            secure_zero(g_pw, sizeof(g_pw));
+            secure_zero(g_totp, sizeof(g_totp));
+            reply_err(fd, "400 Bad Request", "invalid username");
+            return;
+        }
+        yam_account_t acct;
+        memset(&acct, 0, sizeof(acct));
+        bool ok = g_pw[0] && yam_account_verify_totp(sess->user, g_pw, g_totp[0] ? g_totp : NULL, &acct);
+        secure_zero(g_pw, sizeof(g_pw));
+        secure_zero(g_totp, sizeof(g_totp));
+        if (!ok) {
+            audit_log("ADMIN_2FA_FAIL", 0, sess->uid, "disable");
+            reply_err(fd, "401 Unauthorized", "invalid password or authenticator code");
+            return;
+        }
+        if (!yam_account_set_totp(target, "-")) {
+            reply_err(fd, "400 Bad Request", "failed to disable 2FA for user");
+            return;
+        }
+        if (other) {
+            yam_account_t tgt;
+            memset(&tgt, 0, sizeof(tgt));
+            if (yam_account_lookup(target, &tgt)) {
+                admin_revoke_user_sessions(tgt.uid, NULL, false);
+            }
+        }
+        audit_log("ADMIN_2FA_DISABLE", 0, sess->uid, target);
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"user\":"); jb_esc(&jb, target);
+        jb_raw(&jb, ",\"totp_enabled\":false}\n");
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
+    }
+
+    if (strcmp(g_s1, "policy") == 0) {
+        if (strcmp(sess->role, "super_admin") != 0) {
+            reply_err(fd, "403 Forbidden", "super_admin required to change 2FA policy");
+            return;
+        }
+        bool req_2fa = false;
+        if (!json_get_bool(req->body, "require_admin_2fa", &req_2fa)) {
+            reply_err(fd, "400 Bad Request", "require_admin_2fa boolean required");
+            return;
+        }
+        if (!totp_policy_set(req_2fa)) {
+            reply_err(fd, "500 Internal Server Error", "failed to save /etc/yamos/2fa.conf");
+            return;
+        }
+        audit_log("ADMIN_2FA_POLICY", 0, sess->uid, req_2fa ? "require_admin_2fa=1" : "require_admin_2fa=0");
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"policy_require_admin_2fa\":");
+        jb_bool(&jb, req_2fa);
+        jb_raw(&jb, "}\n");
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
+    }
+
+    reply_err(fd, "400 Bad Request", "unknown 2FA action");
+}
 
 static bool onb_endpoint_valid(const char *s) {
     if (!s || !*s) return true;
@@ -6752,14 +6989,15 @@ static void handle_onboarding_post(int fd, admin_session_t *sess, const httpd_re
         char b32[64];
         yam_onboarding_base32_from_hex(g_onb_totp_secret, b32, sizeof(b32));
         char uri[192];
-        ksnprintf(uri, sizeof(uri),
-                  "otpauth://totp/YamOS:%s?secret=%s&issuer=YamOS&algorithm=SHA1&digits=6&period=30",
-                  sess->user, b32);
+        totp_build_uri(sess->user, b32, uri, sizeof(uri));
+        qr_svg_build(uri, g_totp_qr_svg, sizeof(g_totp_qr_svg));
         audit_log("ONBOARD_TOTP_BEGIN", 0, sess->uid, sess->user);
         jbuf_t jb;
         jb_init(&jb, g_json, sizeof(g_json));
         jb_raw(&jb, "{\"ok\":true,\"secret_hex\":"); jb_esc(&jb, g_onb_totp_secret);
+        jb_raw(&jb, ",\"secret_base32\":"); jb_esc(&jb, b32);
         jb_raw(&jb, ",\"otpauth_uri\":"); jb_esc(&jb, uri);
+        jb_raw(&jb, ",\"qr_svg\":"); jb_esc(&jb, g_totp_qr_svg);
         jb_raw(&jb, "}\n");
         httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
         return;
@@ -6782,10 +7020,24 @@ static void handle_onboarding_post(int fd, admin_session_t *sess, const httpd_re
             reply_err(fd, "500 Internal Server Error", "failed to store TOTP secret");
             return;
         }
+        g_totp_recovery_csv[0] = 0;
+        (void)yam_account_totp_gen_recovery(sess->user, g_totp_recovery_csv, sizeof(g_totp_recovery_csv));
         st.totp_done = true;
-        dirty = true;
+        if (!yam_onboarding_save(&st)) {
+            secure_zero(g_totp_recovery_csv, sizeof(g_totp_recovery_csv));
+            reply_err(fd, "500 Internal Server Error", "failed to save onboarding state");
+            return;
+        }
         ksnprintf(g_s3, sizeof(g_s3), "user=%s", sess->user);
         audit_log("ONBOARD_TOTP", 0, sess->uid, g_s3);
+        jbuf_t jb;
+        jb_init(&jb, g_json, sizeof(g_json));
+        jb_raw(&jb, "{\"ok\":true,\"totp_enabled\":true,\"recovery_codes\":");
+        jb_recovery_codes_array(&jb, g_totp_recovery_csv);
+        jb_raw(&jb, "}\n");
+        secure_zero(g_totp_recovery_csv, sizeof(g_totp_recovery_csv));
+        httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
+        return;
     } else if (strcmp(g_s1, "spid3rweb_setup") == 0) {
         if (!yam_onboarding_spid3rweb_set(true)) {
             reply_err(fd, "500 Internal Server Error", "failed to write spid3rweb.toml");
@@ -7045,6 +7297,7 @@ static void s3w_reply_update(int fd, admin_session_t *sess) {
 
 /* ---- Direct Native Git-Pull & Air-Gapped Bundle Update API ---- */
 #define ADMIN_GIT_UPDATES_CONF "/etc/yamos/git-updates.conf"
+#define ADMIN_GIT_DEFAULT_REPO "https://github.com/needyamin/spid3r_web.git"
 
 static bool git_url_valid(const char *s) {
     if (!s || !s[0]) return false;
@@ -7070,13 +7323,26 @@ static bool git_token_valid(const char *s) {
     return true;
 }
 
+static void git_trim_tail(char *s) {
+    if (!s) return;
+    usize l = strlen(s);
+    while (l > 0 && (s[l - 1] == '\n' || s[l - 1] == '\r' || s[l - 1] == ' ' || s[l - 1] == '\t')) {
+        s[--l] = '\0';
+    }
+}
+
 static void handle_updates_git_status(int fd) {
     char buf[1024];
     usize n = read_small_file(ADMIN_GIT_UPDATES_CONF, buf, sizeof(buf));
-    char repo[260], branch[64], tag[64], cur_sha[64], prev_sha[64];
-    int req_sig = 1;
-    repo[0] = branch[0] = tag[0] = cur_sha[0] = prev_sha[0] = '\0';
+    char repo[260], branch[64], tag[64], site[64], cur_sha[64], prev_sha[64];
+    bool git_en = feature_policy_is_enabled(YAM_FEAT_DEV_GIT);
+    char sbuf[128];
+    bool has_signers = (read_small_file("/etc/yamos/git-allowed-signers", sbuf, sizeof(sbuf)) >= 64);
+    bool req_sig_set = false;
+    int req_sig = 0;
+    repo[0] = branch[0] = tag[0] = site[0] = cur_sha[0] = prev_sha[0] = '\0';
     strcpy(branch, "main");
+    strcpy(site, "default");
     if (n > 0) {
         char *p = buf;
         while (*p) {
@@ -7086,20 +7352,36 @@ static void handle_updates_git_status(int fd) {
             if (strncmp(p, "repo=", 5) == 0) strncpy(repo, p + 5, sizeof(repo) - 1);
             else if (strncmp(p, "branch=", 7) == 0) strncpy(branch, p + 7, sizeof(branch) - 1);
             else if (strncmp(p, "tag=", 4) == 0) strncpy(tag, p + 4, sizeof(tag) - 1);
-            else if (strncmp(p, "require_signed=", 15) == 0) req_sig = (p[15] == '0') ? 0 : 1;
+            else if (strncmp(p, "site=", 5) == 0) strncpy(site, p + 5, sizeof(site) - 1);
+            else if (strncmp(p, "require_signed=", 15) == 0) {
+                req_sig = (p[15] == '0') ? 0 : 1;
+                req_sig_set = true;
+            }
             p = eol;
             while (*p == '\n' || *p == '\r') p++;
         }
     }
-    (void)read_small_file("/var/www/default/current.sha", cur_sha, sizeof(cur_sha));
-    (void)read_small_file("/var/www/default/prev.sha", prev_sha, sizeof(prev_sha));
+    if (!req_sig_set) req_sig = has_signers ? 1 : 0;
+    if (!repo[0]) strcpy(repo, ADMIN_GIT_DEFAULT_REPO);
+    if (!branch[0]) strcpy(branch, "main");
+    if (!site[0] || !git_token_valid(site)) strcpy(site, "default");
+    char cur_path[128], prev_path[128];
+    ksnprintf(cur_path, sizeof(cur_path), "/var/www/%s/current.sha", site);
+    ksnprintf(prev_path, sizeof(prev_path), "/var/www/%s/prev.sha", site);
+    (void)read_small_file(cur_path, cur_sha, sizeof(cur_sha));
+    (void)read_small_file(prev_path, prev_sha, sizeof(prev_sha));
+    git_trim_tail(cur_sha);
+    git_trim_tail(prev_sha);
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
-    jb_raw(&jb, "{\"ok\":true,\"mode\":\"git\",\"manifest_required\":false,\"repo\":");
-    jb_esc(&jb, repo);
+    jb_raw(&jb, "{\"ok\":true,\"mode\":\"git\",\"manifest_required\":false,\"site\":");
+    jb_esc(&jb, site);
+    jb_raw(&jb, ",\"repo\":"); jb_esc(&jb, repo);
     jb_raw(&jb, ",\"branch\":"); jb_esc(&jb, branch);
     jb_raw(&jb, ",\"tag\":"); jb_esc(&jb, tag);
     jb_raw(&jb, ",\"require_signed\":"); jb_bool(&jb, req_sig != 0);
+    jb_raw(&jb, ",\"git_enabled\":"); jb_bool(&jb, git_en);
+    jb_raw(&jb, ",\"allowed_signers_configured\":"); jb_bool(&jb, has_signers);
     jb_raw(&jb, ",\"current_sha\":"); jb_esc(&jb, cur_sha);
     jb_raw(&jb, ",\"prev_sha\":"); jb_esc(&jb, prev_sha);
     jb_raw(&jb, "}\n");
@@ -7107,20 +7389,21 @@ static void handle_updates_git_status(int fd) {
 }
 
 static void handle_updates_git_config(int fd, admin_session_t *sess, const httpd_req_t *req) {
-    char repo[260], branch[64], tag[64];
+    char repo[260], branch[64], tag[64], site[64];
     bool req_sig = true;
-    repo[0] = branch[0] = tag[0] = '\0';
+    repo[0] = branch[0] = tag[0] = site[0] = '\0';
     (void)json_get_str(req->body, "repo", repo, sizeof(repo));
     if (!json_get_str(req->body, "branch", branch, sizeof(branch)) || !branch[0]) strcpy(branch, "main");
     (void)json_get_str(req->body, "tag", tag, sizeof(tag));
+    if (!json_get_str(req->body, "site", site, sizeof(site)) || !site[0]) strcpy(site, "default");
     (void)json_get_bool(req->body, "require_signed", &req_sig);
-    if (!git_url_valid(repo) || !git_token_valid(branch) || !git_token_valid(tag)) {
-        reply_err(fd, "400 Bad Request", "Invalid Git repository URL (https:// or ssh://), branch, or tag");
+    if (!git_url_valid(repo) || !git_token_valid(branch) || !git_token_valid(tag) || !git_token_valid(site)) {
+        reply_err(fd, "400 Bad Request", "Invalid Git repository URL (https:// or ssh://), site, branch, or tag");
         return;
     }
-    char out[512];
-    int o = ksnprintf(out, sizeof(out), "repo=%s\nbranch=%s\ntag=%s\nrequire_signed=%d\n",
-                      repo, branch, tag, req_sig ? 1 : 0);
+    char out[640];
+    int o = ksnprintf(out, sizeof(out), "repo=%s\nbranch=%s\ntag=%s\nsite=%s\nrequire_signed=%d\n",
+                      repo, branch, tag, site, req_sig ? 1 : 0);
     if (o <= 0 || !write_whole_file(ADMIN_GIT_UPDATES_CONF, out, (usize)o)) {
         reply_err(fd, "500 Internal Server Error", "Failed to save git-updates.conf");
         return;
@@ -7128,8 +7411,10 @@ static void handle_updates_git_config(int fd, admin_session_t *sess, const httpd
     audit_log("ADMIN_GIT_CONFIG", 0, sess->uid, repo);
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
-    jb_raw(&jb, "{\"ok\":true,\"repo\":"); jb_esc(&jb, repo);
+    jb_raw(&jb, "{\"ok\":true,\"site\":"); jb_esc(&jb, site);
+    jb_raw(&jb, ",\"repo\":"); jb_esc(&jb, repo);
     jb_raw(&jb, ",\"branch\":"); jb_esc(&jb, branch);
+    jb_raw(&jb, ",\"tag\":"); jb_esc(&jb, tag);
     jb_raw(&jb, ",\"require_signed\":"); jb_bool(&jb, req_sig);
     jb_raw(&jb, "}\n");
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
@@ -7146,7 +7431,16 @@ static void handle_updates_git_pull(int fd, admin_session_t *sess, const httpd_r
         reply_err(fd, "400 Bad Request", "Invalid Git pull parameters");
         return;
     }
-    bool req_sig = true;
+    if (!feature_policy_is_enabled(YAM_FEAT_DEV_GIT)) {
+        audit_log("ADMIN_GIT_PULL", 126, sess->uid, "blocked_dev_git_disabled");
+        static const char k_dis[] =
+            "{\"ok\":false,\"rejected\":false,\"exit_code\":126,\"error\":\"git_disabled\","
+            "\"output\":\"Native Git client (dev_git) is disabled by Feature Policy. "
+            "Click 'Enable Git Client' above or enable it in /admin/features.\\n\"}\n";
+        httpd_reply_json(fd, "200 OK", "", k_dis, sizeof(k_dis) - 1);
+        return;
+    }
+    bool req_sig = false;
     (void)json_get_bool(req->body, "require_signed", &req_sig);
     const char *argv[16]; int argc = 0;
     argv[argc++] = "yamfleetd";
@@ -7159,7 +7453,11 @@ static void handle_updates_git_pull(int fd, admin_session_t *sess, const httpd_r
     argv[argc] = NULL;
     bool to = false;
     i32 ec = run_bin_capture("yamfleetd", argc, argv, ADMIN_DB_OUT_PATH,
-                             g_db_out, sizeof(g_db_out), 120000ULL, &to);
+                             g_db_out, sizeof(g_db_out), 180000ULL, &to);
+    if (to && !g_db_out[0]) {
+        strncpy(g_db_out, "[YAMFLEETD] GIT_PULL TIMEOUT (exceeded 180s)\n", sizeof(g_db_out) - 1);
+        g_db_out[sizeof(g_db_out) - 1] = '\0';
+    }
     bool rej = (strstr(g_db_out, "REJECT") != NULL);
     audit_log("ADMIN_GIT_PULL", (u64)ec, sess->uid, rej ? "rejected" : (ec == 0 ? "ok" : "failed"));
     jbuf_t jb;
@@ -9441,6 +9739,7 @@ static bool rbac_enforce(int fd, admin_session_t *sess, const httpd_req_t *req,
     /* Always permit session identity & logout; governance routes do their own checks. */
     if (strcmp(path, "/api/admin/logout") == 0 ||
         strcmp(path, "/api/admin/session") == 0 ||
+        strcmp(path, "/api/admin/2fa") == 0 ||
         strcmp(path, "/api/admin/rbac/me") == 0 ||
         p7_starts_with(path, "/api/admin/governance/")) {
         return true;
@@ -9920,6 +10219,8 @@ static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
     else if (strcmp(path, "/api/admin/fs/delete") == 0 && is_post) handle_fs_delete(fd, sess, req);
     else if (strcmp(path, "/api/admin/users") == 0 && is_get)    handle_users_get(fd);
     else if (strcmp(path, "/api/admin/users") == 0 && is_post)   handle_users_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/2fa") == 0 && is_get)      handle_2fa_get(fd, sess);
+    else if (strcmp(path, "/api/admin/2fa") == 0 && is_post)     handle_2fa_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/packages") == 0 && is_get) handle_packages_get(fd);
     else if (strcmp(path, "/api/admin/packages") == 0 && is_post) handle_packages_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/logs") == 0 && is_get)     handle_logs_get(fd);

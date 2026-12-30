@@ -169,6 +169,7 @@ static void cmd_help(void) {
     kprintf_color(C_OK,      "    logout    "); kprintf_color(C_TEXT, "End the current console session (also: exit)\n");
     kprintf_color(C_OK,      "    setup     "); kprintf_color(C_TEXT, "First boot: setup <computer> <user> <password>\n");
     kprintf_color(C_OK,      "    wizard    "); kprintf_color(C_TEXT, "First-run wizard: hostname, password, TOTP, timezone, opt-ins\n");
+    kprintf_color(C_OK,      "    install-os"); kprintf_color(C_TEXT, " Launch interactive disk & system installer (yaminstall)\n");
     kprintf_color(C_OK,      "    whoami    "); kprintf_color(C_TEXT, "Current console user\n\n");
     kprintf_color(C_HEADER,  "  FILES\n");
     kprintf_color(C_OK,      "    ls [path] "); kprintf_color(C_TEXT, "List a directory\n");
@@ -2780,6 +2781,22 @@ static void parse_command_inner(char *cmd) {
         cmd_sched();
     } else if (strcmp(cmd, "installer status") == 0 || strcmp(cmd, "install status") == 0) {
         cmd_installer_status();
+    } else if (strcmp(cmd, "install-os") == 0) {
+        char buf[192];
+        ksnprintf(buf, sizeof(buf), "/bin/yaminstall --full");
+        (void)sh_run_program(buf);
+    } else if (strncmp(cmd, "install-os ", 11) == 0) {
+        char buf[192];
+        ksnprintf(buf, sizeof(buf), "/bin/yaminstall %s", cmd + 11);
+        (void)sh_run_program(buf);
+    } else if (strcmp(cmd, "yaminstall") == 0) {
+        char buf[192];
+        ksnprintf(buf, sizeof(buf), "/bin/yaminstall --full");
+        (void)sh_run_program(buf);
+    } else if (strncmp(cmd, "yaminstall ", 11) == 0) {
+        char buf[192];
+        ksnprintf(buf, sizeof(buf), "/bin/yaminstall %s", cmd + 11);
+        (void)sh_run_program(buf);
     } else if (strcmp(cmd, "install") == 0) {
         cmd_install_package(NULL);
     } else if (strncmp(cmd, "install ", 8) == 0) {

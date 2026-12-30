@@ -20,6 +20,7 @@
 #include "../mem/heap.h"
 #include "../mem/slab.h"
 #include "../mem/reclaim.h"
+#include "../mem/swap.h"
 #include "../mem/vmm.h"
 #include "../sched/sched.h"
 #include "../nexus/graph.h"
@@ -1308,6 +1309,20 @@ static void vfs_mount_block_devices(void) {
                         any_gpt = true;
                         mounted++;
                     }
+                    continue;
+                }
+                if (part->kind == GPT_PART_SWAP) {
+                    if (!dev->read_only && dev->write &&
+                        part->first_lba < dev->sector_count &&
+                        part->sector_count <= dev->sector_count - part->first_lba) {
+                        if (swap_enable_disk(dev, part->first_lba, part->sector_count) == 0) {
+                            any_gpt = true;
+                            kprintf("[VFS] Enabled GPT swap partition %u on %s (%lu MiB)\n",
+                                    p + 1, dev->name,
+                                    (unsigned long)(part->sector_count / 2048ULL));
+                        }
+                    }
+                    continue;
                 }
             }
             if (any_gpt) continue;

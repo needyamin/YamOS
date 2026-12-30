@@ -59,6 +59,8 @@ bool yam_account_set_totp(const char *user, const char *secret_hex);
 /* verify a 6-digit code against a candidate TOTP secret without
  * persisting it (authd TOTP_VERIFY). Used by TOTP enrollment before TOTP_SET. */
 bool yam_account_totp_verify(const char *user, const char *secret_hex, const char *code);
+bool yam_account_totp_status(const char *user, bool *out_enabled, int *out_recovery_remaining);
+bool yam_account_totp_gen_recovery(const char *user, char *out_csv, usize cap);
 bool yam_account_set_sshkey(const char *user, const char *pubkey_hex);
 bool yam_account_delete(const char *user);
 int  yam_account_list(yam_account_t *out, int max);

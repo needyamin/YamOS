@@ -8,6 +8,7 @@
 #include <nexus/types.h>
 
 int g_yamboot_safe = 0;
+int g_yamboot_installer = 0;
 
 u32 yamboot_boot_mode(void) {
     return g_yamboot_safe ? 2u : 1u;
@@ -121,24 +122,26 @@ static void draw(void) {
     }
 
     int cx = (int)width / 2;
-    int top = (int)height / 2 - 210;
-    if (top < 34) top = 34;
+    int top = (int)height / 2 - 235;
+    if (top < 24) top = 24;
 
     draw_mark(pixels, pitch, width, height, cx, top);
-    draw_text_center(pixels, pitch, width, top + 88, "YamOS", C_TEXT, C_BG_TOP);
-    draw_text_center(pixels, pitch, width, top + 110, "Choose a startup disk", C_MUTED, C_BG_TOP);
+    draw_text_center(pixels, pitch, width, top + 86, "YamOS", C_TEXT, C_BG_TOP);
+    draw_text_center(pixels, pitch, width, top + 108, "Choose a startup mode", C_MUTED, C_BG_TOP);
 
     int panel_x = cx - 210;
-    int panel_y = top + 154;
+    int panel_y = top + 142;
     draw_option(pixels, pitch, width, height, panel_x, panel_y,
                 "1", "YamOS", "Normal startup", true);
-    draw_option(pixels, pitch, width, height, panel_x, panel_y + 62,
+    draw_option(pixels, pitch, width, height, panel_x, panel_y + 58,
                 "2", "Safe Mode", "Minimal drivers and services", false);
-    draw_option(pixels, pitch, width, height, panel_x, panel_y + 124,
+    draw_option(pixels, pitch, width, height, panel_x, panel_y + 116,
                 "3", "Restart", "Reboot this machine", false);
+    draw_option(pixels, pitch, width, height, panel_x, panel_y + 174,
+                "4", "Install YamOS", "Interactive disk & system installer", false);
 
-    draw_text_center(pixels, pitch, width, panel_y + 196,
-                     "Press Enter for YamOS. Auto-starts in 5 seconds.", C_DIM, C_BG_BOTTOM);
+    draw_text_center(pixels, pitch, width, panel_y + 240,
+                     "Press Enter for YamOS, or 4/I to install. Auto-starts in 5s.", C_DIM, C_BG_BOTTOM);
 }
 
 yamboot_choice_t yamboot_show(void) {
@@ -160,6 +163,11 @@ yamboot_choice_t yamboot_show(void) {
                 case 0x04:
                     fb_enable_text(true);
                     return YAMBOOT_REBOOT;
+                case 0x05:
+                case 0x17:
+                    g_yamboot_installer = 1;
+                    fb_enable_text(true);
+                    return YAMBOOT_INSTALLER;
             }
         }
 

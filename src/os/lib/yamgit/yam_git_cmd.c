@@ -603,12 +603,24 @@ static void derive_clone_dir(const char *url, char *out, size_t cap) {
     out[n] = '\0';
 }
 
+static int parse_pos_int(const char *s) {
+    int v = 0;
+    if (!s) return 0;
+    while (*s >= '0' && *s <= '9') {
+        if (v > 1000000) break;
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    return v;
+}
+
 static int do_clone(int argc, const char **argv, yam_git_ctx_t *ctx) {
     const char *url = NULL;
     const char *dir = NULL;
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-i") == 0 && i + 1 < argc) { ctx->key_path = argv[++i]; }
         else if (strcmp(argv[i], "--ca") == 0 && i + 1 < argc) { ctx->ca_path = argv[++i]; }
+        else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) { ctx->depth = parse_pos_int(argv[++i]); }
         else if (strcmp(argv[i], "--accept-new") == 0) { ctx->hk_policy = 1; }
         else if (strcmp(argv[i], "--known-hosts") == 0 && i + 1 < argc) { ctx->known_hosts_path = argv[++i]; }
         else if (!url) url = argv[i];
@@ -912,6 +924,7 @@ static int do_fetch_or_pull(const char *workdir, const char *gitdir, int is_pull
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-i") == 0 && i + 1 < argc) ctx->key_path = argv[++i];
         else if (strcmp(argv[i], "--ca") == 0 && i + 1 < argc) ctx->ca_path = argv[++i];
+        else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) ctx->depth = parse_pos_int(argv[++i]);
         else if (strcmp(argv[i], "--accept-new") == 0) ctx->hk_policy = 1;
         else if (strcmp(argv[i], "--known-hosts") == 0 && i + 1 < argc) ctx->known_hosts_path = argv[++i];
         else if (!have_remote) { remote = argv[i]; have_remote = 1; }
@@ -986,7 +999,7 @@ static int do_fetch_or_pull(const char *workdir, const char *gitdir, int is_pull
         (void)yam_sb_append_str(ctx->out, "Already up to date.\n");
         return 0;
     }
-    if (!yam_oid_is_zero(&cur_oid) && !yam_git_is_ancestor(gitdir, &cur_oid, &remote_oid)) {
+    if (ctx->depth <= 0 && !yam_oid_is_zero(&cur_oid) && !yam_git_is_ancestor(gitdir, &cur_oid, &remote_oid)) {
         yam_git_set_err(ctx, "branches have diverged (non-fast-forward pull)");
         return 1;
     }
@@ -1010,6 +1023,7 @@ static int do_push(const char *gitdir, int argc, const char **argv, yam_git_ctx_
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-i") == 0 && i + 1 < argc) ctx->key_path = argv[++i];
         else if (strcmp(argv[i], "--ca") == 0 && i + 1 < argc) ctx->ca_path = argv[++i];
+        else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) ctx->depth = parse_pos_int(argv[++i]);
         else if (strcmp(argv[i], "--accept-new") == 0) ctx->hk_policy = 1;
         else if (strcmp(argv[i], "--known-hosts") == 0 && i + 1 < argc) ctx->known_hosts_path = argv[++i];
         else if (!have_remote) { remote = argv[i]; have_remote = 1; }

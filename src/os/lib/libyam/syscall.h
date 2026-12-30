@@ -256,6 +256,10 @@ typedef struct {
 #define YAM_INSTALLER_OP_SET_ACCOUNT  8u
 #define YAM_INSTALLER_OP_TTY_GETC     9u
 #define YAM_INSTALLER_OP_READ_SECRET  10u  /* root-only: read /etc/yamos/{shadow,passwd} for target */
+#define YAM_INSTALLER_OP_SYSINFO      11u
+#define YAM_INSTALLER_OP_SET_SSHKEY   12u
+#define YAM_INSTALLER_OP_REBOOT       13u
+#define YAM_INSTALLER_OP_POWEROFF     14u
 
 #define YAM_INSTALLER_MAX_IO_BYTES    65536u
 
@@ -267,6 +271,22 @@ typedef struct {
     u32  kind;
     u32  _pad;
 } yam_installer_disk_t;
+
+typedef struct {
+    u64  ram_total_bytes;
+    u64  ram_free_bytes;
+    u32  cpu_count;
+    u32  zram_mib;
+    u32  firmware_uefi;     /* 1 = UEFI, 0 = Legacy BIOS */
+    u32  net_link_up;
+    u32  net_ip_host;       /* host byte order IPv4 */
+    u32  net_prefix;
+    u8   net_mac[6];
+    u8   _pad0[2];
+    char net_name[32];
+    char cpu_brand[64];
+    char os_version[32];
+} yam_installer_sysinfo_t;
 
 typedef struct {
     char dev[32];

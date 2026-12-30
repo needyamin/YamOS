@@ -246,6 +246,24 @@ void swap_disable_disk(void) {
     spin_unlock_irqrestore(&g_swap_lock, f);
 }
 
+int swap_configure_zram_mib(u32 mib) {
+    if (mib > 256u) return -1;
+    u32 want = mib * 256u; /* 256 x 4 KiB pages = 1 MiB */
+    if (want > ZRAM_MAX_SLOTS) want = ZRAM_MAX_SLOTS;
+    u64 f = spin_lock_irqsave(&g_swap_lock);
+    if (!g_zram_bitmap) {
+        spin_unlock_irqrestore(&g_swap_lock, f);
+        return -1;
+    }
+    if (want < g_zram_used) {
+        /* Never strand currently allocated swap slots. */
+        want = g_zram_used;
+    }
+    g_zram_total = want;
+    spin_unlock_irqrestore(&g_swap_lock, f);
+    return 0;
+}
+
 bool swap_has_backend(void) {
     return g_zram_bitmap != NULL || g_disk_dev != NULL;
 }

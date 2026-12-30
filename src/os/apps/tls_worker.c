@@ -334,25 +334,33 @@ static int run_client_mode(const char *host, const char *path, const char *out_p
     mbedtls_ssl_conf_ciphersuites(&conf, g_fips_ciphersuites);
     {
         static unsigned char ca_pem[16384];
-        int calen = read_file_pem("/etc/yamos/ca-bundle.pem", ca_pem, sizeof(ca_pem));
+        int calen = read_file_pem("/etc/yamos/certs/ca-bundle.pem", ca_pem, sizeof(ca_pem));
+        if (calen <= 0) {
+            calen = read_file_pem("/etc/yamos/ca-bundle.pem", ca_pem, sizeof(ca_pem));
+        }
         if (calen > 0 && mbedtls_x509_crt_parse(&ca, ca_pem, (size_t)calen + 1) == 0) {
             mbedtls_ssl_conf_ca_chain(&conf, &ca, NULL);
             mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
         } else {
-            mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
+            printf("[TLS-WORKER] missing or invalid CA bundle; refusing unverified TLS\n");
+            goto out;
         }
     }
 
-    yam_net_ctl_arg_t dns_arg;
-    memset(&dns_arg, 0, sizeof(dns_arg));
-    strncpy(dns_arg.name, host, sizeof(dns_arg.name) - 1);
     u32 ip = 0;
-    if (syscall2(SYS_NET_CTL, YAM_NET_CTL_DNS_RESOLVE, (u64)(uintptr_t)&dns_arg) == 0 && dns_arg.out1 != 0) {
-        ip = (u32)dns_arg.out1;
-    } else {
+    {
         u8 ab[4];
         if (inet_pton(AF_INET_U, host, ab) == 1) {
             ip = ((u32)ab[0] << 24) | ((u32)ab[1] << 16) | ((u32)ab[2] << 8) | ab[3];
+        } else {
+            yam_net_ctl_arg_t dns_arg;
+            memset(&dns_arg, 0, sizeof(dns_arg));
+            dns_arg.out1 = (u64)(uintptr_t)host;
+            dns_arg.u1 = (u32)strlen(host);
+            if (syscall2(SYS_NET_CTL, YAM_NET_CTL_DNS_RESOLVE, (u64)(uintptr_t)&dns_arg) == 0 &&
+                dns_arg.out2 != 0) {
+                ip = (u32)dns_arg.out2;
+            }
         }
     }
     if (!ip) goto out;

@@ -41,6 +41,7 @@ void swap_pte_put(u64 swap_pte);
 /* Optional disk swap backend (raw block device range). */
 int  swap_enable_disk(block_device_t *dev, u64 start_lba, u64 sectors);
 void swap_disable_disk(void);
+int  swap_configure_zram_mib(u32 mib);
 bool swap_has_backend(void);
 void swap_get_stats(swap_stats_t *out);
 u64  swap_note_oom_avoided(u64 pages);

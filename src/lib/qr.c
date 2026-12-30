@@ -1,6 +1,6 @@
 /* ============================================================================
  * YamKernel — Minimal QR Code encoder
- * Byte mode, ECC level L, versions 1..4, mask 0.
+ * Byte mode, ECC level L, versions 1..5, mask 0.
  * ============================================================================ */
 #include "qr.h"
 #include "string.h"
@@ -19,6 +19,7 @@ static const qr_spec_t g_specs[] = {
     { 2, 25, 34, 10, 32 },
     { 3, 29, 55, 15, 53 },
     { 4, 33, 80, 20, 78 },
+    { 5, 37, 108, 26, 106 },
 };
 
 static u8 gf_mul(u8 a, u8 b) {
@@ -118,7 +119,7 @@ bool qr_encode(const char *text, qr_code_t *out) {
     }
     if (!sp) return false;
 
-    u8 cw[128];
+    u8 cw[160];
     memset(cw, 0, sizeof(cw));
     int bitpos = 0;
     #define PUTBIT(bit) do { \
@@ -177,7 +178,7 @@ bool qr_encode(const char *text, qr_code_t *out) {
         reserved[i][6] = 1;
     }
 
-    /* Alignment pattern (versions 2..4, bottom-right only). */
+    /* Alignment pattern (versions 2..5, bottom-right only). */
     if (sp->version >= 2) {
         int c = n - 7;
         draw_alignment(out, c, c);
@@ -274,16 +275,20 @@ void qr_selftest(void) {
     } else {
         ok = false;
     }
-    /* Capacity / bounds checks. */
+    /* Capacity / bounds checks (including Version 5-L otpauth:// URIs). */
     qr_code_t big;
-    char url[80];
+    char url[120];
     const char *u = "https://192.168.100.200/admin";
     memset(url, 0, sizeof(url));
     strncpy(url, u, sizeof(url) - 1);
     if (!qr_encode(url, &big) || big.size < 25) ok = false;
+    const char *otp4 = "otpauth://totp/YamOS:root?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=YamOS";
+    if (!qr_encode(otp4, &big) || big.size != 33) ok = false; /* 78 bytes -> Version 4-L */
+    const char *otp5 = "otpauth://totp/YamOS:administrator?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=YamOS";
+    if (!qr_encode(otp5, &big) || big.size != 37) ok = false; /* 87 bytes -> Version 5-L */
     memset(url, 'a', sizeof(url));
-    url[79] = 0;
-    if (qr_encode(url, &big)) ok = false; /* 79 bytes > version 4 capacity */
+    url[107] = 0;
+    if (qr_encode(url, &big)) ok = false; /* 107 bytes > version 5 capacity */
     if (qr_encode("", &big)) ok = false;
 
     kprintf_color(ok ? 0xFF00FF88 : 0xFFFF3333,

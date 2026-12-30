@@ -40,6 +40,8 @@
 #include "../../../limine-git/limine-bios-hdd.h"
 
 #define YAMOS_INSTALLER_VERSION "1.1.0"
+#define BLK_KIND_RAM            4u
+#define ZRAM_AUTO               0xFFFFFFFFu
 
 /* ---- ABI helpers ------------------------------------------------------- */
 
@@ -49,6 +51,48 @@ static i64 inst_ctl(u32 op, yam_installer_ctl_arg_t *a, void *extra, usize len) 
 }
 
 static void sleep_ms(u32 ms) { (void)syscall1(SYS_SLEEPMS, (u64)ms); }
+
+static int get_sysinfo(yam_installer_sysinfo_t *out) {
+    yam_installer_ctl_arg_t a;
+    memset(&a, 0, sizeof(a));
+    memset(out, 0, sizeof(*out));
+    return (int)inst_ctl(YAM_INSTALLER_OP_SYSINFO, &a, out, sizeof(*out));
+}
+
+static int set_admin_sshkey(const char *user, const char *pubkey_hex) {
+    yam_installer_ctl_arg_t a;
+    memset(&a, 0, sizeof(a));
+    strncpy(a.name, user, sizeof(a.name) - 1);
+    return (int)inst_ctl(YAM_INSTALLER_OP_SET_SSHKEY, &a, (void *)pubkey_hex,
+                         strlen(pubkey_hex));
+}
+
+static void installer_reboot(void) {
+    yam_installer_ctl_arg_t a;
+    memset(&a, 0, sizeof(a));
+    (void)inst_ctl(YAM_INSTALLER_OP_REBOOT, &a, NULL, 0);
+}
+
+static void installer_poweroff(void) {
+    yam_installer_ctl_arg_t a;
+    memset(&a, 0, sizeof(a));
+    (void)inst_ctl(YAM_INSTALLER_OP_POWEROFF, &a, NULL, 0);
+}
+
+static const char *disk_kind_label(u32 kind) {
+    switch (kind) {
+    case 1: return "NVMe";
+    case 2: return "VirtIO";
+    case 3: return "SCSI";
+    case 4: return "RAM";
+    case 5: return "AHCI";
+    case 6: return "USB";
+    case 7: return "SAS";
+    case 8: return "RAID";
+    case 9: return "NVMe-TCP";
+    default: return "Disk";
+    }
+}
 
 static int blk_read(const char *dev, u64 lba, u64 count, void *buf) {
     yam_installer_ctl_arg_t a;
@@ -88,6 +132,17 @@ static int list_disks(yam_installer_disk_t *out, int max) {
         if (inst_ctl(YAM_INSTALLER_OP_DISKS, &a, &d, sizeof(d)) != 0)
             break;
         out[n++] = d;
+    }
+    return n;
+}
+
+static int list_install_disks(yam_installer_disk_t *out, int max) {
+    yam_installer_disk_t all[32];
+    int total = list_disks(all, 32);
+    int n = 0;
+    for (int i = 0; i < total && n < max; i++) {
+        if (all[i].kind == BLK_KIND_RAM) continue;
+        out[n++] = all[i];
     }
     return n;
 }
@@ -162,6 +217,15 @@ typedef struct {
     int  encrypt;            /* default ON */
     char vol_pass[64];
     u32  esp_mib;
+    u32  swap_mib;           /* optional GPT swap partition in MiB (0 = none) */
+    u32  yamfs_mib;          /* optional YamFS size cap in MiB (0 = remaining) */
+    u32  zram_mib;           /* ZRAM_AUTO or 0..256 MiB */
+    char memory_profile[24]; /* balanced | low-ram | server | database */
+    char timezone[40];       /* IANA timezone name */
+    int  timezone_explicit;
+    int  ssh_enabled;        /* yamssh autostart (default ON) */
+    char ssh_pubkey[128];    /* optional 64-hex Ed25519 public key */
+    char cloud_init[16];     /* off | auto | nocloud | ec2 | gce */
     int  force;
     int  spid3rweb;          /* opt-in "Install Spid3rWeb", default ON */
     int  remote_tunnel;      /* opt-in "Remote tunnel", default OFF */
@@ -175,6 +239,71 @@ typedef struct {
     char answer_sig[160];
 } install_plan_t;
 
+typedef struct {
+    const char *name;
+    int offset_min;
+} tz_entry_t;
+
+static const tz_entry_t g_timezones[] = {
+    { "UTC",                   0 },
+    { "Europe/London",         0 },
+    { "Europe/Berlin",        60 },
+    { "America/New_York",   -300 },
+    { "America/Los_Angeles",-480 },
+    { "Asia/Dhaka",          360 },
+    { "Asia/Kolkata",        330 },
+    { "Asia/Tokyo",          540 },
+    { "Australia/Sydney",    600 },
+};
+#define TZ_COUNT ((int)(sizeof(g_timezones) / sizeof(g_timezones[0])))
+
+static int tz_lookup(const char *tz, int *offset_min) {
+    if (!tz || !*tz) return -1;
+    for (int i = 0; i < TZ_COUNT; i++) {
+        if (strcmp(tz, g_timezones[i].name) == 0) {
+            if (offset_min) *offset_min = g_timezones[i].offset_min;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static const char *g_mem_profiles[] = { "balanced", "low-ram", "server", "database" };
+#define MEM_PROFILE_COUNT 4
+
+static u32 mem_profile_swappiness(const char *prof) {
+    if (strcmp(prof, "low-ram") == 0) return 80u;
+    if (strcmp(prof, "server") == 0) return 30u;
+    if (strcmp(prof, "database") == 0) return 10u;
+    return 60u;
+}
+
+static int valid_mem_profile(const char *prof) {
+    for (int i = 0; i < MEM_PROFILE_COUNT; i++)
+        if (strcmp(prof, g_mem_profiles[i]) == 0) return 1;
+    return 0;
+}
+
+static const char *g_cloud_modes[] = { "off", "auto", "nocloud", "ec2", "gce" };
+#define CLOUD_MODE_COUNT 5
+
+static int valid_cloud_mode(const char *m) {
+    for (int i = 0; i < CLOUD_MODE_COUNT; i++)
+        if (strcmp(m, g_cloud_modes[i]) == 0) return 1;
+    return 0;
+}
+
+static int valid_hex_str(const char *s, usize exact_len) {
+    if (!s || strlen(s) != exact_len) return 0;
+    for (usize i = 0; i < exact_len; i++) {
+        char c = s[i];
+        int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                 (c >= 'A' && c <= 'F');
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static void plan_defaults(install_plan_t *p) {
     memset(p, 0, sizeof(*p));
     strcpy(p->hostname, "yamos");
@@ -182,7 +311,15 @@ static void plan_defaults(install_plan_t *p) {
     strcpy(p->net_mode, "dhcp");
     strcpy(p->profiles, "base");
     p->esp_mib = 96;
-    /* p3-2 safe defaults: encryption on, Spid3rWeb opt-in on,
+    p->swap_mib = 0;
+    p->yamfs_mib = 0;
+    p->zram_mib = ZRAM_AUTO;
+    strcpy(p->memory_profile, "balanced");
+    strcpy(p->timezone, "UTC");
+    p->timezone_explicit = 0;
+    p->ssh_enabled = 1;
+    strcpy(p->cloud_init, "off");
+    /* safe defaults: encryption on, Spid3rWeb opt-in on,
      * remote tunnel strictly off (it is the only option that opens a path in). */
     p->encrypt = 1;
     p->spid3rweb = 1;
@@ -315,6 +452,45 @@ static int parse_answer_text(char *text, install_plan_t *p, char *err, usize err
                 return -1;
             }
             p->esp_mib = v32;
+        } else if (strcmp(k, "swap_mib") == 0) {
+            u32 v32 = 0;
+            if (parse_uint(v, &v32) != 0) {
+                snprintf(err, errcap, "swap_mib is not a number");
+                return -1;
+            }
+            p->swap_mib = v32;
+        } else if (strcmp(k, "yamfs_mib") == 0) {
+            u32 v32 = 0;
+            if (parse_uint(v, &v32) != 0) {
+                snprintf(err, errcap, "yamfs_mib is not a number");
+                return -1;
+            }
+            p->yamfs_mib = v32;
+        } else if (strcmp(k, "zram_mib") == 0) {
+            if (strcmp(v, "auto") == 0) {
+                p->zram_mib = ZRAM_AUTO;
+            } else {
+                u32 v32 = 0;
+                if (parse_uint(v, &v32) != 0) {
+                    snprintf(err, errcap, "zram_mib must be auto or 0..256");
+                    return -1;
+                }
+                p->zram_mib = v32;
+            }
+        } else if (strcmp(k, "memory_profile") == 0) {
+            strncpy(p->memory_profile, v, sizeof(p->memory_profile) - 1);
+        } else if (strcmp(k, "timezone") == 0) {
+            strncpy(p->timezone, v, sizeof(p->timezone) - 1);
+            p->timezone_explicit = 1;
+        } else if (strcmp(k, "ssh_enabled") == 0) {
+            if (parse_yesno(v, &p->ssh_enabled) != 0) {
+                snprintf(err, errcap, "ssh_enabled must be yes or no");
+                return -1;
+            }
+        } else if (strcmp(k, "ssh_pubkey") == 0) {
+            strncpy(p->ssh_pubkey, v, sizeof(p->ssh_pubkey) - 1);
+        } else if (strcmp(k, "cloud_init") == 0) {
+            strncpy(p->cloud_init, v, sizeof(p->cloud_init) - 1);
         } else if (strcmp(k, "force") == 0) {
             p->force = (strcmp(v, "yes") == 0 || strcmp(v, "1") == 0) ? 1 : 0;
         } else if (strcmp(k, "fleet_url") == 0) {
@@ -366,6 +542,34 @@ static int validate_plan(const install_plan_t *p, char *err, usize errcap) {
     }
     if (p->esp_mib < 64 || p->esp_mib > 512) {
         snprintf(err, errcap, "esp_mib must be 64..512");
+        return -1;
+    }
+    if (p->swap_mib > 4096) {
+        snprintf(err, errcap, "swap_mib must be 0..4096");
+        return -1;
+    }
+    if (p->yamfs_mib != 0 && p->yamfs_mib < 32) {
+        snprintf(err, errcap, "yamfs_mib must be 0 (auto) or >= 32");
+        return -1;
+    }
+    if (p->zram_mib != ZRAM_AUTO && p->zram_mib > 256) {
+        snprintf(err, errcap, "zram_mib must be auto or 0..256");
+        return -1;
+    }
+    if (!valid_mem_profile(p->memory_profile)) {
+        snprintf(err, errcap, "memory_profile must be balanced, low-ram, server, or database");
+        return -1;
+    }
+    if (tz_lookup(p->timezone, NULL) < 0) {
+        snprintf(err, errcap, "unknown timezone: %s", p->timezone);
+        return -1;
+    }
+    if (!valid_cloud_mode(p->cloud_init)) {
+        snprintf(err, errcap, "cloud_init must be off, auto, nocloud, ec2, or gce");
+        return -1;
+    }
+    if (p->ssh_pubkey[0] && !valid_hex_str(p->ssh_pubkey, 64)) {
+        snprintf(err, errcap, "ssh_pubkey must be a 64-hex Ed25519 key");
         return -1;
     }
     if (p->encrypt && strlen(p->vol_pass) < 8) {
@@ -514,10 +718,15 @@ static const u8 GUID_YAMFS[16] = {
     0x46, 0x4D, 0x41, 0x59, 0x00, 0x53, 0x00, 0x40,
     0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
 };
+/* Swap Partition Type GUID: 0657FD6D-A4AB-43C4-84E5-0933C84B4F4F */
+static const u8 GUID_SWAP[16] = {
+    0x6D, 0xFD, 0x57, 0x06, 0xAB, 0xA4, 0xC4, 0x43,
+    0x84, 0xE5, 0x09, 0x33, 0xC8, 0x4B, 0x4F, 0x4F
+};
 
 static void make_guid(u8 out[16], const char *seed, u32 salt) {
     u32 h = 2166136261u;
-    for (const char *p = seed; p && *p; p++) { h ^= (u8)*p++; h *= 16777619u; }
+    for (const char *p = seed; p && *p; p++) { h ^= (u8)*p; h *= 16777619u; }
     h ^= salt;
     for (int i = 0; i < 16; i++) {
         h ^= h << 13; h ^= h >> 17; h ^= h << 5;
@@ -563,6 +772,7 @@ typedef struct {
     u64 esp_lba, esp_sectors;
     u64 bios_lba, bios_sectors;
     u64 yamfs_lba, yamfs_sectors;
+    u64 swap_lba, swap_sectors;
     u64 tag_reserve;
     u64 total_lbas;
 } disk_layout_t;
@@ -577,6 +787,10 @@ static int write_gpt(const char *dev, const disk_layout_t *L) {
                                        L->bios_lba + L->bios_sectors - 1, "YAMOS-BIOS");
     make_guid(g, dev, 3); gpt_set_part(entries, 2, GUID_YAMFS, g, L->yamfs_lba,
                                        L->yamfs_lba + L->yamfs_sectors - 1, "YAMOS-YAMFS");
+    if (L->swap_sectors > 0) {
+        make_guid(g, dev, 5); gpt_set_part(entries, 3, GUID_SWAP, g, L->swap_lba,
+                                           L->swap_lba + L->swap_sectors - 1, "YAMOS-SWAP");
+    }
     u32 entry_crc = crc32_ieee(entries, sizeof(entries));
     u8 disk_guid[16];
     make_guid(disk_guid, dev, 4);
@@ -653,6 +867,8 @@ typedef struct {
 static const payload_entry_t g_payload_base[] = {
     { "/boot/yamkernel.elf", "yamkernel.elf" },
     { "/bin/authd",          "authd.elf" },
+    { "/bin/tls-worker",     "tls-worker.elf" },
+    { "/bin/yamntpd",        "yamntpd.elf" },
     { "/bin/hello",          "hello.elf" },
     { "/bin/exec-test",      "exec-test.elf" },
     { "/bin/orphan-test",    "orphan-test.elf" },
@@ -685,15 +901,37 @@ static const payload_entry_t g_payload_ops[] = {
     { "/bin/ysh",          "ysh.elf" },
     { "/bin/yamlog",       "yamlog.elf" },
 };
+/* Extended CLI & platform tools copied when ESP >= 160 MiB. */
+static const payload_entry_t g_payload_tools[] = {
+    { "/bin/yamgit",      "yamgit.elf" },
+    { "/bin/yamssh-cli",  "yamssh-cli.elf" },
+    { "/bin/yamcurl",     "yamcurl.elf" },
+    { "/bin/yamtar",      "yamtar.elf" },
+    { "/bin/yamutils",    "yamutils.elf" },
+    { "/bin/yamedit",     "yamedit.elf" },
+    { "/bin/yfw",         "yfw.elf" },
+    { "/bin/yamguestd",   "yamguestd.elf" },
+    { "/bin/spid3rwebd",  "spid3rwebd.elf" },
+    { "/bin/yamtunnel",   "yamtunnel.elf" },
+};
 
-static int copy_payload_list(const payload_entry_t *list, usize n,
-                             char *conf, usize conf_cap, usize *conf_len,
-                             int *copied) {
+static int src_exists(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+}
+
+static int copy_payload_list_ex(const payload_entry_t *list, usize n,
+                                char *conf, usize conf_cap, usize *conf_len,
+                                int *copied, int optional) {
     for (usize i = 0; i < n; i++) {
+        if (optional && !src_exists(list[i].src)) continue;
         char dst[160];
         snprintf(dst, sizeof(dst), "/mnt/esp/boot/%s", list[i].name);
         long bytes = copy_file(list[i].src, dst);
         if (bytes < 0) {
+            if (optional) continue;
             printf("[INSTALL] copy failed src=%s dst=%s\n", list[i].src, dst);
             return -1;
         }
@@ -705,6 +943,12 @@ static int copy_payload_list(const payload_entry_t *list, usize n,
         (*copied)++;
     }
     return 0;
+}
+
+static int copy_payload_list(const payload_entry_t *list, usize n,
+                             char *conf, usize conf_cap, usize *conf_len,
+                             int *copied) {
+    return copy_payload_list_ex(list, n, conf, conf_cap, conf_len, copied, 0);
 }
 
 static int populate_esp(const install_plan_t *p) {
@@ -736,6 +980,11 @@ static int populate_esp(const install_plan_t *p) {
                           sizeof(g_payload_ops) / sizeof(g_payload_ops[0]),
                           conf, sizeof(conf), &clen, &copied) != 0)
         return -1;
+    if (p->esp_mib >= 160u) {
+        (void)copy_payload_list_ex(g_payload_tools,
+                                   sizeof(g_payload_tools) / sizeof(g_payload_tools[0]),
+                                   conf, sizeof(conf), &clen, &copied, 1);
+    }
     clen += (usize)snprintf(conf + clen, sizeof(conf) - clen,
                             "    module_path: boot():/boot/modules.manifest\n");
 
@@ -763,7 +1012,7 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
     mkdir_p("/mnt/target/var/log");
     mkdir_p("/mnt/target/usr/local/bin");
 
-    char buf[512];
+    static char buf[2048];
     snprintf(buf, sizeof(buf), "%s\n", p->hostname);
     if (write_str_file("/mnt/target/etc/yamos/hostname", buf) != 0) return -1;
 
@@ -787,9 +1036,39 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
     int web = profile_has(p, "web");
     int db = profile_has(p, "db");
     snprintf(buf, sizeof(buf),
-             "telnetd=0\nysbased=%d\nyamweb-app=%d\nyamweb=%d\n",
-             db ? 1 : 0, web ? 1 : 0, web ? 1 : 0);
+             "telnetd=0\nyamssh=%d\nysbased=%d\nyamweb-app=%d\nyamweb=%d\n",
+             p->ssh_enabled ? 1 : 0, db ? 1 : 0, web ? 1 : 0, web ? 1 : 0);
     if (write_str_file("/mnt/target/etc/yamos/services.conf", buf) != 0) return -1;
+
+    char zram_str[16];
+    if (p->zram_mib == ZRAM_AUTO) strcpy(zram_str, "auto");
+    else snprintf(zram_str, sizeof(zram_str), "%u", p->zram_mib);
+    snprintf(buf, sizeof(buf),
+             "# YamOS memory & swap configuration (written by yaminstall)\n"
+             "memory_profile=%s\n"
+             "zram_mib=%s\n"
+             "swap_mib=%u\n"
+             "swappiness=%u\n",
+             p->memory_profile, zram_str, p->swap_mib,
+             mem_profile_swappiness(p->memory_profile));
+    if (write_str_file("/mnt/target/etc/yamos/memory.conf", buf) != 0) return -1;
+
+    {
+        int tz_off = 0;
+        if (tz_lookup(p->timezone, &tz_off) >= 0) {
+            snprintf(buf, sizeof(buf),
+                     "# YamOS timezone preference (UTC offset in minutes)\n"
+                     "timezone=%s\noffset_min=%d\n", p->timezone, tz_off);
+            if (write_str_file("/mnt/target/etc/yamos/timezone", buf) != 0) return -1;
+        }
+    }
+
+    if (strcmp(p->cloud_init, "off") != 0) {
+        snprintf(buf, sizeof(buf),
+                 "# YamOS cloud-init provisioning mode\n"
+                 "mode=%s\n", p->cloud_init);
+        if (write_str_file("/mnt/target/etc/yamos/cloud-init.conf", buf) != 0) return -1;
+    }
 
     snprintf(buf, sizeof(buf),
              "installer=yaminstall %s\n"
@@ -801,6 +1080,14 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
              "bios_sectors=%lu\n"
              "yamfs_lba=%lu\n"
              "yamfs_sectors=%lu\n"
+             "swap_lba=%lu\n"
+             "swap_sectors=%lu\n"
+             "swap_mib=%u\n"
+             "zram_mib=%s\n"
+             "memory_profile=%s\n"
+             "timezone=%s\n"
+             "ssh_enabled=%s\n"
+             "cloud_init=%s\n"
              "hostname=%s\n"
              "admin_user=%s\n"
              "network=%s\n"
@@ -814,6 +1101,9 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
              (unsigned long)L->esp_lba, (unsigned long)L->esp_sectors,
              (unsigned long)L->bios_lba, (unsigned long)L->bios_sectors,
              (unsigned long)L->yamfs_lba, (unsigned long)L->yamfs_sectors,
+             (unsigned long)L->swap_lba, (unsigned long)L->swap_sectors,
+             p->swap_mib, zram_str, p->memory_profile, p->timezone,
+             p->ssh_enabled ? "yes" : "no", p->cloud_init,
              p->hostname, p->admin_user, p->net_mode, p->profiles,
              p->encrypt ? "yes" : "no",
              p->spid3rweb ? "yes" : "no",
@@ -843,7 +1133,14 @@ static int populate_target(const install_plan_t *p, const disk_layout_t *L) {
 
 /* ---- Install engine ---------------------------------------------------- */
 
+typedef void (*install_progress_fn)(int step, int total, const char *label);
+
 static int g_tui_mode;
+static install_progress_fn g_progress_cb;
+
+static void report_progress(int step, int total, const char *label) {
+    if (g_progress_cb) g_progress_cb(step, total, label);
+}
 
 static int install_run(const install_plan_t *p) {
     char err[128];
@@ -858,6 +1155,10 @@ static int install_run(const install_plan_t *p) {
         if (strcmp(disks[i].name, p->disk) == 0) di = i;
     if (di < 0) {
         printf("INSTALL FAIL reason=disk_not_found disk=%s\n", p->disk);
+        return -1;
+    }
+    if (disks[di].kind == BLK_KIND_RAM) {
+        printf("INSTALL FAIL reason=disk_is_ram disk=%s\n", p->disk);
         return -1;
     }
     if (!disks[di].writable) {
@@ -893,28 +1194,46 @@ static int install_run(const install_plan_t *p) {
     L.bios_lba = L.esp_lba + L.esp_sectors;
     L.bios_sectors = 2048;
     L.yamfs_lba = L.bios_lba + L.bios_sectors;
+    L.swap_sectors = (u64)p->swap_mib * 2048ULL;
     L.tag_reserve = 0;
     if (p->encrypt) L.tag_reserve = (total * 16ULL + 527ULL) / 528ULL + 64ULL;
     u64 tail = 34ULL + 2048ULL + L.tag_reserve;
-    if (total <= L.yamfs_lba + 8192ULL + tail) {
+    if (total <= L.yamfs_lba + 8192ULL + L.swap_sectors + tail) {
         printf("INSTALL FAIL reason=disk_too_small_for_layout sectors=%lu\n",
                (unsigned long)total);
         return -1;
     }
-    L.yamfs_sectors = total - L.yamfs_lba - tail;
+    u64 avail_yamfs = total - L.yamfs_lba - L.swap_sectors - tail;
+    if (p->yamfs_mib > 0) {
+        u64 want = (u64)p->yamfs_mib * 2048ULL;
+        if (want > avail_yamfs) {
+            printf("INSTALL FAIL reason=yamfs_too_large want_mib=%u avail_mib=%lu\n",
+                   p->yamfs_mib, (unsigned long)(avail_yamfs / 2048ULL));
+            return -1;
+        }
+        L.yamfs_sectors = want;
+    } else {
+        L.yamfs_sectors = avail_yamfs;
+    }
+    if (L.swap_sectors > 0) {
+        L.swap_lba = L.yamfs_lba + L.yamfs_sectors;
+    }
 
-    printf("[INSTALL] disk=%s sectors=%lu esp=%lu+%lu bios=%lu+%lu yamfs=%lu+%lu encrypt=%d\n",
+    printf("[INSTALL] disk=%s sectors=%lu esp=%lu+%lu bios=%lu+%lu yamfs=%lu+%lu swap=%lu+%lu encrypt=%d\n",
            p->disk, (unsigned long)total, (unsigned long)L.esp_lba,
            (unsigned long)L.esp_sectors, (unsigned long)L.bios_lba,
            (unsigned long)L.bios_sectors, (unsigned long)L.yamfs_lba,
-           (unsigned long)L.yamfs_sectors, p->encrypt);
+           (unsigned long)L.yamfs_sectors, (unsigned long)L.swap_lba,
+           (unsigned long)L.swap_sectors, p->encrypt);
 
+    report_progress(1, 7, "Writing protective MBR and GPT partition table...");
     if (write_gpt(p->disk, &L) != 0) {
         printf("INSTALL FAIL reason=gpt_write_error\n");
         return -1;
     }
     printf("[INSTALL] gpt written (protective MBR + primary/backup headers, CRC32)\n");
 
+    report_progress(2, 7, "Installing Limine BIOS boot stages...");
     if (write_limine_bios(p->disk, L.bios_lba, L.bios_sectors) != 0) {
         printf("INSTALL FAIL reason=limine_bios_install_error\n");
         return -1;
@@ -922,6 +1241,7 @@ static int install_run(const install_plan_t *p) {
     printf("[INSTALL] limine bios stages installed (stage1 LBA0, stage2 LBA%lu)\n",
            (unsigned long)L.bios_lba);
 
+    report_progress(3, 7, "Formatting FAT32 EFI System Partition...");
     if (mkfs_part(p->disk, L.esp_lba, L.esp_sectors, "/mnt/esp", 1, 0, NULL) != 0) {
         printf("INSTALL FAIL reason=esp_mkfs_error\n");
         return -1;
@@ -929,6 +1249,7 @@ static int install_run(const install_plan_t *p) {
     printf("[INSTALL] esp fat32 formatted (%lu MiB)\n",
            (unsigned long)(L.esp_sectors / 2048ULL));
 
+    report_progress(4, 7, "Copying signed kernel, modules & UEFI bootloader...");
     if (populate_esp(p) != 0) {
         printf("INSTALL FAIL reason=esp_payload_error\n");
         return -1;
@@ -936,6 +1257,7 @@ static int install_run(const install_plan_t *p) {
     (void)unmount_mp("/mnt/esp");
     printf("[INSTALL] esp populated (uefi BOOTX64.EFI + limine.conf + payload)\n");
 
+    report_progress(5, 7, "Formatting YamFS root filesystem...");
     if (mkfs_part(p->disk, L.yamfs_lba, L.yamfs_sectors, "/mnt/target", 0,
                   p->encrypt, p->vol_pass) != 0) {
         printf("INSTALL FAIL reason=yamfs_mkfs_error\n");
@@ -944,39 +1266,46 @@ static int install_run(const install_plan_t *p) {
     printf("[INSTALL] yamfs formatted (%lu sectors, encrypted=%s)\n",
            (unsigned long)L.yamfs_sectors, p->encrypt ? "yes" : "no");
 
+    report_progress(6, 7, "Writing system configs, accounts & SSH keys...");
     if (populate_target(p, &L) != 0) {
         printf("INSTALL FAIL reason=target_config_error\n");
         return -1;
     }
 
-    {
+    if (!p->zero_root_password || p->admin_password[0]) {
         int arc = set_admin_account(p->admin_user, p->admin_password);
         if (arc != 0) {
             printf("INSTALL FAIL reason=admin_account_error rc=%d user=%s plen=%u\n",
                    arc, p->admin_user, (unsigned)strlen(p->admin_password));
             return -1;
         }
+        if (p->ssh_pubkey[0]) {
+            (void)set_admin_sshkey(p->admin_user, p->ssh_pubkey);
+        }
+        static char secret[2048];
+        int n = read_secret("/etc/yamos/shadow", secret, sizeof(secret));
+        if (n <= 0 || write_text_file("/mnt/target/etc/yamos/shadow", secret, (usize)n) != 0) {
+            printf("INSTALL FAIL reason=shadow_export_error\n");
+            return -1;
+        }
+        n = read_secret("/etc/yamos/passwd", secret, sizeof(secret));
+        if (n > 0)
+            (void)write_text_file("/mnt/target/etc/yamos/passwd", secret, (usize)n);
+        printf("[INSTALL] admin account provisioned (argon2id via authd) user=%s\n",
+               p->admin_user);
+    } else {
+        printf("[INSTALL] zero_root_password enabled (no local password written)\n");
     }
-    static char secret[2048];
-    int n = read_secret("/etc/yamos/shadow", secret, sizeof(secret));
-    if (n <= 0 || write_text_file("/mnt/target/etc/yamos/shadow", secret, (usize)n) != 0) {
-        printf("INSTALL FAIL reason=shadow_export_error\n");
-        return -1;
-    }
-    n = read_secret("/etc/yamos/passwd", secret, sizeof(secret));
-    if (n > 0)
-        (void)write_text_file("/mnt/target/etc/yamos/passwd", secret, (usize)n);
-    printf("[INSTALL] admin account provisioned (argon2id via authd) user=%s\n",
-           p->admin_user);
 
+    report_progress(7, 7, "Unmounting and flushing disk cache...");
     (void)unmount_mp("/mnt/target");
     (void)blk_flush(p->disk);
 
     printf("INSTALL PASS disk=%s hostname=%s admin=%s profiles=%s network=%s "
-           "encrypt=%s esp_lba=%lu yamfs_lba=%lu spid3rweb=%s remote_tunnel=%s\n",
+           "encrypt=%s esp_lba=%lu yamfs_lba=%lu swap_mib=%u spid3rweb=%s remote_tunnel=%s\n",
            p->disk, p->hostname, p->admin_user, p->profiles, p->net_mode,
            p->encrypt ? "yes" : "no", (unsigned long)L.esp_lba,
-           (unsigned long)L.yamfs_lba,
+           (unsigned long)L.yamfs_lba, p->swap_mib,
            p->spid3rweb ? "yes" : "no",
            p->remote_tunnel ? "yes" : "no");
     return 0;
@@ -1547,7 +1876,7 @@ static int tui_run(install_plan_t *out_plan) {
     static tui_state_t t;
     memset(&t, 0, sizeof(t));
     plan_defaults(&t.plan);
-    t.ndisks = list_disks(t.disks, 16);
+    t.ndisks = list_install_disks(t.disks, 16);
     /* default to the first writable disk */
     for (int i = 0; i < t.ndisks; i++) {
         if (t.disks[i].writable) { t.disk_idx = i; break; }
@@ -1674,16 +2003,940 @@ static int tui_run(install_plan_t *out_plan) {
     return -2;
 }
 
+/* ---- Full-Face Interactive Installer (--full) --------------------------
+ * 8-step Linux-class installer working identically on VGA framebuffer and
+ * serial consoles (fits 80x24):
+ *   1 System   - live CPU, RAM, firmware, NIC, and disk inventory preflight
+ *   2 Storage  - disk picker, GPT overwrite, layout, ESP/Swap/YamFS, encrypt
+ *   3 Memory   - physical RAM summary, ZRAM limit, disk swap, workload profile
+ *   4 Network  - live NIC status, hostname, DHCP vs static IPv4/GW/DNS
+ *   5 Access   - timezone, admin user/password, zero-pw mode, SSH + pubkey
+ *   6 Services - web/db/ops profiles, Spid3rWeb, remote tunnel, cloud-init
+ *   7 Review   - full summary, save answer file, confirm destructive write
+ *   8 Install  - live progress bar, then Reboot / Power Off / Shell
+ * ------------------------------------------------------------------------ */
+
+enum {
+    FS_SYS = 0, FS_STORAGE, FS_MEM, FS_NET, FS_ACCESS, FS_SVC, FS_REVIEW, FS_RUN, FS_COUNT
+};
+
+enum {
+    FF_CONTINUE = 0, FF_RESCAN, FF_EXIT,
+    FF_DISK, FF_FORCE, FF_LAYOUT, FF_ESP, FF_SWAP, FF_YAMFS, FF_ENCRYPT, FF_VOLPASS, FF_VOLPASS2,
+    FF_ZRAM, FF_MEMPROF,
+    FF_HOST, FF_NETMODE, FF_ADDR, FF_GW, FF_DNS,
+    FF_TZ, FF_USER, FF_PASS, FF_PASS2, FF_ZEROPW, FF_SSH, FF_SSHKEY,
+    FF_PROF_WEB, FF_PROF_DB, FF_PROF_OPS, FF_SPID3RWEB, FF_TUNNEL, FF_CLOUDINIT,
+    FF_INSTALL, FF_SAVE_ANS, FF_BACK, FF_CANCEL,
+    FF_FIELD_COUNT
+};
+
+static const char *g_full_step_short[FS_COUNT] = {
+    "Sys", "Disk", "Mem", "Net", "Auth", "Svc", "Rev", "Run"
+};
+
+static const char *g_full_step_title[FS_COUNT] = {
+    "System & Hardware Preflight",
+    "Storage & Partitioning",
+    "Memory, RAM & Swap Tuning",
+    "Network & Hostname",
+    "Region, Admin & SSH",
+    "Services & Cloud Platform",
+    "Review & Confirm",
+    "Installing YamOS"
+};
+
+static const int g_full_fields[FS_COUNT][12] = {
+    { FF_CONTINUE, FF_RESCAN, FF_EXIT, -1 },
+    { FF_DISK, FF_FORCE, FF_LAYOUT, FF_ESP, FF_SWAP, FF_YAMFS, FF_ENCRYPT, FF_VOLPASS, FF_VOLPASS2, FF_CONTINUE, -1 },
+    { FF_ZRAM, FF_SWAP, FF_MEMPROF, FF_CONTINUE, -1 },
+    { FF_HOST, FF_NETMODE, FF_ADDR, FF_GW, FF_DNS, FF_CONTINUE, -1 },
+    { FF_TZ, FF_USER, FF_PASS, FF_PASS2, FF_ZEROPW, FF_SSH, FF_SSHKEY, FF_CONTINUE, -1 },
+    { FF_PROF_WEB, FF_PROF_DB, FF_PROF_OPS, FF_SPID3RWEB, FF_TUNNEL, FF_CLOUDINIT, FF_CONTINUE, -1 },
+    { FF_INSTALL, FF_SAVE_ANS, FF_BACK, FF_CANCEL, -1 },
+    { -1 }
+};
+static const int g_full_field_counts[FS_COUNT] = { 3, 10, 4, 6, 8, 7, 4, 0 };
+
+typedef struct {
+    install_plan_t plan;
+    yam_installer_sysinfo_t sys;
+    yam_installer_disk_t disks[16];
+    int disk_has_gpt[16];
+    int ndisks;
+    int disk_idx;
+    int custom_layout;
+    char esp_str[16];
+    char swap_str[16];
+    char yamfs_str[16];
+    char pass2[64];
+    char volpass2[64];
+    int prof_web, prof_db, prof_ops;
+    int step;
+    int field;
+    int running;
+    int prog_step;
+    int prog_total;
+    char prog_label[80];
+    char status[128];
+} full_state_t;
+
+static full_state_t g_full_state;
+
+static u32 ft_ram_mib(const full_state_t *f) {
+    return (u32)(f->sys.ram_total_bytes / (1024ULL * 1024ULL));
+}
+
+static u32 ft_disk_mib(const full_state_t *f, int idx) {
+    if (idx < 0 || idx >= f->ndisks) return 0;
+    return (u32)(f->disks[idx].sectors / 2048ULL);
+}
+
+static void ft_probe_gpt(full_state_t *f) {
+    u8 sec[512];
+    for (int i = 0; i < f->ndisks; i++) {
+        f->disk_has_gpt[i] = 0;
+        if (blk_read(f->disks[i].name, 1, 1, sec) == 0 &&
+            memcmp(sec, "EFI PART", 8) == 0) {
+            f->disk_has_gpt[i] = 1;
+        }
+    }
+}
+
+static void ft_sync_num_strings(full_state_t *f) {
+    snprintf(f->esp_str, sizeof(f->esp_str), "%u", f->plan.esp_mib);
+    snprintf(f->swap_str, sizeof(f->swap_str), "%u", f->plan.swap_mib);
+    snprintf(f->yamfs_str, sizeof(f->yamfs_str), "%u", f->plan.yamfs_mib);
+}
+
+static void ft_apply_auto_layout(full_state_t *f) {
+    u32 dmib = ft_disk_mib(f, f->disk_idx);
+    u32 rmib = ft_ram_mib(f);
+    f->plan.esp_mib = (dmib >= 512u) ? 160u : 96u;
+    if (dmib >= 1024u) {
+        u32 sw = rmib > 512u ? 512u : (rmib >= 128u ? rmib : 128u);
+        f->plan.swap_mib = sw;
+    } else if (dmib >= 512u) {
+        f->plan.swap_mib = 128u;
+    } else {
+        f->plan.swap_mib = 0u;
+    }
+    f->plan.yamfs_mib = 0u;
+    ft_sync_num_strings(f);
+}
+
+static void ft_rescan(full_state_t *f) {
+    (void)get_sysinfo(&f->sys);
+    f->ndisks = list_install_disks(f->disks, 16);
+    ft_probe_gpt(f);
+    if (f->disk_idx >= f->ndisks) f->disk_idx = 0;
+    for (int i = 0; i < f->ndisks; i++) {
+        if (f->disks[i].writable && !f->disks[f->disk_idx].writable) {
+            f->disk_idx = i;
+            break;
+        }
+    }
+    if (f->ndisks > 0) {
+        strncpy(f->plan.disk, f->disks[f->disk_idx].name, sizeof(f->plan.disk) - 1);
+        f->plan.disk[sizeof(f->plan.disk) - 1] = 0;
+        if (!f->custom_layout) ft_apply_auto_layout(f);
+    } else {
+        f->plan.disk[0] = 0;
+    }
+}
+
+static void ft_rebuild_profiles(full_state_t *f) {
+    char buf[64];
+    strcpy(buf, "base");
+    if (f->prof_web) { usize l = strlen(buf); snprintf(buf + l, sizeof(buf) - l, ",web"); }
+    if (f->prof_db)  { usize l = strlen(buf); snprintf(buf + l, sizeof(buf) - l, ",db"); }
+    if (f->prof_ops) { usize l = strlen(buf); snprintf(buf + l, sizeof(buf) - l, ",ops"); }
+    strncpy(f->plan.profiles, buf, sizeof(f->plan.profiles) - 1);
+    f->plan.profiles[sizeof(f->plan.profiles) - 1] = 0;
+}
+
+static void ft_sync_nums_from_strings(full_state_t *f) {
+    u32 v = 0;
+    if (parse_uint(f->esp_str, &v) == 0) f->plan.esp_mib = v;
+    if (parse_uint(f->swap_str, &v) == 0) f->plan.swap_mib = v;
+    if (parse_uint(f->yamfs_str, &v) == 0) f->plan.yamfs_mib = v;
+}
+
+static void ft_pad_str(char *dst, usize cap, const char *src, usize width) {
+    usize n = src ? strlen(src) : 0;
+    if (n > width) n = width;
+    if (n + 1 > cap) n = cap - 1;
+    if (n > 0) memcpy(dst, src, n);
+    while (n < width && n + 1 < cap) dst[n++] = ' ';
+    dst[n] = 0;
+}
+
+static void ft_progress_render(int step, int total, const char *label) {
+    full_state_t *f = &g_full_state;
+    f->prog_step = step;
+    f->prog_total = total > 0 ? total : 7;
+    strncpy(f->prog_label, label ? label : "", sizeof(f->prog_label) - 1);
+    f->prog_label[sizeof(f->prog_label) - 1] = 0;
+
+    int pct = (f->prog_step * 100) / f->prog_total;
+    int bars = (pct * 40) / 100;
+    char bar[48];
+    for (int i = 0; i < 40; i++) bar[i] = (i < bars) ? '#' : '-';
+    bar[40] = 0;
+
+    char dpad[42];
+    ft_pad_str(dpad, sizeof(dpad), f->plan.disk, 41);
+
+    g_tui_len = 0;
+    tui_emitf("\x1b[2J\x1b[H");
+    tui_emitf("+--------------------------------------------------------------------------+\n");
+    tui_emitf("|  YamOS " YAMOS_INSTALLER_VERSION "  -  Installing to %s|\n", dpad);
+    tui_emitf("+--------------------------------------------------------------------------+\n\n");
+    tui_emitf("  Step 8/8 - %s\n\n", g_full_step_title[FS_RUN]);
+    tui_emitf("  [%s] %3d%% (%d/%d)\n\n", bar, pct, f->prog_step, f->prog_total);
+    tui_emitf("  Current: %s\n\n", f->prog_label);
+    tui_emitf("  Please do not power off this machine while writing to disk.\n");
+    tui_flush();
+}
+
+static int ft_field_is_toggle(int ff) {
+    return ff == FF_DISK || ff == FF_FORCE || ff == FF_LAYOUT || ff == FF_ENCRYPT ||
+           ff == FF_ZRAM || ff == FF_MEMPROF || ff == FF_NETMODE || ff == FF_TZ ||
+           ff == FF_ZEROPW || ff == FF_SSH || ff == FF_PROF_WEB || ff == FF_PROF_DB ||
+           ff == FF_PROF_OPS || ff == FF_SPID3RWEB || ff == FF_TUNNEL || ff == FF_CLOUDINIT;
+}
+
+static int ft_field_is_text(int ff) {
+    return ff == FF_ESP || ff == FF_SWAP || ff == FF_YAMFS || ff == FF_VOLPASS ||
+           ff == FF_VOLPASS2 || ff == FF_HOST || ff == FF_ADDR || ff == FF_GW ||
+           ff == FF_DNS || ff == FF_USER || ff == FF_PASS || ff == FF_PASS2 ||
+           ff == FF_SSHKEY;
+}
+
+static int ft_field_active(const full_state_t *f, int ff) {
+    if (ff == FF_ESP || ff == FF_SWAP || ff == FF_YAMFS) {
+        if (f->step == FS_MEM && ff == FF_SWAP) return 1;
+        return f->custom_layout != 0;
+    }
+    if (ff == FF_VOLPASS || ff == FF_VOLPASS2) return f->plan.encrypt != 0;
+    if (ff == FF_ADDR || ff == FF_GW || ff == FF_DNS)
+        return strcmp(f->plan.net_mode, "static") == 0;
+    if (ff == FF_PASS || ff == FF_PASS2) return !f->plan.zero_root_password;
+    return 1;
+}
+
+static char *ft_field_buf(full_state_t *f, int ff, usize *cap) {
+    *cap = 0;
+    switch (ff) {
+    case FF_ESP:      *cap = sizeof(f->esp_str); return f->esp_str;
+    case FF_SWAP:     *cap = sizeof(f->swap_str); return f->swap_str;
+    case FF_YAMFS:    *cap = sizeof(f->yamfs_str); return f->yamfs_str;
+    case FF_VOLPASS:  *cap = sizeof(f->plan.vol_pass); return f->plan.vol_pass;
+    case FF_VOLPASS2: *cap = sizeof(f->volpass2); return f->volpass2;
+    case FF_HOST:     *cap = sizeof(f->plan.hostname); return f->plan.hostname;
+    case FF_ADDR:     *cap = sizeof(f->plan.net_addr); return f->plan.net_addr;
+    case FF_GW:       *cap = sizeof(f->plan.net_gw); return f->plan.net_gw;
+    case FF_DNS:      *cap = sizeof(f->plan.net_dns); return f->plan.net_dns;
+    case FF_USER:     *cap = sizeof(f->plan.admin_user); return f->plan.admin_user;
+    case FF_PASS:     *cap = sizeof(f->plan.admin_password); return f->plan.admin_password;
+    case FF_PASS2:    *cap = sizeof(f->pass2); return f->pass2;
+    case FF_SSHKEY:   *cap = sizeof(f->plan.ssh_pubkey); return f->plan.ssh_pubkey;
+    default: return NULL;
+    }
+}
+
+static const char *ft_field_label(int ff) {
+    switch (ff) {
+    case FF_CONTINUE: return "Continue";
+    case FF_RESCAN:   return "Rescan hardware";
+    case FF_EXIT:     return "Exit to shell";
+    case FF_DISK:     return "Target disk";
+    case FF_FORCE:    return "Overwrite GPT";
+    case FF_LAYOUT:   return "Partition layout";
+    case FF_ESP:      return "ESP size (MiB)";
+    case FF_SWAP:     return "Swap size (MiB)";
+    case FF_YAMFS:    return "YamFS MiB (0=all)";
+    case FF_ENCRYPT:  return "Encrypt volume";
+    case FF_VOLPASS:  return "Volume passphrase";
+    case FF_VOLPASS2: return "Confirm passphr.";
+    case FF_ZRAM:     return "ZRAM compressed";
+    case FF_MEMPROF:  return "Memory profile";
+    case FF_HOST:     return "Hostname";
+    case FF_NETMODE:  return "Network mode";
+    case FF_ADDR:     return "IPv4/CIDR";
+    case FF_GW:       return "Gateway";
+    case FF_DNS:      return "DNS server";
+    case FF_TZ:       return "Timezone";
+    case FF_USER:     return "Admin user";
+    case FF_PASS:     return "Admin password";
+    case FF_PASS2:    return "Confirm password";
+    case FF_ZEROPW:   return "Zero-pw cloud";
+    case FF_SSH:      return "SSH server";
+    case FF_SSHKEY:   return "SSH key (64-hex)";
+    case FF_PROF_WEB: return "Profile: web";
+    case FF_PROF_DB:  return "Profile: db";
+    case FF_PROF_OPS: return "Profile: ops";
+    case FF_SPID3RWEB:return "Install Spid3rWeb";
+    case FF_TUNNEL:   return "Remote tunnel";
+    case FF_CLOUDINIT:return "Cloud-init mode";
+    case FF_INSTALL:  return "Install Now";
+    case FF_SAVE_ANS: return "Save Answer File";
+    case FF_BACK:     return "Back to Edit";
+    case FF_CANCEL:   return "Cancel";
+    default: return "?";
+    }
+}
+
+static void ft_cycle_zram(full_state_t *f, int dir) {
+    static const u32 opts[5] = { ZRAM_AUTO, 0u, 64u, 128u, 256u };
+    int idx = 0;
+    for (int i = 0; i < 5; i++) if (f->plan.zram_mib == opts[i]) idx = i;
+    idx = (idx + dir + 5) % 5;
+    f->plan.zram_mib = opts[idx];
+}
+
+static void ft_toggle_field(full_state_t *f, int ff, int dir) {
+    switch (ff) {
+    case FF_DISK:
+        if (f->ndisks > 0) {
+            f->disk_idx = (f->disk_idx + dir + f->ndisks) % f->ndisks;
+            strncpy(f->plan.disk, f->disks[f->disk_idx].name, sizeof(f->plan.disk) - 1);
+            f->plan.disk[sizeof(f->plan.disk) - 1] = 0;
+            if (!f->custom_layout) ft_apply_auto_layout(f);
+        }
+        break;
+    case FF_FORCE:
+        f->plan.force = !f->plan.force;
+        break;
+    case FF_LAYOUT:
+        f->custom_layout = !f->custom_layout;
+        if (!f->custom_layout) ft_apply_auto_layout(f);
+        break;
+    case FF_ENCRYPT:
+        f->plan.encrypt = !f->plan.encrypt;
+        break;
+    case FF_ZRAM:
+        ft_cycle_zram(f, dir);
+        break;
+    case FF_MEMPROF: {
+        int idx = 0;
+        for (int i = 0; i < MEM_PROFILE_COUNT; i++)
+            if (strcmp(f->plan.memory_profile, g_mem_profiles[i]) == 0) idx = i;
+        idx = (idx + dir + MEM_PROFILE_COUNT) % MEM_PROFILE_COUNT;
+        strcpy(f->plan.memory_profile, g_mem_profiles[idx]);
+        break;
+    }
+    case FF_NETMODE:
+        strcpy(f->plan.net_mode, strcmp(f->plan.net_mode, "dhcp") == 0 ? "static" : "dhcp");
+        break;
+    case FF_TZ: {
+        int idx = tz_lookup(f->plan.timezone, NULL);
+        if (idx < 0) idx = 0;
+        idx = (idx + dir + TZ_COUNT) % TZ_COUNT;
+        strcpy(f->plan.timezone, g_timezones[idx].name);
+        f->plan.timezone_explicit = 1;
+        break;
+    }
+    case FF_ZEROPW:
+        f->plan.zero_root_password = !f->plan.zero_root_password;
+        break;
+    case FF_SSH:
+        f->plan.ssh_enabled = !f->plan.ssh_enabled;
+        break;
+    case FF_PROF_WEB:
+        f->prof_web = !f->prof_web;
+        ft_rebuild_profiles(f);
+        break;
+    case FF_PROF_DB:
+        f->prof_db = !f->prof_db;
+        ft_rebuild_profiles(f);
+        break;
+    case FF_PROF_OPS:
+        f->prof_ops = !f->prof_ops;
+        ft_rebuild_profiles(f);
+        break;
+    case FF_SPID3RWEB:
+        f->plan.spid3rweb = !f->plan.spid3rweb;
+        break;
+    case FF_TUNNEL:
+        f->plan.remote_tunnel = !f->plan.remote_tunnel;
+        break;
+    case FF_CLOUDINIT: {
+        int idx = 0;
+        for (int i = 0; i < CLOUD_MODE_COUNT; i++)
+            if (strcmp(f->plan.cloud_init, g_cloud_modes[i]) == 0) idx = i;
+        idx = (idx + dir + CLOUD_MODE_COUNT) % CLOUD_MODE_COUNT;
+        strcpy(f->plan.cloud_init, g_cloud_modes[idx]);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static int ft_validate_step(const full_state_t *f, int step, char *err, usize cap) {
+    const install_plan_t *p = &f->plan;
+    switch (step) {
+    case FS_SYS:
+        if (f->ndisks <= 0) {
+            snprintf(err, cap, "No installable disks found (RAM disks excluded).");
+            return 0;
+        }
+        return 1;
+    case FS_STORAGE: {
+        if (f->ndisks <= 0 || f->disk_idx < 0 || f->disk_idx >= f->ndisks) {
+            snprintf(err, cap, "Select a valid target disk.");
+            return 0;
+        }
+        if (!f->disks[f->disk_idx].writable) {
+            snprintf(err, cap, "Disk %s is read-only.", p->disk);
+            return 0;
+        }
+        if (f->disks[f->disk_idx].sectors < 262144ULL) {
+            snprintf(err, cap, "Disk %s is too small (min 128 MiB).", p->disk);
+            return 0;
+        }
+        if (f->disk_has_gpt[f->disk_idx] && !p->force) {
+            snprintf(err, cap, "Existing GPT on %s - set Overwrite GPT to yes.", p->disk);
+            return 0;
+        }
+        if (p->esp_mib < 64u || p->esp_mib > 512u) {
+            snprintf(err, cap, "ESP size must be 64..512 MiB.");
+            return 0;
+        }
+        if (p->swap_mib > 4096u) {
+            snprintf(err, cap, "Swap size must be 0..4096 MiB.");
+            return 0;
+        }
+        if (p->yamfs_mib != 0u && p->yamfs_mib < 32u) {
+            snprintf(err, cap, "YamFS size must be 0 (rest) or >= 32 MiB.");
+            return 0;
+        }
+        u64 total = f->disks[f->disk_idx].sectors;
+        u64 tag_res = p->encrypt ? ((total * 16ULL + 527ULL) / 528ULL + 64ULL) : 0ULL;
+        u64 need = 2048ULL + (u64)p->esp_mib * 2048ULL + 2048ULL + 8192ULL +
+                   (u64)p->swap_mib * 2048ULL + 34ULL + 2048ULL + tag_res;
+        if (total <= need) {
+            snprintf(err, cap, "Partitions exceed disk size (%u MiB).", ft_disk_mib(f, f->disk_idx));
+            return 0;
+        }
+        if (p->yamfs_mib > 0u) {
+            u64 avail = total - (2048ULL + (u64)p->esp_mib * 2048ULL + 2048ULL +
+                                 (u64)p->swap_mib * 2048ULL + 34ULL + 2048ULL + tag_res);
+            if ((u64)p->yamfs_mib * 2048ULL > avail) {
+                snprintf(err, cap, "YamFS %u MiB exceeds free %lu MiB.",
+                         p->yamfs_mib, (unsigned long)(avail / 2048ULL));
+                return 0;
+            }
+        }
+        if (p->encrypt) {
+            if (strlen(p->vol_pass) < 8) {
+                snprintf(err, cap, "Volume passphrase must be >= 8 chars (or turn encrypt off).");
+                return 0;
+            }
+            if (strcmp(p->vol_pass, f->volpass2) != 0) {
+                snprintf(err, cap, "Volume passphrases do not match.");
+                return 0;
+            }
+        }
+        return 1;
+    }
+    case FS_MEM:
+        if (p->zram_mib != ZRAM_AUTO && p->zram_mib > 256u) {
+            snprintf(err, cap, "ZRAM must be auto or 0..256 MiB.");
+            return 0;
+        }
+        if (!valid_mem_profile(p->memory_profile)) {
+            snprintf(err, cap, "Invalid memory profile.");
+            return 0;
+        }
+        return 1;
+    case FS_NET:
+        if (!str_valid_token(p->hostname, 1) || strlen(p->hostname) > 32) {
+            snprintf(err, cap, "Hostname: letters, digits, '-' or '.' (max 32).");
+            return 0;
+        }
+        if (strcmp(p->net_mode, "static") == 0) {
+            if (!valid_cidr_str(p->net_addr)) {
+                snprintf(err, cap, "Static IP must be IPv4/CIDR (e.g. 10.0.2.15/24).");
+                return 0;
+            }
+            if (p->net_gw[0] && !valid_ipv4_str(p->net_gw)) {
+                snprintf(err, cap, "Invalid gateway IPv4 address.");
+                return 0;
+            }
+            if (p->net_dns[0] && !valid_ipv4_str(p->net_dns)) {
+                snprintf(err, cap, "Invalid DNS IPv4 address.");
+                return 0;
+            }
+        }
+        return 1;
+    case FS_ACCESS:
+        if (tz_lookup(p->timezone, NULL) < 0) {
+            snprintf(err, cap, "Select a valid timezone.");
+            return 0;
+        }
+        if (!str_valid_token(p->admin_user, 0) || strlen(p->admin_user) > 31) {
+            snprintf(err, cap, "Invalid admin username.");
+            return 0;
+        }
+        if (!p->zero_root_password) {
+            if (strlen(p->admin_password) < 8) {
+                snprintf(err, cap, "Admin password must be at least 8 characters.");
+                return 0;
+            }
+            if (strcmp(p->admin_password, f->pass2) != 0) {
+                snprintf(err, cap, "Admin passwords do not match.");
+                return 0;
+            }
+        }
+        if (p->ssh_pubkey[0] && !valid_hex_str(p->ssh_pubkey, 64)) {
+            snprintf(err, cap, "SSH key must be empty or 64 hex chars.");
+            return 0;
+        }
+        return 1;
+    case FS_SVC:
+        if (!p->profiles[0]) {
+            snprintf(err, cap, "Select at least base profile.");
+            return 0;
+        }
+        if (!valid_cloud_mode(p->cloud_init)) {
+            snprintf(err, cap, "Invalid cloud-init mode.");
+            return 0;
+        }
+        return 1;
+    case FS_REVIEW:
+        for (int s = 0; s < FS_REVIEW; s++)
+            if (!ft_validate_step(f, s, err, cap)) return 0;
+        return 1;
+    default:
+        return 1;
+    }
+}
+
+static int ft_save_answer_file(const full_state_t *f, const char *path) {
+    static char buf[1536];
+    const install_plan_t *p = &f->plan;
+    char zstr[16];
+    if (p->zram_mib == ZRAM_AUTO) strcpy(zstr, "auto");
+    else snprintf(zstr, sizeof(zstr), "%u", p->zram_mib);
+    int n = snprintf(buf, sizeof(buf),
+        "# YamOS installer answer file (generated by yaminstall --full)\n"
+        "disk=%s\nforce=%s\nesp_mib=%u\nswap_mib=%u\nyamfs_mib=%u\n"
+        "encrypt=%s\nzram_mib=%s\nmemory_profile=%s\n"
+        "hostname=%s\nnetwork=%s\naddress=%s\ngateway=%s\ndns=%s\n"
+        "timezone=%s\nadmin_user=%s\nzero_root_password=%s\n"
+        "ssh_enabled=%s\nprofiles=%s\nspid3rweb=%s\nremote_tunnel=%s\ncloud_init=%s\n",
+        p->disk, p->force ? "yes" : "no", p->esp_mib, p->swap_mib, p->yamfs_mib,
+        p->encrypt ? "yes" : "no", zstr, p->memory_profile,
+        p->hostname, p->net_mode, p->net_addr, p->net_gw, p->net_dns,
+        p->timezone, p->admin_user, p->zero_root_password ? "yes" : "no",
+        p->ssh_enabled ? "yes" : "no", p->profiles,
+        p->spid3rweb ? "yes" : "no", p->remote_tunnel ? "yes" : "no", p->cloud_init);
+    if (n <= 0 || (usize)n >= sizeof(buf)) return -1;
+    return write_text_file(path, buf, (usize)n);
+}
+
+static void ft_field_value(const full_state_t *f, int ff, char *out, usize cap) {
+    const install_plan_t *p = &f->plan;
+    switch (ff) {
+    case FF_CONTINUE: snprintf(out, cap, "<Enter>"); break;
+    case FF_RESCAN:   snprintf(out, cap, "<Re-probe CPU/RAM/disks>"); break;
+    case FF_EXIT:     snprintf(out, cap, "<Return to shell>"); break;
+    case FF_DISK:
+        if (f->ndisks > 0) {
+            const yam_installer_disk_t *d = &f->disks[f->disk_idx];
+            snprintf(out, cap, "%s %uMiB %s%s <>", d->name, ft_disk_mib(f, f->disk_idx),
+                     disk_kind_label(d->kind), f->disk_has_gpt[f->disk_idx] ? " [GPT]" : "");
+        } else snprintf(out, cap, "(none found)");
+        break;
+    case FF_FORCE:
+        snprintf(out, cap, "%s  < >", p->force ? "yes (overwrite!)" : "no (protect GPT)");
+        break;
+    case FF_LAYOUT:
+        snprintf(out, cap, "%s  < >", f->custom_layout ? "Custom sizes" : "Auto recommended");
+        break;
+    case FF_ESP:      snprintf(out, cap, "%s%s", f->esp_str, f->custom_layout ? "" : " (auto)"); break;
+    case FF_SWAP:     snprintf(out, cap, "%s%s", f->swap_str,
+                               (f->step == FS_MEM || f->custom_layout) ? "" : " (auto)"); break;
+    case FF_YAMFS:    snprintf(out, cap, "%s%s", f->yamfs_str, f->custom_layout ? "" : " (rest)"); break;
+    case FF_ENCRYPT:  snprintf(out, cap, "%s  < >", p->encrypt ? "yes (ChaCha20-Poly1305)" : "NO (plaintext)"); break;
+    case FF_VOLPASS:
+        if (!p->encrypt) snprintf(out, cap, "(encryption off)");
+        else tui_mask(out, cap, p->vol_pass);
+        break;
+    case FF_VOLPASS2:
+        if (!p->encrypt) snprintf(out, cap, "(encryption off)");
+        else tui_mask(out, cap, f->volpass2);
+        break;
+    case FF_ZRAM:
+        if (p->zram_mib == ZRAM_AUTO) snprintf(out, cap, "auto (%u MiB)  < >",
+                                               ft_ram_mib(f) / 2u > 256u ? 256u : ft_ram_mib(f) / 2u);
+        else if (p->zram_mib == 0u) snprintf(out, cap, "0 (disabled)  < >");
+        else snprintf(out, cap, "%u MiB  < >", p->zram_mib);
+        break;
+    case FF_MEMPROF:
+        snprintf(out, cap, "%s (swap=%u)  < >", p->memory_profile, mem_profile_swappiness(p->memory_profile));
+        break;
+    case FF_HOST:     snprintf(out, cap, "%s", p->hostname); break;
+    case FF_NETMODE:  snprintf(out, cap, "%s  < >", p->net_mode); break;
+    case FF_ADDR:     snprintf(out, cap, "%s", strcmp(p->net_mode, "static") == 0 ? (p->net_addr[0] ? p->net_addr : "(required)") : "(dhcp)"); break;
+    case FF_GW:       snprintf(out, cap, "%s", strcmp(p->net_mode, "static") == 0 ? (p->net_gw[0] ? p->net_gw : "(optional)") : "(dhcp)"); break;
+    case FF_DNS:      snprintf(out, cap, "%s", strcmp(p->net_mode, "static") == 0 ? (p->net_dns[0] ? p->net_dns : "(optional)") : "(dhcp)"); break;
+    case FF_TZ: {
+        int off = 0;
+        (void)tz_lookup(p->timezone, &off);
+        int aoff = off < 0 ? -off : off;
+        snprintf(out, cap, "%s (UTC%c%d:%02d) <>", p->timezone,
+                 off < 0 ? '-' : '+', aoff / 60, aoff % 60);
+        break;
+    }
+    case FF_USER:     snprintf(out, cap, "%s", p->admin_user); break;
+    case FF_PASS:     if (p->zero_root_password) snprintf(out, cap, "(disabled)"); else tui_mask(out, cap, p->admin_password); break;
+    case FF_PASS2:    if (p->zero_root_password) snprintf(out, cap, "(disabled)"); else tui_mask(out, cap, f->pass2); break;
+    case FF_ZEROPW:   snprintf(out, cap, "%s  < >", p->zero_root_password ? "yes (cloud SSH only)" : "no (local password)"); break;
+    case FF_SSH:      snprintf(out, cap, "%s  < >", p->ssh_enabled ? "yes (yamssh :22)" : "no (disabled)"); break;
+    case FF_SSHKEY:   snprintf(out, cap, "%s", p->ssh_pubkey[0] ? p->ssh_pubkey : "(optional 64-hex)"); break;
+    case FF_PROF_WEB: snprintf(out, cap, "%s  yamweb + yamweb-app", f->prof_web ? "[x]" : "[ ]"); break;
+    case FF_PROF_DB:  snprintf(out, cap, "%s  ysbased (:5432/:6379)", f->prof_db ? "[x]" : "[ ]"); break;
+    case FF_PROF_OPS: snprintf(out, cap, "%s  yamd, ypkg3, cloud-init", f->prof_ops ? "[x]" : "[ ]"); break;
+    case FF_SPID3RWEB:snprintf(out, cap, "%s  < >", p->spid3rweb ? "yes (default on)" : "no"); break;
+    case FF_TUNNEL:   snprintf(out, cap, "%s  < >", p->remote_tunnel ? "YES (opt-in)" : "no (default off)"); break;
+    case FF_CLOUDINIT:snprintf(out, cap, "%s  < >", p->cloud_init); break;
+    case FF_INSTALL:  snprintf(out, cap, "<Enter to write disk>"); break;
+    case FF_SAVE_ANS: snprintf(out, cap, "<Write /tmp/answer.conf>"); break;
+    case FF_BACK:     snprintf(out, cap, "<Return to previous step>"); break;
+    case FF_CANCEL:   snprintf(out, cap, "<Exit without writing>"); break;
+    default: out[0] = 0; break;
+    }
+}
+
+static void ft_render_field(const full_state_t *f, int ff) {
+    char lbl[24], val[96];
+    const char *src = ft_field_label(ff);
+    usize ll = strlen(src);
+    if (ll > 18) ll = 18;
+    memcpy(lbl, src, ll);
+    while (ll < 18) lbl[ll++] = ' ';
+    lbl[ll] = 0;
+    ft_field_value(f, ff, val, sizeof(val));
+    if (strlen(val) > 49) val[49] = 0;
+    int cur = g_full_fields[f->step][f->field];
+    if (ff == cur) tui_emitf("\x1b[7m>  %s %s\x1b[0m\n", lbl, val);
+    else tui_emitf("   %s %s\n", lbl, val);
+}
+
+static void ft_render(const full_state_t *f) {
+    g_tui_len = 0;
+    tui_emitf("\x1b[2J\x1b[H");
+    tui_emitf("+--------------------------------------------------------------------------+\n");
+    tui_emitf("| YamOS " YAMOS_INSTALLER_VERSION " Installer | %u CPU | %u MiB RAM | %s | %d disk(s)         |\n",
+              f->sys.cpu_count ? f->sys.cpu_count : 1u,
+              ft_ram_mib(f),
+              f->sys.firmware_uefi ? "UEFI" : "BIOS",
+              f->ndisks);
+    tui_emitf("+--------------------------------------------------------------------------+\n");
+    tui_emitf(" ");
+    for (int i = 0; i < FS_COUNT; i++) {
+        char chip[12];
+        snprintf(chip, sizeof(chip), "[%d %s]", i + 1, g_full_step_short[i]);
+        if (i == f->step) tui_emitf("\x1b[7m%s\x1b[0m ", chip);
+        else tui_emitf("%s ", chip);
+    }
+    tui_emitf("\n");
+    tui_emitf("  Step %d/8 - %s\n", f->step + 1, g_full_step_title[f->step]);
+    tui_emitf("  ------------------------------------------------------------------------\n");
+
+    if (f->step == FS_SYS) {
+        char cpu_clip[57];
+        const char *cb = f->sys.cpu_brand[0] ? f->sys.cpu_brand : "x86_64";
+        usize cbl = strlen(cb);
+        if (cbl > 56) cbl = 56;
+        memcpy(cpu_clip, cb, cbl);
+        cpu_clip[cbl] = 0;
+        tui_emitf("  CPU : %s (%u core)\n",
+                  cpu_clip,
+                  f->sys.cpu_count ? f->sys.cpu_count : 1u);
+        tui_emitf("  RAM : %u MiB total, %u MiB free | ZRAM: %u MiB | Boot: %s\n",
+                  ft_ram_mib(f),
+                  (u32)(f->sys.ram_free_bytes / (1024ULL * 1024ULL)),
+                  f->sys.zram_mib,
+                  f->sys.firmware_uefi ? "UEFI" : "Legacy BIOS");
+        u32 ip = f->sys.net_ip_host;
+        tui_emitf("  NIC : %s (%s) IP=%u.%u.%u.%u\n",
+                  f->sys.net_name[0] ? f->sys.net_name : "none",
+                  f->sys.net_link_up ? "up" : "down",
+                  (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+        tui_emitf("  Disks:");
+        if (f->ndisks == 0) tui_emitf(" (none found)\n");
+        else {
+            tui_emitf("\n");
+            int show = f->ndisks > 3 ? 3 : f->ndisks;
+            for (int i = 0; i < show; i++) {
+                char name_pad[9], kind_pad[8];
+                ft_pad_str(name_pad, sizeof(name_pad), f->disks[i].name, 8);
+                ft_pad_str(kind_pad, sizeof(kind_pad), disk_kind_label(f->disks[i].kind), 7);
+                tui_emitf("    %s %s %6u MiB  %s  %s\n",
+                          name_pad, kind_pad,
+                          ft_disk_mib(f, i),
+                          f->disks[i].writable ? "rw" : "ro",
+                          f->disk_has_gpt[i] ? "GPT" : "empty");
+            }
+        }
+        tui_emitf("\n");
+    } else if (f->step == FS_REVIEW) {
+        const install_plan_t *p = &f->plan;
+        char zstr[16];
+        if (p->zram_mib == ZRAM_AUTO) strcpy(zstr, "auto");
+        else snprintf(zstr, sizeof(zstr), "%u MiB", p->zram_mib);
+        u32 dmib = ft_disk_mib(f, f->disk_idx);
+        u32 yrest = (dmib > p->esp_mib + p->swap_mib + 4u) ? (dmib - p->esp_mib - p->swap_mib - 4u) : 0u;
+        tui_emitf("  Disk     : %s (%u MiB) | ESP %u | YamFS %u | Swap %u MiB\n",
+                  p->disk, dmib, p->esp_mib, p->yamfs_mib ? p->yamfs_mib : yrest, p->swap_mib);
+        tui_emitf("  Encrypt  : %s | Overwrite GPT: %s\n",
+                  p->encrypt ? "ChaCha20-Poly1305" : "NO", p->force ? "yes" : "no");
+        tui_emitf("  Memory   : RAM %u MiB | ZRAM %s | Profile %s\n",
+                  ft_ram_mib(f), zstr, p->memory_profile);
+        tui_emitf("  Network  : %s | %s %s\n",
+                  p->hostname, p->net_mode, strcmp(p->net_mode, "static") == 0 ? p->net_addr : "");
+        tui_emitf("  Access   : %s | user=%s | SSH=%s | cloud-init=%s\n",
+                  p->timezone, p->admin_user, p->ssh_enabled ? "on" : "off", p->cloud_init);
+        tui_emitf("  Services : %s | Spid3rWeb=%s | tunnel=%s\n\n",
+                  p->profiles, p->spid3rweb ? "on" : "off", p->remote_tunnel ? "ON" : "off");
+    } else if (f->step == FS_NET) {
+        u32 ip = f->sys.net_ip_host;
+        tui_emitf("  Live NIC: %s (%s) IP=%u.%u.%u.%u\n",
+                  f->sys.net_name[0] ? f->sys.net_name : "none",
+                  f->sys.net_link_up ? "up" : "down",
+                  (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    } else if (f->step == FS_MEM) {
+        tui_emitf("  Detected RAM: %u MiB total, %u MiB free (host zram=%u MiB)\n",
+                  ft_ram_mib(f),
+                  (u32)(f->sys.ram_free_bytes / (1024ULL * 1024ULL)),
+                  f->sys.zram_mib);
+        tui_emitf("  Profiles: balanced(60) low-ram(80) server(30) database(10)\n");
+    } else if (f->step == FS_STORAGE && f->ndisks > 0) {
+        u32 dmib = ft_disk_mib(f, f->disk_idx);
+        u32 est = (dmib > f->plan.esp_mib + f->plan.swap_mib + 4u)
+                  ? (dmib - f->plan.esp_mib - f->plan.swap_mib - 4u) : 0u;
+        tui_emitf("  Layout: ESP=%uMiB BIOS=1MiB YamFS=%uMiB Swap=%uMiB (Total=%uMiB)\n",
+                  f->plan.esp_mib, f->plan.yamfs_mib ? f->plan.yamfs_mib : est,
+                  f->plan.swap_mib, dmib);
+    }
+
+    int n = g_full_field_counts[f->step];
+    for (int i = 0; i < n; i++) ft_render_field(f, g_full_fields[f->step][i]);
+
+    char err[128];
+    tui_emitf("\n  Arrows move/change  Enter select/next  Tab next  Esc back  Space toggle\n");
+    if (ft_validate_step(f, f->step, err, sizeof(err)))
+        tui_emitf("  OK  Ready.\n");
+    else
+        tui_emitf("  ! %s\n", err);
+    if (f->status[0]) tui_emitf("  %s\n", f->status);
+    tui_flush();
+}
+
+static int full_tui_run(void) {
+    full_state_t *f = &g_full_state;
+    memset(f, 0, sizeof(*f));
+    plan_defaults(&f->plan);
+    strcpy(f->plan.profiles, "base");
+    f->prof_web = 0;
+    f->prof_db = 0;
+    f->prof_ops = 1;
+    ft_rebuild_profiles(f);
+    ft_rescan(f);
+    ft_sync_num_strings(f);
+    f->step = FS_SYS;
+    f->field = 0;
+    f->running = 1;
+    strncpy(f->status, "Welcome to YamOS interactive installer.", sizeof(f->status) - 1);
+
+    while (f->running) {
+        ft_render(f);
+        int c = tty_getc_wait(1000);
+        if (c < 0) continue;
+        int key = c;
+        if (c == 0x1b) {
+            int c2 = tty_getc_wait(250);
+            if (c2 == '[') {
+                int c3 = tty_getc_wait(250);
+                if (c3 == 'A') key = 'U';
+                else if (c3 == 'B') key = 'D';
+                else if (c3 == 'C') key = 'R';
+                else if (c3 == 'D') key = 'L';
+                else key = 'B';
+            } else {
+                key = 'B';
+            }
+        }
+        int n = g_full_field_counts[f->step];
+        int cur_f = g_full_fields[f->step][f->field];
+        if (key == 'U') {
+            f->field = (f->field + n - 1) % n;
+            f->status[0] = 0;
+        } else if (key == 'D') {
+            f->field = (f->field + 1) % n;
+            f->status[0] = 0;
+        } else if (key == 'L' || key == 'R') {
+            int dir = (key == 'L') ? -1 : 1;
+            if (ft_field_is_toggle(cur_f)) {
+                ft_toggle_field(f, cur_f, dir);
+                f->status[0] = 0;
+            }
+        } else if (key == '\t') {
+            char err[128];
+            if (f->step < FS_REVIEW && ft_validate_step(f, f->step, err, sizeof(err))) {
+                f->step++;
+                f->field = 0;
+                f->status[0] = 0;
+            } else if (f->step < FS_REVIEW) {
+                strncpy(f->status, "Fix validation error before continuing.", sizeof(f->status) - 1);
+            }
+        } else if (key == 'B') {
+            if (f->step > FS_SYS) {
+                f->step--;
+                f->field = 0;
+                f->status[0] = 0;
+            }
+        } else if (key == '\r' || key == '\n') {
+            if (cur_f == FF_CONTINUE) {
+                char err[128];
+                if (ft_validate_step(f, f->step, err, sizeof(err))) {
+                    f->step++;
+                    f->field = 0;
+                    f->status[0] = 0;
+                } else {
+                    strncpy(f->status, "Fix validation error before continuing.", sizeof(f->status) - 1);
+                }
+            } else if (cur_f == FF_RESCAN) {
+                ft_rescan(f);
+                strncpy(f->status, "Hardware re-probed.", sizeof(f->status) - 1);
+            } else if (cur_f == FF_EXIT || cur_f == FF_CANCEL) {
+                printf("\x1b[2J\x1b[H[INSTALL] cancelled by user\n");
+                return 1;
+            } else if (cur_f == FF_BACK) {
+                f->step = FS_STORAGE;
+                f->field = 0;
+                f->status[0] = 0;
+            } else if (cur_f == FF_SAVE_ANS) {
+                if (ft_save_answer_file(f, "/tmp/answer.conf") == 0)
+                    strncpy(f->status, "Saved /tmp/answer.conf", sizeof(f->status) - 1);
+                else
+                    strncpy(f->status, "Failed to write /tmp/answer.conf", sizeof(f->status) - 1);
+            } else if (cur_f == FF_INSTALL) {
+                char err[128];
+                int bad = -1;
+                for (int s = 0; s < FS_REVIEW; s++) {
+                    if (!ft_validate_step(f, s, err, sizeof(err))) { bad = s; break; }
+                }
+                if (bad >= 0) {
+                    f->step = bad;
+                    f->field = 0;
+                    strncpy(f->status, err, sizeof(f->status) - 1);
+                } else {
+                    f->step = FS_RUN;
+                    g_progress_cb = ft_progress_render;
+                    int rc = install_run(&f->plan);
+                    g_progress_cb = NULL;
+                    if (rc == 0) {
+                        printf("\n  +----------------------------------------------------------------+\n");
+                        printf("  |  YamOS installation completed successfully!                    |\n");
+                        printf("  |  Remove install media and reboot into your new system.         |\n");
+                        printf("  +----------------------------------------------------------------+\n");
+                        printf("  Target: %s | Host: %s | Admin: %s | Swap: %u MiB\n",
+                               f->plan.disk, f->plan.hostname, f->plan.admin_user, f->plan.swap_mib);
+                        printf("  [R] Reboot now   [P] Power off   [S] Drop to shell\n");
+                        for (;;) {
+                            int ch = tty_getc_wait(1000);
+                            if (ch == 'r' || ch == 'R') { installer_reboot(); return 0; }
+                            if (ch == 'p' || ch == 'P') { installer_poweroff(); return 0; }
+                            if (ch == 's' || ch == 'S' || ch == '\r' || ch == '\n') return 0;
+                        }
+                    } else {
+                        printf("\n  [B] Back to Review   [S] Drop to shell\n");
+                        for (;;) {
+                            int ch = tty_getc_wait(1000);
+                            if (ch == 'b' || ch == 'B') { f->step = FS_REVIEW; f->field = 0; break; }
+                            if (ch == 's' || ch == 'S' || ch == '\r' || ch == '\n') return 1;
+                        }
+                    }
+                }
+            } else if (ft_field_is_toggle(cur_f)) {
+                ft_toggle_field(f, cur_f, 1);
+                f->status[0] = 0;
+            } else {
+                f->field = (f->field + 1) % n;
+            }
+        } else if (key == ' ' && ft_field_is_toggle(cur_f)) {
+            ft_toggle_field(f, cur_f, 1);
+            f->status[0] = 0;
+        } else if ((key == 0x7f || key == 0x08 || (key >= 0x20 && key < 0x7f)) &&
+                   ft_field_is_text(cur_f) && ft_field_active(f, cur_f)) {
+            usize cap = 0;
+            char *buf = ft_field_buf(f, cur_f, &cap);
+            if (buf) {
+                tui_edit_text(buf, cap, key);
+                if (cur_f == FF_ESP || cur_f == FF_SWAP || cur_f == FF_YAMFS) {
+                    ft_sync_nums_from_strings(f);
+                }
+            }
+            f->status[0] = 0;
+        }
+    }
+    return 1;
+}
+
 /* ---- CLI --------------------------------------------------------------- */
 
 static void print_plan(const install_plan_t *p) {
+    char zstr[16];
+    if (p->zram_mib == ZRAM_AUTO) strcpy(zstr, "auto");
+    else snprintf(zstr, sizeof(zstr), "%u", p->zram_mib);
     printf("PLAN disk=%s hostname=%s admin=%s network=%s profiles=%s encrypt=%s esp_mib=%u spid3rweb=%s remote_tunnel=%s\n",
            p->disk, p->hostname, p->admin_user, p->net_mode, p->profiles,
            p->encrypt ? "yes" : "no", p->esp_mib,
            p->spid3rweb ? "yes" : "no", p->remote_tunnel ? "yes" : "no");
+    printf("PLAN swap_mib=%u yamfs_mib=%u zram_mib=%s memory_profile=%s timezone=%s ssh=%s cloud_init=%s\n",
+           p->swap_mib, p->yamfs_mib, zstr, p->memory_profile, p->timezone,
+           p->ssh_enabled ? "yes" : "no", p->cloud_init);
     if (strcmp(p->net_mode, "static") == 0)
         printf("PLAN address=%s gateway=%s dns=%s\n", p->net_addr, p->net_gw,
                p->net_dns);
+}
+
+static void print_sysinfo(void) {
+    yam_installer_sysinfo_t si;
+    if (get_sysinfo(&si) != 0) {
+        printf("SYSINFO FAIL\n");
+        return;
+    }
+    u32 ip = si.net_ip_host;
+    printf("SYSINFO version=%s cpus=%u ram_total_mib=%u ram_free_mib=%u zram_mib=%u firmware=%s nic=%s link=%u ip=%u.%u.%u.%u cpu=\"%s\"\n",
+           si.os_version, si.cpu_count,
+           (u32)(si.ram_total_bytes / (1024ULL * 1024ULL)),
+           (u32)(si.ram_free_bytes / (1024ULL * 1024ULL)),
+           si.zram_mib, si.firmware_uefi ? "uefi" : "bios",
+           si.net_name[0] ? si.net_name : "none", si.net_link_up,
+           (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF,
+           si.cpu_brand);
+}
+
+static void print_disks(void) {
+    yam_installer_disk_t disks[16];
+    int n = list_install_disks(disks, 16);
+    printf("DISKS count=%d\n", n);
+    for (int i = 0; i < n; i++) {
+        u8 sec[512];
+        int has_gpt = (blk_read(disks[i].name, 1, 1, sec) == 0 &&
+                       memcmp(sec, "EFI PART", 8) == 0);
+        printf("DISK name=%s kind=%s sectors=%lu mib=%lu sector_size=%u writable=%u gpt=%d\n",
+               disks[i].name, disk_kind_label(disks[i].kind),
+               (unsigned long)disks[i].sectors,
+               (unsigned long)(disks[i].sectors / 2048ULL),
+               disks[i].sector_size, disks[i].writable, has_gpt);
+    }
 }
 
 static int hex_nibble(char c) {
@@ -1740,6 +2993,14 @@ int main(int argc, char **argv) {
 
     if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
         printf("yaminstall %s\n", YAMOS_INSTALLER_VERSION);
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--sysinfo") == 0) {
+        print_sysinfo();
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--list-disks") == 0) {
+        print_disks();
         return 0;
     }
     int req_signed = 0;
@@ -1804,7 +3065,11 @@ int main(int argc, char **argv) {
         if (rc == -2) return 1;
         return rc == 0 ? 0 : 1;
     }
-    printf("usage: yaminstall --answer <file> | --tui | --print-plan <file> | --version\n");
+    if (argc == 1 || strcmp(argv[1], "--full") == 0) {
+        g_tui_mode = 1;
+        return full_tui_run();
+    }
+    printf("usage: yaminstall [--full | --tui | --answer <file> | --print-plan <file> | --sysinfo | --list-disks | --version]\n");
     return 2;
 }
 

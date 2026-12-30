@@ -79,6 +79,7 @@ typedef struct {
     const char *known_hosts_path;
     const char *ca_path;
     int hk_policy; /* 0=strict, 1=accept-new, 2=insecure */
+    int depth;     /* 0=full history, >0=shallow depth */
     yam_strbuf_t *out;
     char err[320];
 } yam_git_ctx_t;

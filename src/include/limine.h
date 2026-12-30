@@ -238,4 +238,21 @@ struct limine_smp_request {
     { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, \
       0x95a67b819a1b857e, 0xa0b61b723b6a73e0 }
 
+/* ---- EFI System Table (UEFI vs Legacy BIOS detection) ---- */
+
+struct limine_efi_system_table_response {
+    u64   revision;
+    void *address;
+};
+
+struct limine_efi_system_table_request {
+    u64 id[4];
+    u64 revision;
+    struct limine_efi_system_table_response *response;
+};
+
+#define LIMINE_EFI_SYSTEM_TABLE_REQUEST \
+    { LIMINE_COMMON_MAGIC_0, LIMINE_COMMON_MAGIC_1, \
+      0x5ceba5163eaaf6d6, 0x0a6981610cf65fcc }
+
 #endif /* _LIMINE_H */

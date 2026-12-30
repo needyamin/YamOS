@@ -48,6 +48,7 @@
 #include "nexus/ns.h"
 #include "cpu/smp.h"
 #include "cpu/tsc.h"
+#include "cpu/cpuid.h"
 #include "os/services/installer/installer.h"
 #include "os/services/app_registry/app_registry.h"
 #include "os/services/config/ab_boot.h"
@@ -2825,11 +2826,14 @@ static i64 sys_yamfs_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
     return rc;
 }
 
+extern bool kernel_is_uefi_boot(void);
+
 /* ---- disk installer control plane ---- */
 static i64 sys_installer_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len) {
-    if (op < YAM_INSTALLER_OP_DISKS || op > YAM_INSTALLER_OP_READ_SECRET) return -EOPNOTSUPP;
+    if (op < YAM_INSTALLER_OP_DISKS || op > YAM_INSTALLER_OP_POWEROFF) return -EOPNOTSUPP;
     bool mutating = (op != YAM_INSTALLER_OP_DISKS && op != YAM_INSTALLER_OP_BLK_READ &&
-                     op != YAM_INSTALLER_OP_TTY_GETC && op != YAM_INSTALLER_OP_READ_SECRET);
+                     op != YAM_INSTALLER_OP_TTY_GETC && op != YAM_INSTALLER_OP_READ_SECRET &&
+                     op != YAM_INSTALLER_OP_SYSINFO);
     if (!syscall_require_root_cap(YAM_CAP_VFS, mutating ? YAM_PERM_WRITE : YAM_PERM_READ,
                                   "installer_ctl")) {
         return -EPERM;
@@ -2930,6 +2934,57 @@ static i64 sys_installer_ctl_user(u32 op, u64 uarg, u64 uextra, usize extra_len)
         kfree(kbuf);
         break;
     }
+    case YAM_INSTALLER_OP_SYSINFO: {
+        if (!uextra || extra_len < sizeof(yam_installer_sysinfo_t)) { rc = -EINVAL; break; }
+        yam_installer_sysinfo_t si;
+        memset(&si, 0, sizeof(si));
+        si.ram_total_bytes = pmm_total_memory();
+        si.ram_free_bytes = pmm_free_memory();
+        si.cpu_count = smp_cpu_count();
+        swap_stats_t ss;
+        swap_get_stats(&ss);
+        si.zram_mib = (u32)((ss.zram_slots_total * 4ULL) / 1024ULL);
+        si.firmware_uefi = kernel_is_uefi_boot() ? 1u : 0u;
+        si.net_link_up = (g_net_iface.link_up && g_net_iface.link_up()) ? 1u : 0u;
+        si.net_ip_host = g_net_iface.ip_addr;
+        si.net_prefix = net_prefix_from_mask(g_net_iface.netmask);
+        memcpy(si.net_mac, g_net_iface.mac_addr, 6);
+        if (g_net_iface.name) {
+            strncpy(si.net_name, g_net_iface.name, sizeof(si.net_name) - 1);
+        }
+        const cpuid_info_t *ci = cpuid_get_info();
+        if (ci && ci->brand[0]) {
+            strncpy(si.cpu_brand, ci->brand, sizeof(si.cpu_brand) - 1);
+        } else if (ci && ci->vendor[0]) {
+            strncpy(si.cpu_brand, ci->vendor, sizeof(si.cpu_brand) - 1);
+        } else {
+            strncpy(si.cpu_brand, "x86_64 processor", sizeof(si.cpu_brand) - 1);
+        }
+        strncpy(si.os_version, YAMOS_VERSION, sizeof(si.os_version) - 1);
+        if (copy_to_user(uextra, &si, sizeof(si)) != 0) rc = -14;
+        break;
+    }
+    case YAM_INSTALLER_OP_SET_SSHKEY: {
+        if (!arg.name[0] || !uextra || extra_len == 0 || extra_len >= 256) {
+            rc = -EINVAL;
+            break;
+        }
+        char keybuf[256];
+        memset(keybuf, 0, sizeof(keybuf));
+        if (copy_from_user(keybuf, uextra, extra_len) != 0) { rc = -14; break; }
+        keybuf[extra_len] = 0;
+        rc = yam_account_set_sshkey(arg.name, keybuf) ? 0 : -EIO;
+        break;
+    }
+    case YAM_INSTALLER_OP_REBOOT:
+        (void)yam_service_shutdown_all();
+        power_clean_reset();
+        break;
+    case YAM_INSTALLER_OP_POWEROFF:
+        (void)yam_service_shutdown_all();
+        (void)power_acpi_s5();
+        for (;;) __asm__ volatile ("cli; hlt");
+        break;
     default:
         rc = -EOPNOTSUPP;
         break;

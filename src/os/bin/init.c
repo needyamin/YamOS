@@ -13,6 +13,7 @@
 #include "../../fs/bcache.h"
 #include "../../drivers/block/block.h"
 #include "../../mem/reclaim.h"
+#include "../../mem/swap.h"
 #include "../../drivers/timer/pit.h"
 #include "../../net/net.h"
 #include "../services/installer/installer.h"
@@ -1024,6 +1025,8 @@ static void init_cron_task(void *arg) {
     }
 }
 
+extern bool g_boot_installer_mode;
+
 static void init_shell_task(void *arg) {
     (void)arg;
     /* Keep interactive serial/VTTY0 console on CPU 0 (COM1 IRQ4 target) so AP
@@ -1031,13 +1034,38 @@ static void init_shell_task(void *arg) {
     sched_set_affinity(sched_current(), 1ULL);
     task_sleep_ms(10);
 
+    if (g_boot_installer_mode && init_file_exists("/bin/yaminstall")) {
+        /* Wait briefly for authd IPC channel so account provisioning works. */
+        for (u32 w = 0; w < 400; w++) {
+            if (yamgraph_find_node_by_name("auth_channel") != 0) break;
+            task_sleep_ms(10);
+        }
+        kprintf_color(0xFF00DDFF, "[INIT] Launching interactive installer (/bin/yaminstall --full)...\n");
+        const char *argv[] = { "/bin/yaminstall", "--full", NULL };
+        const char *envp[] = { "PATH=/bin:/usr/local/bin:/sbin", NULL };
+        i64 pid = elf_spawn_resolved_argv_envp("/bin/yaminstall", 2, argv, envp);
+        if (pid >= 0) {
+            i32 st = 0;
+            (void)sched_waitpid(pid, &st, 0);
+        } else {
+            kprintf_color(0xFFFF3333, "[INIT] Failed to spawn /bin/yaminstall (rc=%ld)\n", (long)pid);
+        }
+    }
+
     /* VTTY 0 is the server console. The interactive kernel REPL below owns
      * this terminal; kprintf mirrors every byte to COM1, so the same session
      * is reachable over `-serial stdio` (serial is the alternate console). */
     const char *banner =
         "\033[1;32mYamOS\033[0m v" YAMOS_VERSION " — Virtual Console\n"
-        "Type 'help' for available commands.\n\n";
+        "Type 'help' for available commands.\n";
     vtty_write(0, banner, strlen(banner));
+    if (!init_file_exists("/etc/yamos/install.conf")) {
+        const char *live_tip =
+            "Live ISO: run 'install-os' to launch the interactive disk installer.\n\n";
+        vtty_write(0, live_tip, strlen(live_tip));
+    } else {
+        vtty_write(0, "\n", 1);
+    }
 
     /* Never returns: this task is the console. */
     shell_start();
@@ -1589,6 +1617,57 @@ static bool service_deps_ready(usize idx) {
     return true;
 }
 
+static void init_apply_cloud_init_task(void *arg) {
+    (void)arg;
+    if (init_file_exists("/var/lib/cloud-init/status.json")) return;
+    if (!init_file_exists("/bin/cloud-init")) return;
+    int fd = sys_open("/etc/yamos/cloud-init.conf", 0);
+    if (fd < 0) return;
+    char buf[256];
+    isize n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+
+    char mode[24];
+    memset(mode, 0, sizeof(mode));
+    char *p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = 0;
+        char *cr = strchr(p, '\r');
+        if (cr) *cr = 0;
+        if (strncmp(p, "mode=", 5) == 0) {
+            strncpy(mode, p + 5, sizeof(mode) - 1);
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!mode[0] || strcmp(mode, "off") == 0) return;
+    if (strcmp(mode, "auto") == 0) {
+        if (init_file_exists("/etc/cloud-init/nocloud/meta-data")) {
+            strcpy(mode, "nocloud");
+        } else {
+            return;
+        }
+    }
+    if (strcmp(mode, "ec2") == 0 || strcmp(mode, "gce") == 0) {
+        for (int i = 0; i < 150 && g_net_iface.ip_addr == 0; i++)
+            task_sleep_ms(100);
+        if (g_net_iface.ip_addr == 0) return;
+    }
+    if (strcmp(mode, "nocloud") != 0 && strcmp(mode, "ec2") != 0 && strcmp(mode, "gce") != 0)
+        return;
+    kprintf_color(0xFF00DDFF, "[INIT] Running cloud-init mode=%s\n", mode);
+    const char *argv[] = { "/bin/cloud-init", "--mode", mode, NULL };
+    const char *envp[] = { "PATH=/bin:/usr/local/bin:/sbin", NULL };
+    i64 pid = elf_spawn_resolved_argv_envp("/bin/cloud-init", 3, argv, envp);
+    if (pid >= 0) {
+        i32 st = 0;
+        (void)sched_waitpid(pid, &st, 0);
+    }
+}
+
 void init_task(void *arg) {
     (void)arg;
     kprintf_color(0xFF00FF88, "[INIT] PID 1 starting...\n");
@@ -1667,6 +1746,53 @@ void init_task(void *arg) {
     init_seed_tls_credentials();
     yam_ab_boot_init();
 
+    /* Apply persisted memory & zram configuration from /etc/yamos/memory.conf */
+    {
+        char profile[24];
+        memset(profile, 0, sizeof(profile));
+        strncpy(profile, "balanced", sizeof(profile) - 1);
+        int fd = sys_open("/etc/yamos/memory.conf", 0);
+        if (fd >= 0) {
+            char mbuf[512];
+            isize n = sys_read(fd, mbuf, sizeof(mbuf) - 1);
+            sys_close(fd);
+            if (n > 0) {
+                mbuf[n] = 0;
+                char *p = mbuf;
+                while (*p) {
+                    char *nl = strchr(p, '\n');
+                    if (nl) *nl = 0;
+                    char *cr = strchr(p, '\r');
+                    if (cr) *cr = 0;
+                    if (strncmp(p, "zram_mib=", 9) == 0) {
+                        const char *v = p + 9;
+                        if (strcmp(v, "auto") != 0 && v[0] >= '0' && v[0] <= '9') {
+                            u32 z = 0;
+                            while (*v >= '0' && *v <= '9') {
+                                z = z * 10u + (u32)(*v - '0');
+                                v++;
+                            }
+                            if (z <= 256u) (void)swap_configure_zram_mib(z);
+                        }
+                    } else if (strncmp(p, "memory_profile=", 15) == 0) {
+                        const char *v = p + 15;
+                        if (v[0]) {
+                            memset(profile, 0, sizeof(profile));
+                            strncpy(profile, v, sizeof(profile) - 1);
+                        }
+                    }
+                    if (!nl) break;
+                    p = nl + 1;
+                }
+            }
+        }
+        swap_stats_t ss;
+        swap_get_stats(&ss);
+        u32 zram_mib = (u32)((ss.zram_slots_total * 4ULL) / 1024ULL);
+        kprintf_color(0xFF00FF88, "[  OK  ] memory: profile=%s zram=%uMiB disk_swap=%s\n",
+                      profile, zram_mib, ss.disk_slots_total > 0 ? "on" : "off");
+    }
+
     /* Validate DAG ordering before booting any service. */
     (void)service_dag_resolve();
     (void)service_dag_selftest();
@@ -1738,6 +1864,7 @@ void init_task(void *arg) {
     task_sleep_ms(250);
     splash_finish();
     sched_spawn("first-boot", init_first_boot_banner_task, NULL, 1);
+    sched_spawn("cloud-init-cfg", init_apply_cloud_init_task, NULL, 1);
 
     /* Idle loop — PID 1 must never exit. Also runs the service supervisor. */
     u32 net_tick = 0;

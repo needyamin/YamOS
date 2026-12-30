@@ -447,6 +447,16 @@ a.btn{color:var(--text)}
 .lv-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .lv-url{color:var(--sky);text-decoration:none;font-family:var(--mono);font-size:12px}
 .lv-url:hover{text-decoration:underline}
+.lv-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;flex-wrap:wrap}
+.lv-tab{background:transparent;border:none;color:var(--muted);font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.lv-tab:hover{color:var(--text)}
+.lv-tab.active{background:var(--panel);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.lv-meta-bar{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap;padding:10px 14px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r);margin-bottom:14px;font-size:12.5px;color:var(--muted)}
+.lv-meta-bar b{color:var(--text);font-weight:650}
+.lv-pill-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lv-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px solid var(--border);border-radius:99px;font-size:12px;color:var(--muted);background:var(--panel);cursor:pointer;user-select:none}
+.lv-chip input{width:auto;margin:0}
+.lv-chip:has(input:checked){border-color:var(--accent);color:var(--text);background:var(--panel2)}
 @media(max-width:1180px){.lv-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:680px){.lv-stats{grid-template-columns:1fr}.lv-head{align-items:flex-start}}
 .db-eng-pill{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s;min-width:0}
@@ -634,6 +644,165 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
 .skip-link:focus{left:8px;outline:var(--focus-ring);outline-offset:2px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(max-width:680px){.impact-groups{grid-template-columns:1fr}}
+
+/* ============================================================================
+ * Master UI/UX Overhaul — Clean, Calm, Responsive Control Plane
+ * Covers Start here, Monitor, System, Hosting & Data, Remote & Updates, Security & Ops
+ * ============================================================================ */
+:root{
+  --bg:#080c12;--bg2:#0c121c;--panel:#0f1622;--panel2:#141d2e;--panel3:#1b263b;
+  --border:#1f2b3f;--border2:#2c3d59;--text:#f1f5f9;--muted:#9aa9bf;--dim:#6b7d96;
+  --accent:#e11d48;--accent2:#fb7185;--accent-soft:rgba(225,29,72,.12);
+  --ok:#10b981;--ok-soft:rgba(16,185,129,.12);
+  --sky:#38bdf8;--sky-soft:rgba(56,189,248,.12);
+  --warn:#f59e0b;--warn-soft:rgba(245,158,11,.12);
+  --err:#f43f5e;--err-soft:rgba(244,63,94,.12);
+  --shadow:0 16px 40px rgba(0,0,0,.38);
+  --shadow-sm:0 1px 2px rgba(0,0,0,.22),0 6px 18px rgba(0,0,0,.14);
+  --glow:radial-gradient(1000px 440px at 4% -6%,rgba(225,29,72,.11),transparent 60%),radial-gradient(800px 400px at 96% -4%,rgba(56,189,248,.07),transparent 58%);
+  --r:14px;--rs:9px;
+}
+html[data-theme="light"]{
+  --bg:#f4f6fa;--bg2:#edf0f6;--panel:#ffffff;--panel2:#f8fafc;--panel3:#eff3f8;
+  --border:#e3e8f0;--border2:#cdd6e3;--text:#0f172a;--muted:#475569;--dim:#64748b;
+  --accent:#e11d48;--accent2:#be123c;--accent-soft:rgba(225,29,72,.08);
+  --shadow:0 14px 32px rgba(15,23,42,.08);
+  --shadow-sm:0 1px 2px rgba(15,23,42,.04),0 4px 12px rgba(15,23,42,.04);
+  --glow:radial-gradient(960px 380px at 5% -10%,rgba(225,29,72,.05),transparent 58%),radial-gradient(720px 320px at 95% -6%,rgba(2,132,199,.05),transparent 56%);
+}
+
+/* Crisp custom scrollbars */
+*{scrollbar-width:thin;scrollbar-color:var(--border2) transparent}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:var(--border2);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+*::-webkit-scrollbar-thumb:hover{background:var(--dim);border:2px solid transparent;background-clip:content-box}
+
+/* Auth Screen */
+.auth-wrap{padding:28px 18px}
+.auth-card{max-width:424px;border-radius:18px;padding:34px 30px;border:1px solid var(--border);box-shadow:var(--shadow);position:relative;overflow:hidden}
+.auth-card::before{content:"";position:absolute;top:0;left:0;right:0;height:3px;background:linear-gradient(90deg,var(--accent),var(--sky))}
+.auth-card .field label{font-size:12.5px;font-weight:600;color:var(--text);opacity:.88;margin-bottom:6px}
+.auth-card input{padding:10px 12px;border-radius:10px;background:var(--bg2);border-color:var(--border2)}
+.auth-foot{margin-top:16px;padding-top:12px;border-top:1px solid var(--border);font-size:11.5px;color:var(--dim);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+
+/* Refined Sidebar Rail */
+.side{width:260px;background:var(--panel);border-right:1px solid var(--border);box-shadow:1px 0 0 rgba(255,255,255,.02)}
+.side-head{height:66px;padding:0 16px;gap:12px;background:var(--panel)}
+.side-head .logo{width:36px;height:36px;border-radius:10px;border:1px solid var(--border);box-shadow:0 4px 14px rgba(0,0,0,.22)}
+.side-head .logo img{width:36px;height:36px;border-radius:10px}
+.side-head-meta{min-width:0;display:flex;flex-direction:column;gap:1px}
+.side-head-meta b{font-size:14.5px;font-weight:750;letter-spacing:-.02em;line-height:1.15}
+.side-ver-pill{display:inline-flex;align-items:center;gap:4px;font:600 10.5px var(--mono);color:var(--muted)}
+.side-search-btn{margin:10px 12px 4px;padding:8px 11px;border-radius:10px;background:var(--bg2);border:1px solid var(--border);color:var(--dim);font-size:12.5px;font-weight:500;display:flex;align-items:center;justify-content:space-between;gap:8px;width:calc(100% - 24px)}
+.side-search-btn:hover{background:var(--panel2);border-color:var(--border2);color:var(--text)}
+.side-search-btn-l{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.nav{padding:8px 10px 14px}
+.nav-label{font-size:10px;font-weight:750;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);padding:13px 12px 5px;display:flex;align-items:center;gap:8px;transition:color .15s}
+.nav-label.grp-active{color:var(--accent2)}
+.nav-label::after{content:"";flex:1;height:1px;background:var(--border);opacity:.55}
+.nav button{position:relative;border-radius:10px;padding:8px 11px;margin-bottom:2px;font-size:13px;font-weight:520;color:var(--muted);gap:10px;min-height:38px;transition:background .14s,color .14s,border-color .14s,transform .08s}
+.nav button svg.ic{width:16px;height:16px;opacity:.85;transition:color .14s,opacity .14s}
+.nav button:hover{background:var(--panel2);color:var(--text);border-color:transparent}
+.nav button:hover svg.ic{opacity:1;color:var(--text)}
+.nav button.active{background:var(--accent-soft);color:var(--text);border-color:rgba(225,29,72,.26);font-weight:650}
+.nav button.active::before{content:"";position:absolute;left:-10px;top:8px;bottom:8px;width:3px;border-radius:0 4px 4px 0;background:var(--accent)}
+.nav button.active svg.ic{color:var(--accent2);opacity:1}
+.side-foot{padding:11px 12px;border-top:1px solid var(--border);background:var(--bg2)}
+.side-user-card{display:flex;align-items:center;gap:10px;padding:7px 9px;border-radius:10px;background:var(--panel);border:1px solid var(--border)}
+.side-avatar{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#f43f5e);color:#fff;font-weight:800;font-size:12.5px;display:flex;align-items:center;justify-content:center;flex-shrink:0;text-transform:uppercase;box-shadow:0 2px 8px rgba(225,29,72,.28)}
+.side-user-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+.side-user-meta .u{font-size:12.5px;font-weight:650;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-user-meta .h{font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-online-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft);flex-shrink:0}
+
+/* Topbar & Breadcrumb */
+.topbar{height:66px;padding:0 24px;background:rgba(15,22,34,.82);backdrop-filter:blur(14px);border-bottom:1px solid var(--border)}
+html[data-theme="light"] .topbar{background:rgba(255,255,255,.88)}
+.top-crumb{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden}
+#pageCrumb{font-size:12.5px;font-weight:600;color:var(--dim);white-space:nowrap}
+.crumb-sep{color:var(--border2);font-size:14px;user-select:none}
+#pageTitle{font-size:15.5px;font-weight:750;letter-spacing:-.015em;color:var(--text)}
+.topbar-r{gap:7px}
+.topbar-r button.sm,.topbar-r select{min-height:34px;font-size:12.5px;border-radius:9px}
+#globalSearchBtn{padding:0 11px;background:var(--bg2);border-color:var(--border);color:var(--muted)}
+#globalSearchBtn:hover{border-color:var(--border2);color:var(--text)}
+
+/* Main Content & Contextual Section Sub-Nav */
+.content{padding:18px 24px 40px;max-width:1460px}
+.page-hdr-bar{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid var(--border)}
+.page-hdr-bar.hidden{display:none!important}
+.page-hdr-l{min-width:0;flex:1}
+.page-hdr-eyebrow{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--accent2);margin-bottom:4px}
+.page-hdr-title{margin:0;font-size:21px;font-weight:800;letter-spacing:-.025em;line-height:1.2;color:var(--text)}
+.page-hdr-desc{margin:4px 0 0;font-size:13px;color:var(--muted);line-height:1.45;max-width:72ch}
+.page-subnav{display:inline-flex;align-items:center;gap:4px;padding:4px;border-radius:11px;background:var(--panel);border:1px solid var(--border);flex-wrap:wrap;max-width:100%}
+.page-subnav-btn{background:transparent;border:1px solid transparent;border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:600;color:var(--muted);min-height:32px;white-space:nowrap}
+.page-subnav-btn:hover{background:var(--panel2);color:var(--text)}
+.page-subnav-btn.active{background:var(--accent-soft);color:var(--text);border-color:rgba(225,29,72,.28)}
+.app.pma-mode #pageHeaderBar{display:none!important}
+
+/* Cards, Grids, Tables & Forms Polish */
+.card,.ds-card,.lv-section,.lv-stat,.st-kpi,.st-pane,.st-disk-card,.db-hero,.db-work,.db-side{
+  border-color:var(--border);
+  box-shadow:var(--shadow-sm);
+  transition:border-color .16s ease,box-shadow .16s ease;
+}
+.card:hover,.ds-card:hover,.lv-stat:hover{border-color:var(--border2)}
+.card-h,.ds-card-h,.lv-section-h{padding-bottom:10px;border-bottom:1px solid var(--border)}
+.card-h h3,.ds-card-h h3,.lv-section-h h3{font-size:13.5px;font-weight:700;letter-spacing:-.01em}
+.lv-section-h{padding:12px 16px;background:var(--panel2)}
+.card-h{padding-bottom:10px;margin-bottom:14px}
+.kpi{padding:17px 18px}
+.kpi-v{font-size:26px;font-weight:800;letter-spacing:-.03em}
+.table-wrap,.dbh-tbl-wrap,.pma-grid-wrap{border-radius:11px;border-color:var(--border)}
+table th,.ds-table th{background:var(--panel2);font-size:10.5px;font-weight:750;letter-spacing:.06em;padding:10px 12px;color:var(--dim)}
+table td,.ds-table td{padding:10px 12px}
+tbody tr:nth-child(even) td{background:rgba(148,163,184,.025)}
+tbody tr:hover td,.ds-table tbody tr:hover td{background:var(--panel2)}
+.badge{padding:3px 9px;font-size:11px;font-weight:650;letter-spacing:.015em}
+.term{background:#05080f;border-color:var(--border2);border-radius:11px;padding:14px 16px;font-size:12.5px;line-height:1.58}
+.code-box{background:var(--bg2);border-color:var(--border);border-radius:9px}
+input,select,textarea{border-radius:9px;padding:8px 11px;background:var(--bg2);border-color:var(--border)}
+input:hover,select:hover,textarea:hover{border-color:var(--border2)}
+button.primary,a.btn.primary{box-shadow:0 4px 14px rgba(225,29,72,.26)}
+button.primary:hover,a.btn.primary:hover{box-shadow:0 6px 18px rgba(225,29,72,.34)}
+.qr-wrap{padding:16px;border-radius:12px;border:1px solid var(--border2);box-shadow:0 6px 20px rgba(0,0,0,.18)}
+
+/* Responsive Enhancements across Mobile (390px), Tablet (768px-1023px), Desktop */
+@media(max-width:1023px){
+  .side{width:276px;max-width:86vw}
+  .nav button{min-height:42px;font-size:14px}
+  .topbar{padding:0 14px;height:60px}
+  #pageCrumb,.crumb-sep{display:none}
+  .content{padding:14px 14px 32px}
+  .page-hdr-bar{align-items:flex-start;flex-direction:column;gap:10px;margin-bottom:14px;padding-bottom:12px}
+  .page-subnav{width:100%;overflow-x:auto;flex-wrap:nowrap}
+}
+@media(max-width:680px){
+  .topbar-r{gap:5px}
+  .topbar-r select#refreshSel{display:none}
+  .page-hdr-title{font-size:18px}
+  .page-hdr-desc{font-size:12.5px}
+  .card,.ds-card{padding:14px}
+  .lv-section-b{padding:13px}
+  table th,table td,.ds-table th,.ds-table td{padding:8px 9px;font-size:12.5px}
+  .auth-card{padding:26px 20px}
+}
+/* Compact page-level action bar below unified #pageHeaderBar (keeps markers & actions crisp without double titles) */
+#viewRoot .lv-head{padding:10px 14px;margin-bottom:14px;border:1px solid var(--border);border-radius:12px;background:var(--panel);align-items:center}
+#viewRoot .lv-head h2{font-size:14.5px;font-weight:700;letter-spacing:-.01em}
+#viewRoot .lv-head p{font-size:12px;margin-top:2px}
+#viewRoot .page-hdr-sub{display:none}
+/* Cleaner tables & toolbar spacing across Monitor/System/Hosting/Remote/Security */
+.svc-toolbar{padding:10px 12px;border:1px solid var(--border);border-radius:11px;background:var(--panel2);margin-bottom:12px}
+.g-kpi .kpi{border-radius:13px}
+.g-kpi .kpi-ic{border-radius:9px}
+.st-pane,.st-disk-card,.db-side,.db-hero,.db-work{border-radius:13px}
+.lv-section,.lv-details,.lv-stat{border-radius:13px}
+.lv-empty{padding:32px 20px;background:var(--bg2);border-radius:10px;border:1px dashed var(--border)}
+.jobs-drawer,.detail-drawer{border-left-color:var(--border2)}
+.palette{border-radius:16px;border-color:var(--border2)}
 </style>
 </head>
 <body>
@@ -663,7 +832,7 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
     <form id="loginForm">
       <div class="field"><label for="lUser">Username</label><input id="lUser" autocomplete="username" required placeholder="root"></div>
       <div class="field"><label for="lPass">Password</label><input id="lPass" type="password" autocomplete="current-password" required placeholder="Enter password"></div>
-      <div class="field"><label for="lTotp">TOTP Code (optional)</label><input id="lTotp" inputmode="numeric" placeholder="6-digit code if enabled"></div>
+      <div class="field"><label for="lTotp">Authenticator or Recovery Code</label><input id="lTotp" autocomplete="one-time-code" placeholder="6-digit TOTP or XXXX-XXXX (if 2FA enabled)"></div>
       <button class="primary" style="width:100%;margin-top:6px;padding:10px" type="submit">Sign In</button>
     </form>
     <form id="setupForm" class="hidden">
@@ -672,6 +841,7 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
       <div class="field"><label for="sPass">Admin Password (min 4 chars)</label><input id="sPass" type="password" required minlength="4"></div>
       <button class="primary" style="width:100%;margin-top:6px;padding:10px" type="submit">Initialize YamOS</button>
     </form>
+    <div class="auth-foot"><span>Protected by Argon2id &amp; RFC 6238 2FA</span><span class="mono">YamOS Admin</span></div>
   </div>
 </div>
 
@@ -681,10 +851,14 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
   <aside class="side" id="sidebar">
     <div class="side-head">
       <div class="logo">
-        <img src="/assets/yamos-app-icon.png" width="34" height="34" alt="YamOS">
+        <img src="/assets/yamos-app-icon.png" width="36" height="36" alt="YamOS">
       </div>
-      <div><b>YamOS Admin</b><span id="sideVer" class="muted mono" style="font-size:11px">1.0.0-LTS</span></div>
+      <div class="side-head-meta"><b>YamOS Admin</b><span id="sideVer" class="side-ver-pill">1.0.0-LTS</span></div>
     </div>
+    <button id="sideSearchBtn" class="side-search-btn" type="button" aria-label="Quick search (Ctrl+K)">
+      <span class="side-search-btn-l"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>Quick jump…</span>
+      <kbd class="kbd">Ctrl K</kbd>
+    </button>
     <nav class="nav" id="nav" aria-label="Primary navigation">
       <div class="nav-label">Start here</div>
       <button data-tab="onboarding" id="navOnboarding" aria-label="Getting Started and first-run onboarding"><svg class="ic" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Getting Started<span id="navOnboardCount" class="nav-badge hidden"></span></button>
@@ -710,8 +884,14 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
       <button data-tab="console"><svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Console</button>
     </nav>
     <div class="side-foot">
-      <div class="side-foot-row"><span class="dim">Host</span><span id="sideHost" class="mono">-</span></div>
-      <div class="side-foot-row"><span class="dim">User</span><span id="sideUser" class="mono">-</span></div>
+      <div class="side-user-card">
+        <div id="sideAvatar" class="side-avatar" aria-hidden="true">R</div>
+        <div class="side-user-meta">
+          <span id="sideUser" class="u mono">-</span>
+          <span id="sideHost" class="h mono">-</span>
+        </div>
+        <span class="side-online-dot" title="Connected"></span>
+      </div>
     </div>
   </aside>
 
@@ -721,7 +901,11 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
         <button id="menuBtn" class="icon-btn" type="button" aria-label="Open menu">
           <svg class="ic" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
-        <span id="pageTitle">Overview</span>
+        <div class="top-crumb">
+          <span id="pageCrumb">Monitor</span>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <span id="pageTitle">Overview</span>
+        </div>
         <span id="connBadge" class="badge b-ok"><span class="live-dot pulse"></span>LIVE</span>
       </div>
       <div class="topbar-r">
@@ -744,7 +928,17 @@ html[data-theme="light"] .db-sql-ta{background:#f8fafc;color:#0f172a}
       </div>
     </header>
     <div id="globalBanners" class="global-banners" aria-live="polite"></div>
-    <main class="content" id="viewRoot" role="main" tabindex="-1"></main>
+    <main class="content" role="main" tabindex="-1">
+      <div id="pageHeaderBar" class="page-hdr-bar hidden">
+        <div class="page-hdr-l">
+          <div id="pageHdrEyebrow" class="page-hdr-eyebrow">Monitor</div>
+          <h1 id="pageHdrTitle" class="page-hdr-title">Overview</h1>
+          <p id="pageHdrDesc" class="page-hdr-desc"></p>
+        </div>
+        <nav id="pageSubnav" class="page-subnav" aria-label="Section pages"></nav>
+      </div>
+      <div id="viewRoot"></div>
+    </main>
   </div>
 </div>
 
@@ -1663,6 +1857,7 @@ function showApp(sess){
   S.csrf=sess.csrf||'';
   S.user=sess.user||'root';
   $('sideUser').textContent=S.user;
+  if($('sideAvatar')) $('sideAvatar').textContent=(S.user&&S.user!=='-')?S.user.charAt(0).toUpperCase():'Y';
   if(sess.version) $('sideVer').textContent=sess.version;
   if(sess.hostname) $('sideHost').textContent=sess.hostname;
   parseCurrentUrl();
@@ -2857,6 +3052,7 @@ function openUserManage(name){
   html+='<div class="detail-row"><b>UID:GID</b><span class="mono">'+esc(String(u.uid))+':'+esc(String(u.gid))+'</span></div>';
   html+='<div class="detail-row"><b>Home</b><span class="mono">'+esc(u.home)+'</span></div>';
   html+='<div class="detail-row"><b>Role</b><span class="badge '+(u.admin?'b-warn':'b-info')+'">'+(u.admin?'admin':'user')+'</span></div>';
+  html+='<div class="detail-row"><b>2FA (TOTP)</b><span class="badge '+(u.totp_enabled?'b-ok':'b-info')+'">'+(u.totp_enabled?'Enabled ('+(u.recovery_remaining||0)+' recovery)':'Off')+'</span></div>';
   html+='<div class="detail-row"><b>Owned sites</b><span class="mono">'+esc(String(u.owned_sites||0))+'</span></div>';
   html+='<div class="detail-row"><b>Processes</b><span class="mono">'+esc(String(u.proc_count||0))+'</span></div>';
   html+='<div class="detail-row"><b>Active sessions</b><span class="mono">'+esc(String(u.session_count!=null?u.session_count:sess.length))+'</span></div>';
@@ -2867,6 +3063,11 @@ function openUserManage(name){
     '<div class="row"><select id="uRoleSel" aria-label="Role"><option value="user"'+(!u.admin?' selected':'')+'>user</option><option value="admin"'+(u.admin?' selected':'')+'>admin</option></select>'+
     '<button id="uRoleApply" class="sm primary" type="button">Apply role</button></div>'+
     '<div class="dim" style="font-size:11.5px;margin-top:4px">Role changes are separate from password changes and are applied through the impact planner (admin re-authentication required).</div></div>';
+  if(u.name!==S.user && u.totp_enabled){
+    html+='<div style="margin-top:16px"><div class="dim" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px">Two-Factor Reset</div>'+
+      '<div class="row"><button id="uReset2fa" class="sm danger" type="button">Reset 2FA for '+esc(u.name)+'</button></div>'+
+      '<div class="dim" style="font-size:11.5px;margin-top:4px">Requires super_admin password and current authenticator code. Revokes active sessions for '+esc(u.name)+'.</div></div>';
+  }
   if(u.name!=='root' && u.name!==S.user){
     var opts=admins.map(function(a){ return '<option value="'+esc(a.name)+'"'+(a.name==='root'?' selected':'')+'>'+esc(a.name)+'</option>'; }).join('');
     html+='<div style="margin-top:16px"><div class="dim" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px">Delete user</div>'+
@@ -2875,6 +3076,13 @@ function openUserManage(name){
       '<div class="row"><button id="uDeleteBtn" class="sm danger" type="button">Delete user…</button></div></div>';
   }
   openDetail('User: '+u.name, html);
+  if($('uReset2fa')) $('uReset2fa').onclick=function(){
+    promptBox2('Reset 2FA for '+u.name,'Your admin password','password','Your 6-digit TOTP or recovery code (if enabled)','text',async function(pw,totp){
+      if(!pw) return;
+      try{ await api('/api/admin/2fa',{method:'POST',body:{action:'disable',user:u.name,password:pw,totp:totp||''}}); toast('2FA reset for '+u.name); closeDetail(); loadUsers(); }
+      catch(e){ toast(e.message,true); }
+    });
+  };
   if($('uRevoke')) $('uRevoke').onclick=function(){
     confirmBox('Revoke sessions','Revoke all active sessions for '+u.name+'?',async function(){
       try{ await api('/api/admin/users',{method:'POST',body:{action:'revoke',user:u.name}}); toast('Sessions revoked for '+u.name); loadUsers(); }
@@ -2895,6 +3103,136 @@ function openUserManage(name){
       extra:{user:u.name, transfer_to:transfer||'root', archive_home:archive}, runLabel:'Delete user'});
   };
 }
+function fmtB32(s){
+  return String(s||'').replace(/(.{4})/g,'$1 ').trim();
+}
+function renderRecoveryCodesHtml(codes){
+  if(!codes||!codes.length) return '';
+  return '<div style="margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">'+
+    '<div class="row" style="justify-content:space-between;margin-bottom:6px"><b style="font-size:12.5px">Save these single-use recovery codes now</b><button class="sm" type="button" data-copy-rec="'+esc(codes.join('\n'))+'">Copy all</button></div>'+
+    '<div class="dim" style="font-size:11.5px;margin-bottom:8px">Each code works once if you lose your authenticator app. They are stored hashed and will not be shown again.</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px">'+
+      codes.map(function(c){ return '<code class="mono" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--panel);font-size:12.5px;text-align:center">'+esc(c)+'</code>'; }).join('')+
+    '</div></div>';
+}
+function bindCopyBtns(root){
+  if(!root) return;
+  root.querySelectorAll('[data-copy-txt]').forEach(function(b){
+    b.onclick=function(){
+      var t=b.dataset.copyTxt||'';
+      if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(t).then(function(){ toast('Copied to clipboard'); }).catch(function(){ toast('Copy manually'); }); }
+      else { toast('Copy manually'); }
+    };
+  });
+  root.querySelectorAll('[data-copy-rec]').forEach(function(b){
+    b.onclick=function(){
+      var t=b.dataset.copyRec||'';
+      if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(t).then(function(){ toast('Recovery codes copied'); }).catch(function(){ toast('Copy manually'); }); }
+      else { toast('Copy manually'); }
+    };
+  });
+}
+async function load2faCard(){
+  var body=$('twoFaBody');
+  if(!body) return;
+  try{
+    var d=await api('/api/admin/2fa');
+    var on=!!d.totp_enabled;
+    var rem=Number(d.recovery_remaining||0);
+    var pol=!!d.policy_require_admin_2fa;
+    body.innerHTML=
+      '<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">'+
+        '<div class="row" style="gap:8px"><span class="badge '+(on?'b-ok':'b-info')+'">'+(on?'Enabled':'Not enabled')+'</span>'+
+          '<span class="dim" style="font-size:12.5px">'+(on?('Recovery codes remaining: <b class="mono">'+rem+'</b>'):'Protect <b class="mono">'+esc(d.user||S.user)+'</b> with Google Authenticator, Authy, 1Password, or Bitwarden.')+'</span></div>'+
+        '<div class="row" style="gap:8px">'+
+          (on?('<button class="sm" type="button" id="t2RegenBtn">Regenerate Recovery Codes</button><button class="sm danger" type="button" id="t2DisableBtn">Disable 2FA</button>')
+             :'<button class="primary sm" type="button" id="t2BeginBtn">Set up Authenticator</button>')+
+        '</div>'+
+      '</div>'+
+      '<div id="t2SetupBox" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">'+
+        '<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start">'+
+          '<div id="t2QrSlot"></div>'+
+          '<div style="flex:1;min-width:240px">'+
+            '<div class="ob-note" style="margin-bottom:4px">1. Scan the QR code with Google Authenticator, or enter this Base32 key manually:</div>'+
+            '<div class="row" style="gap:8px;margin-bottom:8px"><code id="t2B32" class="mono" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel2);font-size:13px;letter-spacing:.06em"></code><button class="sm" type="button" id="t2CopyKey">Copy key</button></div>'+
+            '<details style="margin-bottom:10px"><summary class="dim" style="cursor:pointer;font-size:11.5px">Show otpauth:// URI</summary><div id="t2Uri" class="code-box ob-secret" style="margin-top:6px"></div></details>'+
+            '<form id="t2ConfirmForm" class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">'+
+              '<div class="field" style="margin:0;min-width:170px"><label for="t2Code">2. Enter 6-digit code</label><input id="t2Code" class="mono" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code"></div>'+
+              '<button class="primary sm" type="submit">Verify &amp; Enable</button>'+
+            '</form>'+
+          '</div>'+
+        '</div>'+
+      '</div>'+
+      '<div id="t2RecoverySlot"></div>'+
+      '<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)" class="row">'+
+        '<label class="ds-switch" style="cursor:pointer"><input type="checkbox" id="t2PolicyChk" style="width:auto"'+(pol?' checked':'')+'> Require 2FA for all admins (policy)</label>'+
+        '<span class="dim" style="font-size:11.5px">Stored in <span class="mono">/etc/yamos/2fa.conf</span> (super_admin only).</span>'+
+      '</div>';
+    if($('t2BeginBtn')) $('t2BeginBtn').onclick=async function(){
+      try{
+        var r=await api('/api/admin/2fa',{method:'POST',body:{action:'begin'}});
+        $('t2SetupBox').classList.remove('hidden');
+        var svg=(typeof r.qr_svg==='string'&&r.qr_svg.indexOf('<svg')===0)?r.qr_svg:'';
+        $('t2QrSlot').innerHTML=svg?'<div class="qr-wrap" aria-label="Google Authenticator QR code">'+svg+'</div>':'<div class="dim" style="font-size:12px">QR unavailable — use Base32 key</div>';
+        $('t2B32').textContent=fmtB32(r.secret_base32||r.secret_hex||'');
+        $('t2Uri').textContent=r.otpauth_uri||'';
+        $('t2CopyKey').onclick=function(){
+          var raw=r.secret_base32||'';
+          if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(raw).then(function(){ toast('Base32 key copied'); }).catch(function(){ toast('Copy manually'); }); }
+          else { toast('Copy manually'); }
+        };
+        if($('t2Code')) $('t2Code').focus();
+      }catch(e){ toast(e.message,true); }
+    };
+    if($('t2ConfirmForm')) $('t2ConfirmForm').onsubmit=async function(e){
+      e.preventDefault();
+      try{
+        var code=($('t2Code').value||'').trim();
+        var r=await api('/api/admin/2fa',{method:'POST',body:{action:'confirm',code:code}});
+        toast('Two-factor authentication enabled');
+        var rec=r.recovery_codes||[];
+        await load2faCard();
+        var slot=$('t2RecoverySlot');
+        if(slot&&rec.length){ slot.innerHTML=renderRecoveryCodesHtml(rec); bindCopyBtns(slot); }
+        loadUsers();
+      }catch(err){ toast(err.message,true); }
+    };
+    if($('t2RegenBtn')) $('t2RegenBtn').onclick=function(){
+      promptBox2('Regenerate recovery codes','Current password','password','6-digit TOTP or recovery code','text',async function(pw,totp){
+        if(!pw) return;
+        try{
+          var r=await api('/api/admin/2fa',{method:'POST',body:{action:'regen_recovery',password:pw,totp:totp||''}});
+          toast('New recovery codes generated');
+          await load2faCard();
+          var slot=$('t2RecoverySlot');
+          if(slot&&r.recovery_codes){ slot.innerHTML=renderRecoveryCodesHtml(r.recovery_codes); bindCopyBtns(slot); }
+        }catch(e){ toast(e.message,true); }
+      });
+    };
+    if($('t2DisableBtn')) $('t2DisableBtn').onclick=function(){
+      promptBox2('Disable 2FA','Current password','password','6-digit TOTP or recovery code','text',async function(pw,totp){
+        if(!pw) return;
+        try{
+          await api('/api/admin/2fa',{method:'POST',body:{action:'disable',password:pw,totp:totp||''}});
+          toast('Two-factor authentication disabled');
+          loadUsers();
+        }catch(e){ toast(e.message,true); }
+      });
+    };
+    if($('t2PolicyChk')) $('t2PolicyChk').onchange=async function(){
+      var want=$('t2PolicyChk').checked;
+      try{
+        await api('/api/admin/2fa',{method:'POST',body:{action:'policy',require_admin_2fa:want}});
+        toast('2FA policy updated');
+      }catch(e){
+        $('t2PolicyChk').checked=!want;
+        toast(e.message,true);
+      }
+    };
+  }catch(e){
+    body.textContent='Unable to load 2FA status: '+e.message;
+  }
+}
 async function loadUsers(){
   var d = await api('/api/admin/users');
   if(S.tab!=='users') return;
@@ -2903,12 +3241,14 @@ async function loadUsers(){
   var rows = S.usersData.map(function(u){
     var sess=u.sessions||[];
     return '<tr><td class="mono"><b>'+esc(u.name)+'</b></td><td class="mono">'+u.uid+':'+u.gid+'</td><td class="mono">'+esc(u.home)+'</td><td><span class="badge '+(u.admin?'b-warn':'b-info')+'">'+(u.admin?'admin':'user')+'</span></td>'+
+      '<td><span class="badge '+(u.totp_enabled?'b-ok':'b-info')+'">'+(u.totp_enabled?'On':'Off')+'</span></td>'+
       '<td class="mono">'+esc(String(u.session_count!=null?u.session_count:sess.length))+'</td><td class="mono">'+esc(String(u.proc_count||0))+'</td><td class="mono">'+esc(String(u.owned_sites||0))+'</td>'+
       '<td><div class="row"><button class="sm" type="button" data-umanage="'+esc(u.name)+'">Manage</button><button class="sm" type="button" data-pw="'+esc(u.name)+'">Password</button><button class="sm" type="button" data-key="'+esc(u.name)+'">SSH Key</button>'+(u.name!=='root'&&u.name!==S.user?'<button class="sm danger" type="button" data-udel="'+esc(u.name)+'">Delete</button>':'')+'</div></td></tr>';
   }).join('');
   $('viewRoot').innerHTML =
+    '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>Two-Factor Authentication (Google Authenticator)</h3><span class="badge b-info">RFC 6238</span></div><div id="twoFaBody" class="muted" style="font-size:12.5px">Loading 2FA status...</div></div>' +
     '<div class="grid g2">' +
-      '<div class="card"><div class="card-h"><h3>Accounts ('+S.usersData.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>User</th><th>UID:GID</th><th>Home</th><th>Role</th><th>Sessions</th><th>Procs</th><th>Sites</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>' +
+      '<div class="card"><div class="card-h"><h3>Accounts ('+S.usersData.length+')</h3></div><div class="table-wrap"><table><thead><tr><th>User</th><th>UID:GID</th><th>Home</th><th>Role</th><th>2FA</th><th>Sessions</th><th>Procs</th><th>Sites</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>' +
       '<div class="card"><div class="card-h"><h3>Create Account</h3></div><form id="uForm">' +
         '<div class="field"><label>Username</label><input id="uName" required></div>' +
         '<div class="field"><label>Password (min 4 chars)</label><input id="uPass" type="password" required minlength="4"></div>' +
@@ -2919,6 +3259,7 @@ async function loadUsers(){
       '<div class="card" id="rbacPanel"><div class="card-h"><h3>Multi-Tenant RBAC Bindings</h3></div><div id="rbacBody" class="muted" style="font-size:12.5px">Loading RBAC scope bindings...</div></div>' +
       '<div class="card" id="govApprovalsPanel"><div class="card-h"><h3>Four-Eyes Governance Approvals</h3></div><div id="govBody" class="muted" style="font-size:12.5px">Loading dual-approval queue...</div></div>' +
     '</div>';
+  load2faCard();
   api('/api/admin/rbac/roles').then(function(rd){
     var el=$('rbacBody'); if(!el) return;
     var rs=rd.roles||[];
@@ -3135,9 +3476,14 @@ function syncUniControls(){
   var u=uniEnsureState();
   var chip=$('uniUrnChip');
   if(chip){
-    chip.innerHTML=u.urn?('<span class="badge b-info">URN filter: <span class="mono">'+esc(u.urn)+'</span></span> <button type="button" class="xs" id="uniUrnClear">Clear URN</button>'):
-      '<span class="dim" style="font-size:12px">No URN filter (click a URN badge in a row or open /admin/logs?urn=…)</span>';
-    var c=$('uniUrnClear'); if(c) c.onclick=function(){ u.urn=''; syncUniControls(); loadLogs(false); };
+    if(u.urn){
+      chip.classList.remove('hidden');
+      chip.innerHTML='<span class="badge b-info">URN filter: <span class="mono">'+esc(u.urn)+'</span></span> <button type="button" class="xs" id="uniUrnClear">Clear URN</button>';
+      var c=$('uniUrnClear'); if(c) c.onclick=function(){ u.urn=''; syncUniControls(); loadLogs(false); };
+    } else {
+      chip.classList.add('hidden');
+      chip.innerHTML='';
+    }
   }
   var q=$('uniQ'); if(q && q.value!==u.q) q.value=u.q;
   var lv=$('uniLvl'); if(lv && lv.value!==u.level) lv.value=u.level;
@@ -3194,40 +3540,67 @@ function bindUnifiedLogs(){
 
 async function loadLogs(silent){
   var u=uniEnsureState();
+  if(!S.logTab) S.logTab = S.logsJob ? 'audit' : 'uni';
   var res = await Promise.all([api('/api/admin/logs'), api('/api/admin/audit'), api('/api/admin/logs/unified?'+uniQueryString())]);
   if(S.tab!=='logs') return;
   var l=res[0], a=res[1], uni=res[2]||{};
   S.logsData=l; S.auditData=a;
   var s0 = $('klogPre') ? $('klogPre').scrollTop : null;
   var s1 = $('audPre') ? $('audPre').scrollTop : null;
+  function applyLogTab(){
+    var cur=S.logTab||'uni';
+    $('viewRoot').querySelectorAll('[data-logtab]').forEach(function(b){ b.classList.toggle('active', b.dataset.logtab===cur); });
+    if($('uniCard')) $('uniCard').classList.toggle('hidden', cur!=='uni');
+    if($('klogCard')) $('klogCard').classList.toggle('hidden', cur!=='klog');
+    if($('auditCard')) $('auditCard').classList.toggle('hidden', cur!=='audit');
+  }
   if(S.renderedTab!=='logs' || !$('klogPre') || !$('uniBody')){
     S.renderedTab='logs';
     u.bound=false;
     $('viewRoot').innerHTML =
-      '<div class="card" id="uniCard" style="margin-bottom:14px"><div class="card-h"><h3>Unified Timeline <span class="badge b-ok" title="The security audit log is append-only and cannot be cleared">audit read-only</span></h3>'+
-        '<div class="row"><input id="uniQ" placeholder="Search text..." value="'+esc(u.q)+'" style="width:170px;max-width:100%">'+
-        '<select id="uniLvl" aria-label="Level"><option value="">All levels</option><option value="info">info</option><option value="warn">warn</option><option value="err">err</option></select>'+
-        '<select id="uniWin" aria-label="Time window"><option value="">All time</option><option value="60">Last 60s</option><option value="300">Last 5m</option><option value="3600">Last 1h</option></select>'+
-        '<button id="uniPause" class="sm" type="button">Pause follow</button><button id="uniExport" class="sm" type="button">Export .jsonl</button></div></div>'+
-        '<div class="row" id="uniSources" style="gap:12px;margin-bottom:8px">'+
-          [['klog','Kernel log'],['audit','Audit (read-only)'],['yamweb','YamWeb access'],['yamd','yamd journal'],['job','Job journal']].map(function(x){
-            return '<label style="font-size:12px"><input type="checkbox" data-unisrc="'+x[0]+'" style="width:auto"> '+x[1]+'</label>';
-          }).join('')+
-        '</div>'+
-        '<div id="uniUrnChip" class="row" style="margin-bottom:8px"></div>'+
-        '<div id="uniNewPill" class="hidden" style="margin-bottom:8px"></div>'+
-        '<div class="table-wrap" id="uniWrap" style="max-height:340px;overflow:auto"><table class="ds-table"><thead><tr><th>Time</th><th>Source</th><th>Level</th><th>URN</th><th>Message</th></tr></thead><tbody id="uniBody"></tbody></table></div>'+
-        '<div id="uniDetailBar" class="row hidden" style="margin-top:8px"></div>'+
-        '<pre id="uniDetail" class="term hidden" style="height:120px;margin-top:8px"></pre>'+
-      '</div>'+
-      '<div class="card" style="margin-bottom:14px"><div class="card-h"><h3 id="klogTitle"></h3><div class="row"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear kernel ring</button></div></div><pre id="klogPre" class="term"></pre></div>' +
-      '<div class="card"><div class="card-h"><h3>Security Audit Log ('+esc(a.path)+') — append-only, never cleared from the UI</h3></div><pre id="audPre" class="term" style="height:240px"></pre></div>' +
-      '<div class="card" id="obsSocCard" style="margin-top:14px"><div class="card-h"><h3>SOC Telemetry, Exporters &amp; Kdump</h3></div><p class="muted" style="font-size:12.5px;margin:0">Live Prometheus remote-write, OTLP metrics, centralized secret/PII log redaction, mTLS SIEM streaming, and CRC32C crash minidumps are served by <code>/bin/yamobsd</code> and <code>/proc/metrics</code>.</p></div>';
+      '<div class="lv-head">' +
+        '<div class="lv-head-l"><h2>Logs &amp; Audit <span class="badge b-ok" title="The security audit log is append-only and cannot be cleared">audit read-only</span></h2><p>System timeline, kernel ring buffer, and immutable security audit trail.</p></div>' +
+        '<div class="lv-head-r"><div class="lv-tabs" role="tablist" aria-label="Log views">' +
+          '<button type="button" class="lv-tab" data-logtab="uni">Timeline</button>' +
+          '<button type="button" class="lv-tab" data-logtab="klog">Kernel Log <span class="dim mono" id="klogCnt"></span></button>' +
+          '<button type="button" class="lv-tab" data-logtab="audit">Security Audit <span class="dim mono" id="audCnt"></span></button>' +
+        '</div></div>' +
+      '</div>' +
+      '<div class="ds-card" id="uniCard"><div class="ds-card-h"><h3>Unified Timeline</h3>' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap"><input id="uniQ" placeholder="Search logs..." value="'+esc(u.q)+'" style="width:170px;max-width:100%">' +
+        '<select id="uniLvl" aria-label="Level"><option value="">All levels</option><option value="info">info</option><option value="warn">warn</option><option value="err">err</option></select>' +
+        '<select id="uniWin" aria-label="Time window"><option value="">All time</option><option value="60">Last 60s</option><option value="300">Last 5m</option><option value="3600">Last 1h</option></select>' +
+        '<button id="uniPause" class="sm" type="button">Pause follow</button><button id="uniExport" class="sm" type="button">Export .jsonl</button></div></div>' +
+        '<div class="lv-pill-group" id="uniSources" style="margin-bottom:10px">' +
+          [['klog','Kernel'],['audit','Audit'],['yamweb','YamWeb'],['yamd','Services'],['job','Jobs']].map(function(x){
+            return '<label class="lv-chip"><input type="checkbox" data-unisrc="'+x[0]+'"> '+x[1]+'</label>';
+          }).join('') +
+        '</div>' +
+        '<div id="uniUrnChip" class="row hidden" style="margin-bottom:8px"></div>' +
+        '<div id="uniNewPill" class="hidden" style="margin-bottom:8px"></div>' +
+        '<div class="table-wrap" id="uniWrap" style="max-height:500px;overflow:auto"><table class="ds-table"><thead><tr><th>Time</th><th>Source</th><th>Level</th><th>URN</th><th>Message</th></tr></thead><tbody id="uniBody"></tbody></table></div>' +
+        '<div id="uniDetailBar" class="row hidden" style="margin-top:8px"></div>' +
+        '<pre id="uniDetail" class="term hidden" style="height:120px;margin-top:8px"></pre>' +
+      '</div>' +
+      '<div class="ds-card hidden" id="klogCard"><div class="ds-card-h"><h3 id="klogTitle">Kernel Log</h3><div class="row" style="gap:6px;flex-wrap:wrap"><input id="lFilt" placeholder="Filter..." value="'+esc(S.logFilter)+'" style="width:180px;max-width:100%"><button id="lFlush" class="sm" type="button">Flush</button><button id="lClr" class="sm danger" type="button">Clear</button></div></div><pre id="klogPre" class="term" style="height:480px"></pre></div>' +
+      '<div class="ds-card hidden" id="auditCard"><div class="ds-card-h"><h3>Security Audit Log</h3><span class="dim mono" style="font-size:12px">'+esc(a.path)+'</span></div><pre id="audPre" class="term" style="height:480px"></pre><div class="muted" style="font-size:12px;margin-top:10px">Append-only hash-chained audit log (cannot be cleared from UI). Metrics &amp; SIEM export served by <code>/bin/yamobsd</code> and <code>/proc/metrics</code>.</div></div>';
     $('lFilt').oninput=function(){ S.logFilter=this.value; renderKlogText(); };
     $('lFlush').onclick=async function(){ try{ var r=await api('/api/admin/logs',{method:'POST',body:{action:'flush'}}); toast('Flushed '+r.bytes+' bytes'); }catch(e){ toast(e.message,true); } };
     $('lClr').onclick=async function(){ try{ await api('/api/admin/logs',{method:'POST',body:{action:'clear'}}); toast('Kernel log ring cleared (audit chain untouched)'); loadLogs(false); }catch(e){ toast(e.message,true); } };
+    $('viewRoot').querySelectorAll('[data-logtab]').forEach(function(b){
+      b.onclick=function(){
+        S.logTab=b.dataset.logtab;
+        applyLogTab();
+        if(S.logTab==='uni' && $('uniWrap')) $('uniWrap').scrollTop=$('uniWrap').scrollHeight;
+        if(S.logTab==='klog' && $('klogPre')) $('klogPre').scrollTop=$('klogPre').scrollHeight;
+        if(S.logTab==='audit' && $('audPre')) $('audPre').scrollTop=$('audPre').scrollHeight;
+      };
+    });
     bindUnifiedLogs();
+    applyLogTab();
     var w0=$('uniWrap'); if(w0) w0.scrollTop=w0.scrollHeight;
+  } else {
+    applyLogTab();
   }
   var es=uni.entries||[];
   if(u.paused && es.length>u.lastCount){ u.newCount += es.length-u.lastCount; }
@@ -3236,11 +3609,13 @@ async function loadLogs(silent){
   syncUniControls();
   if(!u.paused){ uniRenderTable(); var w1=$('uniWrap'); if(w1) w1.scrollTop=w1.scrollHeight; }
   uniUpdatePill();
-  $('klogTitle').textContent='Kernel Log Ring ('+l.total+' lines)';
+  if($('klogCnt')) $('klogCnt').textContent='('+(l.total||0)+')';
+  $('klogTitle').textContent='Kernel Log ('+l.total+' lines)';
   renderKlogText();
   var audLines=a.lines||[];
   if(S.logsJob) audLines=audLines.filter(function(l){ return String(l).indexOf(S.logsJob)!==-1; });
   else audLines=audLines.slice(-100);
+  if($('audCnt')) $('audCnt').textContent='('+(audLines.length)+')';
   $('audPre').textContent=audLines.join('\n') || (S.logsJob?('No audit entries for '+S.logsJob):'(no audit entries)');
   $('klogPre').scrollTop = (silent && s0!=null) ? s0 : $('klogPre').scrollHeight;
   $('audPre').scrollTop = (silent && s1!=null) ? s1 : $('audPre').scrollHeight;
@@ -5232,7 +5607,7 @@ function obFormFor(id,d,p){
     return '<form class="ob-form" data-obform="password"><div class="field"><label for="'+p+'Pw">New admin password</label><input id="'+p+'Pw" name="pw" type="password" minlength="8" autocomplete="new-password" placeholder="min 8 characters"></div><div class="field"><label for="'+p+'Pw2">Confirm password</label><input id="'+p+'Pw2" name="pw2" type="password" minlength="8" autocomplete="new-password"></div><button class="primary sm" type="submit">Update password</button></form>';
   }
   if(id==='totp'){
-    return '<div data-obtotp><div class="row"><button class="primary sm" type="button" data-obact="totp_begin">Generate TOTP secret</button><span class="muted" style="font-size:12px">'+(obStepDone(d,'totp')?'TOTP is enrolled for this admin.':'Enroll an authenticator app (RFC 6238).')+'</span></div><div data-obtotpbox class="hidden" style="margin-top:10px"><div class="ob-note">1. Add this secret to your authenticator app:</div><div class="code-box ob-secret" data-obsecret></div><div class="ob-note">or use the otpauth URI:</div><div class="code-box ob-secret" data-oburi></div><form class="ob-form" data-obform="totp_confirm" style="margin-top:8px"><div class="field"><label for="'+p+'TotpCode">6-digit code from your app</label><input id="'+p+'TotpCode" name="code" class="mono" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code"></div><button class="primary sm" type="submit">Verify and enroll</button></form></div></div>';
+    return '<div data-obtotp><div class="row"><button class="primary sm" type="button" data-obact="totp_begin">Set up Authenticator (QR)</button><span class="muted" style="font-size:12px">'+(obStepDone(d,'totp')?'TOTP is enrolled for this admin.':'Scan with Google Authenticator, Authy, 1Password, or Bitwarden.')+'</span></div><div data-obtotpbox class="hidden" style="margin-top:10px"><div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start"><div data-obqr></div><div style="flex:1;min-width:220px"><div class="ob-note">1. Scan the QR code or enter this Base32 key:</div><div class="code-box ob-secret" data-obsecret></div><details style="margin:6px 0"><summary class="dim" style="cursor:pointer;font-size:11.5px">Show otpauth:// URI</summary><div class="code-box ob-secret" data-oburi style="margin-top:4px"></div></details><form class="ob-form" data-obform="totp_confirm" style="margin-top:8px"><div class="field"><label for="'+p+'TotpCode">2. 6-digit code from your app</label><input id="'+p+'TotpCode" name="code" class="mono" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code"></div><button class="primary sm" type="submit">Verify and enroll</button></form></div></div></div><div data-obrec></div></div>';
   }
   if(id==='timezone'){
     var opts='';
@@ -5337,8 +5712,15 @@ function bindOnboarding(d){
         else if(act==='totp_begin'){
           var r3=await api('/api/admin/onboarding',{method:'POST',body:{action:'totp_begin'}});
           var wrap=b.closest('[data-obtotp]');
-          if(wrap){ var box=wrap.querySelector('[data-obtotpbox]'); box.classList.remove('hidden'); box.querySelector('[data-obsecret]').textContent=r3.secret_hex; box.querySelector('[data-oburi]').textContent=r3.otpauth_uri; }
-          toast('TOTP secret generated - enter a code to confirm');
+          if(wrap){
+            var box=wrap.querySelector('[data-obtotpbox]'); box.classList.remove('hidden');
+            var qrEl=wrap.querySelector('[data-obqr]');
+            var svg=(typeof r3.qr_svg==='string'&&r3.qr_svg.indexOf('<svg')===0)?r3.qr_svg:'';
+            if(qrEl) qrEl.innerHTML=svg?'<div class="qr-wrap" aria-label="Google Authenticator QR code">'+svg+'</div>':'';
+            box.querySelector('[data-obsecret]').textContent=fmtB32(r3.secret_base32||r3.secret_hex||'');
+            box.querySelector('[data-oburi]').textContent=r3.otpauth_uri||'';
+          }
+          toast('Scan QR or enter Base32 key, then verify code');
           b.disabled=false;
           return;
         }
@@ -5366,8 +5748,13 @@ function bindOnboarding(d){
           toast('Admin password updated');
         } else if(kind==='totp_confirm'){
           var code=f.querySelector('[name=code]').value.trim();
-          await api('/api/admin/onboarding',{method:'POST',body:{action:'totp_confirm',code:code}});
-          toast('TOTP enrolled');
+          var r4=await api('/api/admin/onboarding',{method:'POST',body:{action:'totp_confirm',code:code}});
+          toast('TOTP enrolled — save your recovery codes');
+          if(r4&&r4.recovery_codes&&r4.recovery_codes.length){
+            var wrap4=f.closest('[data-obtotp]');
+            var recEl=wrap4?wrap4.querySelector('[data-obrec]'):null;
+            if(recEl){ recEl.innerHTML=renderRecoveryCodesHtml(r4.recovery_codes); bindCopyBtns(recEl); refreshOnboardingBadge(); return; }
+          }
         } else if(kind==='timezone'){
           var tz=f.querySelector('[name=timezone]').value;
           var r=await api('/api/admin/onboarding',{method:'POST',body:{action:'set_timezone',timezone:tz}});
@@ -5444,216 +5831,213 @@ function histBadge(ev){
 /* ---- Update Center page (/admin/updates) ---- */
 async function loadUpdates(silent){
   if(silent) return;
-  var d = await api('/api/admin/updates/status');
+  var res = await Promise.all([
+    api('/api/admin/updates/git-status'),
+    api('/api/admin/updates/status')
+  ]);
+  var g = res[0] || {};
+  var d = res[1] || {};
   S.updates = d; S.renderedTab = 'updates';
   var info = d.daemon || {};
   var hist = (info.history && info.history.length) ? info.history : [];
-  var ch = info.channel || 'stable';
-  var en = !!info.enabled;
-  var commit = String(info.commit || '');
-  var lv = info.latest_version || '';
-  var lc = info.latest_commit || '';
-  var hasLatest = !!lv;
+  var gitRepo = String(g.repo || 'https://github.com/needyamin/spid3r_web.git');
+  var gitBranch = String(g.branch || 'main');
+  var gitTag = String(g.tag || '');
+  var gitSite = String(g.site || 'default');
+  var gitEnabled = g.git_enabled !== false;
+  var hasSigners = !!g.allowed_signers_configured;
+  var reqSig = !!g.require_signed;
+  var curSha = String(g.current_sha || '').trim();
+  var prevSha = String(g.prev_sha || '').trim();
+  var commit = curSha || String(info.commit || '');
+  var lc = String(info.latest_commit || '');
   var sites = (info.sites && info.sites.length) ? info.sites : [];
-  var fwCount = sites.filter(function(x){ return x.applicability === 'framework'; }).length;
-  var keyMode = (info.app_key_mode && String(info.app_key_mode).indexOf('-')===-1) ? ('mode '+info.app_key_mode) : '';
-  var keyStatus = d.app_key_present ? ('present'+(keyMode?' · '+keyMode:'')) : 'not set';
+  var advOpen = !!(gitTag || (gitSite && gitSite !== 'default') || S.updSection === 'rollback');
+  var gitDisabledBanner = !gitEnabled
+    ? '<div class="alert" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px">' +
+        '<span><b>Git client is disabled</b> by Feature Policy (<span class="mono">dev_git</span>). Enable it to pull updates from Git.</span>' +
+        '<span class="lv-actions">' +
+          '<button id="gitEnableFeatBtn" class="primary sm" type="button">Enable Git Client</button>' +
+          '<a class="btn sm" href="/admin/features" data-goto="features">Policy</a>' +
+        '</span>' +
+      '</div>'
+    : '';
+  var signerHint = (reqSig && !hasSigners)
+    ? '<div class="muted" style="font-size:12px;margin-top:8px">Signed verification requires <code>/etc/yamos/git-allowed-signers</code>; uncheck for standard unsigned GitHub repos.</div>'
+    : '';
 
   var histRows = hist.slice().reverse().map(function(h){
     return '<tr><td class="mono">'+esc(fmtTs(h.ts))+' <span class="dim">('+esc(fmtAge(h.ts))+')</span></td>'+
       '<td><span class="badge '+histBadge(h.event)+'">'+esc(h.event||'')+'</span></td>'+
       '<td class="mono">'+esc(h.detail||'')+'</td></tr>';
-  }).join('') || '<tr><td colspan="3" class="muted" style="text-align:center;padding:16px">No update history yet.</td></tr>';
+  }).join('') || '<tr><td colspan="3" class="muted" style="text-align:center;padding:14px">No update history yet.</td></tr>';
   var healthRows = hist.filter(function(h){ return /health|rollback|switch|fail/.test(String(h.event||'')); }).slice().reverse().map(function(h){
     return '<tr><td class="mono">'+esc(fmtTs(h.ts))+' <span class="dim">('+esc(fmtAge(h.ts))+')</span></td>'+
       '<td><span class="badge '+histBadge(h.event)+'">'+esc(h.event||'')+'</span></td>'+
       '<td class="mono">'+esc(h.detail||'')+'</td></tr>';
-  }).join('') || '<tr><td colspan="3" class="muted" style="text-align:center;padding:16px">No health events recorded yet.</td></tr>';
-  var state = String(info.state || 'idle');
-  var stateCls = (state === 'installed' || state === 'rolled_back') ? 'b-ok' : (/fail|error/.test(state) ? 'b-err' : 'b-info');
-  var latestHtml = hasLatest ?
-    '<div class="ds-kv">'+
-      '<div><b>Latest version</b><span class="mono">'+esc(lv)+'</span></div>'+
-      '<div><b>Latest commit</b><span class="mono" title="'+esc(lc)+'">'+esc(lc.slice(0,12)||'-')+'</span></div>'+
-      '<div><b>Published</b><span class="mono">'+esc(fmtTs(info.latest_published_at))+'</span></div>'+
-      '<div><b>Checked</b><span class="mono">'+esc(fmtTs(info.latest_checked_at))+'</span></div>'+
-    '</div>'+
-    '<div style="margin-top:10px;font-size:12.5px"><span class="dim">Changelog:</span> signed manifest '+esc(lv)+' (<span class="mono">'+esc(lc.slice(0,7))+'</span>) &mdash; '+
-      (String(info.commit||'') === String(lc||'') && lc ? 'already installed.' : 'ready to stage after health check.')+'</div>'
-    : '<div class="ds-empty">No manifest checked yet. Click <b>Check now</b> to fetch and verify the signed release manifest.</div>';
+  }).join('') || '<tr><td colspan="3" class="muted" style="text-align:center;padding:14px">No health events recorded yet.</td></tr>';
   var dbBks = (info.db_backups && info.db_backups.length) ? info.db_backups : [];
   var siteRows = sites.map(function(sx){
     var ap = String(sx.applicability||'framework');
     var acls = ap==='framework'?'b-ok':(ap==='pinned'?'b-warn':'b-info');
     return '<tr><td class="mono" style="font-weight:600">'+esc(sx.host||'')+'</td>'+
-      '<td class="mono dim">'+esc(sx.app||'')+'</td>'+
       '<td><span class="badge '+acls+'">'+esc(ap)+'</span></td>'+
       '<td class="mono dim">'+esc(String(sx.release_pin||'').slice(0,12)||'&mdash;')+'</td>'+
-      '<td class="mono dim">'+esc(sx.db_name||'&mdash;')+'</td>'+
       '<td><div class="lv-actions"><button type="button" class="xs" data-pinpol="framework" data-pinhost="'+esc(sx.host)+'">Framework</button>'+
       '<button type="button" class="xs" data-pinpol="custom" data-pinhost="'+esc(sx.host)+'">Custom</button>'+
       '<button type="button" class="xs" data-pinpol="pinned" data-pinhost="'+esc(sx.host)+'">Pin</button></div></td></tr>';
-  }).join('') || '<tr><td colspan="6" class="muted" style="text-align:center;padding:16px">No Spid3rWeb sites yet.</td></tr>';
-  var dbBkRows = dbBks.map(function(b){
-    return '<tr><td class="mono">'+esc(b.name||'')+'</td><td class="mono dim">'+esc(b.backup_path||'')+'</td></tr>';
-  }).join('') || '<tr><td colspan="2" class="muted" style="text-align:center;padding:14px">No pre-update DB snapshots yet.</td></tr>';
+  }).join('');
+  var siteBody = sites.length
+    ? '<div class="table-wrap" style="border:0;border-radius:0;max-height:240px"><table class="ds-table"><thead><tr><th>Site</th><th>Policy</th><th>Pin</th><th>Change</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>'
+    : '<div class="lv-empty">No Spid3rWeb sites yet.</div>';
+  var dbBkHtml = dbBks.length
+    ? '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Pre-update DB snapshots</div><div class="table-wrap" style="max-height:140px;border:0"><table class="ds-table"><thead><tr><th>Database</th><th>Snapshot</th></tr></thead><tbody>' +
+      dbBks.map(function(b){ return '<tr><td class="mono">'+esc(b.name||'')+'</td><td class="mono dim">'+esc(b.backup_path||'')+'</td></tr>'; }).join('') +
+      '</tbody></table></div>'
+    : '';
+  var shaBadge = curSha
+    ? '<span class="badge b-ok mono">'+esc(curSha.slice(0,12))+(prevSha?(' · prev '+esc(prevSha.slice(0,7))):'')+'</span>'
+    : '<span class="badge b-warn">Not pulled yet</span>';
 
   $('viewRoot').innerHTML =
     '<div class="lv-head">' +
-      '<div class="lv-head-l"><h2>Update Center <span class="badge '+stateCls+'">'+esc(state)+'</span></h2><p>Signed Ed25519 releases, automatic health verification, and atomic rollbacks.</p></div>' +
+      '<div class="lv-head-l"><h2>Update Center <span class="badge b-ok">direct git</span></h2><p>Pull signed updates straight from Git &mdash; no .json manifests needed.</p></div>' +
       '<div class="lv-head-r">' +
-        '<a class="btn sm" href="/admin/apps" data-goto="apps">Spid3rWeb Apps</a>' +
-        '<button id="updCheck" class="sm" type="button">Check now</button>' +
-        '<button id="updUpdate" class="primary sm" type="button">Install Update</button>' +
+        '<button id="updCheck" class="sm" type="button">Refresh</button>' +
+        '<button id="gitPullTop" class="primary sm" type="button">Pull Now</button>' +
       '</div>' +
     '</div>' +
-    '<div class="lv-stats">' +
-      '<div class="lv-stat"><div class="lv-stat-k">Installed Version</div><div class="lv-stat-v mono" style="font-size:16px">'+esc(info.version||'Not installed')+'</div><div class="lv-stat-s mono">'+(commit?esc(commit.slice(0,12)):'No commit pinned')+'</div></div>' +
-      '<div class="lv-stat"><div class="lv-stat-k">Channel <span class="badge '+(en?'b-ok':'b-warn')+'">'+(en?'auto on':'auto off')+'</span></div><div class="lv-stat-v" style="font-size:16px">'+esc(ch)+'</div><div class="lv-stat-s">Last check: '+esc(info.last_check?fmtAge(info.last_check)+' ago':'never')+'</div></div>' +
-      '<div class="lv-stat"><div class="lv-stat-k">Framework Sites</div><div class="lv-stat-v num">'+esc(String(fwCount))+'</div><div class="lv-stat-s">Custom &amp; pinned never repointed</div></div>' +
-      '<div class="lv-stat"><div class="lv-stat-k">APP_KEY</div><div class="lv-stat-v mono" style="font-size:16px">'+esc(d.app_key||'***')+'</div><div class="lv-stat-s">'+esc(keyStatus)+'</div></div>' +
-    '</div>' +
-    (info.last_error === 'upstream_no_release_published'
-      ? '<div class="alert"><b>No upstream release manifest published yet.</b> Configure a custom signed mirror URL below or upload an offline signed bundle.</div>'
-      : (info.last_error ? '<div class="alert">Last error: <span class="mono">'+esc(info.last_error)+'</span></div>' : '')) +
-    '<div class="ds-grid">' +
-      '<div class="ds-card"><div class="ds-card-h"><h3>Release Channel &amp; Mirror</h3></div>' +
-        '<div class="ds-form">' +
-          '<div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">' +
-            '<div class="field" style="flex:0 0 165px;margin-bottom:0"><label for="updChannel">Channel</label><select id="updChannel"><option value="stable"'+(ch==='stable'?' selected':'')+'>stable (pinned)</option><option value="security"'+(ch==='security'?' selected':'')+'>security (fast lane)</option></select></div>' +
-            '<div class="field" style="flex:1;min-width:200px;margin-bottom:0"><label for="updMirrorUrl">Manifest URL</label><input id="updMirrorUrl" type="text" placeholder="https://.../spid3rweb-manifest.json" value="'+esc(info.manifest_url||'')+'"></div>' +
-          '</div>' +
-          '<div class="lv-actions" style="margin-top:12px">' +
-            '<button id="updSaveChannel" class="sm primary" type="button">Save config</button>' +
-            '<button id="updAuto" class="sm '+(en?'danger':'')+'" type="button">'+(en?'Disable auto-update':'Enable auto-update')+'</button>' +
-          '</div>' +
+    gitDisabledBanner +
+    '<div class="ds-card"><div class="ds-card-h"><h3>Direct Git Pull</h3>'+shaBadge+'</div>' +
+      '<div class="ds-form">' +
+        '<div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">' +
+          '<div class="field" style="flex:2;min-width:220px;margin-bottom:0"><label for="gitRepoUrl">Repository URL</label><input id="gitRepoUrl" type="text" placeholder="https://github.com/needyamin/spid3r_web.git" value="'+esc(gitRepo)+'"></div>' +
+          '<div class="field" style="flex:0 0 150px;margin-bottom:0"><label for="gitBranch">Branch</label><input id="gitBranch" type="text" placeholder="main" value="'+esc(gitBranch)+'"></div>' +
         '</div>' +
+        '<div class="row" style="gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">' +
+          '<label class="ds-switch" style="margin-right:auto"><input type="checkbox" id="gitReqSig" style="width:auto"'+(reqSig?' checked':'')+'> Require signed commit/tag</label>' +
+          '<button id="gitSaveBtn" class="sm" type="button">Save</button>' +
+          '<button id="gitPullBtn" class="primary sm" type="button">Pull Now</button>' +
+          '<button id="updRollback" class="sm danger" type="button">Rollback</button>' +
+        '</div>' +
+        signerHint +
       '</div>' +
-      '<div class="ds-card"><div class="ds-card-h"><h3>Rollback Controls</h3><span class="dim mono" style="font-size:11.5px">'+esc(String(info.updates||0))+' updates / '+esc(String(info.rollbacks||0))+' rollbacks</span></div>' +
-        '<p class="muted" style="font-size:12.5px;margin:0 0 12px">Last rollback mode: <span class="mono">'+esc(info.rollback_mode||'code_only')+'</span>. Code + DB rollback restores pre-migration snapshots and requires confirmation.</p>' +
-        '<div class="lv-actions">' +
-          '<button id="updRollback" class="sm danger" type="button">Rollback code only</button>' +
+      '<pre id="gitOut" class="ds-log'+(S.lastGitOut?'':' hidden')+'" style="margin-top:12px">'+esc(S.lastGitOut||'')+'</pre>' +
+    '</div>' +
+    '<details class="lv-details"'+(advOpen?' open':'')+'><summary><span>Advanced &amp; Offline Options</span><span class="badge b-info">tag · .bundle · DB rollback</span></summary>' +
+      '<div class="lv-details-b ds-form">' +
+        '<div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">' +
+          '<div class="field" style="flex:1;min-width:160px;margin-bottom:0"><label for="gitTag">Tag (optional)</label><input id="gitTag" type="text" placeholder="v1.1.0" value="'+esc(gitTag)+'"></div>' +
+          '<div class="field" style="flex:1;min-width:160px;margin-bottom:0"><label for="gitSite">Target Site</label><input id="gitSite" type="text" placeholder="default" value="'+esc(gitSite)+'"></div>' +
+        '</div>' +
+        '<hr class="ds-sep">' +
+        '<div class="ds-toolbar">' +
+          '<div class="field" style="margin-bottom:0;flex:1;min-width:220px"><label for="gitBundlePath">Air-gapped Git bundle path</label><input id="gitBundlePath" type="text" placeholder="/var/lib/yamos/airgap/release.bundle"></div>' +
+          '<button id="gitBundleBtn" class="sm" type="button">Apply .bundle</button>' +
+        '</div>' +
+        '<hr class="ds-sep">' +
+        '<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+          '<span class="muted" style="font-size:12.5px">Restore both code and pre-migration database snapshots.</span>' +
           '<button id="updRollbackDb" class="sm danger" type="button">Rollback code + DB</button>' +
         '</div>' +
       '</div>' +
-    '</div>' +
-    '<pre id="updOut" class="ds-log hidden" style="margin-bottom:14px"></pre>' +
-    '<details class="lv-details"><summary><span>Offline Signed Bundle Upload</span><span class="badge b-info">Ed25519 + SHA-256</span></summary>' +
-      '<div class="lv-details-b ds-form">' +
-        '<div class="field"><label for="updManJson">Signed manifest JSON</label><textarea id="updManJson" rows="3" class="mono" placeholder=\'{"version":"1.2.0","commit":"...","tarball_sha256":"...","sig":"..."}\'></textarea></div>' +
-        '<div class="ds-toolbar">' +
-          '<div class="field" style="margin-bottom:0;flex:1;min-width:220px"><label for="updTarFile">Release tarball (.tar.gz / .tar)</label><input id="updTarFile" type="file" accept=".gz,.tar,.tgz"></div>' +
-          '<div class="field" style="margin-bottom:0;min-width:180px"><label for="updUpPw">Admin password (re-auth)</label><input id="updUpPw" type="password" autocomplete="current-password"></div>' +
-          '<button id="updUploadBtn" class="primary sm" type="button">Verify &amp; Apply Bundle</button>' +
-        '</div>' +
-        '<pre id="updUpOut" class="ds-log hidden" style="margin-top:8px"></pre>' +
-      '</div>' +
     '</details>' +
-    '<div class="ds-card"><div class="ds-card-h"><h3>Direct Git Pull &amp; Air-Gapped Bundle</h3><span class="badge b-ok">no .json manifest</span></div>' +
-      '<div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">' +
-        '<input id="gitRepoUrl" placeholder="https://github.com/org/repo.git or ssh://git@mirror/repo.git" style="flex:2;min-width:240px">' +
-        '<input id="gitBranch" value="main" placeholder="branch" style="width:110px">' +
-        '<label style="font-size:12px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="gitReqSig" checked> Require signed tag</label>' +
-        '<button type="button" class="primary sm" id="gitPullBtn">Pull now</button>' +
-        '<button type="button" class="sm" id="gitRbBtn">Rollback commit</button>' +
+    '<details class="lv-details"'+(sites.length?' open':'')+'><summary><span>Per-site Release Bindings</span><span class="badge b-info">'+esc(String(sites.length))+' site(s)</span></summary>'+siteBody+'</details>' +
+    '<details class="lv-details"><summary><span>Changelog &amp; Health history</span><span class="badge b-info">'+esc(String(hist.length))+' event(s)</span></summary>' +
+      '<div class="lv-details-b">' +
+        '<div class="muted" style="font-size:12px;margin-bottom:6px">Changelog / Update trail</div>' +
+        '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+histRows+'</tbody></table></div>' +
+        '<hr class="ds-sep">' +
+        '<div class="muted" style="font-size:12px;margin-bottom:6px">Health history</div>' +
+        '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+healthRows+'</tbody></table></div>' +
+        dbBkHtml +
       '</div>' +
-      '<div class="row" style="flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">' +
-        '<input id="gitBundlePath" placeholder="/var/lib/yamos/airgap/demo-app.bundle" style="flex:2;min-width:240px">' +
-        '<button type="button" class="sm" id="gitBundleBtn">Apply .bundle</button>' +
-      '</div>' +
-      '<pre id="gitOut" class="mono hidden" style="margin-top:8px;font-size:11.5px;max-height:120px;overflow:auto"></pre>' +
-    '</div>' +
-    '<div class="ds-card"><div class="ds-card-h"><h3>Per-site Release Bindings</h3><span class="badge b-info">'+esc(String(sites.length))+' site(s)</span></div>' +
-      '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>Site</th><th>Binary</th><th>Policy</th><th>Pin</th><th>DB</th><th>Change</th></tr></thead><tbody>'+siteRows+'</tbody></table></div>' +
-    '</div>' +
-    '<div class="ds-grid">' +
-      '<div class="ds-card"><div class="ds-card-h"><h3>Changelog &amp; latest manifest</h3><span class="badge '+(hasLatest?'b-info':'b-warn')+'">'+(hasLatest?'signed manifest':'not checked')+'</span></div>'+latestHtml+
-        '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Update trail</div>' +
-        '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+histRows+'</tbody></table></div>' +
-      '</div>' +
-      '<div class="ds-card"><div class="ds-card-h"><h3>Health history</h3><span class="badge b-info">health / rollback / switch</span></div>' +
-        '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>'+healthRows+'</tbody></table></div>' +
-        '<hr class="ds-sep"><div class="muted" style="font-size:12px;margin-bottom:6px">Pre-update DB snapshots (code+DB rollback)</div>' +
-        '<div class="table-wrap" style="max-height:140px;border:0"><table class="ds-table"><thead><tr><th>Database</th><th>Snapshot</th></tr></thead><tbody>'+dbBkRows+'</tbody></table></div>' +
-      '</div>' +
-    '</div>';
+    '</details>';
 
   bindGoto($('viewRoot'));
   if(S.updSection==='rollback'){ var uprb=$('updRollback'); if(uprb){ uprb.scrollIntoView({block:'center'}); try{ uprb.focus(); }catch(e){} } }
-  async function updAct(path, label, body, confirmMsg){
-    var out = $('updOut');
-    function run(){
-      out.classList.remove('hidden');
-      out.textContent = label + '...';
-      api('/api/admin/updates/'+path, {method:'POST', body: body||{}}).then(function(r){
-        out.textContent = (r.output || JSON.stringify(r)).trim().slice(0, 1200);
-        var failed = r.rejected || r.ok === false;
-        toast(failed ? (r.rejected ? 'Update refused (signed verification failed)' : label+' failed') : (r.rolled_back ? 'Rolled back' : label+' done'), failed);
-        loadUpdates(false).catch(function(){});
-      }).catch(function(e){ out.textContent = e.message; toast(e.message, true); });
-    }
-    if(confirmMsg) confirmBox(label, confirmMsg, run); else run();
+  function gitPayload(){
+    return {
+      repo: ($('gitRepoUrl').value || '').trim(),
+      branch: ($('gitBranch').value || 'main').trim(),
+      tag: ($('gitTag').value || '').trim(),
+      site: ($('gitSite').value || 'default').trim(),
+      require_signed: !!$('gitReqSig').checked
+    };
   }
-  $('updSaveChannel').onclick = function(){
-    var body = {channel: $('updChannel').value};
-    var mu = ($('updMirrorUrl').value || '').trim();
-    if(mu) body.manifest_url = mu;
-    updAct('config', 'Save config', body);
+  if($('gitEnableFeatBtn')) $('gitEnableFeatBtn').onclick = function(){
+    api('/api/admin/features', {method:'POST', body:{feature:'dev_git', enabled:true}}).then(function(){
+      S.lastGitOut = '';
+      toast('Native Git client enabled');
+      loadUpdates(false).catch(function(){});
+    }).catch(function(e){ toast(e.message, true); });
   };
-  $('updUploadBtn').onclick = async function(){
-    var out = $('updUpOut');
-    var man = ($('updManJson').value || '').trim();
-    var f = $('updTarFile').files && $('updTarFile').files[0];
-    var pw = $('updUpPw').value || '';
-    if(!man || !f || !pw){ toast('Manifest JSON, tarball file, and admin password are required', true); return; }
-    out.classList.remove('hidden'); out.textContent = 'Reading tarball...';
-    try{
-      var buf = new Uint8Array(await f.arrayBuffer());
-      var chunkBytes = 6144; // ~8192 base64 chars, fits HTTPD_BODY_IN_MAX=16384
-      for(var off=0; off<buf.length; off+=chunkBytes){
-        var end = Math.min(off + chunkBytes, buf.length);
-        var bin = '';
-        for(var i=off; i<end; i++) bin += String.fromCharCode(buf[i]);
-        var b64 = btoa(bin);
-        var last = (end >= buf.length);
-        out.textContent = last ? 'Verifying signature & applying bundle...' : ('Uploading '+end+' / '+buf.length+' bytes...');
-        var payload = {tarball_b64: b64, append: off > 0, apply: last, password: pw};
-        if(off === 0) payload.manifest = man;
-        var r = await api('/api/admin/updates/upload', {method:'POST', body: payload});
-        if(last){
-          out.textContent = (r.output || JSON.stringify(r)).trim().slice(0, 1200);
-          toast(r.ok ? 'Offline bundle applied' : 'Offline bundle rejected/failed', !r.ok);
-          loadUpdates(false).catch(function(){});
-        }
-      }
-    }catch(e){ out.textContent = e.message; toast(e.message, true); }
+  function runGitPull(){
+    var out = $('gitOut');
+    var b1 = $('gitPullTop'), b2 = $('gitPullBtn');
+    if(b1){ b1.disabled = true; b1.textContent = 'Pulling...'; }
+    if(b2){ b2.disabled = true; b2.textContent = 'Pulling...'; }
+    S.lastGitOut = 'Pulling from Git...';
+    out.classList.remove('hidden');
+    out.textContent = S.lastGitOut;
+    api('/api/admin/updates/git-pull', {method:'POST', body: gitPayload()}).then(function(r){
+      S.lastGitOut = (r.output || r.error || JSON.stringify(r)).trim().slice(0, 1200);
+      out.textContent = S.lastGitOut;
+      toast(r.ok ? 'Git pull applied' : (r.error==='git_disabled' ? 'Enable Git client first' : (r.rejected ? 'Git pull rejected (unsigned/bad signature)' : 'Git pull failed')), !r.ok);
+      loadUpdates(false).catch(function(){});
+    }).catch(function(e){
+      S.lastGitOut = e.message;
+      out.textContent = e.message;
+      toast(e.message, true);
+    }).finally(function(){
+      if(b1){ b1.disabled = false; b1.textContent = 'Pull Now'; }
+      if(b2){ b2.disabled = false; b2.textContent = 'Pull Now'; }
+    });
+  }
+  $('updCheck').onclick = function(){
+    loadUpdates(false).then(function(){ toast('Git update status refreshed'); }).catch(function(e){ toast(e.message, true); });
   };
-  $('updAuto').onclick = function(){ updAct('config', en?'Disable auto-update':'Enable auto-update', {enabled: !en}); };
-  $('updCheck').onclick = function(){ updAct('check', 'Check now'); };
-  $('updUpdate').onclick = function(){
-    updAct('update', 'Update', {}, 'Install the latest signed Spid3rWeb revision? '+fwCount+' framework site(s) will be repointed; custom and pinned sites are never touched. A YamFS snapshot and per-DB migration snapshots are taken first and health is verified before switching.');
+  $('gitPullTop').onclick = runGitPull;
+  $('gitPullBtn').onclick = runGitPull;
+  $('gitSaveBtn').onclick = function(){
+    var out = $('gitOut');
+    out.classList.remove('hidden');
+    out.textContent = 'Saving Git config...';
+    api('/api/admin/updates/git-config', {method:'POST', body: gitPayload()}).then(function(r){
+      S.lastGitOut = (r.output || r.error || JSON.stringify(r)).trim().slice(0, 1200);
+      out.textContent = S.lastGitOut;
+      toast(r.ok ? 'Git config saved' : 'Failed to save Git config', !r.ok);
+      if(r.ok) loadUpdates(false).catch(function(){});
+    }).catch(function(e){ S.lastGitOut = e.message; out.textContent = e.message; toast(e.message, true); });
   };
-  $('updRollback').onclick = function(){ updAct('rollback', 'Rollback code only', {mode:'code_only'}, 'Roll back Spid3rWeb code only (databases are NOT restored)?'); };
-  if($('gitPullBtn')) $('gitPullBtn').onclick = function(){
-    var out=$('gitOut'); out.classList.remove('hidden'); out.textContent='Pulling from Git...';
-    api('/api/admin/updates/git-pull',{method:'POST',body:{repo:($('gitRepoUrl').value||'').trim(),branch:($('gitBranch').value||'main').trim(),require_signed:!!$('gitReqSig').checked}}).then(function(r){
-      out.textContent=(r.output||JSON.stringify(r)).trim().slice(0,1200); toast(r.ok?'Git pull applied':'Git pull rejected/failed',!r.ok);
-    }).catch(function(e){ out.textContent=e.message; toast(e.message,true); });
+  $('updRollback').onclick = function(){
+    var p = gitPayload();
+    confirmBox('Rollback code only', 'Roll back site "' + p.site + '" to the previous Git commit (databases are NOT restored)?', function(){
+      var out = $('gitOut');
+      out.classList.remove('hidden');
+      out.textContent = 'Rolling back commit...';
+      api('/api/admin/updates/git-rollback', {method:'POST', body: {site: p.site, mode: 'code_only'}}).then(function(r){
+        S.lastGitOut = (r.output || r.error || JSON.stringify(r)).trim().slice(0, 1200);
+        out.textContent = S.lastGitOut;
+        toast(r.ok ? 'Rolled back to previous commit' : 'Rollback failed', !r.ok);
+        loadUpdates(false).catch(function(){});
+      }).catch(function(e){ S.lastGitOut = e.message; out.textContent = e.message; toast(e.message, true); });
+    });
   };
-  if($('gitRbBtn')) $('gitRbBtn').onclick = function(){
-    var out=$('gitOut'); out.classList.remove('hidden'); out.textContent='Rolling back commit...';
-    api('/api/admin/updates/git-rollback',{method:'POST',body:{mode:'code_only'}}).then(function(r){
-      out.textContent=(r.output||JSON.stringify(r)).trim().slice(0,1200); toast(r.ok?'Rolled back to previous commit':'Rollback failed',!r.ok);
-    }).catch(function(e){ out.textContent=e.message; toast(e.message,true); });
-  };
-  if($('gitBundleBtn')) $('gitBundleBtn').onclick = function(){
-    var out=$('gitOut'); out.classList.remove('hidden'); out.textContent='Applying offline git bundle...';
-    api('/api/admin/updates/git-bundle',{method:'POST',body:{bundle:($('gitBundlePath').value||'').trim()}}).then(function(r){
-      out.textContent=(r.output||JSON.stringify(r)).trim().slice(0,1200); toast(r.ok?'Offline bundle applied':'Bundle rejected/failed',!r.ok);
-    }).catch(function(e){ out.textContent=e.message; toast(e.message,true); });
+  $('gitBundleBtn').onclick = function(){
+    var out = $('gitOut');
+    var p = gitPayload();
+    out.classList.remove('hidden');
+    out.textContent = 'Applying offline git bundle...';
+    api('/api/admin/updates/git-bundle', {method:'POST', body: {site: p.site, bundle: ($('gitBundlePath').value || '').trim()}}).then(function(r){
+      S.lastGitOut = (r.output || r.error || JSON.stringify(r)).trim().slice(0, 1200);
+      out.textContent = S.lastGitOut;
+      toast(r.ok ? 'Offline bundle applied' : 'Bundle rejected/failed', !r.ok);
+      loadUpdates(false).catch(function(){});
+    }).catch(function(e){ S.lastGitOut = e.message; out.textContent = e.message; toast(e.message, true); });
   };
   $('updRollbackDb').onclick = function(){
-    openImpact({action:'updates.rollback', target_urn:'urn:yamos:update:spid3rweb', title:'Roll back Spid3rWeb code + databases',
+    openImpact({action:'updates.rollback', target_urn:'urn:yamos:update:spid3rweb', title:'Roll back code + databases',
       extra:{mode:'code_and_db'}, runLabel:'Roll back code + DB',
       onDone:function(){ setTimeout(function(){ if(S.tab==='updates') loadUpdates(false).catch(function(){}); }, 700); }});
   };
@@ -5698,21 +6082,24 @@ async function loadRemote(silent){
     var hs = String(p.handshake||'idle');
     var hcls = hs === 'established' ? 'b-ok' : (hs === 'handshaking' ? 'b-info' : (hs === 'revoked' ? 'b-err' : 'b-warn'));
     var age = (typeof p.last_handshake_age_s === 'number' && p.last_handshake_age_s >= 0) ? (p.last_handshake_age_s + 's ago') : 'never';
-    return '<tr><td class="mono">'+esc(p.name||'')+'</td><td class="mono">'+esc(p.allowed_ip||'-')+'</td><td class="mono dim">'+esc(p.pubkey_short||'')+'</td>'+
-      '<td><span class="badge '+hcls+'">'+esc(hs)+'</span></td><td class="mono">'+esc(age)+'</td>'+
+    return '<tr><td class="mono" title="'+esc(p.pubkey_short||'')+'"><b>'+esc(p.name||'')+'</b></td>'+
+      '<td class="mono">'+esc(p.allowed_ip||'-')+'</td>'+
+      '<td><span class="badge '+hcls+'" title="Last handshake: '+esc(age)+'">'+esc(hs)+'</span></td>'+
       '<td>'+(p.revoked?'<span class="badge b-err">revoked</span>':'<button class="sm danger" type="button" data-ytrevoke="'+esc(p.name)+'">Revoke</button>')+'</td></tr>';
-  }).join('') || '<tr><td colspan="6" class="muted">No enrolled peers yet. Issue a one-time enrollment token below.</td></tr>';
+  }).join('');
+  var peerBody = peers.length
+    ? '<div class="table-wrap" style="border:0;max-height:240px"><table class="ds-table"><thead><tr><th>Device</th><th>IP</th><th>Status</th><th>Action</th></tr></thead><tbody>'+peerRows+'</tbody></table></div>'
+    : '<div class="lv-empty">No devices paired yet. Issue a one-time QR code on the right.</div>';
   var hostRows = hosts.map(function(h){
-    return '<tr><td class="mono"><b>'+esc(h.name||'')+'</b><div class="dim" style="font-size:11px">'+esc(h.id||'')+'</div></td>'+
-      '<td class="mono">'+esc(h.endpoint||'')+'</td>'+
-      '<td>'+(h.allow_control?'<span class="badge b-warn">control on</span>':'<span class="badge b-info">read-only</span>')+'</td>'+
+    return '<tr><td class="mono"><b>'+esc(h.name||'')+'</b></td>'+
+      '<td class="mono dim">'+esc(h.endpoint||'')+'</td>'+
+      '<td>'+(h.allow_control?'<span class="badge b-warn">control</span>':'<span class="badge b-info">read-only</span>')+'</td>'+
       '<td><div class="lv-actions"><button class="sm" type="button" data-yttest="'+esc(h.id)+'">Test</button>'+
-      '<button class="sm" type="button" data-ytdkopen="'+esc(h.id)+'">Open &rarr;</button>'+
+      '<button class="sm" type="button" data-ytdkopen="'+esc(h.id)+'">Open</button>'+
       '<button class="sm danger" type="button" data-ythostrm="'+esc(h.id)+'" data-ythostnm="'+esc(h.name||h.id)+'">Remove</button>'+
       '<span class="dim mono" data-ytres="'+esc(h.id)+'" style="font-size:11.5px"></span></div></td></tr>';
-  }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">No Docker connectors added yet.</td></tr>';
+  }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:14px">No Docker connectors added yet.</td></tr>';
   var feedText = feed.length ? feed.join('\n') : 'No tunnel or connector audit events yet.';
-  /* Website Exposure table (published tunnel routes per site). */
   var ex = res[4] || {};
   var exSites = ex.sites || [];
   var pubCount = exSites.filter(function(sx){ return !!sx.published; }).length;
@@ -5723,58 +6110,64 @@ async function loadRemote(silent){
                     : '<span class="badge b-warn">'+(en?'Local only':'Tunnel off')+'</span>';
     var act = pub ? ('<button type="button" class="sm danger" data-expunpub="'+esc(h)+'">Unpublish</button>')
                   : ('<button type="button" class="sm primary" data-expub="'+esc(h)+'">Publish via tunnel</button>');
-    return '<tr><td class="mono" style="font-weight:600">'+esc(h)+'</td>'+
-      '<td><a class="lv-url" href="'+esc(siteLocalUrl(h))+'" target="_blank" rel="noopener">'+esc(siteLocalUrl(h))+' &#8599;</a></td>'+
+    return '<tr><td><div class="mono" style="font-weight:600">'+esc(h)+'</div><a class="lv-url" href="'+esc(siteLocalUrl(h))+'" target="_blank" rel="noopener">'+esc(siteLocalUrl(h))+' &#8599;</a></td>'+
       '<td>'+badge+'</td><td>'+act+'</td></tr>';
-  }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">No Spid3rWeb sites deployed yet.</td></tr>';
+  }).join('');
+  var exBody = exSites.length
+    ? '<div class="table-wrap" style="border:0;max-height:220px"><table class="ds-table"><thead><tr><th>Site</th><th>Status</th><th>Action</th></tr></thead><tbody>'+exRows+'</tbody></table></div>'
+    : '<div class="lv-empty">No Spid3rWeb sites deployed yet.</div>';
+  var advOpen = (S.remoteSection === 'connectors' || !!S.remoteHost);
+  var primaryToggle = en
+    ? '<button id="ytDisable" class="sm danger" type="button">Disable Tunnel</button>'
+    : '<button id="ytEnable" class="primary sm" type="button">Enable Tunnel</button>';
 
   $('viewRoot').innerHTML =
     '<div class="lv-head">' +
-      '<div class="lv-head-l"><h2>Remote Access <span class="badge '+stCls+'">'+esc(st)+'</span>'+(ks?' <span class="badge b-err">kill-switch armed</span>':'')+'</h2><p>Outbound-only YamTunnel WireGuard gateway and encrypted Docker host connectors.</p></div>' +
+      '<div class="lv-head-l"><h2>Remote Access <span class="badge '+stCls+'">'+esc(st)+'</span>'+(ks?' <span class="badge b-err">kill-switch armed</span>':'')+'</h2><p>Outbound-only WireGuard tunnel (wg0) &mdash; zero open inbound ports.</p></div>' +
       '<div class="lv-head-r">' +
-        '<button id="ytEnable" class="primary sm" type="button">Enable tunnel</button>' +
-        '<button id="ytDisable" class="sm" type="button">Disable</button>' +
-        '<button id="ytInit" class="sm" type="button">Init keys</button>' +
-        '<button id="ytKs" class="sm '+(ks?'danger':'')+'" type="button">'+(ks?'Disarm kill-switch':'Arm kill-switch')+'</button>' +
-        '<button id="ytRecover" class="sm danger" type="button">Recovery</button>' +
+        primaryToggle +
+        '<button id="ytKs" class="sm '+(ks?'danger':'')+'" type="button">'+(ks?'Disarm Kill-Switch':'Kill-Switch')+'</button>' +
       '</div>' +
     '</div>' +
-    '<div class="lv-stats">' +
-      '<div class="lv-stat"><div class="lv-stat-k">Tunnel State</div><div class="lv-stat-v" style="font-size:16px">'+esc(st)+'</div><div class="lv-stat-s mono">'+esc(t.state_reason||'default_off')+'</div></div>' +
-      '<div class="lv-stat"><div class="lv-stat-k">Gateway (wg0)</div><div class="lv-stat-v mono" style="font-size:15px">'+esc((t.gateway_ip||'10.99.100.1')+':'+(t.gateway_port||8443))+'</div><div class="lv-stat-s">'+esc(t.mode||'outbound')+'-only mode</div></div>' +
-      '<div class="lv-stat"><div class="lv-stat-k">Enrolled Peers</div><div class="lv-stat-v num">'+esc(String(t.peers||peers.length))+'</div><div class="lv-stat-s">'+esc(String(pubCount))+' published site(s)</div></div>' +
-      '<div class="lv-stat"><div class="lv-stat-k">Physical NIC Listener</div><div class="lv-stat-v" style="font-size:16px">'+(t.physical_nic_listener?'Active':'None')+'</div><div class="lv-stat-s">'+(t.physical_nic_listener?'Exposed':'Zero inbound ports')+'</div></div>' +
+    '<div class="lv-meta-bar">' +
+      '<span>Gateway <b class="mono">'+esc((t.gateway_ip||'10.99.100.1')+':'+(t.gateway_port||8443))+'</b></span>' +
+      '<span>Devices <b>'+esc(String(t.peers||peers.length))+'</b></span>' +
+      '<span>Published Sites <b>'+esc(String(pubCount))+'</b></span>' +
+      '<span>Inbound Ports <b>'+(t.physical_nic_listener?'Active':'None')+'</b></span>' +
     '</div>' +
     '<pre id="ytOutput" class="ds-log hidden" style="margin-bottom:14px"></pre>' +
-    '<div class="ds-card" id="remoteExposure"><div class="ds-card-h"><h3>Website Exposure <span class="badge b-info">'+esc(String(pubCount))+'/'+esc(String(exSites.length))+' published</span></h3>'+
-      '<span class="dim" style="font-size:12px">Unpublishing keeps the local site running</span></div>'+
-      '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>Site</th><th>Local URL</th><th>Exposure</th><th>Action</th></tr></thead><tbody>'+exRows+'</tbody></table></div></div>'+
-    '<div class="ds-grid">'+
-      '<div class="ds-card"><div class="ds-card-h"><h3>Enrolled Peers</h3><span class="badge b-info">'+esc(String(peers.length))+'</span></div>'+
-        '<div class="table-wrap" style="max-height:240px;border:0"><table class="ds-table"><thead><tr><th>Device</th><th>IP</th><th>Key</th><th>Status</th><th>Handshake</th><th>Action</th></tr></thead><tbody>'+peerRows+'</tbody></table></div>'+
-      '</div>'+
-      '<div class="ds-card"><div class="ds-card-h"><h3>Enroll Device (Token + QR)</h3><span class="badge b-info">single-use</span></div>'+
-        '<form id="ytEnrollForm" class="ds-form ds-toolbar">'+
-          '<div class="field" style="flex:1;min-width:140px;margin-bottom:0"><label for="ytEnrollName">Device name</label><input id="ytEnrollName" value="laptop" maxlength="48" required></div>'+
-          '<div class="field" style="width:100px;margin-bottom:0"><label for="ytEnrollTtl">TTL (s)</label><input id="ytEnrollTtl" type="number" min="1" max="600" value="300"></div>'+
-          '<button class="primary sm" type="submit">Issue token</button>'+
-        '</form>'+
-        '<div id="ytEnrollBox" style="margin-top:12px"></div>'+
-        '<div class="dim" style="font-size:11.5px;margin-top:8px">Shown once, device-bound, stored as SHA-256 in <span class="mono">/etc/yamos/tunnel/enroll.db</span> (0600).</div>'+
-      '</div>'+
-    '</div>'+
-    '<div class="ds-card"><div class="ds-card-h"><h3>Docker Connectors</h3><span class="badge b-info">'+esc(String(hosts.length))+' host(s)</span></div>'+
-      '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>Host</th><th>Endpoint</th><th>Policy</th><th>Actions</th></tr></thead><tbody>'+hostRows+'</tbody></table></div>'+
-      '<hr class="ds-sep">'+
-      '<form id="ytDockerForm" class="ds-form ds-toolbar">'+
-        '<div class="field" style="margin-bottom:0;width:160px"><label for="ytDkName">Host name</label><input id="ytDkName" value="local-docker" required></div>'+
-        '<div class="field" style="margin-bottom:0;flex:1;min-width:220px"><label for="ytDkSock">Endpoint (https://, tcp://, or unix socket)</label><input id="ytDkSock" value="tcp://10.0.2.2:2375" required></div>'+
-        '<label class="ds-switch" style="margin-bottom:8px"><input type="checkbox" id="ytDkCtrl" style="width:auto"> Allow control</label>'+
-        '<button class="sm primary" type="submit">Test &amp; save</button>'+
-      '</form>'+
-    '</div>'+
-    '<details class="lv-details"><summary><span>Audit Feed</span><span class="badge b-info">'+esc(String(feed.length))+' events</span></summary>' +
-      '<div class="lv-details-b"><pre class="ds-log">'+esc(feedText)+'</pre></div></details>';
+    '<div class="ds-grid">' +
+      '<div class="ds-card"><div class="ds-card-h"><h3>Devices</h3><span class="badge b-info">'+esc(String(peers.length))+'</span></div>'+peerBody+'</div>' +
+      '<div class="ds-card"><div class="ds-card-h"><h3>Add Device</h3><span class="badge b-info">one-time QR</span></div>' +
+        '<form id="ytEnrollForm" class="ds-form ds-toolbar">' +
+          '<div class="field" style="flex:1;min-width:140px;margin-bottom:0"><label for="ytEnrollName">Device name</label><input id="ytEnrollName" value="laptop" maxlength="48" required></div>' +
+          '<div class="field" style="width:84px;margin-bottom:0"><label for="ytEnrollTtl">TTL (s)</label><input id="ytEnrollTtl" type="number" min="1" max="600" value="300"></div>' +
+          '<button class="primary sm" type="submit">Issue QR</button>' +
+        '</form>' +
+        '<div id="ytEnrollBox" style="margin-top:12px"></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="ds-card" id="remoteExposure"><div class="ds-card-h"><h3>Website Exposure</h3><span class="badge b-info">'+esc(String(pubCount))+'/'+esc(String(exSites.length))+' published</span></div>'+exBody+'</div>' +
+    '<details class="lv-details"'+(advOpen?' open':'')+'><summary><span>Advanced &amp; Docker Connectors</span><span class="badge b-info">'+esc(String(hosts.length))+' host(s)</span></summary>' +
+      '<div class="lv-details-b">' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+          '<button id="ytInit" class="sm" type="button">Init Keys</button>' +
+          '<button id="ytRecover" class="sm danger" type="button">Recovery</button>' +
+          '<a class="btn sm" href="/admin/docker" data-goto="docker" style="margin-left:auto">Open Docker Tab &rarr;</a>' +
+        '</div>' +
+        '<hr class="ds-sep">' +
+        '<div class="table-wrap" style="max-height:220px;border:0"><table class="ds-table"><thead><tr><th>Host</th><th>Endpoint</th><th>Policy</th><th>Actions</th></tr></thead><tbody>'+hostRows+'</tbody></table></div>' +
+        '<form id="ytDockerForm" class="ds-form ds-toolbar" style="margin-top:12px">' +
+          '<div class="field" style="margin-bottom:0;width:150px"><label for="ytDkName">Host name</label><input id="ytDkName" value="local-docker" required></div>' +
+          '<div class="field" style="margin-bottom:0;flex:1;min-width:200px"><label for="ytDkSock">Endpoint</label><input id="ytDkSock" value="tcp://10.0.2.2:2375" required></div>' +
+          '<label class="ds-switch" style="margin-bottom:8px"><input type="checkbox" id="ytDkCtrl" style="width:auto"> Allow control</label>' +
+          '<button class="sm primary" type="submit">Test &amp; save</button>' +
+        '</form>' +
+        '<hr class="ds-sep">' +
+        '<div class="muted" style="font-size:12px;margin-bottom:6px">Tunnel &amp; connector audit feed ('+esc(String(feed.length))+')</div>' +
+        '<pre class="ds-log" style="max-height:180px">'+esc(feedText)+'</pre>' +
+      '</div>' +
+    '</details>';
   bindGoto($('viewRoot'));
   if(S.remoteSection==='enroll' && $('ytEnrollForm')) $('ytEnrollForm').scrollIntoView({block:'center'});
   else if(S.remoteSection==='connectors' && $('ytDockerForm')) $('ytDockerForm').scrollIntoView({block:'start'});
@@ -5808,14 +6201,14 @@ async function loadRemote(silent){
         title:'Unpublish '+h+' from tunnel', extra:{host:h, target:h}, runLabel:'Unpublish (site stays local)', onDone:remoteReload});
     };
   });
-  $('ytEnable').onclick = function(){ ytAct('enable', {}, 'Enabling YamTunnel'); };
-  $('ytDisable').onclick = function(){
+  if($('ytEnable')) $('ytEnable').onclick = function(){ ytAct('enable', {}, 'Enabling YamTunnel'); };
+  if($('ytDisable')) $('ytDisable').onclick = function(){
     if(pubCount>0){ openImpact({action:'tunnel.disable', target_urn:'urn:yamos:tunnel:default', title:'Disable YamTunnel', runLabel:'Disable tunnel', onDone:remoteReload}); }
     else ytAct('disable', {}, 'Disabling YamTunnel');
   };
-  $('ytInit').onclick = function(){ ytAct('init', {}, 'Initializing tunnel keys'); };
-  $('ytRecover').onclick = function(){ ytAct('recover', {}, 'Running console recovery'); };
-  $('ytKs').onclick = function(){
+  if($('ytInit')) $('ytInit').onclick = function(){ ytAct('init', {}, 'Initializing tunnel keys'); };
+  if($('ytRecover')) $('ytRecover').onclick = function(){ ytAct('recover', {}, 'Running console recovery'); };
+  if($('ytKs')) $('ytKs').onclick = function(){
     if(!ks && pubCount>0){ openImpact({action:'tunnel.killswitch_on', target_urn:'urn:yamos:tunnel:default', title:'Arm YamTunnel kill-switch', runLabel:'Arm kill-switch', onDone:remoteReload}); }
     else ytAct(ks?'killswitch_off':'killswitch_on', {}, (ks?'Disarming':'Arming')+' kill-switch');
   };
@@ -5836,7 +6229,8 @@ async function loadRemote(silent){
         ytAct('hosts/remove', {id: id}, 'Removing '+nm);
       });
     };
-  });  $('viewRoot').querySelectorAll('[data-yttest]').forEach(function(b){
+  });
+  $('viewRoot').querySelectorAll('[data-yttest]').forEach(function(b){
     b.onclick = async function(){
       var id = b.dataset.yttest;
       var el = $('viewRoot').querySelector('[data-ytres="'+id+'"]');
@@ -5866,7 +6260,7 @@ async function loadRemote(silent){
       }catch(e){ if(el) el.textContent = e.message; toast(e.message, true); }
     };
   });
-  $('ytEnrollForm').onsubmit = async function(ev){
+  if($('ytEnrollForm')) $('ytEnrollForm').onsubmit = async function(ev){
     ev.preventDefault();
     var box = $('ytEnrollBox');
     box.innerHTML = '<div class="dim">Issuing one-time token…</div>';
@@ -5876,18 +6270,18 @@ async function loadRemote(silent){
       var tok = res.token || '';
       if(!r.ok || !tok){ box.innerHTML = '<div class="alert">Enrollment failed: '+esc((r.result && r.result.reason) || 'refused')+'</div>'; toast('Enrollment failed', true); return; }
       var svg = (typeof r.qr_svg === 'string' && r.qr_svg.indexOf('<svg') === 0) ? r.qr_svg : '';
-      box.innerHTML = '<div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">'+
+      box.innerHTML = '<div class="row" style="align-items:flex-start;gap:14px;flex-wrap:wrap">'+
         (svg ? '<div class="qr-wrap" aria-label="Enrollment QR code">'+svg+'</div>' : '')+
-        '<div style="min-width:220px;flex:1">'+
+        '<div style="min-width:190px;flex:1">'+
           '<div class="dim" style="font-size:11.5px">Device</div><div class="mono" style="font-weight:600">'+esc(res.device||'')+'</div>'+
-          '<div class="dim" style="font-size:11.5px;margin-top:6px">One-time token (shown once)</div><div class="mono ob-secret" style="font-weight:700">'+esc(tok)+'</div>'+
+          '<div class="dim" style="font-size:11.5px;margin-top:6px">One-time token</div><div class="mono ob-secret" style="font-weight:700">'+esc(tok)+'</div>'+
           '<div class="dim" style="font-size:11.5px;margin-top:6px">Enrollment URI</div><div class="mono ob-secret" style="font-size:11.5px">'+esc(r.enroll_uri||'')+'</div>'+
-          '<div class="dim" style="font-size:11.5px;margin-top:6px">TTL: '+esc(String(res.ttl||300))+'s · single-use · device-bound</div>'+
+          '<div class="dim" style="font-size:11.5px;margin-top:6px">TTL: '+esc(String(res.ttl||300))+'s &middot; single-use</div>'+
         '</div></div>';
       toast('Enrollment token issued for '+res.device);
     }catch(e){ box.innerHTML = '<div class="alert">'+esc(e.message)+'</div>'; toast(e.message, true); }
   };
-  $('ytDockerForm').onsubmit = function(ev){
+  if($('ytDockerForm')) $('ytDockerForm').onsubmit = function(ev){
     ev.preventDefault();
     ytAct('hosts', {kind:'docker', name:$('ytDkName').value, endpoint:$('ytDkSock').value, views:'containers,logs,stats,inspect,images,control', allow_control:$('ytDkCtrl').checked}, 'Testing Docker host');
   };
@@ -6295,41 +6689,49 @@ async function loadDocker(silent){
   }
 }
 async function loadFeatures(silent){
+  if(silent && S.renderedTab === 'features') return;
   var d = await api('/api/admin/features');
   S.renderedTab = 'features';
   var preset = (d && d.preset) || 'custom';
-  var rows = ((d && d.features) || []).map(function(f){
+  var list = (d && d.features) || [];
+  var enabledCount = list.filter(function(f){ return !!f.enabled; }).length;
+  var pCls = preset === 'production' ? 'b-ok' : (preset === 'developer' ? 'b-warn' : 'b-info');
+  var rows = list.map(function(f){
     var risk = f.outbound_risk ? '<span class="badge b-warn">Outbound</span>' : '<span class="badge b-ok">Local</span>';
-    var st = f.enabled ? '<span class="badge b-ok">ON</span>' : '<span class="badge b-err">OFF</span>';
+    var deniedBadge = (f.denied > 0) ? ' <span class="badge b-warn">'+esc(String(f.denied))+' blocked</span>' : '';
+    var st = (f.enabled ? '<span class="badge b-ok">ON</span>' : '<span class="badge b-err">OFF</span>') + deniedBadge;
     var btnLbl = f.enabled ? 'Disable' : 'Enable';
     var btnCls = f.enabled ? 'sm danger' : 'sm primary';
     return '<tr>' +
-      '<td><b>' + esc(f.label) + '</b><div class="dim mono" style="font-size:11px">' + esc(f.key) + '</div></td>' +
-      '<td>' + esc(f.category) + '</td>' +
-      '<td class="mono" style="font-size:12px">' + esc(f.binaries) + '</td>' +
-      '<td>' + risk + '</td>' +
-      '<td>' + st + '</td>' +
-      '<td class="mono">' + esc(String(f.denied || 0)) + '</td>' +
-      '<td><button type="button" class="' + btnCls + '" data-fkey="' + esc(f.key) + '" data-fen="' + (f.enabled ? '0' : '1') + '">' + btnLbl + '</button></td>' +
+      '<td><b title="'+esc(f.key+' · '+f.category)+'">'+esc(f.label)+'</b><div class="dim mono" style="font-size:11.5px;margin-top:2px">'+esc(f.binaries)+'</div></td>' +
+      '<td>'+risk+'</td>' +
+      '<td>'+st+'</td>' +
+      '<td style="text-align:right"><button type="button" class="'+btnCls+'" data-fkey="'+esc(f.key)+'" data-fen="'+(f.enabled?'0':'1')+'">'+btnLbl+'</button></td>' +
       '</tr>';
-  }).join('');
-  var html = '<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:12px">' +
-    '<div><h3 style="margin:0">Kernel-Enforced Feature &amp; Tool Policy</h3>' +
-    '<div class="muted" style="font-size:13px">Enforced directly in Ring-0 ELF exec &amp; syscall gates. Persisted in <code>/etc/yamos/features.conf</code>. Active preset: <b>' + esc(preset) + '</b></div></div>' +
-    '<div class="row" style="gap:8px">' +
-      '<button type="button" class="sm danger" id="fpLockBtn">Production Lockdown</button>' +
-      '<button type="button" class="sm primary" id="fpDevBtn">Developer Mode</button>' +
-    '</div></div>' +
-    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Feature</th><th>Category</th><th>Binaries / Aliases</th><th>Scope</th><th>State</th><th>Blocked</th><th>Control</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+  }).join('') || '<tr><td colspan="4" class="lv-empty">No configurable features reported.</td></tr>';
+  var html =
+    '<div class="lv-head">' +
+      '<div class="lv-head-l"><h2>Features &amp; Policy <span class="badge '+pCls+'">'+esc(preset)+'</span></h2><p>Control which developer and network tools can execute on this server.</p></div>' +
+      '<div class="lv-head-r"><div class="lv-tabs" role="group" aria-label="Security presets">' +
+        '<button type="button" id="fpLockBtn" class="lv-tab'+(preset==='production'?' active':'')+'" data-fpreset="production">Production</button>' +
+        '<button type="button" class="lv-tab'+(preset==='staging'?' active':'')+'" data-fpreset="staging">Staging</button>' +
+        '<button type="button" class="lv-tab'+(preset==='airgap_dev'?' active':'')+'" data-fpreset="airgap_dev">Air-Gap</button>' +
+        '<button type="button" id="fpDevBtn" class="lv-tab'+(preset==='developer'?' active':'')+'" data-fpreset="developer">Developer</button>' +
+      '</div></div>' +
+    '</div>' +
+    '<div class="lv-section">' +
+      '<div class="lv-section-h"><h3>Tool Access Controls</h3><span class="badge b-info">'+esc(String(enabledCount))+'/'+esc(String(list.length))+' enabled</span></div>' +
+      '<div class="table-wrap" style="border:0;border-radius:0;max-height:none"><table class="ds-table"><thead><tr><th>Tool</th><th>Scope</th><th>Status</th><th style="text-align:right">Control</th></tr></thead><tbody>'+rows+'</tbody></table></div>' +
+      '<div class="muted" style="font-size:12px;padding:10px 16px;border-top:1px solid var(--border)">Enforced in Ring-0 exec/syscall gates and persisted to <code>/etc/yamos/features.conf</code>.</div>' +
+    '</div>';
   $('viewRoot').innerHTML = html;
-  $('fpLockBtn').onclick = async function(){
-    try { await api('/api/admin/features',{method:'POST',body:{preset:'production'}}); toast('Production Lockdown applied'); loadFeatures(false); }
-    catch(e){ toast(e.message, true); }
-  };
-  $('fpDevBtn').onclick = async function(){
-    try { await api('/api/admin/features',{method:'POST',body:{preset:'developer'}}); toast('Developer Mode enabled'); loadFeatures(false); }
-    catch(e){ toast(e.message, true); }
-  };
+  $('viewRoot').querySelectorAll('button[data-fpreset]').forEach(function(b){
+    b.onclick = async function(){
+      var pr = b.dataset.fpreset;
+      try { await api('/api/admin/features',{method:'POST',body:{preset:pr}}); toast('Preset applied: '+pr); loadFeatures(false); }
+      catch(e){ toast(e.message, true); }
+    };
+  });
   $('viewRoot').querySelectorAll('button[data-fkey]').forEach(function(b){
     b.onclick = async function(){
       var key = b.dataset.fkey, en = b.dataset.fen === '1';
@@ -6344,17 +6746,91 @@ var loaders = { onboarding:loadOnboarding, overview:loadOverview, services:loadS
 var titles  = { onboarding:'Getting Started', overview:'Overview', services:'Services', features:'Features & Policy', tasks:'Processes', net:'Network & Firewall', storage:'Storage & Files', apps:'Spid3rWeb Apps', databases:'YamDB Studio', dbstudio:'YamDB Studio (phpMyAdmin)', users:'Users', packages:'Packages', logs:'Logs & Audit', console:'Console',
   updates:'Update Center', remote:'Remote Access', docker:'Docker' };
 
+var NAV_GROUPS = [
+  { id:'start',   label:'Start here',       tabs:['onboarding'] },
+  { id:'monitor', label:'Monitor',          tabs:['overview','services','tasks'] },
+  { id:'system',  label:'System',           tabs:['net','storage','users','packages'] },
+  { id:'hosting', label:'Hosting & Data',   tabs:['apps','databases'] },
+  { id:'remote',  label:'Remote & Updates', tabs:['updates','remote','docker'] },
+  { id:'secops',  label:'Security & Ops',   tabs:['features','logs','console'] }
+];
+var PAGE_DESC = {
+  onboarding: 'Complete first-run setup: hostname, password, authenticator 2FA, timezone, and optional integrations.',
+  overview:   'Live system health, CPU/memory pressure, host controls, and service status matrix.',
+  services:   'Inspect, start, stop, restart, or enable/disable system daemons and managed units.',
+  tasks:      'Real-time process table with owner filtering, CPU/RAM metrics, and safe signaling.',
+  net:        'Network interfaces, DNS/IP configuration with safe-apply rollback, and firewall rules.',
+  storage:    'Mounted volumes, FAT32/YamFS disk health, and in-browser file browser & config editor.',
+  users:      'Accounts, roles, active sessions, SSH Ed25519 keys, RBAC bindings, and Google Authenticator 2FA.',
+  packages:   'Signed ypkg / ypkg3 package catalog with SHA-256, ECDSA P-256, and Ed25519 verification.',
+  apps:       'Deploy and manage Spid3rWeb sites, virtual hosts, local WAF, and .env configuration.',
+  databases:  'Manage native YSBASE databases and open tables in the full-screen YamDB Studio workbench.',
+  dbstudio:   'Full-screen SQL workbench for browsing, editing, and querying YSBASE databases.',
+  updates:    'Check and pull direct Git updates for YamOS apps with branch, depth, and signature controls.',
+  remote:     'Zero-trust remote tunnel enrollment (one-time QR), paired devices, and emergency kill-switch.',
+  docker:     'Local container status, logs, resource stats, and opt-in re-authenticated controls.',
+  features:   'Enable or disable optional system tools and outbound network capabilities.',
+  logs:       'Unified kernel logs, service events, and tamper-evident security audit trail.',
+  console:    'Interactive administrator console with native YamOS commands, Git, and SSH tools.'
+};
+function findNavGroup(tab){
+  var lookup = (tab==='dbstudio') ? 'databases' : tab;
+  for(var i=0;i<NAV_GROUPS.length;i++){
+    if(NAV_GROUPS[i].tabs.indexOf(lookup)>=0) return NAV_GROUPS[i];
+  }
+  return NAV_GROUPS[1];
+}
+function updateShellChrome(tab){
+  var grp = findNavGroup(tab);
+  var activeBtnTab = (tab==='dbstudio') ? 'databases' : tab;
+  if($('pageCrumb')) $('pageCrumb').textContent = grp.label;
+  if($('pageTitle')) $('pageTitle').textContent = titles[tab]||tab;
+  var uTxt = ($('sideUser')&&$('sideUser').textContent)||S.user||'R';
+  if($('sideAvatar')) $('sideAvatar').textContent = (uTxt && uTxt!=='-') ? uTxt.charAt(0).toUpperCase() : 'Y';
+  $('nav').querySelectorAll('button').forEach(function(b){
+    var on = (b.dataset.tab===activeBtnTab);
+    b.classList.toggle('active', on);
+    if(on) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current');
+  });
+  var navLabels = $('nav').querySelectorAll('.nav-label');
+  navLabels.forEach(function(lbl){
+    lbl.classList.toggle('grp-active', lbl.textContent.trim()===grp.label);
+  });
+  var bar = $('pageHeaderBar');
+  if(!bar) return;
+  if(tab==='dbstudio'){ bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  if($('pageHdrEyebrow')) $('pageHdrEyebrow').textContent = grp.label;
+  if($('pageHdrTitle')) $('pageHdrTitle').textContent = titles[tab]||tab;
+  if($('pageHdrDesc')) $('pageHdrDesc').textContent = PAGE_DESC[tab]||'';
+  var sn = $('pageSubnav');
+  if(sn){
+    if(grp.tabs.length > 1){
+      sn.classList.remove('hidden');
+      sn.innerHTML = grp.tabs.map(function(t){
+        var act = (t===activeBtnTab) ? ' active' : '';
+        return '<button type="button" class="page-subnav-btn'+act+'" data-nav-tab="'+t+'"'+(t===activeBtnTab?' aria-current="page"':'')+'>'+esc(titles[t]||t)+'</button>';
+      }).join('');
+      sn.querySelectorAll('[data-nav-tab]').forEach(function(btn){
+        btn.onclick = function(){ navigate(btn.dataset.navTab, {}); };
+      });
+    } else {
+      sn.classList.add('hidden');
+      sn.innerHTML = '';
+    }
+  }
+}
+
 async function loadTab(tab, silent, skipPush){
   var changing = (S.tab !== tab || S.renderedTab !== tab);
   var mySeq = ++S.reqSeq;
   S.tab = tab;
   if($('appShell')) $('appShell').classList.toggle('pma-mode', tab==='dbstudio');
-  document.title = (tab==='dbstudio') ? 'YamDB Studio (phpMyAdmin) \u2014 YamOS' : 'YamOS Admin';
+  document.title = (tab==='dbstudio') ? 'YamDB Studio (phpMyAdmin) \u2014 YamOS' : ((titles[tab]||tab)+' \u2014 YamOS Admin');
   if(tab!=='apps' && S.apps.pollTimer){ clearInterval(S.apps.pollTimer); S.apps.pollTimer=null; }
   if(!silent && !skipPush) syncUrl(tab, false);
   setDrawer(false);
-  $('pageTitle').textContent = titles[tab]||tab;
-  $('nav').querySelectorAll('button').forEach(function(b){ b.classList.toggle('active', b.dataset.tab===tab); });
+  updateShellChrome(tab);
   if(changing && !silent && tab!=='overview' && tab!=='console' && tab!=='dbstudio'){
     renderSkeleton();
   }
@@ -6391,6 +6867,7 @@ $('drawerBackdrop').onclick=function(){ setDrawer(false); };
 $('nav').querySelectorAll('button').forEach(function(b){ b.onclick=function(){ navigate(b.dataset.tab, {}); }; });
 $('refreshBtn').onclick=function(){ loadTab(S.tab, false, true); };
 $('globalSearchBtn').onclick=function(){ if(S.paletteOpen) closePalette(); else openPalette(); };
+if($('sideSearchBtn')) $('sideSearchBtn').onclick=function(){ setDrawer(false); if(S.paletteOpen) closePalette(); else openPalette(); };
 $('jobsBtn').onclick=function(){ if(S.jobsOpen) closeJobsDrawer(); else openJobsDrawer(); };
 $('orphansBtn').onclick=function(){ if(S.orphansOpen) closeOrphansDrawer(); else openOrphansDrawer(); };
 $('orphansClose').onclick=closeOrphansDrawer;
