@@ -1288,24 +1288,45 @@ static void init_first_boot_banner_task(void *arg) {
                   (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
     kprintf_color(0xFF00DDFF, "    Dashboard: %s\n", url);
     kprintf_color(0xFFE8ECF4, "    Setup    : run `wizard` on this console (skippable, resumable)\n");
-    kprintf_color(0xFF9AA3AF, "    Scan to open the admin dashboard:\n\n");
 
+    /* Buffer the entire QR block and footer into a single atomic console write
+     * so concurrent SMP log lines (e.g. syslog flush, ELF loader) cannot tear
+     * the QR code on serial or framebuffer output. */
+    static char qr_buf[3200];
+    usize bpos = 0;
+    const char *hdr = "    Scan to open the admin dashboard:\n\n";
+    usize hlen = strlen(hdr);
+    if (bpos + hlen < sizeof(qr_buf)) {
+        memcpy(qr_buf + bpos, hdr, hlen);
+        bpos += hlen;
+    }
     qr_code_t q;
     if (qr_encode(url, &q)) {
         const int quiet = 2;
-        char line[QR_MAX_SIZE * 2 + 8];
         for (int y = -quiet; y < q.size + quiet; y++) {
-            int pos = 0;
+            usize row_len = 4 + (usize)(q.size + 2 * quiet) * 2 + 1;
+            if (bpos + row_len >= sizeof(qr_buf)) break;
+            qr_buf[bpos++] = ' ';
+            qr_buf[bpos++] = ' ';
+            qr_buf[bpos++] = ' ';
+            qr_buf[bpos++] = ' ';
             for (int x = -quiet; x < q.size + quiet; x++) {
                 int dark = (y >= 0 && y < q.size && x >= 0 && x < q.size) ? q.m[y][x] : 0;
-                line[pos++] = dark ? '#' : ' ';
-                line[pos++] = dark ? '#' : ' ';
+                char ch = dark ? '#' : ' ';
+                qr_buf[bpos++] = ch;
+                qr_buf[bpos++] = ch;
             }
-            line[pos] = 0;
-            kprintf_color(0xFFE8ECF4, "    %s\n", line);
+            qr_buf[bpos++] = '\n';
         }
     }
-    kprintf_color(0xFF00DDFF, "  ================================================================\n\n");
+    const char *ftr = "  ================================================================\n\n";
+    usize flen = strlen(ftr);
+    if (bpos + flen < sizeof(qr_buf)) {
+        memcpy(qr_buf + bpos, ftr, flen);
+        bpos += flen;
+    }
+    qr_buf[bpos] = '\0';
+    kputs_color_atomic(0xFFE8ECF4, qr_buf);
     kprintf("[BOOT] first-boot banner host=%s url=%s\n", host, url);
 
     (void)sys_mkdir("/var/lib", 0755);

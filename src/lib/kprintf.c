@@ -313,6 +313,11 @@ void kprintf_color(u32 color, const char *fmt, ...) {
     kprintf_emit(buf, color);
 }
 
+void kputs_color_atomic(u32 color, const char *s) {
+    if (!s || !*s) return;
+    kprintf_emit(s, color);
+}
+
 /* Serial-only diagnostic. Bypasses the remote-console sink and the kernel log
  * ring, so it can be called from inside those paths (and from the network
  * stack) without recursing into them or polluting `dmesg`. */
