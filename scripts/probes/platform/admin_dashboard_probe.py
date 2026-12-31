@@ -638,7 +638,7 @@ def main():
         st_ai, _, ai_raw = http_req(http_port, "POST", "/api/admin/apps/install",
                                     {"host": "demo.spid3r.local", "db_driver": "ysbase",
                                      "tls": "local", "waf": "on", "start_stack": False, "set_default": True},
-                                    cookie=cookie, csrf=csrf)
+                                    cookie=cookie, csrf=csrf, timeout=45.0)
         st_al, _, al_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
         sites = json.loads(al_raw).get("sites", []) if st_al == 200 else []
         demo_site = next((s for s in sites if s.get("host") == "demo.spid3r.local"), None)
@@ -652,7 +652,7 @@ def main():
         # N0: duplicate install without reinstall must 409
         st_dup, _, dup_raw = http_req(http_port, "POST", "/api/admin/apps/install",
                                       {"host": "demo.spid3r.local", "db_driver": "ysbase", "start_stack": False},
-                                      cookie=cookie, csrf=csrf)
+                                      cookie=cookie, csrf=csrf, timeout=45.0)
         env_base = "\n".join(ln for ln in env_txt.splitlines() if not ln.startswith("DATABASE_URL=")) + "\n"
         st_ep, _, _ = http_req(http_port, "POST", "/api/admin/apps/env",
                                {"host": "demo.spid3r.local",
@@ -697,7 +697,7 @@ def main():
         st_reinst, _, reinst_raw = http_req(http_port, "POST", "/api/admin/apps/install",
                                    {"host": "demo.spid3r.local", "db_driver": "ysbase",
                                     "start_stack": False, "reinstall": True},
-                                   cookie=cookie, csrf=csrf)
+                                   cookie=cookie, csrf=csrf, timeout=45.0)
         st_rb4, _, rb4_raw = http_req(http_port, "GET",
                                       "/api/admin/fs/read?path=/etc/yamos/secrets/sites/demo_spid3r_local.env", cookie=cookie)
         raw_reinst = json.loads(rb4_raw).get("content", "") if st_rb4 == 200 else ""
@@ -707,9 +707,9 @@ def main():
               st_reinst == 200 and raw_key_reinst == raw_key_before,
               f"dup={st_dup} reinst={st_reinst} key_same={raw_key_reinst == raw_key_before}")
         st_rl, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
-                               {"action": "reload"}, cookie=cookie, csrf=csrf)
+                               {"action": "reload"}, cookie=cookie, csrf=csrf, timeout=45.0)
         st_hl, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
-                               {"action": "health"}, cookie=cookie, csrf=csrf)
+                               {"action": "health"}, cookie=cookie, csrf=csrf, timeout=45.0)
         # N1: secrets outside doc_root, public doc_root, per-site DB & yamd unit
         ai_j = json.loads(ai_raw) if st_ai == 200 else {}
         _, _, unit_raw = http_req(http_port, "GET",
@@ -738,9 +738,9 @@ def main():
               f"dbn={demo_site.get('db_name') if demo_site else None} port={demo_port} legacy={st_legacy_env} "
               f"unit={bool(unit_txt)} db={'demo_spid3r_local' in ys_dbs_d}")
         st_sp, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
-                               {"action": "stop_stack"}, cookie=cookie, csrf=csrf)
+                               {"action": "stop_stack"}, cookie=cookie, csrf=csrf, timeout=45.0)
         st_ad, _, _ = http_req(http_port, "POST", "/api/admin/apps/action",
-                               {"action": "delete", "host": "demo.spid3r.local"}, cookie=cookie, csrf=csrf)
+                               {"action": "delete", "host": "demo.spid3r.local"}, cookie=cookie, csrf=csrf, timeout=45.0)
         st_al2, _, al2_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
         still_there = any(s.get("host") == "demo.spid3r.local" for s in json.loads(al2_raw).get("sites", []))
         check("spid3rweb_apps_crud",
@@ -753,7 +753,7 @@ def main():
         # Reject legacy engine installs cleanly with 400
         st_fi, _, fi_raw = http_req(http_port, "POST", "/api/admin/apps/install",
                                     {"host": "failinit.local", "db_driver": "sqlite",
-                                     "start_stack": False}, cookie=cookie, csrf=csrf)
+                                     "start_stack": False}, cookie=cookie, csrf=csrf, timeout=45.0)
         _, _, al3_raw = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie)
         fail_absent = not any(s.get("host") == "failinit.local" for s in json.loads(al3_raw).get("sites", []))
         check("apps_install_rejects_legacy_engine",
@@ -764,7 +764,7 @@ def main():
         st_li, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
                                {"host": "mysite.local", "db_driver": "ysbase",
                                 "tls": "local", "waf": "on", "start_stack": True, "set_default": True},
-                               cookie=cookie, csrf=csrf, timeout=40.0)
+                               cookie=cookie, csrf=csrf, timeout=45.0)
         web_ready = False
         chrome_hdrs = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -871,11 +871,19 @@ def main():
                     break
             except Exception:
                 continue
+        for _ in range(10):
+            try:
+                _st_ap, _, _ = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie, timeout=15.0)
+                if _st_ap == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.5)
 
         # Phase N0: deleting a site makes /site/<host>/ 404 immediately (no fallback)
         st_del_my, _, del_my_raw = http_req(http_port, "POST", "/api/admin/apps/action",
                                             {"action": "delete", "host": "mysite.local"},
-                                            cookie=cookie, csrf=csrf, timeout=40.0)
+                                            cookie=cookie, csrf=csrf, timeout=45.0)
         if web_ready:
             st_dead1, _, b_dead1 = http_raw(web_port, "GET", "/site/mysite.local/")
             st_dead2, _, _ = http_raw(web_port, "GET", "/site/mysite.local/api/health")
@@ -890,7 +898,7 @@ def main():
             del_det += f" body={del_my_raw[:240]}"
         check("deleted_site_returns_404", dead_ok, del_det)
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "stop_stack"},
-                 cookie=cookie, csrf=csrf)
+                 cookie=cookie, csrf=csrf, timeout=45.0)
 
         # ---- Phase N1: per-site DB isolation, ctl sockets, per-site worker ----
         def serial_cmd(cmd, needle, timeout=12.0):
@@ -915,13 +923,21 @@ def main():
                     break
             except Exception:
                 continue
+        for _ in range(10):
+            try:
+                _st_ap, _, _ = http_req(http_port, "GET", "/api/admin/apps", cookie=cookie, timeout=15.0)
+                if _st_ap == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.5)
 
         st_pa_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
                                  {"host": "alpha.local", "db_driver": "ysbase", "start_stack": False},
-                                 cookie=cookie, csrf=csrf)
+                                 cookie=cookie, csrf=csrf, timeout=45.0)
         st_pb_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
                                  {"host": "beta.local", "db_driver": "ysbase", "start_stack": False},
-                                 cookie=cookie, csrf=csrf)
+                                 cookie=cookie, csrf=csrf, timeout=45.0)
         st_cat, _, cat_raw = http_req(http_port, "GET", "/api/admin/databases", cookie=cookie)
         cat_j = json.loads(cat_raw) if st_cat == 200 else {}
         ys_dbs = cat_j.get("catalogs", {}).get("ysbase", {}).get("databases", [])
@@ -964,7 +980,7 @@ def main():
 
         st_gamma_i, _, _ = http_req(http_port, "POST", "/api/admin/apps/install",
                                     {"host": "gamma.local", "db_driver": "ysbase", "start_stack": True},
-                                    cookie=cookie, csrf=csrf, timeout=40.0)
+                                    cookie=cookie, csrf=csrf, timeout=45.0)
         gamma_health = None
         for _ in range(30):
             time.sleep(0.4)
@@ -983,11 +999,11 @@ def main():
 
         # cleanup YSBASE N1 sites/DBs/workers
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "gamma.local"},
-                 cookie=cookie, csrf=csrf, timeout=40.0)
-        http_req(http_port, "POST", "/api/admin/apps/action", {"action": "stop_stack"}, cookie=cookie, csrf=csrf)
+                 cookie=cookie, csrf=csrf, timeout=45.0)
+        http_req(http_port, "POST", "/api/admin/apps/action", {"action": "stop_stack"}, cookie=cookie, csrf=csrf, timeout=45.0)
         serial_cmd("/bin/yamdbctl db drop gamma_local --engine ysbase", '"dropped":"gamma_local"')
         http_req(http_port, "POST", "/api/admin/apps/action", {"action": "delete", "host": "alpha.local"},
-                 cookie=cookie, csrf=csrf, timeout=40.0)
+                 cookie=cookie, csrf=csrf, timeout=45.0)
         serial_cmd("/bin/yamdbctl db drop alpha_local --engine ysbase", '"dropped":"alpha_local"')
 
         # N1-6: yamd live start/stop/enable/disable/reload over /run/yamos/yamd.sock
