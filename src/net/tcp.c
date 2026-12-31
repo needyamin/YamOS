@@ -1642,11 +1642,11 @@ static void tcp_receive_core(u32 src_ip, u32 dst_ip,
         if (!ls) {
             spin_unlock_irqrestore(&g_tcp_lock, f);
             if (v6) {
-                kprintf("[TCPv6] no listener for port %u (SYN)\n", dst_port);
+                kprintf_bg("[TCPv6] no listener for port %u (SYN)\n", dst_port);
                 tcp_send_reset_v6(net_current_ns(), dst_v6, src_v6, src_port, dst_port, seq, ack_num, flags);
             } else {
-                kprintf("[TCP] no listener for port %u (SYN from %u.%u.%u.%u:%u)\n",
-                        dst_port, (src_ip>>24)&0xFF, (src_ip>>16)&0xFF, (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
+                kprintf_bg("[TCP] no listener for port %u (SYN from %u.%u.%u.%u:%u)\n",
+                           dst_port, (src_ip>>24)&0xFF, (src_ip>>16)&0xFF, (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
                 tcp_send_reset(net_current_ns(), dst_ip, src_ip, src_port, dst_port, seq, ack_num, flags);
             }
             return;
@@ -1825,9 +1825,9 @@ static void tcp_receive_core(u32 src_ip, u32 dst_ip,
         tcp_send_segment(s, TCP_ACK, NULL, 0);
         tcp_emit_notify(fd, TCP_EVT_OUT);
         if (!v6) {
-            kprintf_color(0xFF00FF88, "[TCP] Connected to %u.%u.%u.%u:%u\n",
-                          (src_ip>>24)&0xFF, (src_ip>>16)&0xFF,
-                          (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
+            kprintf_bg_color(0xFF00FF88, "[TCP] Connected to %u.%u.%u.%u:%u\n",
+                             (src_ip>>24)&0xFF, (src_ip>>16)&0xFF,
+                             (src_ip>>8)&0xFF, src_ip&0xFF, src_port);
         }
         return;
     }

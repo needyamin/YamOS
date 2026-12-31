@@ -809,7 +809,31 @@ static void init_dhcpd_task(void *arg) {
                       (g_net_iface.gateway >> 16) & 0xFF,
                       (g_net_iface.gateway >> 8) & 0xFF,
                       g_net_iface.gateway & 0xFF);
-    } else {
+        return;
+    }
+    kprintf_color(0xFFFFAA44, "[ WARN ] dhcpd: no lease yet; retrying in background\n");
+    for (int retry = 0; retry < 12; retry++) {
+        if (g_net_iface.ip_addr != 0) break;
+        task_sleep_ms(10000);
+        if (g_net_iface.ip_addr != 0) break;
+        yam_net_cfg_t cur_cfg;
+        if (yam_net_cfg_load(&cur_cfg) && cur_cfg.mode == YAM_NET_STATIC) break;
+        dhcp_start();
+        if (g_net_iface.dhcp_done) {
+            kprintf_color(0xFF00FF88, "[  OK  ] dhcpd: leased %u.%u.%u.%u/%u gw=%u.%u.%u.%u\n",
+                          (g_net_iface.ip_addr >> 24) & 0xFF,
+                          (g_net_iface.ip_addr >> 16) & 0xFF,
+                          (g_net_iface.ip_addr >> 8) & 0xFF,
+                          g_net_iface.ip_addr & 0xFF,
+                          (unsigned)net_prefix_from_mask(g_net_iface.netmask),
+                          (g_net_iface.gateway >> 24) & 0xFF,
+                          (g_net_iface.gateway >> 16) & 0xFF,
+                          (g_net_iface.gateway >> 8) & 0xFF,
+                          g_net_iface.gateway & 0xFF);
+            return;
+        }
+    }
+    if (g_net_iface.ip_addr == 0) {
         kprintf_color(0xFFFF3333, "[ FAIL ] dhcpd: no lease (check the link or use a static address)\n");
     }
     /* Task exits; the lease stays in g_net_iface. */
@@ -1064,6 +1088,15 @@ static void init_shell_task(void *arg) {
         splash_finish();
     }
 
+    /* Wait briefly for the post-boot network/admin banner so the shell prompt
+     * renders cleanly underneath it instead of interleaving. */
+    {
+        extern volatile bool g_boot_banner_done;
+        for (int w = 0; w < 150 && !__atomic_load_n(&g_boot_banner_done, __ATOMIC_ACQUIRE); w++) {
+            task_sleep_ms(20);
+        }
+    }
+
     /* VTTY 0 is the server console. The interactive kernel REPL below owns
      * this terminal; kprintf mirrors every byte to COM1, so the same session
      * is reachable over `-serial stdio` (serial is the alternate console). */
@@ -1088,8 +1121,8 @@ static void init_process_abi_probe_task(void *arg) {
     sched_info_t before, after;
 
     if (!g_hello_module) {
-        kprintf_color(0xFFFFAA44,
-                      "[INIT] Process ABI probe SKIP (no hello boot module)\n");
+        kprintf_bg_color(0xFFFFAA44,
+                         "[INIT] Process ABI probe SKIP (no hello boot module)\n");
         return;
     }
 
@@ -1101,12 +1134,12 @@ static void init_process_abi_probe_task(void *arg) {
 
     sched_get_info(&before);
 
-    kprintf_color(0xFF00DDFF,
-                  "[INIT] Running process ABI probe (exec + fork/exec loop): /bin/exec-test\n");
+    kprintf_bg_color(0xFF00DDFF,
+                     "[INIT] Running process ABI probe (exec + fork/exec loop): /bin/exec-test\n");
     i64 pid = elf_spawn_resolved_argv_envp("/bin/exec-test", 1, argv, envp);
     if (pid < 0) {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Process ABI probe spawn failed: /bin/exec-test\n");
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Process ABI probe spawn failed: /bin/exec-test\n");
         return;
     }
 
@@ -1128,16 +1161,16 @@ static void init_process_abi_probe_task(void *arg) {
 
     if (reaped == pid && exit_code == 0 && fe_fork_ok && fe_created_ok &&
         fe_reaped_ok) {
-        kprintf_color(0xFF00FF88,
-                      "[INIT] Process ABI probe PASS pid=%ld status=0x%x forked+%lu "
-                      "created+%lu reaped+%lu\n",
-                      pid, status, (u64)d_fork, (u64)d_created, (u64)d_reaped);
+        kprintf_bg_color(0xFF00FF88,
+                         "[INIT] Process ABI probe PASS pid=%ld status=0x%x forked+%lu "
+                         "created+%lu reaped+%lu\n",
+                         pid, status, (u64)d_fork, (u64)d_created, (u64)d_reaped);
     } else {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Process ABI probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d "
-                      "forked+%lu created+%lu reaped+%lu\n",
-                      pid, reaped, status, exit_code, (u64)d_fork, (u64)d_created,
-                      (u64)d_reaped);
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Process ABI probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d "
+                         "forked+%lu created+%lu reaped+%lu\n",
+                         pid, reaped, status, exit_code, (u64)d_fork, (u64)d_created,
+                         (u64)d_reaped);
     }
 }
 
@@ -1153,16 +1186,16 @@ static void init_clock_probe_task(void *arg) {
     (void)arg;
 
     if (!g_clock_test_module) {
-        kprintf_color(0xFFFFAA44,
-                      "[INIT] Clock probe SKIP (no clock-test boot module)\n");
+        kprintf_bg_color(0xFFFFAA44,
+                         "[INIT] Clock probe SKIP (no clock-test boot module)\n");
         return;
     }
 
     initrd_register("/bin/clock-test", g_clock_test_module,
                     g_clock_test_module_size, false);
-    kprintf_color(0xFF00FF88,
-                  "[INIT] Registered /bin/clock-test from boot module (%lu bytes)\n",
-                  (u64)g_clock_test_module_size);
+    kprintf_bg_color(0xFF00FF88,
+                     "[INIT] Registered /bin/clock-test from boot module (%lu bytes)\n",
+                     (u64)g_clock_test_module_size);
 
     const char *argv[] = { "/bin/clock-test", NULL };
     const char *envp[] = {
@@ -1170,11 +1203,11 @@ static void init_clock_probe_task(void *arg) {
         NULL,
     };
 
-    kprintf_color(0xFF00DDFF, "[INIT] Running clock probe: /bin/clock-test\n");
+    kprintf_bg_color(0xFF00DDFF, "[INIT] Running clock probe: /bin/clock-test\n");
     i64 pid = elf_spawn_resolved_argv_envp("/bin/clock-test", 1, argv, envp);
     if (pid < 0) {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Clock probe spawn failed: /bin/clock-test\n");
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Clock probe spawn failed: /bin/clock-test\n");
         return;
     }
 
@@ -1183,13 +1216,13 @@ static void init_clock_probe_task(void *arg) {
     int exit_code = (status >> 8) & 0xFF;
 
     if (reaped == pid && exit_code == 0) {
-        kprintf_color(0xFF00FF88,
-                      "[INIT] Clock probe PASS pid=%ld status=0x%x\n",
-                      pid, status);
+        kprintf_bg_color(0xFF00FF88,
+                         "[INIT] Clock probe PASS pid=%ld status=0x%x\n",
+                         pid, status);
     } else {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Clock probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d\n",
-                      pid, reaped, status, exit_code);
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Clock probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d\n",
+                         pid, reaped, status, exit_code);
     }
 }
 
@@ -1200,16 +1233,16 @@ static void init_rename_probe_task(void *arg) {
     (void)arg;
 
     if (!g_rename_test_module) {
-        kprintf_color(0xFFFFAA44,
-                      "[INIT] Rename probe SKIP (no rename-test boot module)\n");
+        kprintf_bg_color(0xFFFFAA44,
+                         "[INIT] Rename probe SKIP (no rename-test boot module)\n");
         return;
     }
 
     initrd_register("/bin/rename-test", g_rename_test_module,
                     g_rename_test_module_size, false);
-    kprintf_color(0xFF00FF88,
-                  "[INIT] Registered /bin/rename-test from boot module (%lu bytes)\n",
-                  (u64)g_rename_test_module_size);
+    kprintf_bg_color(0xFF00FF88,
+                     "[INIT] Registered /bin/rename-test from boot module (%lu bytes)\n",
+                     (u64)g_rename_test_module_size);
 
     const char *argv[] = { "/bin/rename-test", NULL };
     const char *envp[] = {
@@ -1217,11 +1250,11 @@ static void init_rename_probe_task(void *arg) {
         NULL,
     };
 
-    kprintf_color(0xFF00DDFF, "[INIT] Running rename probe: /bin/rename-test\n");
+    kprintf_bg_color(0xFF00DDFF, "[INIT] Running rename probe: /bin/rename-test\n");
     i64 pid = elf_spawn_resolved_argv_envp("/bin/rename-test", 1, argv, envp);
     if (pid < 0) {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Rename probe spawn failed: /bin/rename-test\n");
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Rename probe spawn failed: /bin/rename-test\n");
         return;
     }
 
@@ -1230,13 +1263,13 @@ static void init_rename_probe_task(void *arg) {
     int exit_code = (status >> 8) & 0xFF;
 
     if (reaped == pid && exit_code == 0) {
-        kprintf_color(0xFF00FF88,
-                      "[INIT] Rename probe PASS pid=%ld status=0x%x\n",
-                      pid, status);
+        kprintf_bg_color(0xFF00FF88,
+                         "[INIT] Rename probe PASS pid=%ld status=0x%x\n",
+                         pid, status);
     } else {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Rename probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d\n",
-                      pid, reaped, status, exit_code);
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Rename probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d\n",
+                         pid, reaped, status, exit_code);
     }
 }
 
@@ -1245,16 +1278,16 @@ static void init_orphan_cleanup_probe_task(void *arg) {
     sched_info_t before, after;
 
     if (!g_orphan_test_module) {
-        kprintf_color(0xFFFFAA44,
-                      "[INIT] Orphan cleanup probe SKIP (no orphan-test boot module)\n");
+        kprintf_bg_color(0xFFFFAA44,
+                         "[INIT] Orphan cleanup probe SKIP (no orphan-test boot module)\n");
         return;
     }
 
     initrd_register("/bin/orphan-test", g_orphan_test_module,
                     g_orphan_test_module_size, false);
-    kprintf_color(0xFF00FF88,
-                  "[INIT] Registered /bin/orphan-test from boot module (%lu bytes)\n",
-                  (u64)g_orphan_test_module_size);
+    kprintf_bg_color(0xFF00FF88,
+                     "[INIT] Registered /bin/orphan-test from boot module (%lu bytes)\n",
+                     (u64)g_orphan_test_module_size);
 
     const char *argv[] = { "/bin/orphan-test", NULL };
     const char *envp[] = {
@@ -1264,11 +1297,11 @@ static void init_orphan_cleanup_probe_task(void *arg) {
 
     sched_get_info(&before);
 
-    kprintf_color(0xFF00DDFF, "[INIT] Running orphan cleanup probe: /bin/orphan-test\n");
+    kprintf_bg_color(0xFF00DDFF, "[INIT] Running orphan cleanup probe: /bin/orphan-test\n");
     i64 pid = elf_spawn_resolved_argv_envp("/bin/orphan-test", 1, argv, envp);
     if (pid < 0) {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Orphan cleanup probe spawn failed: /bin/orphan-test\n");
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Orphan cleanup probe spawn failed: /bin/orphan-test\n");
         return;
     }
 
@@ -1282,96 +1315,134 @@ static void init_orphan_cleanup_probe_task(void *arg) {
     u64 d_reap = after.lifetime_detached_tasks_reaped - before.lifetime_detached_tasks_reaped;
 
     if (reaped == pid && exit_code == 0 && d_detach >= 1 && d_reap >= 1) {
-        kprintf_color(0xFF00FF88,
-                      "[INIT] Orphan cleanup probe PASS pid=%ld status=0x%x "
-                      "orphans_detached+%lu detached_reaped+%lu\n",
-                      pid, status, (u64)d_detach, (u64)d_reap);
+        kprintf_bg_color(0xFF00FF88,
+                         "[INIT] Orphan cleanup probe PASS pid=%ld status=0x%x "
+                         "orphans_detached+%lu detached_reaped+%lu\n",
+                         pid, status, (u64)d_detach, (u64)d_reap);
     } else {
-        kprintf_color(0xFFFF3333,
-                      "[INIT] Orphan cleanup probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d "
-                      "orphans_detached+%lu detached_reaped+%lu\n",
-                      pid, reaped, status, exit_code, (u64)d_detach, (u64)d_reap);
+        kprintf_bg_color(0xFFFF3333,
+                         "[INIT] Orphan cleanup probe FAIL pid=%ld reaped=%ld status=0x%x exit=%d "
+                         "orphans_detached+%lu detached_reaped+%lu\n",
+                         pid, reaped, status, exit_code, (u64)d_detach, (u64)d_reap);
     }
 }
 
-/* ---- first-boot welcome banner (p2-6) ----
+/* ---- first-boot welcome banner ----
  * Styled console welcome with hostname, IP, dashboard URL and a QR code to
- * http://<ip>/admin (matching kernel httpd on TCP port 80). Shown once per
- * installation; the marker is persisted on the YamFS root so later boots go
- * straight to the console. */
+ * http://<ip>/admin (matching kernel httpd on TCP port 80). Shows the clean
+ * Proxmox/CloudPanel-style address box on boot and prints the QR code once
+ * per installation. */
 #define FIRSTBOOT_MARKER "/var/lib/yamos/firstboot.done"
+volatile bool g_boot_banner_done = false;
 
 static void init_first_boot_banner_task(void *arg) {
     (void)arg;
-    if (init_file_exists(FIRSTBOOT_MARKER)) return;
+    while (splash_active()) {
+        task_sleep_ms(20);
+    }
 
-    for (int i = 0; i < 150; i++) {
+    for (int i = 0; i < 120; i++) {
         if (g_net_iface.ip_addr != 0) break;
         task_sleep_ms(100);
     }
-    if (g_net_iface.ip_addr == 0) return;
 
     char host[64];
     if (!yam_hostname_get(host, sizeof(host))) {
         memset(host, 0, sizeof(host));
         strncpy(host, "yamos", sizeof(host) - 1);
     }
+
     u32 ip = g_net_iface.ip_addr;
+    bool first_boot = !init_file_exists(FIRSTBOOT_MARKER);
+    bool usable_admin = yam_has_usable_admin();
+
+    if (ip == 0) {
+        kprintf_color(0xFF00DDFF, "\n  ================================================================\n");
+        kprintf_color(0xFF00FF88, "    Welcome to " YAMOS_VERSION_LINE "\n");
+        kprintf_color(0xFFE8ECF4, "    Hostname : %s\n", host);
+        kprintf_color(0xFFFFAA44, "    Network  : No DHCP lease yet (retrying in background)\n");
+        kprintf_color(0xFFE8ECF4, "               Run 'ip addr' or 'ip addr set <ip>/<prefix> <gw>'\n");
+        if (!usable_admin) {
+            kprintf_color(0xFFE8ECF4, "    Admin    : No password set yet\n");
+            kprintf_color(0xFFE8ECF4, "    Setup    : 'setup <host> <user> <password>', 'wizard', or 'install-os'\n");
+        } else {
+            kprintf_color(0xFFE8ECF4, "    Setup    : run 'wizard' or 'login' on this console\n");
+        }
+        kprintf_color(0xFF00DDFF, "  ================================================================\n\n");
+        __atomic_store_n(&g_boot_banner_done, true, __ATOMIC_RELEASE);
+        return;
+    }
+
     char url[64];
     ksnprintf(url, sizeof(url), "http://%u.%u.%u.%u/admin",
               (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    u32 gw = g_net_iface.gateway;
+    const char *mode = g_net_iface.dhcp_done ? "DHCP" : "static";
 
     kprintf_color(0xFF00DDFF, "\n  ================================================================\n");
     kprintf_color(0xFF00FF88, "    Welcome to " YAMOS_VERSION_LINE "\n");
     kprintf_color(0xFFE8ECF4, "    Hostname : %s\n", host);
-    kprintf_color(0xFFE8ECF4, "    Address  : %u.%u.%u.%u\n",
-                  (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    kprintf_color(0xFFE8ECF4, "    Address  : %u.%u.%u.%u (%s)  GW %u.%u.%u.%u\n",
+                  (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF, mode,
+                  (gw >> 24) & 0xFF, (gw >> 16) & 0xFF, (gw >> 8) & 0xFF, gw & 0xFF);
     kprintf_color(0xFF00DDFF, "    Dashboard: %s\n", url);
+    if (!usable_admin) {
+        kprintf_color(0xFFFFAA44, "    Admin    : No password set yet - open %s to create admin\n", url);
+        kprintf_color(0xFFE8ECF4, "    Console  : or run 'setup <host> <user> <password>' / 'wizard'\n");
+    } else {
+        kprintf_color(0xFFE8ECF4, "    Admin    : Sign in at %s or 'ssh <user>@%u.%u.%u.%u'\n",
+                      url, (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+    }
     kprintf_color(0xFFE8ECF4, "    Setup    : run `wizard` on this console (skippable, resumable)\n");
 
-    /* Buffer the entire QR block and footer into a single atomic console write
-     * so concurrent SMP log lines (e.g. syslog flush, ELF loader) cannot tear
-     * the QR code on serial or framebuffer output. */
-    static char qr_buf[3200];
-    usize bpos = 0;
-    const char *hdr = "    Scan to open the admin dashboard:\n\n";
-    usize hlen = strlen(hdr);
-    if (bpos + hlen < sizeof(qr_buf)) {
-        memcpy(qr_buf + bpos, hdr, hlen);
-        bpos += hlen;
-    }
-    qr_code_t q;
-    if (qr_encode(url, &q)) {
-        const int quiet = 2;
-        for (int y = -quiet; y < q.size + quiet; y++) {
-            usize row_len = 4 + (usize)(q.size + 2 * quiet) * 2 + 1;
-            if (bpos + row_len >= sizeof(qr_buf)) break;
-            qr_buf[bpos++] = ' ';
-            qr_buf[bpos++] = ' ';
-            qr_buf[bpos++] = ' ';
-            qr_buf[bpos++] = ' ';
-            for (int x = -quiet; x < q.size + quiet; x++) {
-                int dark = (y >= 0 && y < q.size && x >= 0 && x < q.size) ? q.m[y][x] : 0;
-                char ch = dark ? '#' : ' ';
-                qr_buf[bpos++] = ch;
-                qr_buf[bpos++] = ch;
-            }
-            qr_buf[bpos++] = '\n';
+    if (first_boot) {
+        /* Buffer the entire QR block and footer into a single atomic console write
+         * so concurrent SMP log lines cannot tear the QR code. */
+        static char qr_buf[3200];
+        usize bpos = 0;
+        const char *hdr = "    Scan to open the admin dashboard:\n\n";
+        usize hlen = strlen(hdr);
+        if (bpos + hlen < sizeof(qr_buf)) {
+            memcpy(qr_buf + bpos, hdr, hlen);
+            bpos += hlen;
         }
-    }
-    const char *ftr = "  ================================================================\n\n";
-    usize flen = strlen(ftr);
-    if (bpos + flen < sizeof(qr_buf)) {
-        memcpy(qr_buf + bpos, ftr, flen);
-        bpos += flen;
-    }
-    qr_buf[bpos] = '\0';
-    kputs_color_atomic(0xFFE8ECF4, qr_buf);
-    kprintf("[BOOT] first-boot banner host=%s url=%s\n", host, url);
+        qr_code_t q;
+        if (qr_encode(url, &q)) {
+            const int quiet = 2;
+            for (int y = -quiet; y < q.size + quiet; y++) {
+                usize row_len = 4 + (usize)(q.size + 2 * quiet) * 2 + 1;
+                if (bpos + row_len >= sizeof(qr_buf)) break;
+                qr_buf[bpos++] = ' ';
+                qr_buf[bpos++] = ' ';
+                qr_buf[bpos++] = ' ';
+                qr_buf[bpos++] = ' ';
+                for (int x = -quiet; x < q.size + quiet; x++) {
+                    int dark = (y >= 0 && y < q.size && x >= 0 && x < q.size) ? q.m[y][x] : 0;
+                    char ch = dark ? '#' : ' ';
+                    qr_buf[bpos++] = ch;
+                    qr_buf[bpos++] = ch;
+                }
+                qr_buf[bpos++] = '\n';
+            }
+        }
+        const char *ftr = "  ================================================================\n\n";
+        usize flen = strlen(ftr);
+        if (bpos + flen < sizeof(qr_buf)) {
+            memcpy(qr_buf + bpos, ftr, flen);
+            bpos += flen;
+        }
+        qr_buf[bpos] = '\0';
+        kputs_color_atomic(0xFFE8ECF4, qr_buf);
+        kprintf("[BOOT] first-boot banner host=%s url=%s\n", host, url);
 
-    (void)sys_mkdir("/var/lib", 0755);
-    (void)sys_mkdir("/var/lib/yamos", 0755);
-    (void)init_write_file(FIRSTBOOT_MARKER, "1\n", 2);
+        (void)sys_mkdir("/var/lib", 0755);
+        (void)sys_mkdir("/var/lib/yamos", 0755);
+        (void)init_write_file(FIRSTBOOT_MARKER, "1\n", 2);
+    } else {
+        kprintf_color(0xFF00DDFF, "  ================================================================\n\n");
+        kprintf("[BOOT] console banner host=%s url=%s\n", host, url);
+    }
+    __atomic_store_n(&g_boot_banner_done, true, __ATOMIC_RELEASE);
 }
 
 /* ---- Init Main (runs as PID 1) ---- */

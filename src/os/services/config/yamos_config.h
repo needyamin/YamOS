@@ -49,6 +49,7 @@ bool yam_hostname_set(const char *name);
  * All of these operate on the persistent passwd file. `verify` is the only
  * function that ever sees a clear-text password besides `set`. */
 bool yam_accounts_exist(void);
+bool yam_has_usable_admin(void);
 bool yam_account_lookup(const char *user, yam_account_t *out);
 bool yam_account_verify(const char *user, const char *password, yam_account_t *out);
 bool yam_account_verify_totp(const char *user, const char *password, const char *totp_code, yam_account_t *out);

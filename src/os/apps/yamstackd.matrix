@@ -7602,7 +7602,7 @@ fn run_daemon() -> int {
             let _rc = reconcile_pass(h);
         }
         // --- background tunnel status cache refresh (5s) ---
-        if sched_ticks() - last_tunnel >= 500 {
+        if sched_ticks() - last_tunnel >= 3000 {
             last_tunnel = sched_ticks();
             refresh_tunnel_cache();
         }

@@ -1278,7 +1278,7 @@ static usize read_small_file(const char *path, char *buf, usize cap) {
 static void handle_session(int fd, admin_session_t *sess) {
     char host[96] = "yamos";
     (void)yam_hostname_get(host, sizeof(host));
-    bool needs_setup = !yam_accounts_exist();
+    bool needs_setup = !yam_has_usable_admin();
 
     jbuf_t jb;
     jb_init(&jb, g_json, sizeof(g_json));
@@ -1311,7 +1311,7 @@ static void handle_session(int fd, admin_session_t *sess) {
 }
 
 static void handle_setup(int fd, const httpd_req_t *req) {
-    if (yam_accounts_exist()) {
+    if (yam_has_usable_admin()) {
         reply_err(fd, "403 Forbidden", "Setup already completed");
         return;
     }

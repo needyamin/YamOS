@@ -301,6 +301,14 @@ bool yam_account_verify(const char *user, const char *password, yam_account_t *o
     return ok;
 }
 
+bool yam_has_usable_admin(void) {
+    char rep[64];
+    if (cfg_authd_rpc("HAS_USABLE_ADMIN|1", rep, sizeof(rep))) {
+        return strncmp(rep, "OK|1", 4) == 0;
+    }
+    return yam_accounts_exist();
+}
+
 u32 yam_account_next_uid(void) {
     char buf[CFG_BUF];
     usize len = 0;

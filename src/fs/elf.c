@@ -155,8 +155,8 @@ static void elf_user_entry(void *arg) {
 
     static u32 elf_entry_logs = 0;
     if (__atomic_fetch_add(&elf_entry_logs, 1, __ATOMIC_RELAXED) < 16) {
-        kprintf("[ELF] Transitioning to user mode: entry=0x%lx, pml4=0x%lx\n",
-                entry, (u64)(mm ? mm->pml4 : NULL));
+        kprintf_bg("[ELF] Transitioning to user mode: entry=0x%lx, pml4=0x%lx\n",
+                   entry, (u64)(mm ? mm->pml4 : NULL));
     }
 
     task_t *self = sched_current();
@@ -196,8 +196,8 @@ static void elf_user_entry_ldso(void *arg) {
 
     static u32 elf_ldso_logs = 0;
     if (__atomic_fetch_add(&elf_ldso_logs, 1, __ATOMIC_RELAXED) < 16) {
-        kprintf("[ELF] Transitioning to ld.so: entry=0x%lx, pml4=0x%lx\n",
-                entry, (u64)(mm ? mm->pml4 : NULL));
+        kprintf_bg("[ELF] Transitioning to ld.so: entry=0x%lx, pml4=0x%lx\n",
+                   entry, (u64)(mm ? mm->pml4 : NULL));
     }
 
     task_t *self = sched_current();
@@ -727,8 +727,8 @@ static bool allocate_user_stack(u64 *user_pml4, u64 *stack_base_out, u64 *stack_
                  VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE |
                      VMM_FLAG_NX);
   }
-  kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-          sbase - PAGE_SIZE, stop);
+  kprintf_bg("[ELF] user stack guards low=0x%lx high=0x%lx\n",
+             sbase - PAGE_SIZE, stop);
   if (stack_base_out) *stack_base_out = sbase;
   if (stack_top_out) *stack_top_out = stop;
   return true;
@@ -1069,8 +1069,8 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
     static u32 elf_spawn_logs = 0;
     bool log_this = (__atomic_fetch_add(&elf_spawn_logs, 1, __ATOMIC_RELAXED) < 16);
     if (log_this) {
-        kprintf_color(0xFF00DDFF, "[ELF] Loading '%s': entry=0x%lx, %u program headers\n",
-                      name, ehdr->e_entry, ehdr->e_phnum);
+        kprintf_bg_color(0xFF00DDFF, "[ELF] Loading '%s': entry=0x%lx, %u program headers\n",
+                         name, ehdr->e_entry, ehdr->e_phnum);
     }
 
     char interp_path[256];
@@ -1158,9 +1158,9 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
       }
 
       if (log_this) {
-        kprintf_color(0xFF88DDFF,
-                      "[ELF] PT_INTERP '%s' mapped at bias 0x%lx entry=0x%lx\n",
-                      interp_path, interp_bias, interp_entry);
+        kprintf_bg_color(0xFF88DDFF,
+                         "[ELF] PT_INTERP '%s' mapped at bias 0x%lx entry=0x%lx\n",
+                         interp_path, interp_bias, interp_entry);
       }
 
       u64 sbase = elf_pick_stack_base();
@@ -1180,8 +1180,8 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
                          VMM_FLAG_NX);
       }
       if (log_this) {
-        kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-                sbase - PAGE_SIZE, stop);
+        kprintf_bg("[ELF] user stack guards low=0x%lx high=0x%lx\n",
+                   sbase - PAGE_SIZE, stop);
       }
 
       u64 user_rsp = build_initial_stack_ldso(
@@ -1289,8 +1289,8 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
         vmm_map_page(user_pml4, va, phys, VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_WRITE | VMM_FLAG_NX);
     }
     if (log_this) {
-        kprintf("[ELF] user stack guards low=0x%lx high=0x%lx\n",
-                sbase - PAGE_SIZE, stop);
+        kprintf_bg("[ELF] user stack guards low=0x%lx high=0x%lx\n",
+                   sbase - PAGE_SIZE, stop);
     }
 
     u64 argv_user = 0;
@@ -1331,8 +1331,8 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
         }
     }
     if (log_this) {
-        kprintf("[ELF] handoff argc=%lu argv=0x%lx envp=0x%lx rsp=0x%lx\n",
-                ba->argc, ba->argv, ba->envp, ba->stack_top);
+        kprintf_bg("[ELF] handoff argc=%lu argv=0x%lx envp=0x%lx rsp=0x%lx\n",
+                   ba->argc, ba->argv, ba->envp, ba->stack_top);
     }
 
     mm->brk_start = elf_align_up(elf_max_load_end(ehdr, base, load_bias), PAGE_SIZE) +
@@ -1349,8 +1349,8 @@ static i64 elf_spawn_argv_envp_ex(const void *file_data, usize file_size, const 
     elf_inherit_cwd(t);
 
     if (log_this) {
-        kprintf_color(0xFF00FF88, "[ELF] User process '%s' spawned (id=%lu entry=0x%lx)\n",
-                      name, t->id, ehdr->e_entry);
+        kprintf_bg_color(0xFF00FF88, "[ELF] User process '%s' spawned (id=%lu entry=0x%lx)\n",
+                         name, t->id, ehdr->e_entry);
     }
     return (i64)t->id;
 }
@@ -1641,8 +1641,8 @@ static i64 elf_spawn_path_argv_envp_ex(const char *path, int argc,
                                              next_argc, next_argv, envp, stdio_out_path);
             kfree(ibuf);
             if (pid >= 0) {
-                kprintf("[ELF] spawn path='%s' (via %s) -> pid=%ld bytes=%lu\n",
-                        cur_path, interp_buf, pid, interp_sz);
+                kprintf_bg("[ELF] spawn path='%s' (via %s) -> pid=%ld bytes=%lu\n",
+                           cur_path, interp_buf, pid, interp_sz);
             }
             return pid;
         }
@@ -1651,7 +1651,7 @@ static i64 elf_spawn_path_argv_envp_ex(const char *path, int argc,
                                          argc, argv, envp, stdio_out_path);
         kfree(buf);
         if (pid >= 0) {
-            kprintf("[ELF] spawn path='%s' -> pid=%ld bytes=%lu\n", cur_path, pid, size);
+            kprintf_bg("[ELF] spawn path='%s' -> pid=%ld bytes=%lu\n", cur_path, pid, size);
         }
         return pid;
     }
@@ -1754,7 +1754,7 @@ i64 elf_spawn_resolved_capture(const char *name, int argc,
     int out_argc = 0;
     if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
                                 fallback, &out_argc)) {
-        kprintf("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
+        kprintf_bg("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
         return -1;
     }
     return elf_spawn_path_argv_envp_ex(resolved, out_argc, fallback, NULL, out_path);
@@ -1782,7 +1782,7 @@ i64 elf_spawn_resolved_argv_envp(const char *name, int argc,
     int out_argc = 0;
     if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
                                 fallback, &out_argc)) {
-        kprintf("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
+        kprintf_bg("[ELF] resolve executable '%s' failed\n", name ? name : "(null)");
         return -1;
     }
     return elf_spawn_path_argv_envp(resolved, out_argc, fallback, envp);
@@ -1796,8 +1796,8 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
     int exec_argc = 0;
     if (!elf_resolve_with_alias(name, argc, argv, resolved, sizeof(resolved),
                                 exec_argv, &exec_argc)) {
-        kprintf("[ELF] exec resolve executable '%s' failed\n",
-                name ? name : "(null)");
+        kprintf_bg("[ELF] exec resolve executable '%s' failed\n",
+                   name ? name : "(null)");
         return -1;
     }
     argc = exec_argc;
@@ -1926,9 +1926,9 @@ i64 elf_exec_resolved_argv_envp(const char *name, int argc,
 
     static u32 elf_exec_logs = 0;
     if (__atomic_fetch_add(&elf_exec_logs, 1, __ATOMIC_RELAXED) < 16) {
-        kprintf_color(0xFF00FF88,
-                      "[ELF] execve '%s' pid=%lu entry=0x%lx rsp=0x%lx argc=%lu\n",
-                      resolved, cur->id, img.entry, img.rsp, img.argc);
+        kprintf_bg_color(0xFF00FF88,
+                         "[ELF] execve '%s' pid=%lu entry=0x%lx rsp=0x%lx argc=%lu\n",
+                         resolved, cur->id, img.entry, img.rsp, img.argc);
     }
     kfree(buf);
     if (img.ldso_entry)

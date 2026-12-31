@@ -521,6 +521,20 @@ fn handle_request(body: string) -> string {
     }
     let op = parts[0];
 
+    if op == "HAS_USABLE_ADMIN" {
+        let prows = parse_passwd_rows();
+        let srows = parse_shadow_rows();
+        for pr in prows {
+            if pr["admin"] != "1" { continue; }
+            for sr in srows {
+                if sr["name"] == pr["name"] && sr["hash"] != "!" && sr["hash"] != "" && sr["salt"] != "-" {
+                    return "OK|1";
+                }
+            }
+        }
+        return "OK|0";
+    }
+
     if op == "VERIFY" && parts.len() >= 3 {
         let user = parts[1];
         let pass = parts[2];

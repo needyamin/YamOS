@@ -106,7 +106,40 @@ static void draw_option(u32 *pixels, u32 pitch, u32 width, u32 height,
     draw_text(pixels, pitch, x + 52, y + 27, subtitle, C_MUTED, panel);
 }
 
-static void draw(void) {
+static void draw_options_and_hint(u32 *pixels, u32 pitch, u32 width, u32 height,
+                                  int panel_x, int panel_y, int selected, int secs_left,
+                                  bool countdown_active) {
+    draw_option(pixels, pitch, width, height, panel_x, panel_y,
+                "1", "YamOS", "Normal startup", selected == 0);
+    draw_option(pixels, pitch, width, height, panel_x, panel_y + 58,
+                "2", "Safe Mode", "Minimal drivers and services", selected == 1);
+    draw_option(pixels, pitch, width, height, panel_x, panel_y + 116,
+                "3", "Restart", "Reboot this machine", selected == 2);
+    draw_option(pixels, pitch, width, height, panel_x, panel_y + 174,
+                "4", "Install YamOS", "Interactive disk & system installer", selected == 3);
+
+    /* Clear footer band before drawing updated countdown text */
+    fill_rect(pixels, pitch, width, height, 0, panel_y + 236, (int)width, 24, C_BG_BOTTOM);
+    if (countdown_active) {
+        char hint[96];
+        int p = 0;
+        const char *pre = "Up/Down + Enter, or 1-4 (I=Install). Auto-start in ";
+        while (pre[p]) { hint[p] = pre[p]; p++; }
+        if (secs_left >= 10) {
+            hint[p++] = (char)('0' + (secs_left / 10));
+        }
+        hint[p++] = (char)('0' + (secs_left % 10));
+        hint[p++] = 's';
+        hint[p++] = '.';
+        hint[p] = '\0';
+        draw_text_center(pixels, pitch, width, panel_y + 240, hint, C_DIM, C_BG_BOTTOM);
+    } else {
+        draw_text_center(pixels, pitch, width, panel_y + 240,
+                         "Use Up/Down + Enter, or 1-4 (I=Install).", C_DIM, C_BG_BOTTOM);
+    }
+}
+
+static void draw(int selected, int secs_left, bool countdown_active) {
     u32 *pixels = fb_get_pixels();
     u32 width = fb_get_width();
     u32 height = fb_get_height();
@@ -132,17 +165,36 @@ static void draw(void) {
 
     int panel_x = cx - 210;
     int panel_y = top + 142;
-    draw_option(pixels, pitch, width, height, panel_x, panel_y,
-                "1", "YamOS", "Normal startup", true);
-    draw_option(pixels, pitch, width, height, panel_x, panel_y + 58,
-                "2", "Safe Mode", "Minimal drivers and services", false);
-    draw_option(pixels, pitch, width, height, panel_x, panel_y + 116,
-                "3", "Restart", "Reboot this machine", false);
-    draw_option(pixels, pitch, width, height, panel_x, panel_y + 174,
-                "4", "Install YamOS", "Interactive disk & system installer", false);
+    draw_options_and_hint(pixels, pitch, width, height, panel_x, panel_y, selected, secs_left, countdown_active);
+}
 
-    draw_text_center(pixels, pitch, width, panel_y + 240,
-                     "Press Enter for YamOS, or 4/I to install. Auto-starts in 5s.", C_DIM, C_BG_BOTTOM);
+static yamboot_choice_t yamboot_choice_for(int selected) {
+    fb_enable_text(true);
+    if (selected == 1) { g_yamboot_safe = 1; return YAMBOOT_SAFE; }
+    if (selected == 2) { return YAMBOOT_REBOOT; }
+    if (selected == 3) { g_yamboot_installer = 1; return YAMBOOT_INSTALLER; }
+    return YAMBOOT_NORMAL;
+}
+
+/* Wait ~10ms using PIT channel 2 one-shot gate, returning immediately with
+ * a keyboard scancode if one arrives so input feels instant on KVM and TCG. */
+static int yamboot_wait_10ms_or_key(void) {
+    u8 v = (inb(0x61) & 0xFDu) | 0x01u;
+    outb(0x61, v);
+    outb(0x43, 0xB2);                 /* ch2, lobyte/hibyte, mode 0 */
+    outb(0x42, 11932u & 0xFFu);       /* ~10 ms at 1193182 Hz */
+    outb(0x42, (11932u >> 8) & 0xFFu);
+    v = inb(0x61) & 0xFEu;
+    outb(0x61, v);
+    outb(0x61, v | 0x01u);
+
+    for (u32 guard = 0; guard < 200000u; guard++) {
+        int sc = kbd_poll();
+        if (sc >= 0) return sc;
+        if (inb(0x61) & 0x20u) return -1;
+        __asm__ volatile ("pause");
+    }
+    return -1;
 }
 
 yamboot_choice_t yamboot_show(void) {
@@ -151,36 +203,72 @@ yamboot_choice_t yamboot_show(void) {
         if (st == 0xFF || !(st & 0x01)) break;
         (void)inb(0x60);
     }
-    draw();
 
-    for (int tick = 50; tick > 0; tick--) {
-        int sc = kbd_poll();
-        if (sc >= 0 && !(sc & 0x80)) {
+    u32 *pixels = fb_get_pixels();
+    u32 width = fb_get_width();
+    u32 height = fb_get_height();
+    u32 pitch = fb_get_pitch();
+    if (!pixels || width == 0 || height == 0) {
+        fb_enable_text(true);
+        return YAMBOOT_NORMAL;
+    }
+
+    int cx = (int)width / 2;
+    int top = (int)height / 2 - 235;
+    if (top < 24) top = 24;
+    int panel_x = cx - 210;
+    int panel_y = top + 142;
+
+    int selected = 0;
+    int remaining_10ms = 500;   /* 5 seconds exact on KVM & TCG */
+    int last_secs = 5;
+    bool countdown_active = true;
+    bool ext = false;
+
+    draw(selected, last_secs, countdown_active);
+
+    while (!countdown_active || remaining_10ms > 0) {
+        int sc = yamboot_wait_10ms_or_key();
+        if (sc >= 0) {
+            if (sc == 0xE0) {
+                ext = true;
+                continue;
+            }
+            if (sc & 0x80) {
+                ext = false;
+                continue;
+            }
+            if (ext) {
+                ext = false;
+                if (sc == 0x48) { /* Up Arrow */
+                    selected = (selected + 3) % 4;
+                    countdown_active = false;
+                    draw_options_and_hint(pixels, pitch, width, height, panel_x, panel_y, selected, 0, false);
+                } else if (sc == 0x50) { /* Down Arrow */
+                    selected = (selected + 1) % 4;
+                    countdown_active = false;
+                    draw_options_and_hint(pixels, pitch, width, height, panel_x, panel_y, selected, 0, false);
+                }
+                continue;
+            }
             switch (sc) {
-                case 0x02:
-                case 0x1C:
-                    fb_enable_text(true);
-                    return YAMBOOT_NORMAL;
-                case 0x03:
-                    g_yamboot_safe = 1;
-                    fb_enable_text(true);
-                    return YAMBOOT_SAFE;
-                case 0x04:
-                    fb_enable_text(true);
-                    return YAMBOOT_REBOOT;
-                case 0x05:
-                case 0x17:
-                    g_yamboot_installer = 1;
-                    fb_enable_text(true);
-                    return YAMBOOT_INSTALLER;
+                case 0x02: return yamboot_choice_for(0); /* '1' */
+                case 0x03: return yamboot_choice_for(1); /* '2' */
+                case 0x04: return yamboot_choice_for(2); /* '3' */
+                case 0x05:                               /* '4' */
+                case 0x17: return yamboot_choice_for(3); /* 'I' */
+                case 0x1C: return yamboot_choice_for(selected); /* Enter */
             }
         }
-
-        for (volatile int d = 0; d < 100000; d++) {
-            __asm__ volatile ("outb %%al, $0x80" : : "a"(0));
+        if (countdown_active) {
+            remaining_10ms--;
+            int secs = (remaining_10ms + 99) / 100;
+            if (secs != last_secs && secs > 0) {
+                last_secs = secs;
+                draw_options_and_hint(pixels, pitch, width, height, panel_x, panel_y, selected, secs, true);
+            }
         }
     }
 
-    fb_enable_text(true);
-    return YAMBOOT_NORMAL;
+    return yamboot_choice_for(selected);
 }

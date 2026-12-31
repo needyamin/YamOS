@@ -303,6 +303,36 @@ void kprintf(const char *fmt, ...) {
     kprintf_emit(buf, g_kprintf_color);
 }
 
+static void kprintf_emit_bg(const char *buf) {
+    u64 f = spin_lock_irqsave(&g_kprintf_lock);
+    serial_write(buf);
+    rc_sink_write(buf);
+    kdebug_push_raw(buf);
+    klog_append(buf);
+    spin_unlock_irqrestore(&g_kprintf_lock, f);
+}
+
+void kprintf_bg(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    kvsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    kprintf_emit_bg(buf);
+}
+
+void kprintf_bg_color(u32 color, const char *fmt, ...) {
+    (void)color;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    kvsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+
+    kprintf_emit_bg(buf);
+}
+
 void kprintf_color(u32 color, const char *fmt, ...) {
     char buf[512];
     va_list ap;

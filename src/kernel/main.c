@@ -544,9 +544,10 @@ void kernel_main(void) {
     tsc_calibrate();
     KTRACE("INIT", "Clock OK");
     
-    /* Route legacy ISA IRQs to BSP (LAPIC 0) */
-    ioapic_set_isa_irq(1, 33, 0);  /* Keyboard -> Vector 33 (GSI per MADT override) */
-    ioapic_set_isa_irq(12, 44, 0); /* PS/2 Mouse -> Vector 44 */
+    /* Route legacy ISA IRQs to BSP LAPIC ID */
+    u8 bsp_lapic = (u8)(lapic_id_value() & 0xFFu);
+    ioapic_set_isa_irq(1, 33, bsp_lapic);  /* Keyboard -> Vector 33 (GSI per MADT override) */
+    ioapic_set_isa_irq(12, 44, bsp_lapic); /* PS/2 Mouse -> Vector 44 (drain ISR) */
     
     percpu_init(0, 0);
     KTRACE("INIT", "PerCPU OK");

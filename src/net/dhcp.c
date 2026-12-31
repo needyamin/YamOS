@@ -3,6 +3,8 @@
  * Sends DISCOVER → receives OFFER → sends REQUEST → receives ACK.
  * ============================================================================ */
 #include "net.h"
+#include "../drivers/timer/pit.h"
+#include "../sched/wait.h"
 #include "../lib/kprintf.h"
 #include "../lib/string.h"
 #include "../mem/heap.h"
@@ -188,11 +190,33 @@ void dhcp_start(void) {
     g_dhcp_done = false;
     g_dhcp_request_sent = false;
     kprintf_color(0xFF00DDFF, "[DHCP] Sending DISCOVER...\n");
+    u64 start_ms = pit_uptime_ms();
+    u64 last_tx_ms = start_ms;
+    int discovers = 1;
+    int requests = 0;
     dhcp_send(DHCP_DISCOVER, 0, 0);
-    /* Wait up to 5 seconds */
-    for (int i = 0; i < 5000000 && !g_dhcp_done; i++) {
-        if ((i % 1000) == 0) net_poll();
-        net_coop_yield((u32)i);
+    /* Wait up to 8.5s with real-time retransmits (handles slow KVM/Proxmox
+     * bridges and STP forward delays while returning immediately on slirp). */
+    while (!g_dhcp_done) {
+        net_poll();
+        if (g_dhcp_done) break;
+        u64 elapsed = pit_uptime_ms() - start_ms;
+        if (elapsed >= 8500ULL) break;
+        u64 since_tx = pit_uptime_ms() - last_tx_ms;
+        if (!g_dhcp_request_sent) {
+            if ((discovers == 1 && elapsed >= 1500ULL) ||
+                (discovers == 2 && elapsed >= 3500ULL) ||
+                (discovers == 3 && elapsed >= 6000ULL)) {
+                discovers++;
+                last_tx_ms = pit_uptime_ms();
+                dhcp_send(DHCP_DISCOVER, 0, 0);
+            }
+        } else if (requests < 3 && since_tx >= 2000ULL) {
+            requests++;
+            last_tx_ms = pit_uptime_ms();
+            dhcp_send(DHCP_REQUEST, g_dhcp_offered, g_dhcp_server);
+        }
+        task_sleep_ms(10);
     }
     if (!g_dhcp_done)
         kprintf_color(0xFFFF8800, "[DHCP] Timeout — no server responded\n");

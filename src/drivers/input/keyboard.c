@@ -57,12 +57,7 @@ static void kbd_push(char c) {
     }
 }
 
-/* Interrupt handler (IRQ 1 mapped to vector 33) */
-static void keyboard_isr(interrupt_frame_t *frame) {
-    (void)frame;
-    
-    u8 scancode = inb(PS2_DATA_PORT);
-
+static void keyboard_process_scancode(u8 scancode) {
     if (scancode == 0xE0) {
         expecting_extended = true;
         return;
@@ -135,6 +130,32 @@ static void keyboard_isr(interrupt_frame_t *frame) {
     }
 }
 
+/* Drain any unread PS/2 AUX (mouse) bytes on IRQ12 so moving the mouse in
+ * Proxmox noVNC can never fill the 8042 buffer and starve keyboard IRQ1. */
+static void ps2_aux_drain_isr(interrupt_frame_t *frame) {
+    (void)frame;
+    for (int i = 0; i < 8; i++) {
+        u8 st = inb(PS2_CMD_PORT);
+        if (st == 0xFF || !(st & 0x01)) break;
+        u8 sc = inb(PS2_DATA_PORT);
+        if (!(st & 0x20)) {
+            keyboard_process_scancode(sc);
+        }
+    }
+}
+
+/* Interrupt handler (IRQ 1 mapped to vector 33) */
+static void keyboard_isr(interrupt_frame_t *frame) {
+    (void)frame;
+    for (int i = 0; i < 8; i++) {
+        u8 st = inb(PS2_CMD_PORT);
+        if (st == 0xFF || !(st & 0x01)) break;
+        u8 scancode = inb(PS2_DATA_PORT);
+        if (st & 0x20) continue; /* Discard AUX mouse byte */
+        keyboard_process_scancode(scancode);
+    }
+}
+
 /* Wait for PS/2 controller input buffer to be clear */
 static void ps2_wait_write(void) {
     int timeout = 10000;
@@ -179,28 +200,40 @@ void keyboard_init(void) {
     ps2_wait_read();
     u8 config = inb(PS2_DATA_PORT);
 
-    /* Enable IRQ1 (bit 0), keep IRQ12 (bit 1), enable clocks, KEEP translation */
-    config |= 0x01;         /* Enable IRQ1 for keyboard */
-    config |= 0x02;         /* Enable IRQ12 for mouse */
-    config &= ~(1 << 4);    /* Enable clock for port 1 */
-    config &= ~(1 << 5);    /* Enable clock for port 2 */
-    config |= (1 << 6);     /* ENABLE translation (Set 2→Set 1) — our tables are Set 1! */
+    /* Enable IRQ1 (bit 0), DISABLE IRQ12 (bit 1) + port 2 clock so unread
+     * PS/2 mouse packets in Proxmox noVNC cannot clog the 8042 buffer; keep
+     * Set 2->Set 1 translation enabled. */
+    config |= 0x01u;         /* Enable IRQ1 for keyboard */
+    config &= ~0x02u;        /* Disable IRQ12 (no PS/2 mouse driver) */
+    config &= ~(1u << 4);    /* Enable clock for port 1 */
+    config |= (1u << 5);     /* Disable clock for port 2 */
+    config |= (1u << 6);     /* ENABLE translation (Set 2->Set 1) */
 
     ps2_wait_write();
     outb(PS2_CMD_PORT, 0x60);  /* Write config command */
     ps2_wait_write();
     outb(PS2_DATA_PORT, config);
 
-    /* Re-enable port 1 (keyboard) */
+    /* Re-enable port 1 (keyboard) only; keep port 2 (mouse) disabled. */
     ps2_wait_write();
     outb(PS2_CMD_PORT, 0xAE);
 
-    /* Re-enable port 2 (mouse) */
+    /* Enable Scanning (0xF4) for KVM/OVMF PS/2 keyboards and drain ACK. */
     ps2_wait_write();
-    outb(PS2_CMD_PORT, 0xA8);
+    outb(PS2_DATA_PORT, 0xF4);
+    for (int i = 0; i < 16; i++) {
+        u8 st = inb(PS2_CMD_PORT);
+        if (st == 0xFF) break;
+        if (st & 0x01) {
+            u8 b = inb(PS2_DATA_PORT);
+            if (b == 0xFA || b == 0xFE) break;
+        }
+        io_wait();
+    }
 
-    /* Register ISR for IRQ 1 (vector 33) */
+    /* Register ISR for IRQ 1 (vector 33) and AUX drain ISR for IRQ 12 (vector 44) */
     idt_register_handler(33, keyboard_isr);
+    idt_register_handler(44, ps2_aux_drain_isr);
     __atomic_store_n(&g_kbd_irq_active, true, __ATOMIC_RELEASE);
 
     /* Report what is actually true, which is now checkable: main() routed
@@ -219,6 +252,21 @@ void keyboard_init(void) {
 }
 
 bool keyboard_has_key(void) {
+    if (kbd_head == kbd_tail) {
+        /* Bounded non-blocking fallback poll in case a hypervisor misses an
+         * edge-triggered IRQ1 while AUX bytes are present or during high load. */
+        u64 rflags;
+        __asm__ volatile ("pushfq; pop %0; cli" : "=r"(rflags) :: "memory");
+        for (int i = 0; i < 4; i++) {
+            u8 st = inb(PS2_CMD_PORT);
+            if (st == 0xFF || !(st & 0x01)) break;
+            u8 sc = inb(PS2_DATA_PORT);
+            if (st & 0x20) continue;
+            keyboard_process_scancode(sc);
+            if (kbd_head != kbd_tail) break;
+        }
+        if (rflags & (1ULL << 9)) __asm__ volatile ("sti" ::: "memory");
+    }
     return kbd_head != kbd_tail;
 }
 

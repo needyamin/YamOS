@@ -173,7 +173,7 @@ static i64 sys_exit(u64 code) {
     task_t *t = this_cpu()->current;
     static u32 exit_log_cnt = 0;
     if (__atomic_fetch_add(&exit_log_cnt, 1, __ATOMIC_RELAXED) < 24) {
-        kprintf_color(0xFFFF8833, "[SYS] task '%s' exit(%lu)\n", t->name, code);
+        kprintf_bg_color(0xFFFF8833, "[SYS] task '%s' exit(%lu)\n", t->name, code);
     }
     sched_exit_current((i32)code);
     for (;;) {
@@ -4743,8 +4743,8 @@ static i64 sys_thread_create(u64 entry, u64 stack_top, u64 arg, u64 tls_base) {
     if (!t) return -1;
     static u32 thr_create_log_cnt = 0;
     if (__atomic_fetch_add(&thr_create_log_cnt, 1, __ATOMIC_RELAXED) < 24) {
-        kprintf_color(0xFF88FFAA, "[THREAD] created tid=%lu entry=%lx tls=%lx\n",
-                      t->id, entry, tls_base);
+        kprintf_bg_color(0xFF88FFAA, "[THREAD] created tid=%lu entry=%lx tls=%lx\n",
+                         t->id, entry, tls_base);
     }
     return (i64)t->id;
 }

@@ -14,6 +14,12 @@ void kprintf(const char *fmt, ...);
 /* Printf with color (framebuffer only, serial gets plain text) */
 void kprintf_color(u32 color, const char *fmt, ...);
 
+/* Background diagnostic printf: writes to serial, debug ring, and dmesg log
+ * buffer, but omits the interactive framebuffer TTY so runtime traces never
+ * clutter the user console. */
+void kprintf_bg(const char *fmt, ...);
+void kprintf_bg_color(u32 color, const char *fmt, ...);
+
 /* Emit an already-formatted NUL-terminated string atomically under the
  * console lock without the 512-byte kprintf formatting buffer cap. */
 void kputs_color_atomic(u32 color, const char *s);

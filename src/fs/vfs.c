@@ -3701,7 +3701,18 @@ isize sys_write(int fd, const void *buf, usize count) {
                 if (smap) __asm__ volatile("stac" ::: "memory");
                 for (usize i = 0; i < chunk; i++) kbuf[i] = ubuf[done + i];
                 if (smap) __asm__ volatile("clac" ::: "memory");
-                fb_puts_user(kbuf, chunk);
+                bool fb_ok = false;
+                {
+                    task_t *ct = sched_current();
+                    for (int d = 0; ct && d < 8; d++, ct = ct->parent) {
+                        if (strcmp(ct->name, "yaminstall") == 0 ||
+                            strcmp(ct->name, "shell") == 0) {
+                            fb_ok = true;
+                            break;
+                        }
+                    }
+                }
+                if (fb_ok) fb_puts_user(kbuf, chunk);
                 serial_write_raw_n(kbuf, chunk);
                 done += chunk;
             }
