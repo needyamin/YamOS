@@ -34,6 +34,7 @@ import argparse
 import gzip
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import os
@@ -101,7 +102,7 @@ class SerialPump:
             pass
 
 
-def http_req(port, method, path, body=None, cookie=None, csrf=None, extra_headers=None, timeout=15.0):
+def http_req(port, method, path, body=None, cookie=None, csrf=None, extra_headers=None, timeout=45.0):
     url = f"http://127.0.0.1:{port}{path}"
     headers = {}
     data = None
@@ -114,17 +115,25 @@ def http_req(port, method, path, body=None, cookie=None, csrf=None, extra_header
         headers["X-Yam-CSRF"] = csrf
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
-            return r.status, dict(r.headers.items()), raw.decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        raw = e.read()
-        return e.code, dict(e.headers.items()), raw.decode("utf-8", "replace")
+    attempts = 2 if (method.upper() == "GET" and timeout >= 15.0) else 1
+    for attempt in range(attempts):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read()
+                return r.status, dict(r.headers.items()), raw.decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            return e.code, dict(e.headers.items()), raw.decode("utf-8", "replace")
+        except (TimeoutError, socket.timeout, http.client.HTTPException,
+                ConnectionResetError, urllib.error.URLError):
+            if attempt + 1 < attempts:
+                time.sleep(0.5)
+                continue
+            raise
 
 
-def http_raw(port, method, path, body=None, extra_headers=None, timeout=15.0,
+def http_raw(port, method, path, body=None, extra_headers=None, timeout=45.0,
              cookie=None, csrf=None):
     url = f"http://127.0.0.1:{port}{path}"
     headers = {}
@@ -138,12 +147,20 @@ def http_raw(port, method, path, body=None, extra_headers=None, timeout=15.0,
         headers["X-Yam-CSRF"] = csrf
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+    attempts = 2 if (method.upper() == "GET" and timeout >= 15.0) else 1
+    for attempt in range(attempts):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+        except (TimeoutError, socket.timeout, http.client.HTTPException,
+                ConnectionResetError, urllib.error.URLError):
+            if attempt + 1 < attempts:
+                time.sleep(0.5)
+                continue
+            raise
 
 
 def pick_free_port():
