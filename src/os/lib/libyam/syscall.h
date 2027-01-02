@@ -179,6 +179,9 @@
 #define SYS_SPLICE            176
 #define SYS_MAX               177
 
+#define YAM_SPLICE_F_NONBLOCK       0x02u
+#define YAM_SPLICE_F_PROPAGATE_FIN  0x10u
+
 #ifndef YAM_PHASE0_ABI_DEFINED
 #define YAM_PHASE0_ABI_DEFINED
 #define YAM_CLOCK_SET_STEP         0u
@@ -1184,6 +1187,7 @@ typedef struct {
 #define YAM_SECCOMP_PROFILE_TUNNEL     8u
 #define YAM_SECCOMP_PROFILE_ORCHESTRATOR 9u
 #define YAM_SECCOMP_PROFILE_NTPD         10u
+#define YAM_SECCOMP_PROFILE_MAILPROXY    11u
 
 typedef struct {
     u32 nr;

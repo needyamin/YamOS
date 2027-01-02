@@ -87,12 +87,46 @@ extern fn yam_pal_crypto_hmac_sha1(key_hex: string, msg_hex: string) -> string;
 // Socket Passing, HugePage SHM, Raw TCP/Epoll, TLS 1.3 ALPN/SNI & ACMEv2
 extern fn yam_pal_tcp_listen_fd(ip_str: string, port: int, reuseport: int) -> int;
 extern fn yam_pal_tcp_accept_fd(listen_fd: int) -> int;
+extern fn yam_pal_tcp_peer_ip_fd(fd: int) -> string;
 extern fn yam_pal_tcp_connect_fd(ip_str: string, port: int) -> int;
 extern fn yam_pal_fd_set_nonblock(fd: int, nb: int) -> int;
 extern fn yam_pal_fd_read_str(fd: int, max_bytes: int) -> string;
 extern fn yam_pal_fd_read_hex(fd: int, max_bytes: int) -> string;
 extern fn yam_pal_fd_write_str(fd: int, s: string) -> int;
 extern fn yam_pal_fd_write_hex(fd: int, hex: string) -> int;
+// Binary fd I/O & PAL buffer handles (no hex encode/decode on hot paths)
+extern fn yam_pal_buf_alloc(nbytes: int) -> ptr;
+extern fn yam_pal_buf_free(p: ptr) -> int;
+extern fn yam_pal_buf_size(p: ptr) -> int;
+extern fn yam_pal_buf_set_size(p: ptr, len: int) -> int;
+extern fn yam_pal_buf_shift(p: ptr, off: int) -> int;
+extern fn yam_pal_buf_find_crlfcrlf(p: ptr, off: int) -> int;
+extern fn yam_pal_buf_byte(p: ptr, idx: int) -> int;
+extern fn yam_pal_buf_read_str(p: ptr, off: int, nbytes: int) -> string;
+extern fn yam_pal_buf_read_hex(p: ptr, off: int, nbytes: int) -> string;
+extern fn yam_pal_fd_read_bin(fd: int, p: ptr, max_bytes: int) -> int;
+extern fn yam_pal_fd_write_bin(fd: int, p: ptr, off: int, len: int) -> int;
+extern fn yam_pal_fd_write_bin_nb(fd: int, p: ptr, off: int, len: int) -> int;
+extern fn yam_pal_sched_yield() -> int;
+extern fn yam_pal_tls_read_bin2(ssl_id: int, p: ptr, max_bytes: int) -> int;
+extern fn yam_pal_gzip_bin(input: string) -> ptr;
+extern fn yam_pal_gzip_buf(src_buf: ptr, len: int) -> ptr;
+extern fn yam_pal_deflate_bin(input: string) -> ptr;
+extern fn yam_pal_buf_append_str(p: ptr, s: string) -> int;
+extern fn yam_pal_buf_append_u8(p: ptr, b: int) -> int;
+extern fn yam_pal_file_stat_csv(path: string) -> string;
+extern fn yam_pal_path_confined(doc_root: string, rel_path: string) -> string;
+extern fn yam_pal_file_open_ro(path: string) -> int;
+extern fn yam_pal_fd_pread_buf(fd: int, p: ptr, offset: int, max_bytes: int) -> int;
+extern fn yam_pal_h2_write_frame(ssl_id: int, fd: int, ftype: int, flags: int, sid: int, pay_buf: ptr, pay_off: int, pay_len: int) -> int;
+extern fn yam_pal_h2_write_str_frame(ssl_id: int, fd: int, ftype: int, flags: int, sid: int, data: string, data_len: int) -> int;
+extern fn yam_pal_h2_parse_hdrs(rx_buf: ptr, pay_off: int, pay_len: int, max_dyn_bytes: int) -> string;
+extern fn yam_pal_h2_build_resp_hdrs(status: int, ctype: string, extra_hdrs_nl: string) -> ptr;
+extern fn yam_pal_tls_srv_set_policy(ctx_id: int, policy: string) -> int;
+extern fn yam_pal_tls_cert_info_json(cert_path: string) -> string;
+extern fn yam_pal_tls_hsm_bind_uri(uri: string) -> string;
+extern fn yam_pal_wasm_run_file(wasm_path: string, arg: int, fuel: int, mem_pages: int, caps: int) -> int;
+extern fn yam_pal_fcgi_request(method: string, path: string, body: string) -> ptr;
 extern fn yam_pal_fd_close(fd: int) -> int;
 extern fn yam_pal_epoll_create() -> int;
 extern fn yam_pal_epoll_ctl(epfd: int, op: int, fd: int, events: int) -> int;
@@ -115,6 +149,7 @@ extern fn yam_pal_exec_file(path: string, arg1: string, arg2: string) -> int;
 extern fn yam_pal_gzip_hex(input: string) -> string;
 extern fn yam_pal_tls_srv_init(cert_path: string, key_path: string, alpn_csv: string) -> int;
 extern fn yam_pal_tls_srv_reload_cert(ctx_id: int, sni_host: string, cert_path: string, key_path: string) -> int;
+extern fn yam_pal_tls_srv_remove_sni(ctx_id: int, sni_host: string) -> int;
 extern fn yam_pal_tls_srv_set_acme_alpn(ctx_id: int, domain: string, key_auth: string) -> int;
 extern fn yam_pal_tls_srv_set_ocsp(ctx_id: int, ocsp_hex: string) -> int;
 extern fn yam_pal_tls_srv_get_ocsp(ctx_id: int) -> string;
@@ -293,6 +328,7 @@ public fn yamos_tcp_listen(ip_str: string, port: int, reuseport: int = 1) -> int
     return yam_pal_tcp_listen_fd(ip_str, port, reuseport);
 }
 public fn yamos_tcp_accept(listen_fd: int) -> int { return yam_pal_tcp_accept_fd(listen_fd); }
+public fn yamos_tcp_peer_ip(fd: int) -> string { return yam_pal_tcp_peer_ip_fd(fd); }
 public fn yamos_tcp_connect(ip_str: string, port: int) -> int { return yam_pal_tcp_connect_fd(ip_str, port); }
 public fn yamos_fd_set_nonblock(fd: int, nb: int = 1) -> int { return yam_pal_fd_set_nonblock(fd, nb); }
 public fn yamos_fd_read_str(fd: int, max_bytes: int = 8192) -> string { return yam_pal_fd_read_str(fd, max_bytes); }
@@ -300,6 +336,39 @@ public fn yamos_fd_read_hex(fd: int, max_bytes: int = 8192) -> string { return y
 public fn yamos_fd_write_str(fd: int, s: string) -> int { return yam_pal_fd_write_str(fd, s); }
 public fn yamos_fd_write_hex(fd: int, hex: string) -> int { return yam_pal_fd_write_hex(fd, hex); }
 public fn yamos_fd_close(fd: int) -> int { return yam_pal_fd_close(fd); }
+// Binary fd I/O & PAL buffer handles (no hex encode/decode on hot paths)
+public fn yamos_buf_alloc(nbytes: int) -> ptr { return yam_pal_buf_alloc(nbytes); }
+public fn yamos_buf_free(p: ptr) -> int { return yam_pal_buf_free(p); }
+public fn yamos_buf_size(p: ptr) -> int { return yam_pal_buf_size(p); }
+public fn yamos_buf_set_size(p: ptr, len: int) -> int { return yam_pal_buf_set_size(p, len); }
+public fn yamos_buf_shift(p: ptr, off: int) -> int { return yam_pal_buf_shift(p, off); }
+public fn yamos_buf_find_crlfcrlf(p: ptr, off: int) -> int { return yam_pal_buf_find_crlfcrlf(p, off); }
+public fn yamos_buf_byte(p: ptr, idx: int) -> int { return yam_pal_buf_byte(p, idx); }
+public fn yamos_buf_read_str(p: ptr, off: int, nbytes: int) -> string { return yam_pal_buf_read_str(p, off, nbytes); }
+public fn yamos_buf_read_hex(p: ptr, off: int, nbytes: int) -> string { return yam_pal_buf_read_hex(p, off, nbytes); }
+public fn yamos_fd_read_bin(fd: int, p: ptr, max_bytes: int) -> int { return yam_pal_fd_read_bin(fd, p, max_bytes); }
+public fn yamos_fd_write_bin(fd: int, p: ptr, off: int, len: int) -> int { return yam_pal_fd_write_bin(fd, p, off, len); }
+public fn yamos_fd_write_bin_nb(fd: int, p: ptr, off: int, len: int) -> int { return yam_pal_fd_write_bin_nb(fd, p, off, len); }
+public fn yamos_sched_yield() -> int { return 0; }
+public fn yamos_tls_read_bin2(ssl_id: int, p: ptr, max_bytes: int) -> int { return yam_pal_tls_read_bin2(ssl_id, p, max_bytes); }
+public fn yamos_gzip_bin(input: string) -> ptr { return yam_pal_gzip_bin(input); }
+public fn yamos_gzip_buf(src_buf: ptr, len: int) -> ptr { return yam_pal_gzip_buf(src_buf, len); }
+public fn yamos_deflate_bin(input: string) -> ptr { return yam_pal_deflate_bin(input); }
+public fn yamos_buf_append_str(p: ptr, s: string) -> int { return yam_pal_buf_append_str(p, s); }
+public fn yamos_buf_append_u8(p: ptr, b: int) -> int { return yam_pal_buf_append_u8(p, b); }
+public fn yamos_file_stat_csv(path: string) -> string { return yam_pal_file_stat_csv(path); }
+public fn yamos_path_confined(doc_root: string, rel_path: string) -> string { return yam_pal_path_confined(doc_root, rel_path); }
+public fn yamos_file_open_ro(path: string) -> int { return yam_pal_file_open_ro(path); }
+public fn yamos_fd_pread_buf(fd: int, p: ptr, offset: int, max_bytes: int) -> int { return yam_pal_fd_pread_buf(fd, p, offset, max_bytes); }
+public fn yamos_h2_write_frame(ssl_id: int, fd: int, ftype: int, flags: int, sid: int, pay_buf: ptr, pay_off: int, pay_len: int) -> int { return yam_pal_h2_write_frame(ssl_id, fd, ftype, flags, sid, pay_buf, pay_off, pay_len); }
+public fn yamos_h2_write_str_frame(ssl_id: int, fd: int, ftype: int, flags: int, sid: int, data: string, data_len: int) -> int { return yam_pal_h2_write_str_frame(ssl_id, fd, ftype, flags, sid, data, data_len); }
+public fn yamos_h2_parse_hdrs(rx_buf: ptr, pay_off: int, pay_len: int, max_dyn_bytes: int = 4096) -> string { return yam_pal_h2_parse_hdrs(rx_buf, pay_off, pay_len, max_dyn_bytes); }
+public fn yamos_h2_build_resp_hdrs(status: int, ctype: string, extra_hdrs_nl: string = "") -> ptr { return yam_pal_h2_build_resp_hdrs(status, ctype, extra_hdrs_nl); }
+public fn yamos_tls_srv_set_policy(ctx_id: int, policy: string) -> int { return yam_pal_tls_srv_set_policy(ctx_id, policy); }
+public fn yamos_tls_cert_info_json(cert_path: string) -> string { return yam_pal_tls_cert_info_json(cert_path); }
+public fn yamos_tls_hsm_bind_uri(uri: string) -> string { return yam_pal_tls_hsm_bind_uri(uri); }
+public fn yamos_wasm_run_file(wasm_path: string, arg: int, fuel: int = 10000, mem_pages: int = 1, caps: int = 0) -> int { return yam_pal_wasm_run_file(wasm_path, arg, fuel, mem_pages, caps); }
+public fn yamos_fcgi_request(method: string, path: string, body: string) -> ptr { return yam_pal_fcgi_request(method, path, body); }
 public fn yamos_epoll_create() -> int { return yam_pal_epoll_create(); }
 public fn yamos_epoll_ctl(epfd: int, op: int, fd: int, events: int) -> int { return yam_pal_epoll_ctl(epfd, op, fd, events); }
 public fn yamos_epoll_wait_csv(epfd: int, timeout_ms: int = 10) -> string { return yam_pal_epoll_wait_csv(epfd, timeout_ms); }
@@ -335,6 +404,9 @@ public fn yamos_tls_srv_init(cert_path: string = "/etc/yamos/server.crt", key_pa
 }
 public fn yamos_tls_srv_reload_cert(ctx_id: int, sni_host: string, cert_path: string, key_path: string) -> int {
     return yam_pal_tls_srv_reload_cert(ctx_id, sni_host, cert_path, key_path);
+}
+public fn yamos_tls_srv_remove_sni(ctx_id: int, sni_host: string) -> int {
+    return yam_pal_tls_srv_remove_sni(ctx_id, sni_host);
 }
 public fn yamos_tls_srv_set_acme_alpn(ctx_id: int, domain: string, key_auth: string) -> int {
     return yam_pal_tls_srv_set_acme_alpn(ctx_id, domain, key_auth);
@@ -540,4 +612,340 @@ public fn yamos_edit_last_error() -> string {
 
 public fn yamos_tpm_unseal(blob: ptr, blob_len: int, out_secret: ptr, out_cap: int) -> int {
     return yam_pal_tpm_unseal(blob, blob_len, out_secret, out_cap);
+}
+
+extern fn yam_pal_tcp_connect_timeout_fd(ip_str: string, port: int, timeout_ms: int) -> int;
+extern fn yam_pal_tcp_connect_nb_fd(ip_str: string, port: int) -> int;
+extern fn yam_pal_tls_cli_connect_ex(ip_str: string, port: int, sni: string, ca_path: string, client_cert_path: string, client_key_path: string, alpn_csv: string, resume_key: string, timeout_ms: int) -> int;
+extern fn yam_pal_tls_cli_resumed(ssl_id: int) -> int;
+extern fn yam_pal_tls_fd(ssl_id: int) -> int;
+extern fn yam_pal_h2_build_req_hdrs(method: string, scheme: string, authority: string, path: string, extra_hdrs_nl: string) -> ptr;
+extern fn yam_pal_rand_hex(nbytes: int) -> string;
+extern fn yam_pal_b64_decode_str(b64: string) -> string;
+extern fn yam_pal_jwt_verify(token: string, alg: string, key_or_path: string, expected_iss: string, expected_aud: string) -> string;
+
+public fn yamos_tcp_connect_timeout(ip_str: string, port: int, timeout_ms: int = 5000) -> int {
+    return yam_pal_tcp_connect_timeout_fd(ip_str, port, timeout_ms);
+}
+public fn yamos_tcp_connect_nb(ip_str: string, port: int) -> int {
+    return yam_pal_tcp_connect_nb_fd(ip_str, port);
+}
+public fn yamos_tls_cli_connect_ex(ip_str: string, port: int, sni: string, ca_path: string, client_cert_path: string, client_key_path: string, alpn_csv: string, resume_key: string, timeout_ms: int = 5000) -> int {
+    return yam_pal_tls_cli_connect_ex(ip_str, port, sni, ca_path, client_cert_path, client_key_path, alpn_csv, resume_key, timeout_ms);
+}
+public fn yamos_tls_cli_resumed(ssl_id: int) -> int {
+    return yam_pal_tls_cli_resumed(ssl_id);
+}
+public fn yamos_tls_fd(ssl_id: int) -> int {
+    return yam_pal_tls_fd(ssl_id);
+}
+public fn yamos_h2_build_req_hdrs(method: string, scheme: string, authority: string, path: string, extra_hdrs_nl: string = "") -> ptr {
+    return yam_pal_h2_build_req_hdrs(method, scheme, authority, path, extra_hdrs_nl);
+}
+public fn yamos_rand_hex(nbytes: int = 8) -> string {
+    return yam_pal_rand_hex(nbytes);
+}
+public fn yamos_b64_decode(b64: string) -> string {
+    return yam_pal_b64_decode_str(b64);
+}
+public fn yamos_jwt_verify(token: string, alg: string, key_or_path: string, expected_iss: string = "", expected_aud: string = "") -> string {
+    return yam_pal_jwt_verify(token, alg, key_or_path, expected_iss, expected_aud);
+}
+
+extern fn yam_pal_lb_mono_us() -> int;
+extern fn yam_pal_lb_shm_init(shm_id: int) -> int;
+extern fn yam_pal_lb_slot_ensure(shm_id: int, addr: string, weight: int, is_backup: int, max_conns: int) -> int;
+extern fn yam_pal_lb_slot_set_admin(shm_id: int, addr: string, flags_set: int, weight: int) -> int;
+extern fn yam_pal_lb_slot_pick_enter(shm_id: int, addr: string, max_conns: int) -> int;
+extern fn yam_pal_lb_slot_finish(shm_id: int, slot_idx: int, ok: int, latency_us: int) -> int;
+extern fn yam_pal_lb_slot_hc_report(shm_id: int, addr: string, ok: int, latency_us: int, rise: int, fall: int) -> int;
+extern fn yam_pal_lb_slot_stat_csv(shm_id: int, addr: string) -> string;
+extern fn yam_pal_lb_shm_json(shm_id: int) -> string;
+extern fn yam_pal_lb_sticky_put(shm_id: int, key: string, addr: string, ttl_s: int) -> int;
+extern fn yam_pal_lb_sticky_get(shm_id: int, key: string) -> string;
+extern fn yam_pal_lb_hmac_hex(secret: string, msg: string) -> string;
+extern fn yam_pal_lb_ketama_pick(key: string, addrs_csv: string, weights_csv: string, slot_hint: int) -> int;
+extern fn yam_pal_lb_udp_probe(ip_str: string, port: int, payload: string, timeout_ms: int) -> int;
+extern fn yam_pal_lb_dns_query(dns_ip: string, dns_port: int, qname: string, qtype_str: string, timeout_ms: int) -> string;
+extern fn yam_pal_lb_vip_set_ready(shm_id: int, ready: int) -> int;
+
+public fn yamos_lb_mono_us() -> int { return yam_pal_lb_mono_us(); }
+public fn yamos_lb_shm_init(shm_id: int) -> int { return yam_pal_lb_shm_init(shm_id); }
+public fn yamos_lb_slot_ensure(shm_id: int, addr: string, weight: int = 1, is_backup: int = 0, max_conns: int = 0) -> int {
+    return yam_pal_lb_slot_ensure(shm_id, addr, weight, is_backup, max_conns);
+}
+public fn yamos_lb_slot_set_admin(shm_id: int, addr: string, flags_set: int, weight: int = 0) -> int {
+    return yam_pal_lb_slot_set_admin(shm_id, addr, flags_set, weight);
+}
+public fn yamos_lb_slot_pick_enter(shm_id: int, addr: string, max_conns: int = 0) -> int {
+    return yam_pal_lb_slot_pick_enter(shm_id, addr, max_conns);
+}
+public fn yamos_lb_slot_finish(shm_id: int, slot_idx: int, ok: int, latency_us: int) -> int {
+    return yam_pal_lb_slot_finish(shm_id, slot_idx, ok, latency_us);
+}
+public fn yamos_lb_slot_hc_report(shm_id: int, addr: string, ok: int, latency_us: int, rise: int = 2, fall: int = 2) -> int {
+    return yam_pal_lb_slot_hc_report(shm_id, addr, ok, latency_us, rise, fall);
+}
+public fn yamos_lb_slot_stat_csv(shm_id: int, addr: string) -> string {
+    return yam_pal_lb_slot_stat_csv(shm_id, addr);
+}
+public fn yamos_lb_shm_json(shm_id: int) -> string {
+    return yam_pal_lb_shm_json(shm_id);
+}
+public fn yamos_lb_sticky_put(shm_id: int, key: string, addr: string, ttl_s: int = 3600) -> int {
+    return yam_pal_lb_sticky_put(shm_id, key, addr, ttl_s);
+}
+public fn yamos_lb_sticky_get(shm_id: int, key: string) -> string {
+    return yam_pal_lb_sticky_get(shm_id, key);
+}
+public fn yamos_lb_hmac_hex(secret: string, msg: string) -> string {
+    return yam_pal_lb_hmac_hex(secret, msg);
+}
+public fn yamos_lb_ketama_pick(key: string, addrs_csv: string, weights_csv: string = "", slot_hint: int = 0) -> int {
+    return yam_pal_lb_ketama_pick(key, addrs_csv, weights_csv, slot_hint);
+}
+public fn yamos_lb_udp_probe(ip_str: string, port: int, payload: string = "PING", timeout_ms: int = 500) -> int {
+    return yam_pal_lb_udp_probe(ip_str, port, payload, timeout_ms);
+}
+public fn yamos_lb_dns_query(dns_ip: string, dns_port: int, qname: string, qtype_str: string = "A", timeout_ms: int = 1000) -> string {
+    return yam_pal_lb_dns_query(dns_ip, dns_port, qname, qtype_str, timeout_ms);
+}
+public fn yamos_lb_vip_set_ready(shm_id: int, ready: int) -> int {
+    return yam_pal_lb_vip_set_ready(shm_id, ready);
+}
+
+extern fn yam_pal_cache_init(shm_id: int) -> int;
+extern fn yam_pal_cache_key(scheme: string, method: string, host: string, path: string, query: string, vary_vals: string) -> string;
+extern fn yam_pal_cache_base_vary(shm_id: int, base_hash: string) -> string;
+extern fn yam_pal_cache_lookup(shm_id: int, key_hash: string, zone: string) -> string;
+extern fn yam_pal_cache_read_body_str(shm_id: int, key_hash: string) -> string;
+extern fn yam_pal_cache_put_str(shm_id: int, meta_json: string, body: string) -> int;
+extern fn yam_pal_cache_put_buf(shm_id: int, meta_json: string, buf: ptr, off: int, len: int) -> int;
+extern fn yam_pal_cache_refresh_meta(shm_id: int, key_hash: string, ttl_s: int, swr_s: int, sie_s: int, etag: string, last_mod: string, extra_hdrs: string) -> int;
+extern fn yam_pal_cache_note_status(shm_id: int, zone: string, status_name: string) -> int;
+extern fn yam_pal_cache_lock_acquire(shm_id: int, key_hash: string, ttl_ms: int) -> int;
+extern fn yam_pal_cache_lock_release(shm_id: int, key_hash: string) -> int;
+extern fn yam_pal_cache_swr_enqueue(shm_id: int, zone: string, host: string, path: string, scheme: string, vary_hdrs: string, vary_vals: string, key_hash: string) -> int;
+extern fn yam_pal_cache_swr_pop(shm_id: int) -> string;
+extern fn yam_pal_cache_warm_enqueue(shm_id: int, host: string, path: string) -> int;
+extern fn yam_pal_cache_warm_pop(shm_id: int) -> string;
+extern fn yam_pal_cache_purge(shm_id: int, mode: string, arg: string) -> int;
+extern fn yam_pal_cache_sweep(shm_id: int, zone: string, max_bytes: int, min_free_mb: int, inactive_s: int) -> int;
+extern fn yam_pal_cache_stats_json(shm_id: int) -> string;
+extern fn yam_pal_cache_parse_http_date(s: string) -> int;
+
+public fn yamos_cache_init(shm_id: int) -> int { return yam_pal_cache_init(shm_id); }
+public fn yamos_cache_key(scheme: string, method: string, host: string, path: string, query: string = "", vary_vals: string = "") -> string {
+    return yam_pal_cache_key(scheme, method, host, path, query, vary_vals);
+}
+public fn yamos_cache_base_vary(shm_id: int, base_hash: string) -> string {
+    return yam_pal_cache_base_vary(shm_id, base_hash);
+}
+public fn yamos_cache_lookup(shm_id: int, key_hash: string, zone: string = "default") -> string {
+    return yam_pal_cache_lookup(shm_id, key_hash, zone);
+}
+public fn yamos_cache_read_body_str(shm_id: int, key_hash: string) -> string {
+    return yam_pal_cache_read_body_str(shm_id, key_hash);
+}
+public fn yamos_cache_put_str(shm_id: int, meta_json: string, body: string) -> int {
+    return yam_pal_cache_put_str(shm_id, meta_json, body);
+}
+public fn yamos_cache_put_buf(shm_id: int, meta_json: string, buf: ptr, off: int, len: int) -> int {
+    return yam_pal_cache_put_buf(shm_id, meta_json, buf, off, len);
+}
+public fn yamos_cache_refresh_meta(shm_id: int, key_hash: string, ttl_s: int, swr_s: int, sie_s: int, etag: string, last_mod: string, extra_hdrs: string) -> int {
+    return yam_pal_cache_refresh_meta(shm_id, key_hash, ttl_s, swr_s, sie_s, etag, last_mod, extra_hdrs);
+}
+public fn yamos_cache_note_status(shm_id: int, zone: string, status_name: string) -> int {
+    return yam_pal_cache_note_status(shm_id, zone, status_name);
+}
+public fn yamos_cache_lock_acquire(shm_id: int, key_hash: string, ttl_ms: int = 3000) -> int {
+    return yam_pal_cache_lock_acquire(shm_id, key_hash, ttl_ms);
+}
+public fn yamos_cache_lock_release(shm_id: int, key_hash: string) -> int {
+    return yam_pal_cache_lock_release(shm_id, key_hash);
+}
+public fn yamos_cache_swr_enqueue(shm_id: int, zone: string, host: string, path: string, scheme: string, vary_hdrs: string, vary_vals: string, key_hash: string) -> int {
+    return yam_pal_cache_swr_enqueue(shm_id, zone, host, path, scheme, vary_hdrs, vary_vals, key_hash);
+}
+public fn yamos_cache_swr_pop(shm_id: int) -> string {
+    return yam_pal_cache_swr_pop(shm_id);
+}
+public fn yamos_cache_warm_enqueue(shm_id: int, host: string, path: string) -> int {
+    return yam_pal_cache_warm_enqueue(shm_id, host, path);
+}
+public fn yamos_cache_warm_pop(shm_id: int) -> string {
+    return yam_pal_cache_warm_pop(shm_id);
+}
+public fn yamos_cache_purge(shm_id: int, mode: string, arg: string = "") -> int {
+    return yam_pal_cache_purge(shm_id, mode, arg);
+}
+public fn yamos_cache_sweep(shm_id: int, zone: string, max_bytes: int, min_free_mb: int, inactive_s: int) -> int {
+    return yam_pal_cache_sweep(shm_id, zone, max_bytes, min_free_mb, inactive_s);
+}
+public fn yamos_cache_stats_json(shm_id: int) -> string {
+    return yam_pal_cache_stats_json(shm_id);
+}
+public fn yamos_cache_parse_http_date(s: string) -> int {
+    return yam_pal_cache_parse_http_date(s);
+}
+
+extern fn yam_pal_stream_splice(fd_in: int, fd_out: int, max_bytes: int, propagate_fin: int) -> int;
+extern fn yam_pal_stream_shutdown(fd: int, how: int) -> int;
+extern fn yam_pal_stream_peer_port(fd: int) -> int;
+extern fn yam_pal_stream_local_port(fd: int) -> int;
+extern fn yam_pal_stream_peek_tls_hello(fd: int, timeout_ms: int) -> string;
+extern fn yam_pal_stream_write_proxy_v1(fd: int, src_ip: string, src_port: int, dst_ip: string, dst_port: int) -> int;
+extern fn yam_pal_stream_write_proxy_v2(fd: int, src_ip: string, src_port: int, dst_ip: string, dst_port: int, sni: string, tls_cipher: string) -> int;
+extern fn yam_pal_stream_read_proxy_hdr(fd: int, timeout_ms: int) -> string;
+extern fn yam_pal_udp_bind(ip_str: string, port: int) -> int;
+extern fn yam_pal_udp_open_ephemeral() -> int;
+extern fn yam_pal_udp_recv_into(fd: int, buf: ptr, cap: int) -> string;
+extern fn yam_pal_udp_send_buf(fd: int, dst_ip: string, dst_port: int, buf: ptr, len: int) -> int;
+extern fn yam_pal_stream_cidr_match(ip_str: string, cidr_csv: string) -> int;
+extern fn yam_pal_stream_udp_send_expect(ip_str: string, port: int, send_str: string, expect_str: string, timeout_ms: int) -> int;
+extern fn yam_pal_stream_yfw_ban(ip_str: string, reason: string, pps: int) -> int;
+
+public fn yamos_stream_splice(fd_in: int, fd_out: int, max_bytes: int, propagate_fin: int = 1) -> int {
+    return yam_pal_stream_splice(fd_in, fd_out, max_bytes, propagate_fin);
+}
+public fn yamos_stream_shutdown(fd: int, how: int) -> int { return yam_pal_stream_shutdown(fd, how); }
+public fn yamos_stream_peer_port(fd: int) -> int { return yam_pal_stream_peer_port(fd); }
+public fn yamos_stream_local_port(fd: int) -> int { return yam_pal_stream_local_port(fd); }
+public fn yamos_stream_peek_tls_hello(fd: int, timeout_ms: int = 1500) -> string {
+    return yam_pal_stream_peek_tls_hello(fd, timeout_ms);
+}
+public fn yamos_stream_write_proxy_v1(fd: int, src_ip: string, src_port: int, dst_ip: string, dst_port: int) -> int {
+    return yam_pal_stream_write_proxy_v1(fd, src_ip, src_port, dst_ip, dst_port);
+}
+public fn yamos_stream_write_proxy_v2(fd: int, src_ip: string, src_port: int, dst_ip: string, dst_port: int, sni: string = "", tls_cipher: string = "") -> int {
+    return yam_pal_stream_write_proxy_v2(fd, src_ip, src_port, dst_ip, dst_port, sni, tls_cipher);
+}
+public fn yamos_stream_read_proxy_hdr(fd: int, timeout_ms: int = 1500) -> string {
+    return yam_pal_stream_read_proxy_hdr(fd, timeout_ms);
+}
+public fn yamos_udp_bind(ip_str: string, port: int) -> int { return yam_pal_udp_bind(ip_str, port); }
+public fn yamos_udp_open_ephemeral() -> int { return yam_pal_udp_open_ephemeral(); }
+public fn yamos_udp_recv_into(fd: int, buf: ptr, cap: int) -> string {
+    return yam_pal_udp_recv_into(fd, buf, cap);
+}
+public fn yamos_udp_send_buf(fd: int, dst_ip: string, dst_port: int, buf: ptr, len: int) -> int {
+    return yam_pal_udp_send_buf(fd, dst_ip, dst_port, buf, len);
+}
+public fn yamos_stream_cidr_match(ip_str: string, cidr_csv: string) -> int {
+    return yam_pal_stream_cidr_match(ip_str, cidr_csv);
+}
+public fn yamos_stream_udp_send_expect(ip_str: string, port: int, send_str: string, expect_str: string, timeout_ms: int = 800) -> int {
+    return yam_pal_stream_udp_send_expect(ip_str, port, send_str, expect_str, timeout_ms);
+}
+public fn yamos_stream_yfw_ban(ip_str: string, reason: string, pps: int) -> int {
+    return yam_pal_stream_yfw_ban(ip_str, reason, pps);
+}
+
+// ---- QUIC v1 / HTTP/3 Transport (yam_pal_quic.c) ----
+extern fn yam_pal_quic_shm_init(shm_id: int) -> int;
+extern fn yam_pal_quic_bind(port: int, worker_id: int) -> int;
+extern fn yam_pal_quic_poll(qfd: int, tls_ctx: int) -> string;
+extern fn yam_pal_quic_tick(qfd: int) -> int;
+extern fn yam_pal_quic_send_h3_resp(qfd: int, conn_id: int, stream_id: int, status: int, ctype: string, extra_hdrs: string, body: string) -> int;
+extern fn yam_pal_quic_set_config(require_retry: int) -> int;
+extern fn yam_pal_quic_stats_json(qfd: int, tls_ctx: int) -> string;
+
+public fn yamos_quic_shm_init(shm_id: int) -> int { return yam_pal_quic_shm_init(shm_id); }
+public fn yamos_quic_bind(port: int, worker_id: int = 0) -> int { return yam_pal_quic_bind(port, worker_id); }
+public fn yamos_quic_poll(qfd: int, tls_ctx: int) -> string { return yam_pal_quic_poll(qfd, tls_ctx); }
+public fn yamos_quic_tick(qfd: int) -> int { return yam_pal_quic_tick(qfd); }
+public fn yamos_quic_send_h3_resp(qfd: int, conn_id: int, stream_id: int, status: int, ctype: string, extra_hdrs: string, body: string) -> int {
+    return yam_pal_quic_send_h3_resp(qfd, conn_id, stream_id, status, ctype, extra_hdrs, body);
+}
+public fn yamos_quic_set_config(require_retry: int) -> int { return yam_pal_quic_set_config(require_retry); }
+public fn yamos_quic_stats_json(qfd: int, tls_ctx: int) -> string { return yam_pal_quic_stats_json(qfd, tls_ctx); }
+
+// ---- Native Mail Proxy (yam_pal_mail.c + yam_pal_web.c) ----
+extern fn yam_pal_tls_cli_wrap_fd(fd: int, sni: string, ca_path: string, timeout_ms: int) -> int;
+extern fn yam_pal_tls_fd_rw_step(fd_a: int, ssl_a: int, fd_b: int, ssl_b: int) -> int;
+extern fn yam_pal_mail_shm_init(shm_id: int) -> int;
+extern fn yam_pal_mail_stat_inc(shm_id: int, name: string) -> int;
+extern fn yam_pal_mail_stat_add(shm_id: int, name: string, delta: int) -> int;
+extern fn yam_pal_mail_stats_json(shm_id: int, workers: int, reload_gen: int) -> string;
+extern fn yam_pal_mail_metrics_prom(shm_id: int, workers: int, reload_gen: int) -> string;
+extern fn yam_pal_mail_auth_check_ip(shm_id: int, ip: string) -> int;
+extern fn yam_pal_mail_auth_record_fail(shm_id: int, ip: string, ban_after: int, ban_ttl_s: int) -> int;
+extern fn yam_pal_mail_auth_record_ok(shm_id: int, ip: string) -> int;
+extern fn yam_pal_mail_drop_privs(uid: int, gid: int) -> int;
+extern fn yam_pal_mail_b64_encode(s: string) -> string;
+extern fn yam_pal_mail_b64_decode(b64: string) -> string;
+extern fn yam_pal_mail_scan_smuggle(data: string) -> int;
+extern fn yam_pal_mail_dns_query(dns_ip: string, dns_port: int, qname: string, qtype: string, timeout_ms: int) -> string;
+extern fn yam_pal_mail_dnsbl_check(dns_ip: string, dns_port: int, client_ip: string, zone: string, timeout_ms: int) -> int;
+extern fn yam_pal_mail_rpz_check(domain: string, rpz_csv: string) -> int;
+extern fn yam_pal_mail_spf_check(dns_ip: string, dns_port: int, client_ip: string, domain: string, timeout_ms: int) -> string;
+extern fn yam_pal_mail_dkim_verify(dns_ip: string, dns_port: int, raw_msg: string, timeout_ms: int) -> string;
+extern fn yam_pal_mail_dkim_sign(raw_msg: string, domain: string, selector: string, alg: string, key_ref: string) -> string;
+extern fn yam_pal_mail_dmarc_check(dns_ip: string, dns_port: int, from_domain: string, spf_res: string, spf_domain: string, dkim_res: string, dkim_domain: string, timeout_ms: int) -> string;
+extern fn yam_pal_mail_dane_check(dns_ip: string, dns_port: int, host: string, port: int, cert_sha256_hex: string, timeout_ms: int) -> int;
+extern fn yam_pal_mail_mta_sts_check(dns_ip: string, dns_port: int, domain: string, timeout_ms: int) -> string;
+extern fn yam_pal_mail_auth_http(url: string, proto: string, user: string, pass: string, client_ip: string, auth_method: string, helo: string, tls_ver: string, timeout_ms: int) -> string;
+extern fn yam_pal_mail_prep_log(path: string, uid: int) -> int;
+extern fn yam_pal_mail_audit_log(path: string, event: string, proto: string, client_ip: string, user: string, detail: string) -> int;
+
+public fn yamos_tls_cli_wrap_fd(fd: int, sni: string, ca_path: string = "", timeout_ms: int = 5000) -> int {
+    return yam_pal_tls_cli_wrap_fd(fd, sni, ca_path, timeout_ms);
+}
+public fn yamos_tls_fd_rw_step(fd_a: int, ssl_a: int, fd_b: int, ssl_b: int) -> int {
+    return yam_pal_tls_fd_rw_step(fd_a, ssl_a, fd_b, ssl_b);
+}
+public fn yamos_mail_shm_init(shm_id: int) -> int { return yam_pal_mail_shm_init(shm_id); }
+public fn yamos_mail_stat_inc(shm_id: int, name: string) -> int { return yam_pal_mail_stat_inc(shm_id, name); }
+public fn yamos_mail_stat_add(shm_id: int, name: string, delta: int) -> int { return yam_pal_mail_stat_add(shm_id, name, delta); }
+public fn yamos_mail_stats_json(shm_id: int, workers: int, reload_gen: int) -> string {
+    return yam_pal_mail_stats_json(shm_id, workers, reload_gen);
+}
+public fn yamos_mail_metrics_prom(shm_id: int, workers: int, reload_gen: int) -> string {
+    return yam_pal_mail_metrics_prom(shm_id, workers, reload_gen);
+}
+public fn yamos_mail_auth_check_ip(shm_id: int, ip: string) -> int { return yam_pal_mail_auth_check_ip(shm_id, ip); }
+public fn yamos_mail_auth_record_fail(shm_id: int, ip: string, ban_after: int = 5, ban_ttl_s: int = 300) -> int {
+    return yam_pal_mail_auth_record_fail(shm_id, ip, ban_after, ban_ttl_s);
+}
+public fn yamos_mail_auth_record_ok(shm_id: int, ip: string) -> int { return yam_pal_mail_auth_record_ok(shm_id, ip); }
+public fn yamos_mail_drop_privs(uid: int, gid: int = 1000) -> int { return yam_pal_mail_drop_privs(uid, gid); }
+public fn yamos_mail_b64_encode(s: string) -> string { return yam_pal_mail_b64_encode(s); }
+public fn yamos_mail_b64_decode(b64: string) -> string { return yam_pal_mail_b64_decode(b64); }
+public fn yamos_mail_scan_smuggle(data: string) -> int { return yam_pal_mail_scan_smuggle(data); }
+public fn yamos_mail_dns_query(dns_ip: string, dns_port: int, qname: string, qtype: string = "A", timeout_ms: int = 1200) -> string {
+    return yam_pal_mail_dns_query(dns_ip, dns_port, qname, qtype, timeout_ms);
+}
+public fn yamos_mail_dnsbl_check(dns_ip: string, dns_port: int, client_ip: string, zone: string, timeout_ms: int = 800) -> int {
+    return yam_pal_mail_dnsbl_check(dns_ip, dns_port, client_ip, zone, timeout_ms);
+}
+public fn yamos_mail_rpz_check(domain: string, rpz_csv: string) -> int {
+    return yam_pal_mail_rpz_check(domain, rpz_csv);
+}
+public fn yamos_mail_spf_check(dns_ip: string, dns_port: int, client_ip: string, domain: string, timeout_ms: int = 1200) -> string {
+    return yam_pal_mail_spf_check(dns_ip, dns_port, client_ip, domain, timeout_ms);
+}
+public fn yamos_mail_dkim_verify(dns_ip: string, dns_port: int, raw_msg: string, timeout_ms: int = 1200) -> string {
+    return yam_pal_mail_dkim_verify(dns_ip, dns_port, raw_msg, timeout_ms);
+}
+public fn yamos_mail_dkim_sign(raw_msg: string, domain: string, selector: string, alg: string, key_ref: string) -> string {
+    return yam_pal_mail_dkim_sign(raw_msg, domain, selector, alg, key_ref);
+}
+public fn yamos_mail_dmarc_check(dns_ip: string, dns_port: int, from_domain: string, spf_res: string, spf_domain: string, dkim_res: string, dkim_domain: string, timeout_ms: int = 1200) -> string {
+    return yam_pal_mail_dmarc_check(dns_ip, dns_port, from_domain, spf_res, spf_domain, dkim_res, dkim_domain, timeout_ms);
+}
+public fn yamos_mail_dane_check(dns_ip: string, dns_port: int, host: string, port: int, cert_sha256_hex: string, timeout_ms: int = 1200) -> int {
+    return yam_pal_mail_dane_check(dns_ip, dns_port, host, port, cert_sha256_hex, timeout_ms);
+}
+public fn yamos_mail_mta_sts_check(dns_ip: string, dns_port: int, domain: string, timeout_ms: int = 1200) -> string {
+    return yam_pal_mail_mta_sts_check(dns_ip, dns_port, domain, timeout_ms);
+}
+public fn yamos_mail_auth_http(url: string, proto: string, user: string, pass: string, client_ip: string, auth_method: string = "plain", helo: string = "", tls_ver: string = "", timeout_ms: int = 2000) -> string {
+    return yam_pal_mail_auth_http(url, proto, user, pass, client_ip, auth_method, helo, tls_ver, timeout_ms);
+}
+public fn yamos_mail_prep_log(path: string, uid: int) -> int {
+    return yam_pal_mail_prep_log(path, uid);
+}
+public fn yamos_mail_audit_log(path: string, event: string, proto: string, client_ip: string, user: string, detail: string) -> int {
+    return yam_pal_mail_audit_log(path, event, proto, client_ip, user, detail);
 }

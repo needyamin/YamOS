@@ -93,8 +93,8 @@ def main() -> int:
     map_ok = all(re.search(re.escape(s) + r"[^;]*" + re.escape(p), sec) for s, p in map_pairs)
     check("seccomp_profile_names", names_ok, "profile_name missing guest/updater/tunnel")
     check("seccomp_service_mapping", map_ok, "seccomp_profile_for_service missing a daemon mapping")
-    check("seccomp_bounds_check", "profile_id > YAM_SECCOMP_PROFILE_NTPD" in sec,
-          "apply_profile_to bounds check does not include NTPD")
+    check("seccomp_bounds_check", "profile_id > YAM_SECCOMP_PROFILE_MAILPROXY" in sec,
+          "apply_profile_to bounds check does not include MAILPROXY")
     check("seccomp_tunnel_extras", "g_tunnel_extra" in sec and "YAM_SECCOMP_PROFILE_TUNNEL" in sec,
           "tunnel extra syscall table missing")
     st_ok = ("YAM_SECCOMP_PROFILE_GUEST" in sec and "YAM_SECCOMP_PROFILE_UPDATER" in sec and

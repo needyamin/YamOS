@@ -1,0 +1,1 @@
+ignore this plans folder all files. this is just for references. Don't use them, modify them, edit them.

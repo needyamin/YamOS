@@ -88,6 +88,9 @@ static yam_cap_profile_t elf_profile_for_name(const char *name) {
     if (strcmp(name, "yam-bmc") == 0 || strcmp(name, "/bin/yam-bmc") == 0) {
         return YAM_PROFILE_BMC;
     }
+    if (strcmp(name, "yammail") == 0 || strcmp(name, "/bin/yammail") == 0) {
+        return YAM_PROFILE_MAILPROXY;
+    }
     return YAM_PROFILE_USER;
 }
 
@@ -1700,6 +1703,7 @@ static const elf_cli_alias_t k_cli_aliases[] = {
     { "mkdir",      "/bin/yamutils",  "mkdir"    },
     { "chmod",      "/bin/yamutils",  "chmod"    },
     { "env",        "/bin/yamutils",  "env"      },
+    { "mailproxy",  "/bin/yammailctl", NULL      },
     { NULL,         NULL,             NULL       },
 };
 

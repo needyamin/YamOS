@@ -23,6 +23,7 @@
 #include "../../fs/vfs.h"
 #include "../../net/net.h"
 #include "../../net/mbuf.h"
+#include "../../net/yamfilter/yamfilter.h"
 #include "../../net/fabric.h"
 #include "../../mem/pmm.h"
 #include "../../mem/heap.h"
@@ -600,13 +601,16 @@ isize procfs_read(const char *path, void *buf, usize count) {
         net_datapath_get_stats(&ds);
         net_fabric_stats_t fs;
         net_fabric_get_stats(&fs);
+        yfw_scrub_stats_t ss;
+        yamfilter_get_scrub_stats(&ss);
         char tmp[1024];
         int n = ksnprintf(tmp, sizeof(tmp),
             "pool_cap=%u pool_used=%u max_mtu=%u rx_allocs=%lu rx_frees=%lu alloc_fails=%lu\n"
             "rps_enqueued=%lu rps_drained=%lu rps_drops=%lu backpressure_drops=%lu\n"
             "gso_segs=%lu gro_merges=%lu jumbo_frames=%lu csum_tx=%lu csum_rx=%lu\n"
             "vrfs=%u bonds=%u pbr=%u ecmp=%u cross_vrf_drops=%lu lacp_tx=%lu lacp_rx=%lu "
-            "bond_failovers=%lu rstp_tx=%lu rstp_rx=%lu qinq_tx=%lu qinq_rx=%lu pbr_hits=%lu ecmp_hits=%lu\n",
+            "bond_failovers=%lu rstp_tx=%lu rstp_rx=%lu qinq_tx=%lu qinq_rx=%lu pbr_hits=%lu ecmp_hits=%lu "
+            "quic_initial_drops=%lu\n",
             ds.pool_cap, ds.pool_used, ds.max_mtu,
             (unsigned long)ds.rx_allocs, (unsigned long)ds.rx_frees, (unsigned long)ds.alloc_fails,
             (unsigned long)ds.rps_enqueued, (unsigned long)ds.rps_drained, (unsigned long)ds.rps_drops,
@@ -617,7 +621,8 @@ isize procfs_read(const char *path, void *buf, usize count) {
             (unsigned long)fs.cross_vrf_drops, (unsigned long)fs.lacp_tx, (unsigned long)fs.lacp_rx,
             (unsigned long)fs.bond_failovers, (unsigned long)fs.rstp_bpdu_tx, (unsigned long)fs.rstp_bpdu_rx,
             (unsigned long)fs.qinq_tx, (unsigned long)fs.qinq_rx,
-            (unsigned long)fs.pbr_hits, (unsigned long)fs.ecmp_hits);
+            (unsigned long)fs.pbr_hits, (unsigned long)fs.ecmp_hits,
+            (unsigned long)ss.quic_initial_drops);
         if (n < 0) n = 0;
         if ((usize)n > count) n = (int)count;
         memcpy(buf, tmp, (usize)n);

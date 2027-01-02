@@ -292,8 +292,38 @@ i64 sys_copy_file_range(int fd_in, u64 uoff_in, int fd_out, u64 uoff_out, usize 
     return rc;
 }
 
+extern i64 net_splice_tcp_sockets(int src_tcp_fd, int dst_tcp_fd, usize len, u32 flags);
+
 i64 sys_splice(int fd_in, u64 uoff_in, int fd_out, u64 uoff_out, usize len, u32 flags) {
-    (void)flags;
+    file_t *fin = fd_get_ref(fd_in);
+    file_t *fout = fd_get_ref(fd_out);
+    if (fin && fout) {
+        int src_tfd = socket_file_tcp_fd(fin);
+        int dst_tfd = socket_file_tcp_fd(fout);
+        if (src_tfd >= 0 && dst_tfd >= 0) {
+            if (uoff_in || uoff_out) {
+                vfs_file_release(fin);
+                vfs_file_release(fout);
+                return -ESPIPE;
+            }
+            task_t *cur = sched_current();
+            if (cur && cur->cap_enforced) {
+                if (!yamgraph_task_check_cap(cur, YAM_CAP_NET, YAM_PERM_READ) ||
+                    !yamgraph_task_check_cap(cur, YAM_CAP_NET, YAM_PERM_WRITE)) {
+                    vfs_file_release(fin);
+                    vfs_file_release(fout);
+                    return -EPERM;
+                }
+            }
+            i64 src_rc = net_splice_tcp_sockets(src_tfd, dst_tfd, len, flags);
+            vfs_file_release(fin);
+            vfs_file_release(fout);
+            return src_rc;
+        }
+    }
+    if (fin) vfs_file_release(fin);
+    if (fout) vfs_file_release(fout);
+
     i64 off_in = 0, off_out = 0;
     if (uoff_in && yr_copy_from_user(&off_in, uoff_in, sizeof(off_in)) != 0) return -14;
     if (uoff_out && yr_copy_from_user(&off_out, uoff_out, sizeof(off_out)) != 0) return -14;

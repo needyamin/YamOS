@@ -1800,7 +1800,12 @@ static i64 sys_recvfrom_user(int fd, u64 ubuf, usize len, int flags, u64 uaddr, 
     if (sock->type == SOCK_STREAM) {
         u8 kbuf[4096];
         usize want = len > sizeof(kbuf) ? sizeof(kbuf) : len;
-        isize rc = socket_read(f, kbuf, want);
+        isize rc;
+        if ((flags & 2 /* MSG_PEEK */) != 0 && sock->tcp_fd >= 0) {
+            rc = (isize)tcp_recv_peek(sock->tcp_fd, kbuf, want);
+        } else {
+            rc = socket_read(f, kbuf, want);
+        }
         if (rc > 0) {
             if (copy_to_user(ubuf, kbuf, (usize)rc) != 0) return -14;
         }
@@ -1833,7 +1838,19 @@ static i64 sys_setsockopt_user(int fd, int level, int optname, u64 uval, u32 opt
     file_t *f = fd_get(fd);
     if (!f || f->fops != &socket_fops) return -EBADF;
     yam_socket_file_t *sock = (yam_socket_file_t *)f->private_data;
-    if (!sock || sock->tcp_fd < 0) return 0;
+    if (!sock) return 0;
+    if (sock->type == SOCK_DGRAM && sock->udp_fd >= 0) {
+        int uval_i = 0;
+        if (uval && optlen >= sizeof(int)) {
+            if (copy_from_user(&uval_i, uval, sizeof(uval_i)) != 0) return -14;
+        }
+        if (level == SOL_SOCKET) {
+            if (optname == SO_RCVBUF) return udp_set_bufsize(sock->udp_fd, false, (u32)uval_i);
+            if (optname == SO_SNDBUF) return udp_set_bufsize(sock->udp_fd, true, (u32)uval_i);
+        }
+        return 0;
+    }
+    if (sock->tcp_fd < 0) return 0;
     /* TCP_CONGESTION takes a string ("cubic" / "bbr2"). */
     if (level == IPPROTO_TCP && optname == TCP_CONGESTION) {
         if (!uval || optlen == 0 || optlen > 16u) return -EINVAL;

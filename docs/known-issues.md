@@ -171,6 +171,13 @@ SMP bring-up (`CPU_ON`/HSM) or a PLIC/PCIe interrupt path. `make verify-arch`
 also asserts the x86_64 arch HAL boundary (`src/arch/arch.h` vtable +
 `src/arch/x86_64/arch_x86_64.c` binding in `main.c`).
 
+### Resolved: HTTP/3 & QUIC v1 production transport (`make verify-quic`)
+
+HTTP/3 & QUIC v1 (`src/os/lib/pal/yam_pal_quic.c`, `src/os/apps/yamweb.matrix`, `src/net/udp.c`, `src/net/yamfilter/yamfilter.c`) are **verified** (no longer scaffolding-only):
+- **Kernel UDP & YamFilter:** dynamically allocated per-socket RX ring (`UDP_RX_DEFAULT_SLOTS=16`, resizable `8..128` via `SO_RCVBUF`), TX pacing hooks, `udp_recv_batch()`, and stateless Ring-0 `< 1200` B QUIC v1 Initial drop on IPv4/IPv6 UDP `:443` (`quic_initial_drops` exposed on `/proc/net_datapath`).
+- **Transport & Security:** RFC 9000/9001/9002/9114/9204 QUIC v1 server on UDP `:443` with real TLS 1.3 handshake (`X25519`, `TLS_AES_128_GCM_SHA256`, `ALPN=h3`, live ECDSA/RSA-PSS `CertificateVerify` from `yam_pal_tls_srv_export_active`), stateless Retry packets with RFC 9001 §5.8 integrity tag, 0-RTT early data with `NewSessionTicket` and 256-entry anti-replay ring, SCID worker routing byte (`0xA0 | worker_id`), ACK/RTT histogram, PTO retransmission, automatic `Alt-Svc: h3=":443"; ma=86400` on HTTPS HTTP/1.1 & HTTP/2, live `/__admin/sni` cert hot-swap coexistence, unified HTTP/3 dispatch into `yamweb` (vhost, rewrite, WAF, `proxy_cache`, L7 LB), shared-memory `yamweb_quic_*` Prometheus metrics, and Admin `GET /api/admin/quic/status`.
+- **Verified gates:** `make verify-quic` **8/8 PASS**, `make verify-tls` **PASS**, `make verify-net-scale` **20/20 PASS** (`quic_rc=0 quic_mask=127`).
+
 ### YamWeb HTTP Throughput Measurement Environment
 
 `make verify-web` verifies zero-downtime `SCM_RIGHTS` worker reloads (`ok=36 errs=0`, `0` 5xx/timeouts across `gen=1 -> gen=2`) under QEMU TCG software emulation (`36.5 req/s` in `verify-web`); bare-metal `50k+` RPS / `10 Gbps` NIC saturation benchmarks require non-emulated hardware or KVM execution outside the CPU-bound container.

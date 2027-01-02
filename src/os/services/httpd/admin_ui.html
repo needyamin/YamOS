@@ -2170,7 +2170,8 @@ function mountOverviewSkeleton(){
         '<button id="ovManageSvc" class="sm" type="button">Manage All</button>' +
       '</div>' +
     '</div>' +
-    '<div class="svc-matrix" id="ovSvcGrid"></div></div>';
+    '<div class="svc-matrix" id="ovSvcGrid"></div></div>' +
+    '<div class="panel" id="ovQuicPanel" style="margin-top:12px"><div class="panel-head"><h3>HTTP/3 &amp; QUIC Transport</h3><span class="badge" id="ovQuicPort">UDP :443</span></div><div id="ovQuicStats" class="muted" style="padding:10px 14px;font-size:12px">Loading QUIC telemetry...</div></div>';
 
   $('ovHostForm').onsubmit=async function(e){
     e.preventDefault();
@@ -2259,6 +2260,20 @@ async function loadOverview(silent){
   }
   var res = await Promise.all([api('/api/admin/overview'), api('/api/admin/net'), api('/api/admin/services')]);
   var d=res[0], nr=res[1], sr=res[2];
+  try {
+    var qr = await api('/api/admin/quic/status');
+    var qel = $('ovQuicStats'), qp = $('ovQuicPort');
+    if (qel && qr && qr.ok) {
+      if (qp && qr.udp_port) qp.textContent = 'UDP :' + qr.udp_port;
+      qel.textContent = 'Handshakes: ' + (qr.handshakes_total||0) + ' | H3 Reqs: ' + (qr.h3_requests||0) +
+        ' | 0-RTT OK/Rej: ' + (qr.zero_rtt_accepted||0) + '/' + (qr.zero_rtt_rejected||0) +
+        ' | Retx/Lost: ' + (qr.packets_retransmitted||0) + '/' + (qr.packets_lost||0) +
+        ' | Small-Init Drops: ' + (qr.small_initial_drops||0) + ' | Cert Gen: ' + (qr.cert_gen||0);
+    }
+  } catch (e) {
+    var qel2 = $('ovQuicStats');
+    if (qel2) qel2.textContent = 'QUIC telemetry unavailable';
+  }
   $('sideHost').textContent=d.hostname;
   $('sideVer').textContent=d.version;
 

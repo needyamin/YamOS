@@ -42,7 +42,8 @@ typedef enum {
     YAM_PROFILE_TUNNEL     = 8, /* yamtunnel: WireGuard + filtered gateway */
     YAM_PROFILE_ORCHESTRATOR = 9, /* yamstackd: lifecycle orchestrator, vfs+net+spawn, no shadow/mmio */
     YAM_PROFILE_NTPD         = 10, /* yamntpd: NTS/NTP time sync, vfs+net+ipc+time, no shadow/mmio/exec */
-    YAM_PROFILE_BMC          = 11  /* yam-bmc: Redfish TLS + IPMI/WDT/RAS control (root-gated) */
+    YAM_PROFILE_BMC          = 11, /* yam-bmc: Redfish TLS + IPMI/WDT/RAS control (root-gated) */
+    YAM_PROFILE_MAILPROXY    = 12  /* yammail: SMTP/IMAP/POP3 proxy, vfs+net+ipc+proc only */
 } yam_cap_profile_t;
 
 struct task;

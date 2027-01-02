@@ -569,6 +569,14 @@ static void cap_profile_defaults(yam_cap_profile_t profile, u32 out[YAM_CAP_SLOT
         out[YAM_CAP_PROC]   = proc_rwx;
         out[YAM_CAP_EXEC]   = YAM_PERM_READ | YAM_PERM_EXEC;
         break;
+    case YAM_PROFILE_MAILPROXY:
+        /* yammail: SMTP/IMAP4/POP3 mail proxy. Confined to vfs+net+ipc+proc;
+         * no shadow, no mmio, no time, no exec rights. */
+        out[YAM_CAP_VFS]    = data_rwcx;
+        out[YAM_CAP_NET]    = data_rwcx;
+        out[YAM_CAP_IPC]    = data_rwcx;
+        out[YAM_CAP_PROC]   = data_rwcx;
+        break;
     case YAM_PROFILE_USER:
     default:
         out[YAM_CAP_VFS]    = data_rwcx;

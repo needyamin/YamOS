@@ -1,0 +1,1451 @@
+// ============================================================================
+// YamOS — /bin/yammail: Native Mail Proxy Server (SMTP, IMAP4rev1, POP3)
+//
+// Features:
+//   - Master / multi-worker epoll + SCM_RIGHTS + zero-downtime DRAIN reload
+//   - Non-root worker privilege drop (UID 1000) after privileged port bind
+//   - SMTP/ESMTP (:25 MX, :587 Submission STARTTLS, :465 SMTPS)
+//   - IMAP4rev1 (:143 STARTTLS + LOGINDISABLED, :993 IMAPS) + IDLE relay
+//   - POP3 (:110 STLS, :995 POP3S) + transparent post-auth relay
+//   - Nginx-compatible auth_http broker + built-in shard fallback
+//   - SPF (RFC 7208), DKIM (RFC 6376 relaxed/relaxed RSA & Ed25519 + HSM),
+//     DMARC (RFC 7489 alignment & reject), DANE TLSA & MTA-STS helpers
+//   - Anti-smuggling (bare CR/LF), BDAT block, pregreet delay, DNSBL/RPZ,
+//     open-relay guard, progressive brute-force tarpit & YamFilter IP ban
+//   - Privacy-safe JSONL audit log, Prometheus /metrics, /__admin/mail
+// ============================================================================
+import "yamos";
+
+const RELOAD_FLAG = "/etc/yamos/yammail.reload";
+const CONF_DIR    = "/etc/yamos/mail";
+const AUDIT_LOG   = "/var/log/yammail.jsonl";
+const SHM_KEY     = 0x594D4149;
+
+fn parse_uint(s: string, fallback: int) -> int {
+    let t = s.trim();
+    if t == "" { return fallback; }
+    let v = 0;
+    let i = 0;
+    while i < t.len() {
+        let c = ord(t.slice(i, i + 1));
+        if c < 48 || c > 57 { return fallback; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn flag_val(argv: list, name: string, dflt: string) -> string {
+    let i = 0;
+    while i < argv.len() {
+        if argv[i] == name && i + 1 < argv.len() { return argv[i + 1]; }
+        i = i + 1;
+    }
+    return dflt;
+}
+
+fn unquote(s: string) -> string {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        return t.slice(1, t.len() - 1);
+    }
+    if t.len() >= 2 && t.starts_with("'") && t.ends_with("'") {
+        return t.slice(1, t.len() - 1);
+    }
+    return t;
+}
+
+fn ensure_dirs() {
+    let _0 = dir_create("/var");
+    let _1 = dir_create("/var/log");
+    let _2 = dir_create("/var/lib");
+    let _3 = dir_create("/var/lib/yamweb");
+    let _4 = dir_create("/etc");
+    let _5 = dir_create("/etc/yamos");
+    let _6 = dir_create(CONF_DIR);
+}
+
+fn load_config(conf_dir: string) -> map {
+    let cfg = map(
+        "workers", "2",
+        "uid", "1000",
+        "cert", "/etc/yamos/server.crt",
+        "key", "/etc/yamos/server.key",
+        "hostname", "mail.corp.local",
+        "local_domains", "corp.local,example.com",
+        "auth_http", "",
+        "dns_ip", "",
+        "dns_port", "53",
+        "dnsbl_zones", "",
+        "rpz_domains", "",
+        "pregreet_ms", "0",
+        "max_msg_bytes", "10485760",
+        "ban_after", "5",
+        "ban_ttl_s", "300",
+        "dkim_domain", "",
+        "dkim_selector", "default",
+        "dkim_alg", "ed25519-sha256",
+        "dkim_key", "",
+        "smtp_upstream", "",
+        "smtp_upstream_tls", "none",
+        "smtp_upstream_mode", "xclient",
+        "imap_upstream", "",
+        "imap_upstream_tls", "none",
+        "pop3_upstream", "",
+        "pop3_upstream_tls", "none",
+        "strict_dmarc", "1",
+        "allow_plain_auth", "0",
+        "shards", "",
+        "audit_log", AUDIT_LOG,
+        "smtp_port", "25",
+        "submission_port", "587",
+        "smtps_port", "465",
+        "imap_port", "143",
+        "imaps_port", "993",
+        "pop3_port", "110",
+        "pop3s_port", "995",
+        "admin_port", "9025"
+    );
+    let dr = list_dir(conf_dir);
+    if dr.is_err() { return cfg; }
+    for fname in dr.unwrap() {
+        if not fname.ends_with(".toml") { continue; }
+        let full = conf_dir + "/" + fname;
+        let rr = read_file(full);
+        if not rr.is_ok() { continue; }
+        let lines = rr.unwrap().split("\n");
+        for raw_ln in lines {
+            let ln = raw_ln.trim();
+            if ln == "" || ln.starts_with("#") || ln.starts_with("[") { continue; }
+            let eq = ln.index_of("=");
+            if eq <= 0 { continue; }
+            let k = ln.slice(0, eq).trim().lower();
+            let v = unquote(ln.slice(eq + 1, ln.len()));
+            cfg[k] = v;
+        }
+    }
+    return cfg;
+}
+
+fn conn_write(c: map, s: string) -> int {
+    let ssl_id = int(c["ssl"]);
+    if ssl_id > 0 { return yamos_tls_write_str(ssl_id, s); }
+    return yamos_fd_write_str(int(c["fd"]), s);
+}
+
+fn conn_read(c: map, max_b: int) -> string {
+    let ssl_id = int(c["ssl"]);
+    if ssl_id > 0 { return yamos_tls_read_str(ssl_id, max_b); }
+    return yamos_fd_read_str(int(c["fd"]), max_b);
+}
+
+fn conn_close(c: map) {
+    let ssl_id = int(c["ssl"]);
+    if ssl_id > 0 {
+        let _cs = yamos_tls_close(ssl_id);
+        c["ssl"] = 0;
+        c["fd"] = -1;
+    } elif int(c["fd"]) >= 0 {
+        let _cf = yamos_fd_close(int(c["fd"]));
+        c["fd"] = -1;
+    }
+    let ussl = int(c["ussl"]);
+    if ussl > 0 {
+        let _cu = yamos_tls_close(ussl);
+        c["ussl"] = 0;
+        c["ufd"] = -1;
+    } elif int(c["ufd"]) >= 0 {
+        let _cu2 = yamos_fd_close(int(c["ufd"]));
+        c["ufd"] = -1;
+    }
+}
+
+fn extract_email_addr(s: string) -> string {
+    let t = s.trim();
+    let lt = t.index_of("<");
+    let gt = t.index_of(">");
+    if lt >= 0 && gt > lt {
+        return t.slice(lt + 1, gt).trim();
+    }
+    let sp = t.index_of(" ");
+    if sp > 0 { return t.slice(0, sp).trim(); }
+    return t;
+}
+
+fn email_domain(addr: string) -> string {
+    let a = extract_email_addr(addr);
+    let at = a.index_of("@");
+    if at < 0 || at + 1 >= a.len() { return ""; }
+    return a.slice(at + 1, a.len()).trim().lower();
+}
+
+fn csv_contains_domain(csv: string, dom: string) -> bool {
+    let d = dom.trim().lower();
+    if d == "" || csv.trim() == "" { return false; }
+    for item in csv.split(",") {
+        if item.trim().lower() == d { return true; }
+    }
+    return false;
+}
+
+fn json_str_val(js: string, key: string) -> string {
+    let pat = "\"" + key + "\":\"";
+    let p = js.index_of(pat);
+    if p < 0 { return ""; }
+    let start = p + pat.len();
+    let rest = js.slice(start, js.len());
+    let end = rest.index_of("\"");
+    if end < 0 { return rest; }
+    return rest.slice(0, end);
+}
+
+fn json_int_val(js: string, key: string, dflt: int) -> int {
+    let pat = "\"" + key + "\":";
+    let p = js.index_of(pat);
+    if p < 0 { return dflt; }
+    let start = p + pat.len();
+    let i = start;
+    let out = "";
+    while i < js.len() {
+        let ch = js.slice(i, i + 1);
+        let c = ord(ch);
+        if c >= 48 && c <= 57 { out = out + ch; }
+        elif out != "" { break; }
+        elif ch != " " { break; }
+        i = i + 1;
+    }
+    return parse_uint(out, dflt);
+}
+
+// Parse host:port into map("host", ..., "port", ...)
+fn parse_host_port(spec: string, dflt_port: int) -> map {
+    let t = spec.trim();
+    if t == "" { return map("host", "", "port", 0); }
+    let col = t.index_of(":");
+    if col < 0 { return map("host", t, "port", dflt_port); }
+    return map("host", t.slice(0, col).trim(), "port", parse_uint(t.slice(col + 1, t.len()), dflt_port));
+}
+
+// Built-in shard fallback table: "user@domain=ip:port,domain=ip:port,default=ip:port"
+fn lookup_shard(cfg: map, user: string, fallback_spec: string, dflt_port: int) -> map {
+    let shards = string(cfg["shards"]);
+    let u = user.trim().lower();
+    let dom = email_domain(u);
+    let dflt_hp = parse_host_port(fallback_spec, dflt_port);
+    if shards.trim() == "" { return dflt_hp; }
+    let best = "";
+    for entry in shards.split(",") {
+        let e = entry.trim();
+        let eq = e.index_of("=");
+        if eq <= 0 { continue; }
+        let k = e.slice(0, eq).trim().lower();
+        let v = e.slice(eq + 1, e.len()).trim();
+        if k == u { return parse_host_port(v, dflt_port); }
+        if dom != "" && k == dom { best = v; }
+        if k == "default" && best == "" { best = v; }
+    }
+    if best != "" { return parse_host_port(best, dflt_port); }
+    return dflt_hp;
+}
+
+// Authenticate user via auth_http broker or built-in fallback
+fn mail_authenticate(cfg: map, shm_id: int, proto: string, user: string, pass: string,
+                     client_ip: string, method: string, helo: string, tls_ver: string) -> map {
+    let auth_url = string(cfg["auth_http"]).trim();
+    let ban_after = parse_uint(string(cfg["ban_after"]), 5);
+    let ban_ttl_s = parse_uint(string(cfg["ban_ttl_s"]), 300);
+    let audit = string(cfg["audit_log"]);
+    let wait_ms = yamos_mail_auth_check_ip(shm_id, client_ip);
+    if wait_ms < 0 {
+        return map("ok", false, "banned", true, "err", "temporarily banned");
+    }
+    if wait_ms > 0 { yamos_sleep_ms(wait_ms); }
+
+    if auth_url != "" {
+        let res_js = yamos_mail_auth_http(auth_url, proto, user, pass, client_ip, method, helo, tls_ver, 2500);
+        let st = json_str_val(res_js, "status");
+        if st == "OK" {
+            let _ok = yamos_mail_auth_record_ok(shm_id, client_ip);
+            let _i = yamos_mail_stat_inc(shm_id, "auth_ok");
+            let srv = json_str_val(res_js, "server");
+            let prt = json_int_val(res_js, "port", 0);
+            let auser = json_str_val(res_js, "user");
+            if auser == "" { auser = user; }
+            let _al = yamos_mail_audit_log(audit, "auth_ok", proto, client_ip, auser, "route=" + srv + ":" + string(prt));
+            return map("ok", true, "banned", false, "user", auser, "server", srv, "port", prt);
+        }
+        let w_s = json_int_val(res_js, "wait", 0);
+        let rc = yamos_mail_auth_record_fail(shm_id, client_ip, ban_after, ban_ttl_s);
+        let _if = yamos_mail_stat_inc(shm_id, "auth_fail");
+        let _al2 = yamos_mail_audit_log(audit, "auth_fail", proto, client_ip, user,
+                                        if rc < 0 { "banned" } else { "invalid_credentials" });
+        if w_s > 0 && w_s <= 5 { yamos_sleep_ms(w_s * 100); }
+        return map("ok", false, "banned", rc < 0, "err", json_str_val(res_js, "status"));
+    }
+
+    // Without auth_http, reject empty password; allow shard lookup if fallback upstream exists
+    let up_key = if proto == "imap" { "imap_upstream" } elif proto == "pop3" { "pop3_upstream" } else { "smtp_upstream" };
+    let up_spec = string(cfg[up_key]);
+    let hp = lookup_shard(cfg, user, up_spec, if proto == "imap" { 143 } elif proto == "pop3" { 110 } else { 25 });
+    if user != "" && pass != "" && string(hp["host"]) != "" {
+        let _ok2 = yamos_mail_auth_record_ok(shm_id, client_ip);
+        let _i2 = yamos_mail_stat_inc(shm_id, "auth_ok");
+        let _al3 = yamos_mail_audit_log(audit, "auth_ok", proto, client_ip, user, "fallback_shard");
+        return map("ok", true, "banned", false, "user", user, "server", string(hp["host"]), "port", int(hp["port"]));
+    }
+    let _rf = yamos_mail_auth_record_fail(shm_id, client_ip, ban_after, ban_ttl_s);
+    let _i3 = yamos_mail_stat_inc(shm_id, "auth_fail");
+    let _al4 = yamos_mail_audit_log(audit, "auth_fail", proto, client_ip, user, "no_auth_backend");
+    return map("ok", false, "banned", false, "err", "authentication failed");
+}
+
+// Parse SASL PLAIN decoded string ("\tuser\tpass" where NUL was converted to \t)
+fn parse_sasl_plain(b64: string) -> map {
+    let dec = yamos_mail_b64_decode(b64.trim());
+    let parts = dec.split("\t");
+    if parts.len() >= 3 {
+        return map("user", parts[1], "pass", parts[2]);
+    }
+    if parts.len() == 2 {
+        return map("user", parts[0], "pass", parts[1]);
+    }
+    return map("user", "", "pass", "");
+}
+
+fn read_line_sync(fd: int, ssl_id: int, timeout_ms: int) -> string {
+    let buf = "";
+    let loops = (timeout_ms / 10) + 1;
+    let i = 0;
+    while i < loops {
+        let ch = if ssl_id > 0 { yamos_tls_read_str(ssl_id, 2048) } else { yamos_fd_read_str(fd, 2048) };
+        if ch == "EOF" { return buf; }
+        if ch.starts_with("OK:") {
+            buf = buf + ch.slice(3, ch.len());
+            if buf.index_of("\n") >= 0 { return buf; }
+        } else {
+            yamos_sleep_ms(10);
+        }
+        i = i + 1;
+    }
+    return buf;
+}
+
+fn write_sync(fd: int, ssl_id: int, s: string) -> int {
+    if ssl_id > 0 { return yamos_tls_write_str(ssl_id, s); }
+    return yamos_fd_write_str(fd, s);
+}
+
+// Extract domain of From: header in message
+fn msg_from_domain(raw_msg: string) -> string {
+    let sep = raw_msg.index_of("\r\n\r\n");
+    let hdrs = if sep >= 0 { raw_msg.slice(0, sep) } else { raw_msg };
+    for raw_ln in hdrs.split("\n") {
+        let ln = raw_ln.trim();
+        let low = ln.lower();
+        if low.starts_with("from:") {
+            return email_domain(ln.slice(5, ln.len()));
+        }
+    }
+    return "";
+}
+
+// Dot-stuff SMTP body for upstream relay
+fn smtp_dot_stuff(msg: string) -> string {
+    let lines = msg.split("\r\n");
+    let out = "";
+    let i = 0;
+    while i < lines.len() {
+        let ln = lines[i];
+        if ln.starts_with(".") { out = out + "." + ln; }
+        else { out = out + ln; }
+        if i + 1 < lines.len() { out = out + "\r\n"; }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn forward_smtp_upstream(cfg: map, c: map, msg: string) -> bool {
+    let host = string(c["route_server"]);
+    let port = int(c["route_port"]);
+    if host == "" || port <= 0 {
+        let hp = parse_host_port(string(cfg["smtp_upstream"]), 25);
+        host = string(hp["host"]);
+        port = int(hp["port"]);
+    }
+    if host == "" || port <= 0 { return true; } // accept locally when no upstream configured
+
+    let tls_mode = string(cfg["smtp_upstream_tls"]).trim().lower();
+    let up_mode = string(cfg["smtp_upstream_mode"]).trim().lower();
+    let ufd = -1;
+    let ussl = 0;
+    if tls_mode == "implicit" {
+        ussl = yamos_tls_cli_connect_ex(host, port, host, "", "", "", "", "", 2500);
+        if ussl <= 0 { return false; }
+    } else {
+        ufd = yamos_tcp_connect_timeout(host, port, 2500);
+        if ufd < 0 { return false; }
+    }
+
+    if up_mode == "proxy_v2" && ussl == 0 {
+        let pport = yamos_stream_peer_port(int(c["fd"]));
+        if pport <= 0 { pport = 40000; }
+        let _pv = yamos_stream_write_proxy_v2(ufd, string(c["ip"]), pport, "127.0.0.1", int(c["lport"]), "", "");
+    }
+
+    let _b = read_line_sync(ufd, ussl, 1500);
+    let _e1 = write_sync(ufd, ussl, "EHLO " + string(cfg["hostname"]) + "\r\n");
+    let _er1 = read_line_sync(ufd, ussl, 1500);
+
+    if tls_mode == "starttls" && ussl == 0 {
+        let _st = write_sync(ufd, 0, "STARTTLS\r\n");
+        let sr = read_line_sync(ufd, 0, 1500);
+        if not sr.starts_with("220") {
+            let _cl0 = yamos_fd_close(ufd);
+            return false;
+        }
+        ussl = yamos_tls_cli_wrap_fd(ufd, host, "", 2500);
+        if ussl <= 0 {
+            let _cl1 = yamos_fd_close(ufd);
+            return false;
+        }
+        ufd = -1;
+        let _e2 = write_sync(ufd, ussl, "EHLO " + string(cfg["hostname"]) + "\r\n");
+        let _er2 = read_line_sync(ufd, ussl, 1500);
+    }
+
+    if up_mode == "xclient" {
+        let _xc = write_sync(ufd, ussl, "XCLIENT ADDR=" + string(c["ip"]) + " NAME=" + string(c["ip"]) + "\r\n");
+        let _xr = read_line_sync(ufd, ussl, 1500);
+    }
+
+    let _mf = write_sync(ufd, ussl, "MAIL FROM:<" + string(c["mail_from"]) + ">\r\n");
+    let mr = read_line_sync(ufd, ussl, 1500);
+    if not mr.starts_with("250") {
+        if ussl > 0 { let _c1 = yamos_tls_close(ussl); } else { let _c2 = yamos_fd_close(ufd); }
+        return false;
+    }
+    let _rt = write_sync(ufd, ussl, "RCPT TO:<" + string(c["rcpt_to"]) + ">\r\n");
+    let rr = read_line_sync(ufd, ussl, 1500);
+    if not rr.starts_with("250") {
+        if ussl > 0 { let _c3 = yamos_tls_close(ussl); } else { let _c4 = yamos_fd_close(ufd); }
+        return false;
+    }
+    let _dt = write_sync(ufd, ussl, "DATA\r\n");
+    let dr = read_line_sync(ufd, ussl, 1500);
+    if not dr.starts_with("354") {
+        if ussl > 0 { let _c5 = yamos_tls_close(ussl); } else { let _c6 = yamos_fd_close(ufd); }
+        return false;
+    }
+    let body_out = smtp_dot_stuff(msg);
+    if not body_out.ends_with("\r\n") { body_out = body_out + "\r\n"; }
+    let _bd = write_sync(ufd, ussl, body_out + ".\r\n");
+    let qr = read_line_sync(ufd, ussl, 2000);
+    let _qt = write_sync(ufd, ussl, "QUIT\r\n");
+    if ussl > 0 { let _c7 = yamos_tls_close(ussl); } else { let _c8 = yamos_fd_close(ufd); }
+    return qr.starts_with("250");
+}
+
+fn handle_smtp_cmd(cfg: map, shm_id: int, tls_ctx: int, c: map, line: string) -> bool {
+    let raw = line;
+    // Detect bare CR or bare LF on command line
+    if yamos_mail_scan_smuggle(raw + "\r\n") != 0 {
+        let _i = yamos_mail_stat_inc(shm_id, "smuggle_blocked");
+        let _a = yamos_mail_audit_log(string(cfg["audit_log"]), "smuggle_blocked", "smtp", string(c["ip"]), string(c["user"]), "cmd_bare_crlf");
+        let _w = conn_write(c, "554 5.5.0 Bare CR/LF rejected\r\n");
+        return false;
+    }
+    let cmd_ln = raw.trim();
+    if cmd_ln == "" { return true; }
+    let sp = cmd_ln.index_of(" ");
+    let verb = if sp > 0 { cmd_ln.slice(0, sp).upper() } else { cmd_ln.upper() };
+    let arg = if sp > 0 { cmd_ln.slice(sp + 1, cmd_ln.len()).trim() } else { "" };
+
+    let st = string(c["state"]);
+    if st == "smtp_auth_plain" {
+        let creds = parse_sasl_plain(cmd_ln);
+        c["state"] = "cmd";
+        let tls_v = if int(c["ssl"]) > 0 { "tls" } else { "" };
+        let res = mail_authenticate(cfg, shm_id, "smtp", string(creds["user"]), string(creds["pass"]),
+                                    string(c["ip"]), "plain", string(c["helo"]), tls_v);
+        if bool(res["ok"]) {
+            c["authed"] = true;
+            c["user"] = string(res["user"]);
+            c["route_server"] = string(res["server"]);
+            c["route_port"] = int(res["port"]);
+            let _w = conn_write(c, "235 2.7.0 Authentication successful\r\n");
+        } else {
+            let _w = conn_write(c, "535 5.7.8 Authentication credentials invalid\r\n");
+        }
+        return not bool(res["banned"]);
+    }
+    if st == "smtp_auth_login_u" {
+        c["tmp_user"] = yamos_mail_b64_decode(cmd_ln);
+        c["state"] = "smtp_auth_login_p";
+        let _w = conn_write(c, "334 UGFzc3dvcmQ6\r\n");
+        return true;
+    }
+    if st == "smtp_auth_login_p" {
+        let pw = yamos_mail_b64_decode(cmd_ln);
+        c["state"] = "cmd";
+        let tls_v = if int(c["ssl"]) > 0 { "tls" } else { "" };
+        let res = mail_authenticate(cfg, shm_id, "smtp", string(c["tmp_user"]), pw,
+                                    string(c["ip"]), "login", string(c["helo"]), tls_v);
+        c["tmp_user"] = "";
+        if bool(res["ok"]) {
+            c["authed"] = true;
+            c["user"] = string(res["user"]);
+            c["route_server"] = string(res["server"]);
+            c["route_port"] = int(res["port"]);
+            let _w = conn_write(c, "235 2.7.0 Authentication successful\r\n");
+        } else {
+            let _w = conn_write(c, "535 5.7.8 Authentication credentials invalid\r\n");
+        }
+        return not bool(res["banned"]);
+    }
+
+    if verb == "EHLO" {
+        c["helo"] = arg;
+        let hn = string(cfg["hostname"]);
+        let resp = "250-" + hn + "\r\n250-SIZE " + string(cfg["max_msg_bytes"]) +
+                   "\r\n250-PIPELINING\r\n250-8BITMIME\r\n";
+        if int(c["ssl"]) == 0 && tls_ctx > 0 { resp = resp + "250-STARTTLS\r\n"; }
+        if int(c["ssl"]) > 0 || string(cfg["allow_plain_auth"]) == "1" {
+            resp = resp + "250-AUTH PLAIN LOGIN XOAUTH2\r\n";
+        }
+        resp = resp + "250 OK\r\n";
+        let _w = conn_write(c, resp);
+        return true;
+    }
+    if verb == "HELO" {
+        c["helo"] = arg;
+        let _w = conn_write(c, "250 " + string(cfg["hostname"]) + "\r\n");
+        return true;
+    }
+    if verb == "STARTTLS" {
+        if int(c["ssl"]) > 0 || tls_ctx <= 0 {
+            let _w = conn_write(c, "454 4.7.0 TLS not available\r\n");
+            return true;
+        }
+        let _w = conn_write(c, "220 2.0.0 Ready to start TLS\r\n");
+        let nssl = yamos_tls_accept(tls_ctx, int(c["fd"]));
+        if nssl <= 0 { return false; }
+        c["ssl"] = nssl;
+        c["state"] = "tls_hs";
+        c["helo"] = "";
+        c["mail_from"] = "";
+        c["rcpt_to"] = "";
+        c["buf"] = "";
+        return true;
+    }
+    if verb == "AUTH" {
+        if string(c["mode"]) == "submission" && int(c["ssl"]) == 0 {
+            let _w = conn_write(c, "530 5.7.0 Must issue a STARTTLS command first\r\n");
+            return true;
+        }
+        let sp2 = arg.index_of(" ");
+        let mech = if sp2 > 0 { arg.slice(0, sp2).upper() } else { arg.upper() };
+        let init_resp = if sp2 > 0 { arg.slice(sp2 + 1, arg.len()).trim() } else { "" };
+        if mech == "PLAIN" || mech == "XOAUTH2" {
+            if init_resp == "" {
+                c["state"] = "smtp_auth_plain";
+                let _w = conn_write(c, "334 \r\n");
+                return true;
+            }
+            let creds = parse_sasl_plain(init_resp);
+            let tls_v = if int(c["ssl"]) > 0 { "tls" } else { "" };
+            let res = mail_authenticate(cfg, shm_id, "smtp", string(creds["user"]), string(creds["pass"]),
+                                        string(c["ip"]), mech.lower(), string(c["helo"]), tls_v);
+            if bool(res["ok"]) {
+                c["authed"] = true;
+                c["user"] = string(res["user"]);
+                c["route_server"] = string(res["server"]);
+                c["route_port"] = int(res["port"]);
+                let _w = conn_write(c, "235 2.7.0 Authentication successful\r\n");
+            } else {
+                let _w = conn_write(c, "535 5.7.8 Authentication credentials invalid\r\n");
+            }
+            return not bool(res["banned"]);
+        }
+        if mech == "LOGIN" {
+            c["state"] = "smtp_auth_login_u";
+            let _w = conn_write(c, "334 VXNlcm5hbWU6\r\n");
+            return true;
+        }
+        let _w = conn_write(c, "504 5.5.4 Unrecognized authentication type\r\n");
+        return true;
+    }
+    if verb == "MAIL" {
+        let up = arg.upper();
+        let col = up.index_of("FROM:");
+        if col < 0 {
+            let _w = conn_write(c, "501 5.5.2 Syntax: MAIL FROM:<address>\r\n");
+            return true;
+        }
+        let rest = arg.slice(col + 5, arg.len()).trim();
+        let sz_pos = rest.upper().index_of("SIZE=");
+        if sz_pos >= 0 {
+            let sz_val = parse_uint(rest.slice(sz_pos + 5, rest.len()).split(" ")[0], 0);
+            if sz_val > parse_uint(string(cfg["max_msg_bytes"]), 10485760) {
+                let _w = conn_write(c, "552 5.3.4 Message size exceeds fixed limit\r\n");
+                return true;
+            }
+        }
+        let mf = extract_email_addr(rest);
+        let fdom = email_domain(mf);
+        if fdom != "" && yamos_mail_rpz_check(fdom, string(cfg["rpz_domains"])) != 0 {
+            let _ir = yamos_mail_stat_inc(shm_id, "rpz_blocked");
+            let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "rpz_blocked", "smtp", string(c["ip"]), "", fdom);
+            let _w = conn_write(c, "554 5.7.1 Sender domain blocked by policy\r\n");
+            return true;
+        }
+        c["mail_from"] = mf;
+        let _w = conn_write(c, "250 2.1.0 Ok\r\n");
+        return true;
+    }
+    if verb == "RCPT" {
+        let up = arg.upper();
+        let col = up.index_of("TO:");
+        if col < 0 {
+            let _w = conn_write(c, "501 5.5.2 Syntax: RCPT TO:<address>\r\n");
+            return true;
+        }
+        let rt = extract_email_addr(arg.slice(col + 3, arg.len()).trim());
+        let rdom = email_domain(rt);
+        let local_d = string(cfg["local_domains"]);
+        if not bool(c["authed"]) && local_d.trim() != "" && not csv_contains_domain(local_d, rdom) {
+            let _ir = yamos_mail_stat_inc(shm_id, "relay_blocked");
+            let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "relay_blocked", "smtp", string(c["ip"]), "", rdom);
+            let _w = conn_write(c, "554 5.7.1 Relay access denied\r\n");
+            return true;
+        }
+        c["rcpt_to"] = rt;
+        let _w = conn_write(c, "250 2.1.5 Ok\r\n");
+        return true;
+    }
+    if verb == "BDAT" {
+        let _ib = yamos_mail_stat_inc(shm_id, "bdat_blocked");
+        let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "bdat_blocked", "smtp", string(c["ip"]), "", "CHUNKING disabled");
+        let _w = conn_write(c, "502 5.5.1 BDAT/CHUNKING disabled\r\n");
+        return true;
+    }
+    if verb == "DATA" {
+        if string(c["rcpt_to"]) == "" {
+            let _w = conn_write(c, "503 5.5.1 Error: need RCPT command\r\n");
+            return true;
+        }
+        c["state"] = "smtp_data";
+        c["data_buf"] = "";
+        let _w = conn_write(c, "354 End data with <CR><LF>.<CR><LF>\r\n");
+        return true;
+    }
+    if verb == "RSET" {
+        c["mail_from"] = "";
+        c["rcpt_to"] = "";
+        let _w = conn_write(c, "250 2.0.0 Ok\r\n");
+        return true;
+    }
+    if verb == "NOOP" {
+        let _w = conn_write(c, "250 2.0.0 Ok\r\n");
+        return true;
+    }
+    if verb == "QUIT" {
+        let _w = conn_write(c, "221 2.0.0 Bye\r\n");
+        return false;
+    }
+    let _w = conn_write(c, "502 5.5.2 Command not recognized\r\n");
+    return true;
+}
+
+fn process_smtp_data(cfg: map, shm_id: int, c: map, raw_msg: string) -> bool {
+    let audit = string(cfg["audit_log"]);
+    let sm = yamos_mail_scan_smuggle(raw_msg);
+    if sm != 0 {
+        let _is = yamos_mail_stat_inc(shm_id, "smuggle_blocked");
+        let _al = yamos_mail_audit_log(audit, "smuggle_blocked", "smtp", string(c["ip"]), string(c["user"]), "code=" + string(sm));
+        let _w = conn_write(c, "554 5.5.0 Bare CR/LF or SMTP smuggling rejected\r\n");
+        c["state"] = "cmd";
+        c["data_buf"] = "";
+        return true;
+    }
+
+    let dns_ip = string(cfg["dns_ip"]).trim();
+    let dns_port = parse_uint(string(cfg["dns_port"]), 53);
+    let spf_res = "none";
+    let dkim_res = "none";
+    let dkim_dom = "";
+    let fdom = email_domain(string(c["mail_from"]));
+    let hdr_from_dom = msg_from_domain(raw_msg);
+    if hdr_from_dom == "" { hdr_from_dom = fdom; }
+
+    if dns_ip != "" && not bool(c["authed"]) {
+        if fdom != "" {
+            spf_res = yamos_mail_spf_check(dns_ip, dns_port, string(c["ip"]), fdom, 1200);
+            if spf_res == "pass" { let _i1 = yamos_mail_stat_inc(shm_id, "spf_pass"); }
+            else { let _i2 = yamos_mail_stat_inc(shm_id, "spf_fail"); }
+        }
+        if raw_msg.lower().index_of("dkim-signature:") >= 0 {
+            let dk = yamos_mail_dkim_verify(dns_ip, dns_port, raw_msg, 1200);
+            if dk.starts_with("pass:") {
+                let parts = dk.split(":");
+                dkim_res = "pass";
+                if parts.len() >= 2 { dkim_dom = parts[1]; }
+                let _i3 = yamos_mail_stat_inc(shm_id, "dkim_pass");
+            } else {
+                dkim_res = dk;
+                let _i4 = yamos_mail_stat_inc(shm_id, "dkim_fail");
+            }
+        }
+        if hdr_from_dom != "" {
+            let dm = yamos_mail_dmarc_check(dns_ip, dns_port, hdr_from_dom, spf_res, fdom, dkim_res, dkim_dom, 1200);
+            if dm.starts_with("reject:") {
+                let _id = yamos_mail_stat_inc(shm_id, "dmarc_reject");
+                let _al = yamos_mail_audit_log(audit, "dmarc_reject", "smtp", string(c["ip"]), "", "from=" + hdr_from_dom);
+                let _w = conn_write(c, "550 5.7.1 Rejected by DMARC policy\r\n");
+                c["state"] = "cmd";
+                c["data_buf"] = "";
+                return true;
+            }
+            if dm.starts_with("pass:") {
+                let _ip = yamos_mail_stat_inc(shm_id, "dmarc_pass");
+            }
+        }
+    }
+
+    let hn = string(cfg["hostname"]);
+    let injected = "Authentication-Results: " + hn + "; spf=" + spf_res + "; dkim=" + dkim_res + "\r\n" +
+                   "Received-SPF: " + spf_res + " client-ip=" + string(c["ip"]) + ";\r\n";
+    let final_msg = injected + raw_msg;
+
+    let dkim_key = string(cfg["dkim_key"]).trim();
+    if dkim_key != "" && bool(c["authed"]) {
+        let ddom = string(cfg["dkim_domain"]);
+        if ddom == "" { ddom = fdom; }
+        let sig_hdr = yamos_mail_dkim_sign(final_msg, ddom, string(cfg["dkim_selector"]), string(cfg["dkim_alg"]), dkim_key);
+        if sig_hdr != "" {
+            final_msg = sig_hdr + final_msg;
+            let _ik = yamos_mail_stat_inc(shm_id, "dkim_signed");
+        }
+    }
+
+    let ok = forward_smtp_upstream(cfg, c, final_msg);
+    c["state"] = "cmd";
+    c["data_buf"] = "";
+    c["mail_from"] = "";
+    c["rcpt_to"] = "";
+    if ok {
+        let _im = yamos_mail_stat_inc(shm_id, "smtp_msgs");
+        let _al = yamos_mail_audit_log(audit, "smtp_accepted", "smtp", string(c["ip"]), string(c["user"]),
+                                       "spf=" + spf_res + " dkim=" + dkim_res);
+        let _w = conn_write(c, "250 2.0.0 Ok: queued\r\n");
+    } else {
+        let _al2 = yamos_mail_audit_log(audit, "smtp_upstream_err", "smtp", string(c["ip"]), string(c["user"]), "delivery_failed");
+        let _w = conn_write(c, "451 4.4.1 Upstream relay unavailable\r\n");
+    }
+    return true;
+}
+
+fn connect_mail_relay(cfg: map, c: map, proto: string, user: string, pass: string, tag: string) -> bool {
+    let host = string(c["route_server"]);
+    let port = int(c["route_port"]);
+    let up_key = if proto == "imap" { "imap_upstream" } else { "pop3_upstream" };
+    let tls_key = if proto == "imap" { "imap_upstream_tls" } else { "pop3_upstream_tls" };
+    if host == "" || port <= 0 {
+        let hp = parse_host_port(string(cfg[up_key]), if proto == "imap" { 143 } else { 110 });
+        host = string(hp["host"]);
+        port = int(hp["port"]);
+    }
+    if host == "" || port <= 0 { return false; }
+
+    let tls_mode = string(cfg[tls_key]).trim().lower();
+    let ufd = -1;
+    let ussl = 0;
+    if tls_mode == "implicit" {
+        ussl = yamos_tls_cli_connect_ex(host, port, host, "", "", "", "", "", 2500);
+        if ussl <= 0 { return false; }
+    } else {
+        ufd = yamos_tcp_connect_timeout(host, port, 2500);
+        if ufd < 0 { return false; }
+    }
+    let _greet = read_line_sync(ufd, ussl, 1500);
+    if tls_mode == "starttls" && ussl == 0 {
+        if proto == "imap" {
+            let _s = write_sync(ufd, 0, "y0 STARTTLS\r\n");
+            let sr = read_line_sync(ufd, 0, 1500);
+            if sr.index_of(" OK") < 0 { let _c0 = yamos_fd_close(ufd); return false; }
+        } else {
+            let _s = write_sync(ufd, 0, "STLS\r\n");
+            let sr = read_line_sync(ufd, 0, 1500);
+            if not sr.starts_with("+OK") { let _c0 = yamos_fd_close(ufd); return false; }
+        }
+        ussl = yamos_tls_cli_wrap_fd(ufd, host, "", 2500);
+        if ussl <= 0 { let _c1 = yamos_fd_close(ufd); return false; }
+        ufd = -1;
+    }
+
+    if proto == "imap" {
+        let _lg = write_sync(ufd, ussl, "y1 LOGIN " + user + " " + pass + "\r\n");
+        let lr = read_line_sync(ufd, ussl, 2000);
+        if lr.index_of("y1 OK") < 0 {
+            if ussl > 0 { let _c2 = yamos_tls_close(ussl); } else { let _c3 = yamos_fd_close(ufd); }
+            return false;
+        }
+        c["ufd"] = ufd;
+        c["ussl"] = ussl;
+        c["state"] = "relay";
+        let _w = conn_write(c, tag + " OK [CAPABILITY IMAP4rev1 IDLE] Logged in\r\n");
+        return true;
+    }
+    // POP3
+    let _u = write_sync(ufd, ussl, "USER " + user + "\r\n");
+    let _ur = read_line_sync(ufd, ussl, 1500);
+    let _p = write_sync(ufd, ussl, "PASS " + pass + "\r\n");
+    let pr = read_line_sync(ufd, ussl, 2000);
+    if not pr.starts_with("+OK") {
+        if ussl > 0 { let _c4 = yamos_tls_close(ussl); } else { let _c5 = yamos_fd_close(ufd); }
+        return false;
+    }
+    c["ufd"] = ufd;
+    c["ussl"] = ussl;
+    c["state"] = "relay";
+    let _w = conn_write(c, "+OK Logged in\r\n");
+    return true;
+}
+
+fn handle_imap_cmd(cfg: map, shm_id: int, tls_ctx: int, c: map, line: string) -> bool {
+    let ln = line.trim();
+    if ln == "" { return true; }
+    if string(c["state"]) == "imap_auth_plain" {
+        let creds = parse_sasl_plain(ln);
+        let tag = string(c["tmp_tag"]);
+        c["state"] = "cmd";
+        let res = mail_authenticate(cfg, shm_id, "imap", string(creds["user"]), string(creds["pass"]),
+                                    string(c["ip"]), "plain", "", "tls");
+        if not bool(res["ok"]) {
+            let _w = conn_write(c, tag + " NO [AUTHENTICATIONFAILED] Invalid credentials\r\n");
+            return not bool(res["banned"]);
+        }
+        c["user"] = string(res["user"]);
+        c["route_server"] = string(res["server"]);
+        c["route_port"] = int(res["port"]);
+        if not connect_mail_relay(cfg, c, "imap", string(creds["user"]), string(creds["pass"]), tag) {
+            let _w = conn_write(c, tag + " NO Backend unavailable\r\n");
+            return false;
+        }
+        return true;
+    }
+
+    let sp = ln.index_of(" ");
+    if sp <= 0 {
+        let _w = conn_write(c, "* BAD Invalid command\r\n");
+        return true;
+    }
+    let tag = ln.slice(0, sp);
+    let rest = ln.slice(sp + 1, ln.len()).trim();
+    let sp2 = rest.index_of(" ");
+    let verb = if sp2 > 0 { rest.slice(0, sp2).upper() } else { rest.upper() };
+    let arg = if sp2 > 0 { rest.slice(sp2 + 1, rest.len()).trim() } else { "" };
+
+    if verb == "CAPABILITY" {
+        let caps = if int(c["ssl"]) > 0 { "IMAP4rev1 IDLE AUTH=PLAIN" } else { "IMAP4rev1 STARTTLS LOGINDISABLED AUTH=PLAIN" };
+        let _w = conn_write(c, "* CAPABILITY " + caps + "\r\n" + tag + " OK CAPABILITY completed\r\n");
+        return true;
+    }
+    if verb == "STARTTLS" {
+        if int(c["ssl"]) > 0 || tls_ctx <= 0 {
+            let _w = conn_write(c, tag + " NO STARTTLS unavailable\r\n");
+            return true;
+        }
+        let _w = conn_write(c, tag + " OK Begin TLS negotiation now\r\n");
+        let nssl = yamos_tls_accept(tls_ctx, int(c["fd"]));
+        if nssl <= 0 { return false; }
+        c["ssl"] = nssl;
+        c["state"] = "tls_hs";
+        c["buf"] = "";
+        return true;
+    }
+    if verb == "LOGIN" {
+        if int(c["ssl"]) == 0 {
+            let _w = conn_write(c, tag + " NO [PRIVACYREQUIRED] TLS required (LOGINDISABLED)\r\n");
+            return true;
+        }
+        let sp3 = arg.index_of(" ");
+        if sp3 <= 0 {
+            let _w = conn_write(c, tag + " BAD LOGIN requires user and pass\r\n");
+            return true;
+        }
+        let u = unquote(arg.slice(0, sp3));
+        let pw = unquote(arg.slice(sp3 + 1, arg.len()));
+        let res = mail_authenticate(cfg, shm_id, "imap", u, pw, string(c["ip"]), "login", "", "tls");
+        if not bool(res["ok"]) {
+            let _w = conn_write(c, tag + " NO [AUTHENTICATIONFAILED] Invalid credentials\r\n");
+            return not bool(res["banned"]);
+        }
+        c["user"] = string(res["user"]);
+        c["route_server"] = string(res["server"]);
+        c["route_port"] = int(res["port"]);
+        if not connect_mail_relay(cfg, c, "imap", u, pw, tag) {
+            let _w = conn_write(c, tag + " NO Backend unavailable\r\n");
+            return false;
+        }
+        return true;
+    }
+    if verb == "AUTHENTICATE" {
+        if int(c["ssl"]) == 0 {
+            let _w = conn_write(c, tag + " NO [PRIVACYREQUIRED] TLS required\r\n");
+            return true;
+        }
+        if arg.upper().starts_with("PLAIN") {
+            let sp3 = arg.index_of(" ");
+            if sp3 < 0 {
+                c["tmp_tag"] = tag;
+                c["state"] = "imap_auth_plain";
+                let _w = conn_write(c, "+ \r\n");
+                return true;
+            }
+            let creds = parse_sasl_plain(arg.slice(sp3 + 1, arg.len()).trim());
+            let res = mail_authenticate(cfg, shm_id, "imap", string(creds["user"]), string(creds["pass"]),
+                                        string(c["ip"]), "plain", "", "tls");
+            if not bool(res["ok"]) {
+                let _w = conn_write(c, tag + " NO [AUTHENTICATIONFAILED] Invalid credentials\r\n");
+                return not bool(res["banned"]);
+            }
+            c["user"] = string(res["user"]);
+            c["route_server"] = string(res["server"]);
+            c["route_port"] = int(res["port"]);
+            if not connect_mail_relay(cfg, c, "imap", string(creds["user"]), string(creds["pass"]), tag) {
+                let _w = conn_write(c, tag + " NO Backend unavailable\r\n");
+                return false;
+            }
+            return true;
+        }
+        let _w = conn_write(c, tag + " NO Unsupported mechanism\r\n");
+        return true;
+    }
+    if verb == "NOOP" {
+        let _w = conn_write(c, tag + " OK NOOP completed\r\n");
+        return true;
+    }
+    if verb == "LOGOUT" {
+        let _w = conn_write(c, "* BYE YamMail logging out\r\n" + tag + " OK LOGOUT completed\r\n");
+        return false;
+    }
+    let _w = conn_write(c, tag + " BAD Command unrecognized\r\n");
+    return true;
+}
+
+fn handle_pop3_cmd(cfg: map, shm_id: int, tls_ctx: int, c: map, line: string) -> bool {
+    let ln = line.trim();
+    if ln == "" { return true; }
+    let sp = ln.index_of(" ");
+    let verb = if sp > 0 { ln.slice(0, sp).upper() } else { ln.upper() };
+    let arg = if sp > 0 { ln.slice(sp + 1, ln.len()).trim() } else { "" };
+
+    if verb == "CAPA" {
+        let caps = "+OK Capability list follows\r\nUSER\r\nSASL PLAIN\r\nTOP\r\nUIDL\r\n";
+        if int(c["ssl"]) == 0 && tls_ctx > 0 { caps = caps + "STLS\r\n"; }
+        let _w = conn_write(c, caps + ".\r\n");
+        return true;
+    }
+    if verb == "STLS" {
+        if int(c["ssl"]) > 0 || tls_ctx <= 0 {
+            let _w = conn_write(c, "-ERR STLS not available\r\n");
+            return true;
+        }
+        let _w = conn_write(c, "+OK Begin TLS negotiation\r\n");
+        let nssl = yamos_tls_accept(tls_ctx, int(c["fd"]));
+        if nssl <= 0 { return false; }
+        c["ssl"] = nssl;
+        c["state"] = "tls_hs";
+        c["buf"] = "";
+        return true;
+    }
+    if verb == "USER" {
+        c["tmp_user"] = arg;
+        let _w = conn_write(c, "+OK\r\n");
+        return true;
+    }
+    if verb == "PASS" {
+        let u = string(c["tmp_user"]);
+        if u == "" {
+            let _w = conn_write(c, "-ERR USER required first\r\n");
+            return true;
+        }
+        let tls_v = if int(c["ssl"]) > 0 { "tls" } else { "" };
+        let res = mail_authenticate(cfg, shm_id, "pop3", u, arg, string(c["ip"]), "user_pass", "", tls_v);
+        if not bool(res["ok"]) {
+            let _w = conn_write(c, "-ERR [AUTH] Invalid credentials\r\n");
+            return not bool(res["banned"]);
+        }
+        c["user"] = string(res["user"]);
+        c["route_server"] = string(res["server"]);
+        c["route_port"] = int(res["port"]);
+        if not connect_mail_relay(cfg, c, "pop3", u, arg, "") {
+            let _w = conn_write(c, "-ERR Backend unavailable\r\n");
+            return false;
+        }
+        return true;
+    }
+    if verb == "AUTH" {
+        let sp2 = arg.index_of(" ");
+        if arg.upper().starts_with("PLAIN") && sp2 > 0 {
+            let creds = parse_sasl_plain(arg.slice(sp2 + 1, arg.len()).trim());
+            let tls_v = if int(c["ssl"]) > 0 { "tls" } else { "" };
+            let res = mail_authenticate(cfg, shm_id, "pop3", string(creds["user"]), string(creds["pass"]),
+                                        string(c["ip"]), "plain", "", tls_v);
+            if not bool(res["ok"]) {
+                let _w = conn_write(c, "-ERR [AUTH] Invalid credentials\r\n");
+                return not bool(res["banned"]);
+            }
+            c["user"] = string(res["user"]);
+            c["route_server"] = string(res["server"]);
+            c["route_port"] = int(res["port"]);
+            if not connect_mail_relay(cfg, c, "pop3", string(creds["user"]), string(creds["pass"]), "") {
+                let _w = conn_write(c, "-ERR Backend unavailable\r\n");
+                return false;
+            }
+            return true;
+        }
+        let _w = conn_write(c, "-ERR Unsupported AUTH mechanism\r\n");
+        return true;
+    }
+    if verb == "QUIT" {
+        let _w = conn_write(c, "+OK Bye\r\n");
+        return false;
+    }
+    let _w = conn_write(c, "-ERR Unknown command\r\n");
+    return true;
+}
+
+fn handle_admin_req(shm_id: int, workers_n: int, gen: int, c: map, req: string) {
+    let lines = req.split("\r\n");
+    let first = if lines.len() > 0 { lines[0] } else { "" };
+    let parts = first.split(" ");
+    let method = if parts.len() > 0 { parts[0] } else { "GET" };
+    let path = if parts.len() > 1 { parts[1] } else { "/" };
+
+    let status = "200 OK";
+    let ctype = "application/json";
+    let body = "";
+    if path == "/metrics" {
+        ctype = "text/plain; version=0.0.4";
+        body = yamos_mail_metrics_prom(shm_id, workers_n, gen);
+    } elif path == "/__admin/reload" && method == "POST" {
+        let _sw = yamos_shm_write(shm_id, 4096, "RELOAD_REQ");
+        let _ir = yamos_mail_stat_inc(shm_id, "reload_count");
+        body = "{\"ok\":true,\"reloading\":true}";
+    } elif path == "/__admin/mail" || path == "/status" {
+        body = yamos_mail_stats_json(shm_id, workers_n, gen);
+    } else {
+        status = "404 Not Found";
+        body = "{\"ok\":false,\"error\":\"not_found\"}";
+    }
+    let resp = "HTTP/1.1 " + status + "\r\nContent-Type: " + ctype +
+               "\r\nContent-Length: " + string(body.len()) + "\r\nConnection: close\r\n\r\n" + body;
+    let _w = conn_write(c, resp);
+}
+
+fn accept_one_listener(lfd: int, mode: string, proto: string, implicit_tls: bool,
+                       lport: int, cfg: map, shm_id: int, tls_ctx: int, conns: list) -> list {
+    let cfd = yamos_tcp_accept(lfd);
+    if cfd < 0 { return conns; }
+    let _nb = yamos_fd_set_nonblock(cfd, 1);
+    let peer_ip = yamos_tcp_peer_ip(cfd);
+    if peer_ip == "" { peer_ip = "127.0.0.1"; }
+
+    if proto == "smtp" {
+        let _i1 = yamos_mail_stat_inc(shm_id, "smtp_conns");
+    } elif proto == "imap" {
+        let _i2 = yamos_mail_stat_inc(shm_id, "imap_conns");
+    } elif proto == "pop3" {
+        let _i3 = yamos_mail_stat_inc(shm_id, "pop3_conns");
+    }
+    let _ia = yamos_mail_stat_inc(shm_id, "active_conns");
+
+    let ssl_id = 0;
+    let state = "cmd";
+    if implicit_tls && tls_ctx > 0 {
+        ssl_id = yamos_tls_accept(tls_ctx, cfd);
+        if ssl_id <= 0 {
+            let _cf = yamos_fd_close(cfd);
+            let _da = yamos_mail_stat_add(shm_id, "active_conns", -1);
+            return conns;
+        }
+        state = "tls_hs";
+    }
+
+    let pregreet_ms = if proto == "smtp" && not implicit_tls { parse_uint(string(cfg["pregreet_ms"]), 0) } else { 0 };
+    let c = map(
+        "fd", cfd, "ssl", ssl_id, "ufd", -1, "ussl", 0,
+        "proto", proto, "mode", mode, "lport", lport, "ip", peer_ip,
+        "state", if pregreet_ms > 0 && state == "cmd" { "pregreet" } else { state },
+        "greeted", false, "greet_at", yamos_lb_mono_us() / 1000 + pregreet_ms,
+        "buf", "", "data_buf", "", "helo", "", "mail_from", "", "rcpt_to", "",
+        "authed", false, "user", "", "tmp_user", "", "tmp_tag", "",
+        "route_server", "", "route_port", 0, "born", yamos_unix_time()
+    );
+    if state == "cmd" && pregreet_ms == 0 && proto != "admin" {
+        // Check DNSBL before greeting SMTP
+        if proto == "smtp" && string(cfg["dns_ip"]).trim() != "" && string(cfg["dnsbl_zones"]).trim() != "" {
+            let dns_ip = string(cfg["dns_ip"]).trim();
+            let dns_port = parse_uint(string(cfg["dns_port"]), 53);
+            let listed = false;
+            for z in string(cfg["dnsbl_zones"]).split(",") {
+                let zt = z.trim();
+                if zt != "" && yamos_mail_dnsbl_check(dns_ip, dns_port, peer_ip, zt, 600) != 0 {
+                    listed = true;
+                    break;
+                }
+            }
+            if listed {
+                let _ib = yamos_mail_stat_inc(shm_id, "dnsbl_blocked");
+                let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "dnsbl_blocked", "smtp", peer_ip, "", "listed");
+                let _w = conn_write(c, "554 5.7.1 Client listed in DNSBL\r\n");
+                conn_close(c);
+                let _da = yamos_mail_stat_add(shm_id, "active_conns", -1);
+                return conns;
+            }
+        }
+        if proto == "smtp" {
+            let _w = conn_write(c, "220 " + string(cfg["hostname"]) + " ESMTP YamMail\r\n");
+        } elif proto == "imap" {
+            let _w = conn_write(c, "* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED AUTH=PLAIN] YamMail ready\r\n");
+        } elif proto == "pop3" {
+            let _w = conn_write(c, "+OK YamMail POP3 ready\r\n");
+        }
+        c["greeted"] = true;
+    }
+    conns.push(c);
+    return conns;
+}
+
+fn worker_loop(ctl_fd: int, listeners: list, shm_id: int, tls_ctx: int, cfg: map, workers_n: int, gen: int) -> int {
+    let _shm_w = yamos_mail_shm_init(shm_id);
+    // Drop privileges to configured non-root UID after inheriting bound sockets
+    let uid = parse_uint(string(cfg["uid"]), 1000);
+    let dp = 0;
+    if uid > 0 {
+        dp = yamos_mail_drop_privs(uid, uid);
+    }
+
+    let epfd = yamos_epoll_create();
+    if ctl_fd >= 0 {
+        let _ec = yamos_epoll_ctl(epfd, 1, ctl_fd, 1);
+    }
+    let l_by_fd = map();
+    for l in listeners {
+        let lfd = int(l["fd"]);
+        if lfd >= 0 {
+            let _el = yamos_epoll_ctl(epfd, 1, lfd, 1);
+            l_by_fd[string(lfd)] = l;
+        }
+    }
+    println("[YAMMAIL] Worker ready uid=" + string(uid) + " dp=" + string(dp) + " listeners=" + string(listeners.len()) + " shm=" + string(_shm_w));
+
+    let conns = [];
+    let draining = false;
+    let drain_start = 0;
+
+    while true {
+        let csv = yamos_epoll_wait_csv(epfd, 15);
+        if csv != "" {
+            for entry in csv.split(",") {
+                if entry == "" { continue; }
+                let pair = entry.split(":");
+                let efd = parse_uint(pair[0], -1);
+                if efd < 0 { continue; }
+                if efd == ctl_fd {
+                    let ctl_msg = yamos_fd_read_str(ctl_fd, 256);
+                    if ctl_msg == "EOF" || (ctl_msg.starts_with("OK:") && ctl_msg.index_of("DRAIN") >= 0) {
+                        draining = true;
+                        drain_start = yamos_unix_time();
+                        for l in listeners {
+                            let _dl = yamos_epoll_ctl(epfd, 2, int(l["fd"]), 0);
+                        }
+                    }
+                } elif not draining && l_by_fd.has(string(efd)) {
+                    let l = l_by_fd[string(efd)];
+                    conns = accept_one_listener(efd, string(l["mode"]), string(l["proto"]),
+                                                bool(l["tls"]), int(l["port"]), cfg, shm_id, tls_ctx, conns);
+                }
+            }
+        }
+
+        let keep = [];
+        let now_ms = yamos_lb_mono_us() / 1000;
+        let now_s = yamos_unix_time();
+        for c in conns {
+            let alive = true;
+            let st = string(c["state"]);
+            let proto = string(c["proto"]);
+
+            if st == "tls_hs" {
+                let hr = yamos_tls_handshake_step(int(c["ssl"]));
+                if hr == 0 {
+                    c["state"] = "cmd";
+                    if not bool(c["greeted"]) {
+                        if proto == "smtp" {
+                            let _w = conn_write(c, "220 " + string(cfg["hostname"]) + " ESMTP YamMail\r\n");
+                        } elif proto == "imap" {
+                            let _w = conn_write(c, "* OK [CAPABILITY IMAP4rev1 IDLE AUTH=PLAIN] YamMail ready\r\n");
+                        } elif proto == "pop3" {
+                            let _w = conn_write(c, "+OK YamMail POP3 ready\r\n");
+                        }
+                        c["greeted"] = true;
+                    }
+                } elif hr < 0 {
+                    alive = false;
+                }
+            } elif st == "pregreet" {
+                let early = conn_read(c, 512);
+                if early == "EOF" {
+                    alive = false;
+                } elif early.starts_with("OK:") && early.len() > 3 {
+                    let _ipg = yamos_mail_stat_inc(shm_id, "pregreet_blocked");
+                    let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "pregreet_blocked", "smtp", string(c["ip"]), "", "spoke_before_banner");
+                    let _w = conn_write(c, "554 5.7.1 Command rejected (pregreet)\r\n");
+                    alive = false;
+                } elif now_ms >= int(c["greet_at"]) {
+                    // DNSBL check
+                    let listed = false;
+                    if string(cfg["dns_ip"]).trim() != "" && string(cfg["dnsbl_zones"]).trim() != "" {
+                        let dns_ip = string(cfg["dns_ip"]).trim();
+                        let dns_port = parse_uint(string(cfg["dns_port"]), 53);
+                        for z in string(cfg["dnsbl_zones"]).split(",") {
+                            let zt = z.trim();
+                            if zt != "" && yamos_mail_dnsbl_check(dns_ip, dns_port, string(c["ip"]), zt, 600) != 0 {
+                                listed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if listed {
+                        let _ib = yamos_mail_stat_inc(shm_id, "dnsbl_blocked");
+                        let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "dnsbl_blocked", "smtp", string(c["ip"]), "", "listed");
+                        let _w = conn_write(c, "554 5.7.1 Client listed in DNSBL\r\n");
+                        alive = false;
+                    } else {
+                        c["state"] = "cmd";
+                        c["greeted"] = true;
+                        let _w = conn_write(c, "220 " + string(cfg["hostname"]) + " ESMTP YamMail\r\n");
+                    }
+                }
+            } elif st == "relay" {
+                let moved = yamos_tls_fd_rw_step(int(c["fd"]), int(c["ssl"]), int(c["ufd"]), int(c["ussl"]));
+                if moved < 0 { alive = false; }
+            } else {
+                let chunk = conn_read(c, 8192);
+                if chunk == "EOF" {
+                    alive = false;
+                } elif chunk.starts_with("OK:") {
+                    let payload = chunk.slice(3, chunk.len());
+                    if proto == "admin" {
+                        c["buf"] = string(c["buf"]) + payload;
+                        if string(c["buf"]).index_of("\r\n\r\n") >= 0 {
+                            handle_admin_req(shm_id, workers_n, gen, c, string(c["buf"]));
+                            alive = false;
+                        }
+                    } elif string(c["state"]) == "smtp_data" {
+                        let dbuf = string(c["data_buf"]) + payload;
+                        let eod = dbuf.index_of("\r\n.\r\n");
+                        if eod >= 0 {
+                            let body = dbuf.slice(0, eod + 2);
+                            alive = process_smtp_data(cfg, shm_id, c, body);
+                        } elif dbuf.index_of("\n.\n") >= 0 || dbuf.index_of("\r\n.\n") >= 0 || dbuf.index_of("\n.\r\n") >= 0 {
+                            let _is = yamos_mail_stat_inc(shm_id, "smuggle_blocked");
+                            let _al = yamos_mail_audit_log(string(cfg["audit_log"]), "smuggle_blocked", "smtp", string(c["ip"]), string(c["user"]), "bare_eod");
+                            let _w = conn_write(c, "554 5.5.0 Bare CR/LF or SMTP smuggling rejected\r\n");
+                            c["state"] = "cmd";
+                            c["data_buf"] = "";
+                        } elif dbuf.len() > parse_uint(string(cfg["max_msg_bytes"]), 10485760) {
+                            let _w = conn_write(c, "552 5.3.4 Message too large\r\n");
+                            c["state"] = "cmd";
+                            c["data_buf"] = "";
+                        } else {
+                            c["data_buf"] = dbuf;
+                        }
+                    } else {
+                        let b = string(c["buf"]) + payload;
+                        while alive && string(c["state"]) != "smtp_data" && string(c["state"]) != "tls_hs" && string(c["state"]) != "relay" {
+                            let nl = b.index_of("\n");
+                            if nl < 0 { break; }
+                            let raw_line = b.slice(0, nl);
+                            b = b.slice(nl + 1, b.len());
+                            if raw_line.ends_with("\r") {
+                                raw_line = raw_line.slice(0, raw_line.len() - 1);
+                            } elif proto == "smtp" {
+                                // Bare LF in SMTP command line
+                                let _is2 = yamos_mail_stat_inc(shm_id, "smuggle_blocked");
+                                let _al2 = yamos_mail_audit_log(string(cfg["audit_log"]), "smuggle_blocked", "smtp", string(c["ip"]), "", "cmd_bare_lf");
+                                let _w = conn_write(c, "554 5.5.0 Bare LF rejected\r\n");
+                                alive = false;
+                                break;
+                            }
+                            if proto == "smtp" {
+                                alive = handle_smtp_cmd(cfg, shm_id, tls_ctx, c, raw_line);
+                            } elif proto == "imap" {
+                                alive = handle_imap_cmd(cfg, shm_id, tls_ctx, c, raw_line);
+                            } elif proto == "pop3" {
+                                alive = handle_pop3_cmd(cfg, shm_id, tls_ctx, c, raw_line);
+                            }
+                        }
+                        if string(c["state"]) == "smtp_data" && b != "" {
+                            c["data_buf"] = b;
+                            c["buf"] = "";
+                        } elif string(c["state"]) != "tls_hs" {
+                            c["buf"] = b;
+                        }
+                    }
+                }
+            }
+
+            // Idle timeout (120s for non-relay, 600s for relay)
+            let max_idle = if string(c["state"]) == "relay" { 600 } else { 120 };
+            if alive && (now_s - int(c["born"]) > max_idle) {
+                alive = false;
+            }
+            if alive {
+                keep.push(c);
+            } else {
+                conn_close(c);
+                let _da = yamos_mail_stat_add(shm_id, "active_conns", -1);
+            }
+        }
+        conns = keep;
+        if draining && (conns.len() == 0 || (now_s - drain_start >= 3)) {
+            break;
+        }
+    }
+    let _cep = yamos_fd_close(epfd);
+    let _cl = yamos_fd_close(ctl_fd);
+    return 0;
+}
+
+fn spawn_worker(listeners: list, shm_id: int, tls_ctx: int, cfg: map, workers_n: int, gen: int, is_primary: bool) -> map {
+    let sp = yamos_socketpair();
+    let fds = sp.split(":");
+    let mfd = parse_uint(fds[0], -1);
+    let wfd = parse_uint(fds[1], -1);
+    let pid = yamos_fork();
+    if pid == 0 {
+        let _cm = yamos_fd_close(mfd);
+        let w_ls = [];
+        for l in listeners {
+            let p_only = bool(l["primary_only"]);
+            if is_primary || not p_only {
+                let rfd = yamos_recv_fd(wfd);
+                let _nb = yamos_fd_set_nonblock(rfd, 1);
+                w_ls.push(map("fd", rfd, "proto", string(l["proto"]), "mode", string(l["mode"]),
+                              "tls", bool(l["tls"]), "port", int(l["port"]), "primary_only", p_only));
+            }
+        }
+        let _nbw = yamos_fd_set_nonblock(wfd, 1);
+        let rc = worker_loop(wfd, w_ls, shm_id, tls_ctx, cfg, workers_n, gen);
+        return map("child_exit", rc);
+    }
+    let _cw = yamos_fd_close(wfd);
+    for l in listeners {
+        if is_primary || not bool(l["primary_only"]) {
+            let _sf = yamos_send_fd(mfd, int(l["fd"]));
+        }
+    }
+    return map("pid", pid, "ctl_fd", mfd);
+}
+
+fn main() -> int {
+    let argv = args();
+    ensure_dirs();
+    let conf_dir = flag_val(argv, "--config-dir", CONF_DIR);
+    let cfg = load_config(conf_dir);
+    let workers_n = parse_uint(flag_val(argv, "--workers", string(cfg["workers"])), 2);
+    if workers_n < 1 { workers_n = 1; }
+    if workers_n > 4 { workers_n = 4; }
+
+    let shm_id = yamos_shm_create(SHM_KEY, 8192, 0);
+    let _si = yamos_mail_shm_init(shm_id);
+
+    let tls_ctx = yamos_tls_srv_init(string(cfg["cert"]), string(cfg["key"]), "");
+    let listeners = [];
+    let specs = [];
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["smtp_port"]), 25), "proto", "smtp", "mode", "mx", "tls", false, "primary_only", false));
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["submission_port"]), 587), "proto", "smtp", "mode", "submission", "tls", false, "primary_only", false));
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["smtps_port"]), 465), "proto", "smtp", "mode", "smtps", "tls", true, "primary_only", false));
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["imap_port"]), 143), "proto", "imap", "mode", "imap", "tls", false, "primary_only", false));
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["imaps_port"]), 993), "proto", "imap", "mode", "imaps", "tls", true, "primary_only", false));
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["pop3_port"]), 110), "proto", "pop3", "mode", "pop3", "tls", false, "primary_only", false));
+    specs.push(map("ip", "0.0.0.0", "port", parse_uint(string(cfg["pop3s_port"]), 995), "proto", "pop3", "mode", "pop3s", "tls", true, "primary_only", false));
+    specs.push(map("ip", "127.0.0.1", "port", parse_uint(string(cfg["admin_port"]), 9025), "proto", "admin", "mode", "admin", "tls", false, "primary_only", true));
+
+    for sp in specs {
+        let p = int(sp["port"]);
+        if p <= 0 { continue; }
+        let lfd = yamos_tcp_listen(string(sp["ip"]), p, 1);
+        if lfd >= 0 {
+            listeners.push(map("fd", lfd, "proto", string(sp["proto"]), "mode", string(sp["mode"]),
+                               "tls", bool(sp["tls"]), "port", p, "primary_only", bool(sp["primary_only"])));
+        }
+    }
+
+    // Create and chown audit + ban log files so non-root workers can append cleanly
+    let run_uid = parse_uint(string(cfg["uid"]), 1000);
+    let _pl1 = yamos_mail_prep_log(string(cfg["audit_log"]), run_uid);
+    let _pl2 = yamos_mail_prep_log("/var/lib/yamweb/yfw_bans.jsonl", run_uid);
+    let _al0 = yamos_mail_audit_log(string(cfg["audit_log"]), "startup", "yammail", "127.0.0.1", "", "workers=" + string(workers_n));
+
+    println("[YAMMAIL] Master starting listeners=" + string(listeners.len()) +
+            " workers=" + string(workers_n) + " tls_ctx=" + string(tls_ctx));
+
+    let gen = 1;
+    let pool = [];
+    let wi = 0;
+    while wi < workers_n {
+        let w = spawn_worker(listeners, shm_id, tls_ctx, cfg, workers_n, gen, wi == 0);
+        if w.has("child_exit") { return int(w["child_exit"]); }
+        pool.push(w);
+        wi = wi + 1;
+    }
+
+    let last_reload = "";
+    if is_file(RELOAD_FLAG) {
+        let r0 = read_file(RELOAD_FLAG);
+        if r0.is_ok() { last_reload = r0.unwrap(); }
+    }
+
+    while true {
+        yamos_sleep_ms(200);
+        let need_reload = false;
+        let shm_cmd = yamos_shm_read(shm_id, 4096, 32);
+        if shm_cmd.starts_with("RELOAD_REQ") {
+            let _clr = yamos_shm_write(shm_id, 4096, "");
+            need_reload = true;
+        }
+        if is_file(RELOAD_FLAG) {
+            let r1 = read_file(RELOAD_FLAG);
+            if r1.is_ok() && r1.unwrap() != last_reload {
+                last_reload = r1.unwrap();
+                need_reload = true;
+            }
+        }
+        if need_reload {
+            cfg = load_config(conf_dir);
+            gen = gen + 1;
+            let new_pool = [];
+            let ni = 0;
+            while ni < workers_n {
+                let nw = spawn_worker(listeners, shm_id, tls_ctx, cfg, workers_n, gen, ni == 0);
+                if nw.has("child_exit") { return int(nw["child_exit"]); }
+                new_pool.push(nw);
+                ni = ni + 1;
+            }
+            yamos_sleep_ms(60);
+            for old_w in pool {
+                let _dr = yamos_fd_write_str(int(old_w["ctl_fd"]), "DRAIN\n");
+                yamos_sleep_ms(120);
+                let _cl = yamos_fd_close(int(old_w["ctl_fd"]));
+                let _reap = yamos_waitpid_nb(int(old_w["pid"]));
+            }
+            pool = new_pool;
+            println("[YAMMAIL] Zero-downtime reload complete gen=" + string(gen));
+        }
+    }
+    return 0;
+}

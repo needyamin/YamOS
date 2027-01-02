@@ -76,6 +76,7 @@ static const u32 g_guest_extra[] = { SYS_GUEST_CTL };
  * and network reconfiguration remain denied by the base profile. */
 static const u32 g_orchestrator_extra[] = { SYS_CGROUP_CTL, SYS_SHM_CTL, SYS_YFW_CTL };
 static const u32 g_ntpd_extra[] = { SYS_CLOCK_SETTIME };
+static const u32 g_mailproxy_extra[] = { SYS_SHM_CTL, SYS_SETUID };
 
 /* High-risk syscalls that are actively lethal inside a confined service. */
 static const u32 g_kill_rules[] = {
@@ -109,6 +110,7 @@ const char *seccomp_profile_name(u32 profile_id) {
         case YAM_SECCOMP_PROFILE_TUNNEL:     return "tunnel";
         case YAM_SECCOMP_PROFILE_ORCHESTRATOR: return "orchestrator";
         case YAM_SECCOMP_PROFILE_NTPD:         return "ntpd";
+        case YAM_SECCOMP_PROFILE_MAILPROXY:    return "mailproxy";
         default:                             return "none";
     }
 }
@@ -124,6 +126,7 @@ u32 seccomp_profile_for_service(const char *name) {
     if (strcmp(name, "yamtunnel") == 0) return YAM_SECCOMP_PROFILE_TUNNEL;
     if (strcmp(name, "yamstackd") == 0) return YAM_SECCOMP_PROFILE_ORCHESTRATOR;
     if (strcmp(name, "yamntpd") == 0) return YAM_SECCOMP_PROFILE_NTPD;
+    if (strcmp(name, "yammail") == 0) return YAM_SECCOMP_PROFILE_MAILPROXY;
     return YAM_SECCOMP_PROFILE_NONE;
 }
 
@@ -199,7 +202,7 @@ int seccomp_set_rules(const yam_seccomp_rule_t *rules, u32 count, u32 default_ac
 
 int seccomp_apply_profile_to(task_t *t, u32 profile_id, u32 flags) {
     if (profile_id == YAM_SECCOMP_PROFILE_NONE) return -EINVAL;
-    if (profile_id > YAM_SECCOMP_PROFILE_NTPD) return -EINVAL;
+    if (profile_id > YAM_SECCOMP_PROFILE_MAILPROXY) return -EINVAL;
     if (!t) return -EINVAL;
 
     u64 bits[4] = { 0, 0, 0, 0 };
@@ -233,6 +236,10 @@ int seccomp_apply_profile_to(task_t *t, u32 profile_id, u32 flags) {
     } else if (profile_id == YAM_SECCOMP_PROFILE_NTPD) {
         for (usize i = 0; i < sizeof(g_ntpd_extra) / sizeof(g_ntpd_extra[0]); i++) {
             sec_bit_set(bits, g_ntpd_extra[i]);
+        }
+    } else if (profile_id == YAM_SECCOMP_PROFILE_MAILPROXY) {
+        for (usize i = 0; i < sizeof(g_mailproxy_extra) / sizeof(g_mailproxy_extra[0]); i++) {
+            sec_bit_set(bits, g_mailproxy_extra[i]);
         }
     }
     /* YAM_SECCOMP_PROFILE_UPDATER runs on the base runtime surface only. */
@@ -418,7 +425,7 @@ void seccomp_self_test(void) {
         YAM_SECCOMP_PROFILE_YAMWEB, YAM_SECCOMP_PROFILE_MTLS_ADMIN,
         YAM_SECCOMP_PROFILE_GUEST, YAM_SECCOMP_PROFILE_UPDATER,
         YAM_SECCOMP_PROFILE_TUNNEL, YAM_SECCOMP_PROFILE_ORCHESTRATOR,
-        YAM_SECCOMP_PROFILE_NTPD,
+        YAM_SECCOMP_PROFILE_NTPD, YAM_SECCOMP_PROFILE_MAILPROXY,
     };
     bool prof_ok = true;
     /* YamOS — the three new daemons must resolve to their own
@@ -428,6 +435,7 @@ void seccomp_self_test(void) {
     if (seccomp_profile_for_service("yamtunnel") != YAM_SECCOMP_PROFILE_TUNNEL) prof_ok = false;
     if (seccomp_profile_for_service("yamstackd") != YAM_SECCOMP_PROFILE_ORCHESTRATOR) prof_ok = false;
     if (seccomp_profile_for_service("yamntpd") != YAM_SECCOMP_PROFILE_NTPD) prof_ok = false;
+    if (seccomp_profile_for_service("yammail") != YAM_SECCOMP_PROFILE_MAILPROXY) prof_ok = false;
     for (usize i = 0; i < sizeof(service_profiles) / sizeof(service_profiles[0]) && prof_ok; i++) {
         u32 p = service_profiles[i];
         t->seccomp = saved; /* reset sealed state between synthetic test profiles */
@@ -474,6 +482,14 @@ void seccomp_self_test(void) {
              seccomp_check_syscall(SYS_BOOT_CTL) != -EPERM ||
              seccomp_check_syscall(SYS_CAP_CTL) != -EPERM ||
              seccomp_check_syscall(SYS_MAP_MMIO) != -EPERM)) prof_ok = false;
+        if (p == YAM_SECCOMP_PROFILE_MAILPROXY &&
+            (seccomp_check_syscall(SYS_SHM_CTL) != 0 ||
+             seccomp_check_syscall(SYS_SETUID) != 0 ||
+             seccomp_check_syscall(SYS_SOCKET) != 0 ||
+             seccomp_check_syscall(SYS_NET_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_BOOT_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_CAP_CTL) != -EPERM ||
+             seccomp_check_syscall(SYS_MAP_MMIO) != -EPERM)) prof_ok = false;
         if (!prof_ok) break;
     }
     t->pending_kill = saved_kill;
@@ -483,5 +499,5 @@ void seccomp_self_test(void) {
     kprintf_color(0xFF00FF88,
                   "[SECCOMP] seccomp-lite policy/seal self-test: PASS "
                   "(allow=ok errno=EPERM kill=queued sealed=irreversible "
-                  "profiles=authd,yamssh,yamweb,mtls-admin,guest,updater,tunnel,orchestrator,ntpd)\n");
+                  "profiles=authd,yamssh,yamweb,mtls-admin,guest,updater,tunnel,orchestrator,ntpd,mailproxy)\n");
 }

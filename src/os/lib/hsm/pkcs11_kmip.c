@@ -6,6 +6,11 @@
 #include "pkcs11_kmip.h"
 #include "../../../crypto/ed25519.h"
 #include "../../../crypto/pqc_fips202.h"
+#undef SIZE_MAX
+#undef SSIZE_MAX
+#undef PTRDIFF_MIN
+#undef PTRDIFF_MAX
+#include <limits.h>
 #include "mbedtls/chachapoly.h"
 #include <string.h>
 

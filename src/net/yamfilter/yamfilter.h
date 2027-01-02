@@ -71,6 +71,7 @@ typedef struct {
     u64  udp_amp_drops;
     u64  icmp_flood_drops;
     u64  trie_drops;
+    u64  quic_initial_drops;
 } yfw_scrub_stats_t;
 
 struct net_if;

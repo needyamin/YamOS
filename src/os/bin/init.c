@@ -106,6 +106,7 @@ static void init_yamd_task(void *arg);
 static void init_yamstackd_task(void *arg);
 static void init_yamweb_app_task(void *arg);
 static void init_yamweb_task(void *arg);
+static void init_yammail_task(void *arg);
 static void init_httpd_task(void *arg);
 static void init_dhcpd_task(void *arg);
 static void init_yamguestd_task(void *arg);
@@ -194,6 +195,7 @@ static const service_policy_t g_service_policy[] = {
     { "yamstackd",   SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamweb-app",  SERVICE_RESTART_ON_FAILURE, false, 0,    true  },
     { "yamweb",      SERVICE_RESTART_ON_FAILURE, false, 443,  true  },
+    { "yammail",     SERVICE_RESTART_ON_FAILURE, false, 25,   true  },
     { "shell",       SERVICE_RESTART_NEVER,      true,  0,    false },
     { "boot-probes", SERVICE_RESTART_NEVER,      false, 0,    false },
 };
@@ -613,6 +615,7 @@ static u32 init_seccomp_profile_for(const char *path) {
     if (strstr(path, "yamssh"))     return YAM_SECCOMP_PROFILE_YAMSSH;
     if (strstr(path, "spid3rwebd")) return YAM_SECCOMP_PROFILE_UPDATER;
     if (strstr(path, "yamweb"))     return YAM_SECCOMP_PROFILE_YAMWEB;
+    if (strstr(path, "yammail"))    return YAM_SECCOMP_PROFILE_MAILPROXY;
     if (strstr(path, "mtls-admin")) return YAM_SECCOMP_PROFILE_MTLS_ADMIN;
     if (strstr(path, "yamguestd"))  return YAM_SECCOMP_PROFILE_GUEST;
     if (strstr(path, "yamtunnel"))  return YAM_SECCOMP_PROFILE_TUNNEL;
@@ -732,6 +735,10 @@ static void init_yamstackd_task(void *arg) {
 
 static void init_yamweb_task(void *arg) {
     init_spawn_daemon("/bin/yamweb", (usize)arg);
+}
+
+static void init_yammail_task(void *arg) {
+    init_spawn_daemon("/bin/yammail", (usize)arg);
 }
 
 static void init_telnetd_task(void *arg) {

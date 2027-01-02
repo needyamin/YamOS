@@ -261,6 +261,17 @@ int yamfilter_rx_scrub(struct net_if *nif, u8 family, const void *l3_hdr, usize 
             }
         } else if (ip->protocol == IP_PROTO_UDP && ip_len >= ihl + sizeof(udp_hdr_t)) {
             const udp_hdr_t *udp = (const udp_hdr_t *)((const u8 *)ip + ihl);
+            u16 dport = yfw_bswap16(udp->dst_port);
+            usize udp_pay_len = ip_len - ihl - sizeof(udp_hdr_t);
+            if (dport == 443u && udp_pay_len >= 5u && udp_pay_len < 1200u) {
+                const u8 *up = (const u8 *)udp + sizeof(udp_hdr_t);
+                if ((up[0] & 0xF0u) == 0xC0u &&
+                    up[1] == 0x00u && up[2] == 0x00u && up[3] == 0x00u && up[4] == 0x01u) {
+                    __atomic_fetch_add(&g_scrub.quic_initial_drops, 1u, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(&g_packets_dropped, 1u, __ATOMIC_RELAXED);
+                    return NET_FILTER_DROP;
+                }
+            }
             if (is_udp_amp_port(yfw_bswap16(udp->src_port)) && g_scrub.udp_amp_pps_limit > 0) {
                 if (yamfilter_k_token_bucket((i64)(uintptr_t)&g_scrub_udp_bkt, (i64)now_ms,
                                              (i64)g_scrub.udp_amp_pps_limit,
@@ -287,6 +298,20 @@ int yamfilter_rx_scrub(struct net_if *nif, u8 family, const void *l3_hdr, usize 
             __atomic_fetch_add(&g_scrub.trie_drops, 1u, __ATOMIC_RELAXED);
             __atomic_fetch_add(&g_packets_dropped, 1u, __ATOMIC_RELAXED);
             return NET_FILTER_DROP;
+        }
+        if (next == IP_PROTO_UDP && ip_len >= 40u + sizeof(udp_hdr_t)) {
+            const udp_hdr_t *udp = (const udp_hdr_t *)(h + 40u);
+            u16 dport = yfw_bswap16(udp->dst_port);
+            usize udp_pay_len = ip_len - 40u - sizeof(udp_hdr_t);
+            if (dport == 443u && udp_pay_len >= 5u && udp_pay_len < 1200u) {
+                const u8 *up = (const u8 *)udp + sizeof(udp_hdr_t);
+                if ((up[0] & 0xF0u) == 0xC0u &&
+                    up[1] == 0x00u && up[2] == 0x00u && up[3] == 0x00u && up[4] == 0x01u) {
+                    __atomic_fetch_add(&g_scrub.quic_initial_drops, 1u, __ATOMIC_RELAXED);
+                    __atomic_fetch_add(&g_packets_dropped, 1u, __ATOMIC_RELAXED);
+                    return NET_FILTER_DROP;
+                }
+            }
         }
         if (next == 58u /* ICMPv6 */ && g_scrub.icmp_pps_limit > 0) {
             if (yamfilter_k_token_bucket((i64)(uintptr_t)&g_scrub_icmp_bkt, (i64)now_ms,

@@ -1,0 +1,8 @@
+build/
+third_party/mbedtls/
+limine-git/
+.git/
+*.iso
+*.disk
+__pycache__/
+*.pyc

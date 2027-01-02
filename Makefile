@@ -139,8 +139,8 @@ DISK_IMG   := $(BUILD_DIR)/yamos-fat32.disk
 SPID3R        ?= $(shell command -v spid3r 2>/dev/null || echo spid3r)
 SYSROOT_DIR   := $(BUILD_DIR)/sysroot
 PAL_DIR       := $(SRC_DIR)/os/lib/pal
-PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_web.c $(PAL_DIR)/yam_pal_pods.c $(PAL_DIR)/yam_pal_tunnel.c $(PAL_DIR)/yam_pal_ssh.c $(PAL_DIR)/yam_pal_git.c $(PAL_DIR)/yam_pal_tar.c $(PAL_DIR)/yam_pal_curl.c $(PAL_DIR)/yam_pal_utils.c $(PAL_DIR)/yam_pal_edit.c src/os/lib/yamssh/ssh_client.c src/os/lib/yamssh/ssh_xfer.c src/os/lib/yamgit/yam_zlib.c src/os/lib/yamgit/yam_git_obj.c src/os/lib/yamgit/yam_git_pack.c src/os/lib/yamgit/yam_git_index.c src/os/lib/yamgit/yam_git_proto.c src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamarchive/yam_tar_gz.c src/os/lib/yamnet_cli/yam_curl.c src/os/lib/yamutils/yam_utils.c src/os/lib/yamedit/yam_edit.c src/os/services/dockerproxy/docker_policy.c src/os/lib/netp9/quic_h3.c src/os/lib/netp9/wasm_mini.c src/crypto/ed25519.c src/crypto/x25519.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/ml_dsa65.c src/security/update_verify.c $(LIBC_DIR)/string.c
-PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_web.o $(BUILD_DIR)/pal/yam_pal_tunnel.o $(BUILD_DIR)/pal/yam_pal_ssh.o $(BUILD_DIR)/pal/yam_pal_git.o $(BUILD_DIR)/pal/yam_pal_tar.o $(BUILD_DIR)/pal/yam_pal_curl.o $(BUILD_DIR)/pal/yam_pal_utils.o $(BUILD_DIR)/pal/yam_pal_edit.o $(BUILD_DIR)/pal/ssh_client.o $(BUILD_DIR)/pal/ssh_xfer.o $(BUILD_DIR)/pal/yam_zlib.o $(BUILD_DIR)/pal/yam_git_obj.o $(BUILD_DIR)/pal/yam_git_pack.o $(BUILD_DIR)/pal/yam_git_index.o $(BUILD_DIR)/pal/yam_git_proto.o $(BUILD_DIR)/pal/yam_git_cmd.o $(BUILD_DIR)/pal/yam_tar_gz.o $(BUILD_DIR)/pal/yam_curl.o $(BUILD_DIR)/pal/yam_utils.o $(BUILD_DIR)/pal/yam_edit.o $(BUILD_DIR)/pal/docker_policy.o $(BUILD_DIR)/pal/yam_pal_pods.o $(BUILD_DIR)/pal/quic_h3.o $(BUILD_DIR)/pal/wasm_mini.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/x25519.o $(BUILD_DIR)/pal/pqc_fips202.o $(BUILD_DIR)/pal/ml_kem768.o $(BUILD_DIR)/pal/ml_dsa65.o $(BUILD_DIR)/pal/update_verify.o $(BUILD_DIR)/pal/libc_string.o
+PAL_SRCS      := $(PAL_DIR)/yam_pal_mem.c $(PAL_DIR)/yam_pal_thread.c $(PAL_DIR)/yam_pal_vfs.c $(PAL_DIR)/yam_pal_net.c $(PAL_DIR)/yam_pal_libm.c $(PAL_DIR)/yam_pal_yamos.c $(PAL_DIR)/yam_pal_crypto.c $(PAL_DIR)/yam_pal_web.c $(PAL_DIR)/yam_pal_cache.c $(PAL_DIR)/yam_pal_stream.c $(PAL_DIR)/yam_pal_quic.c $(PAL_DIR)/yam_pal_mail.c $(PAL_DIR)/yam_pal_pods.c $(PAL_DIR)/yam_pal_tunnel.c $(PAL_DIR)/yam_pal_ssh.c $(PAL_DIR)/yam_pal_git.c $(PAL_DIR)/yam_pal_tar.c $(PAL_DIR)/yam_pal_curl.c $(PAL_DIR)/yam_pal_utils.c $(PAL_DIR)/yam_pal_edit.c src/os/lib/yamssh/ssh_client.c src/os/lib/yamssh/ssh_xfer.c src/os/lib/yamgit/yam_zlib.c src/os/lib/yamgit/yam_git_obj.c src/os/lib/yamgit/yam_git_pack.c src/os/lib/yamgit/yam_git_index.c src/os/lib/yamgit/yam_git_proto.c src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamarchive/yam_tar_gz.c src/os/lib/yamnet_cli/yam_curl.c src/os/lib/yamutils/yam_utils.c src/os/lib/yamedit/yam_edit.c src/os/services/dockerproxy/docker_policy.c src/os/lib/netp9/quic_h3.c src/os/lib/netp9/wasm_mini.c src/os/lib/hsm/pkcs11_kmip.c src/crypto/ed25519.c src/crypto/x25519.c src/crypto/pqc_fips202.c src/crypto/ml_kem768.c src/crypto/ml_dsa65.c src/security/update_verify.c $(LIBC_DIR)/string.c
+PAL_OBJS      := $(BUILD_DIR)/pal/yam_pal_mem.o $(BUILD_DIR)/pal/yam_pal_thread.o $(BUILD_DIR)/pal/yam_pal_vfs.o $(BUILD_DIR)/pal/yam_pal_net.o $(BUILD_DIR)/pal/yam_pal_libm.o $(BUILD_DIR)/pal/yam_pal_yamos.o $(BUILD_DIR)/pal/yam_pal_crypto.o $(BUILD_DIR)/pal/yam_pal_web.o $(BUILD_DIR)/pal/yam_pal_cache.o $(BUILD_DIR)/pal/yam_pal_stream.o $(BUILD_DIR)/pal/yam_pal_quic.o $(BUILD_DIR)/pal/yam_pal_mail.o $(BUILD_DIR)/pal/yam_pal_tunnel.o $(BUILD_DIR)/pal/yam_pal_ssh.o $(BUILD_DIR)/pal/yam_pal_git.o $(BUILD_DIR)/pal/yam_pal_tar.o $(BUILD_DIR)/pal/yam_pal_curl.o $(BUILD_DIR)/pal/yam_pal_utils.o $(BUILD_DIR)/pal/yam_pal_edit.o $(BUILD_DIR)/pal/ssh_client.o $(BUILD_DIR)/pal/ssh_xfer.o $(BUILD_DIR)/pal/yam_zlib.o $(BUILD_DIR)/pal/yam_git_obj.o $(BUILD_DIR)/pal/yam_git_pack.o $(BUILD_DIR)/pal/yam_git_index.o $(BUILD_DIR)/pal/yam_git_proto.o $(BUILD_DIR)/pal/yam_git_cmd.o $(BUILD_DIR)/pal/yam_tar_gz.o $(BUILD_DIR)/pal/yam_curl.o $(BUILD_DIR)/pal/yam_utils.o $(BUILD_DIR)/pal/yam_edit.o $(BUILD_DIR)/pal/docker_policy.o $(BUILD_DIR)/pal/yam_pal_pods.o $(BUILD_DIR)/pal/quic_h3.o $(BUILD_DIR)/pal/wasm_mini.o $(BUILD_DIR)/pal/pkcs11_kmip.o $(BUILD_DIR)/pal/ed25519.o $(BUILD_DIR)/pal/x25519.o $(BUILD_DIR)/pal/pqc_fips202.o $(BUILD_DIR)/pal/ml_kem768.o $(BUILD_DIR)/pal/ml_dsa65.o $(BUILD_DIR)/pal/update_verify.o $(BUILD_DIR)/pal/libc_string.o
 PAL_CRT0_OBJ  := $(SYSROOT_DIR)/lib/crt0.o
 PAL_LIB       := $(SYSROOT_DIR)/lib/libyam_pal.a
 PAL_LDSCRIPT  := $(SYSROOT_DIR)/lib/yamos.ld
@@ -190,6 +190,8 @@ YSBASE_DIR          ?= ../YSBASE
 YSBASED_ELF         := $(BUILD_DIR)/ysbased.elf
 YAMWEB_ELF          := $(BUILD_DIR)/yamweb.elf
 YAMWEBCTL_ELF       := $(BUILD_DIR)/yamwebctl.elf
+YAMMAIL_ELF         := $(BUILD_DIR)/yammail.elf
+YAMMAILCTL_ELF      := $(BUILD_DIR)/yammailctl.elf
 YAMWEB_APP_ELF      := $(BUILD_DIR)/yamweb-app.elf
 SPID3R_WEB_TEST_ELF       := $(BUILD_DIR)/spid3r-web-test.elf
 YAMFSCTL_ELF        := $(BUILD_DIR)/yamfsctl.elf
@@ -288,7 +290,7 @@ USER_PIE_CFLAGS := -std=c11 -ffreestanding -fno-stack-protector -fno-stack-check
 #  Targets
 # ============================================================================
 
-.PHONY: all clean run run-vmware run-serial run-serial-only check-contracts check-vendor-lock check-secrets ensure-keys analyze verify-sec-baseline verify-spid3rweb verify-docker verify-tunnel verify-matrix verify-fuzz verify-all verify-log verify-tls verify-tls-virtio verify-irq verify-runtime verify-clock verify-clock-drift verify-smp verify-spid3r-pal verify-spid3r-selfhost verify-selfhost verify-memory verify-mm verify-reclaim verify-storage verify-net verify-security verify-hw verify-web verify-net-scale verify-cloud-ops verify-cloud-gate verify-lts verify-hcl verify-installer verify-vmware verify-cloud-publish verify-soak verify-arch verify-posix verify-service-dag verify-nts verify-signing-production cloud-images vmware-ova sbom verify-reproducible soak-24h sysroot-pal debug iso setup arch-userland-aarch64 arch-userland-riscv64 arch-aarch64 arch-riscv64 multiarch-release
+.PHONY: all clean run run-vmware run-serial run-serial-only check-contracts check-vendor-lock check-secrets ensure-keys analyze verify-sec-baseline verify-spid3rweb verify-docker verify-tunnel verify-matrix verify-fuzz verify-all verify-log verify-tls verify-tls-virtio verify-irq verify-runtime verify-clock verify-clock-drift verify-smp verify-spid3r-pal verify-spid3r-selfhost verify-selfhost verify-memory verify-mm verify-reclaim verify-storage verify-net verify-security verify-hw verify-web verify-cache verify-stream-proxy verify-quic verify-net-scale verify-cloud-ops verify-cloud-gate verify-lts verify-hcl verify-installer verify-vmware verify-cloud-publish verify-soak verify-arch verify-posix verify-service-dag verify-nts verify-signing-production cloud-images vmware-ova sbom verify-reproducible soak-24h sysroot-pal debug iso setup arch-userland-aarch64 arch-userland-riscv64 arch-aarch64 arch-riscv64 multiarch-release
 
 # Pinned, because the -include at the bottom of this file pulls in generated .d
 # rules whose first target would otherwise become the default goal.
@@ -707,6 +709,11 @@ $(BUILD_DIR)/pal/ml_dsa65.o: src/crypto/ml_dsa65.c src/crypto/ml_dsa65.h src/cry
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
 	@echo "[PAL]  $<"
 
+$(BUILD_DIR)/pal/pkcs11_kmip.o: src/os/lib/hsm/pkcs11_kmip.c src/os/lib/hsm/pkcs11_kmip.h
+	@mkdir -p $(dir $@)
+	$(CC) $(PAL_CFLAGS) -c $< -o $@
+	@echo "[PAL]  $<"
+
 $(BUILD_DIR)/pal/yam_git_cmd.o: src/os/lib/yamgit/yam_git_cmd.c src/os/lib/yamgit/yam_git.h
 	@mkdir -p $(dir $@)
 	$(CC) $(PAL_CFLAGS) -c $< -o $@
@@ -873,6 +880,16 @@ $(YAMWEBCTL_ELF): $(SRC_DIR)/os/apps/cli/yamwebctl.matrix $(PAL_CRT0_OBJ) $(PAL_
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
 		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
 	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMMAIL_ELF): $(SRC_DIR)/os/apps/yammail.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
+	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
+		$(SPID3R) build $< --target x86_64-unknown-yamos --sysroot $(SYSROOT_DIR) --release -o $@; \
+	elif [ -f "$@" ]; then echo "[SPID3R-R3] using host-built $@"; else echo "error: $@ missing" >&2; exit 1; fi
+
+$(YAMMAILCTL_ELF): src/os/apps/yammailctl.c src/os/apps/user.ld $(LIBC_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -nostdlib -Wl,-T,src/os/apps/user.ld -o $@ src/os/apps/yammailctl.c $(LIBC_OBJS) $(LIBGCC)
+	@echo "[APP]  $@"
 
 $(YAMWEB_APP_ELF): $(SRC_DIR)/os/apps/yamweb_app.matrix $(PAL_CRT0_OBJ) $(PAL_LIB) $(PAL_LDSCRIPT)
 	@if command -v "$(SPID3R)" >/dev/null 2>&1 && [ -f "$(SYSROOT_DIR)/lib/libspid3r_lang.a" ]; then \
@@ -1148,7 +1165,7 @@ $(CONF_DISK): $(BUILD_DIR)/conformance/manifest.json
 #  ISO Creation (Limine-based bootable ISO)
 # ============================================================================
 
-$(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(TEST_SMP_ELF) $(TEST_FD_ELF) $(TEST_TLB_ELF) $(TEST_PROC_ELF) $(TEST_SCHED_STRESS_ELF) $(TEST_XSAVE_ELF) $(TEST_CONF_RUNNER_ELF) $(TEST_WX_ELF) $(TEST_EXEC_ELF) $(TEST_MM_ELF) $(TEST_FB_ELF) $(TEST_OVERLOAD_ELF) $(TEST_STORAGE_ELF) $(TEST_NET_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_MEM_TEST_ELF) $(SPID3R_NET_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(YAMSSH_CLI_ELF) $(YAMGIT_ELF) $(YAMTAR_ELF) $(YAMCURL_ELF) $(YAMUTILS_ELF) $(YAMEDIT_ELF) $(MTLS_ADMIN_ELF) $(YAMNTPD_ELF) $(YAMROUTED_ELF) $(YAMDNSD_ELF) $(YAMATTESTD_ELF) $(YAM_BMC_ELF) $(YAUDIT_ELF) $(TEST_SEC_REDTEAM_ELF) $(TEST_HW_STORAGE_ELF) $(TEST_NET_SCALE_ELF) $(SPID3R_SEC_TEST_ELF) $(YSBASED_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_WEB_TEST_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(YAMCLUSTERD_ELF) $(YAMFLEETD_ELF) $(YAMOBSD_ELF) $(YAMPOD_SCHED_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(SPID3RWEBD_ELF) $(YAMTUNNEL_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(YAMSTACKCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_CLOUD_TEST_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) $(YAMGUESTD_ELF) $(VMWARE_PROBE_ELF) limine.conf
+$(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_TEST_ELF) $(ORPHAN_TEST_ELF) $(RENAME_TEST_ELF) $(CLOCK_TEST_ELF) $(LDSO_SO) $(LIBC_SO) $(LIBYAMTEST_SO) $(LIBYAMPLUG_SO) $(DYN_TEST_ELF) $(TEST_SMP_ELF) $(TEST_FD_ELF) $(TEST_TLB_ELF) $(TEST_PROC_ELF) $(TEST_SCHED_STRESS_ELF) $(TEST_XSAVE_ELF) $(TEST_CONF_RUNNER_ELF) $(TEST_WX_ELF) $(TEST_EXEC_ELF) $(TEST_MM_ELF) $(TEST_FB_ELF) $(TEST_OVERLOAD_ELF) $(TEST_STORAGE_ELF) $(TEST_NET_ELF) $(TLS_WORKER_ELF) $(SPID3R_HELLO_ELF) $(SPID3R_SVC_ELF) $(SPID3R_IPC_TEST_ELF) $(SPID3R_SIMD_TEST_ELF) $(SPID3R_MEM_TEST_ELF) $(SPID3R_NET_TEST_ELF) $(YFW_ELF) $(YAMSSH_ELF) $(YAMSSH_CLI_ELF) $(YAMGIT_ELF) $(YAMTAR_ELF) $(YAMCURL_ELF) $(YAMUTILS_ELF) $(YAMEDIT_ELF) $(MTLS_ADMIN_ELF) $(YAMNTPD_ELF) $(YAMROUTED_ELF) $(YAMDNSD_ELF) $(YAMATTESTD_ELF) $(YAM_BMC_ELF) $(YAUDIT_ELF) $(TEST_SEC_REDTEAM_ELF) $(TEST_HW_STORAGE_ELF) $(TEST_NET_SCALE_ELF) $(SPID3R_SEC_TEST_ELF) $(YSBASED_ELF) $(YAMWEB_ELF) $(YAMWEBCTL_ELF) $(YAMMAIL_ELF) $(YAMMAILCTL_ELF) $(YAMWEB_APP_ELF) $(SPID3R_WEB_TEST_ELF) $(YAMFSCTL_ELF) $(YAMDBCTL_ELF) $(YAMCLUSTERD_ELF) $(YAMFLEETD_ELF) $(YAMOBSD_ELF) $(YAMPOD_SCHED_ELF) $(DB_POSIX_TEST_ELF) $(YAMD_ELF) $(SPID3RWEBD_ELF) $(YAMTUNNEL_ELF) $(YPKG3_ELF) $(YAMCTL_ELF) $(YAMSTACKCTL_ELF) $(CLOUD_INIT_ELF) $(YSH_ELF) $(YAMLOG_ELF) $(SPID3R_CLOUD_TEST_ELF) $(YAM_FUZZ_ELF) $(CLOUD_SOAK_ELF) $(HCL_PROBE_ELF) $(YAMINSTALL_ELF) $(POSIX_CONF_ELF) $(LINUX_SMOKE_ELF) $(LINUX_FS_ELF) $(YAMGUESTD_ELF) $(VMWARE_PROBE_ELF) limine.conf
 	@echo "[ISO]  Building bootable ISO..."
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/limine
@@ -1213,6 +1230,8 @@ $(KERNEL_ISO): $(KERNEL_ELF) $(YAMSTACKD_ELF) $(AUTHD_ELF) $(HELLO_ELF) $(EXEC_T
 	cp $(YSBASED_ELF) $(ISO_DIR)/boot/ysbased.elf
 	cp $(YAMWEB_ELF) $(ISO_DIR)/boot/yamweb.elf
 	cp $(YAMWEBCTL_ELF) $(ISO_DIR)/boot/yamwebctl.elf
+	cp $(YAMMAIL_ELF) $(ISO_DIR)/boot/yammail.elf
+	cp $(YAMMAILCTL_ELF) $(ISO_DIR)/boot/yammailctl.elf
 	cp $(YAMWEB_APP_ELF) $(ISO_DIR)/boot/yamweb-app.elf
 	cp $(SPID3R_WEB_TEST_ELF) $(ISO_DIR)/boot/spid3r-web-test.elf
 	cp $(YAMFSCTL_ELF) $(ISO_DIR)/boot/yamfsctl.elf
@@ -1579,9 +1598,31 @@ verify-net-scale: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Dual-Stack Networking & Scale Gate: IPv6/VLAN/WireGuard/BBRv2/QUIC+H3/Wasm/metrics+LA57+NUMA"
 	@python3 scripts/probes/network/network_scale_probe.py --iso $(KERNEL_ISO) --disk $(DISK_IMG)
 
+verify-stream-proxy: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamWeb L4 TCP/UDP stream proxy (SYS_SPLICE zero-copy, half-close FIN, UDP NAT, PROXY v1/v2, TLS SNI passthrough, policing, active probes) gate"
+	@python3 scripts/probes/platform/yamweb_stream_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
+verify-quic: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamWeb HTTP/3 & QUIC v1 (RFC 9000/9001/9002/9114, Retry, 0-RTT anti-replay, PTO retransmit, Alt-Svc, cert hot-swap, Admin telemetry) gate"
+	@python3 scripts/probes/platform/yamweb_quic_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
+verify-mail-proxy: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamMail native mail proxy (SMTP/SMTPS/Submission, IMAP4/IMAPS, POP3/POP3S, auth_http, SPF/DKIM/DMARC, smuggling, DNSBL, tarpit, audit/seccomp) gate"
+	@python3 scripts/probes/platform/yammail_proxy_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
+verify-cache: $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamWeb hybrid two-tier content cache (SHM+disk CRC32C, RFC 9111, Vary, 304, single-flight lock, SWR/SIE, Range slicing, purge, warmer, quota, Admin RBAC) gate"
+	@python3 scripts/probes/platform/yamweb_cache_probe.py $(KERNEL_ISO) $(DISK_IMG)
+
 verify-web: $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running YamWeb (HTTP/1.1+h2+TLS1.3+ACMEv2+FastCGI+WS+SSE+RollingReload) & YSBASE (SQL :5432 + RESP :6379 + DbPool + 2M SHM + YamFS PIT)"
 	@python3 scripts/probes/platform/web_db_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamWeb upstream load balancer (round-robin, passive health, failover, XFF) gate"
+	@python3 scripts/probes/platform/yamweb_lb_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamWeb HTTP web server (vhost routing, rewrites, try_files, Range, compression, binary h2, wildcard TLS/HSM, Wasm edge filters) gate"
+	@python3 scripts/probes/platform/yamweb_webserver_probe.py $(KERNEL_ISO) $(DISK_IMG)
+	@echo "[VERIFY] Running YamWeb L7 reverse proxy (RFC 7239 headers, mTLS, WS tunnel, gRPC, timeouts, circuit breaker, canary/mirror, auth/JWT/CORS, WAF/rate-limit) gate"
+	@python3 scripts/probes/platform/yamweb_proxy_probe.py $(KERNEL_ISO) $(DISK_IMG)
 	@echo "[VERIFY] Running Framebuffer (/dev/fb0 graphical/headless) & graceful shutdown persistence gate"
 	@python3 scripts/probes/boot/framebuffer_shutdown_probe.py $(KERNEL_ISO) $(DISK_IMG)
 

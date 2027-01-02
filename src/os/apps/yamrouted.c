@@ -603,6 +603,69 @@ static int run_selftest(void) {
     return pass ? 0 : 1;
 }
 
+static u32 g_last_vip_seq = 0;
+
+static void yamrouted_sync_vip_file(u32 my_asn, u32 router_id, u32 vrf_id) {
+    int fd = (int)syscall3(SYS_OPEN, (u64)(uintptr_t)"/var/lib/yamweb/anycast_vip_state.json", 0 /* O_RDONLY */, 0);
+    if (fd < 0) return;
+    char buf[512];
+    i64 n = syscall3(SYS_READ, (u64)fd, (u64)(uintptr_t)buf, sizeof(buf) - 1u);
+    close(fd);
+    if (n <= 0) return;
+    buf[n] = '\0';
+
+    /* Parse minimal JSON: {"vip":"203.0.113.10/32","ready":true,"seq":3} */
+    const char *sq = strstr(buf, "\"seq\"");
+    if (!sq) return;
+    sq = strchr(sq + 5, ':');
+    if (!sq) return;
+    sq++;
+    while (*sq == ' ' || *sq == '\t') sq++;
+    u32 seq = (u32)atoi(sq);
+    if (seq == g_last_vip_seq) return;
+    g_last_vip_seq = seq;
+
+    const char *vp = strstr(buf, "\"vip\"");
+    u32 vip_pfx = 0;
+    u8 vip_plen = 32;
+    if (vp) {
+        vp = strchr(vp + 5, '"');
+        if (vp) {
+            vp++;
+            const char *ve = strchr(vp, '"');
+            if (ve && (size_t)(ve - vp) < 48u) {
+                char vstr[48];
+                size_t vl = (size_t)(ve - vp);
+                memcpy(vstr, vp, vl);
+                vstr[vl] = '\0';
+                (void)parse_cidr4(vstr, &vip_pfx, &vip_plen);
+            }
+        }
+    }
+    if (vip_pfx == 0) return;
+
+    bool ready = false;
+    const char *rp = strstr(buf, "\"ready\"");
+    if (rp) {
+        rp = strchr(rp + 7, ':');
+        if (rp) {
+            rp++;
+            while (*rp == ' ' || *rp == '\t') rp++;
+            if (strncmp(rp, "true", 4) == 0 || *rp == '1') ready = true;
+        }
+    }
+
+    if (ready) {
+        (void)rib_install4(vip_pfx, vip_plen, router_id, my_asn, 100, 0, 1, true, vrf_id, 1, true);
+        printf("[YAMROUTED] anycast VIP ADVERTISED seq=%u pfx=%u.%u.%u.%u/%u\n",
+               seq, (vip_pfx >> 24) & 255, (vip_pfx >> 16) & 255, (vip_pfx >> 8) & 255, vip_pfx & 255, vip_plen);
+    } else {
+        rib_withdraw4(vip_pfx, vip_plen, vrf_id);
+        printf("[YAMROUTED] anycast VIP WITHDRAWN seq=%u pfx=%u.%u.%u.%u/%u\n",
+               seq, (vip_pfx >> 24) & 255, (vip_pfx >> 16) & 255, (vip_pfx >> 8) & 255, vip_pfx & 255, vip_plen);
+    }
+}
+
 static int run_serve(u32 my_asn, u32 router_id, u32 peer_ip, u32 peer_asn,
                      u32 adv_pfx, u8 adv_plen, u32 vrf_id) {
     /* Load example RPKI ROAs covering local prefix & reject rogue AS66666 */
@@ -627,7 +690,7 @@ static int run_serve(u32 my_asn, u32 router_id, u32 peer_ip, u32 peer_asn,
 
     printf("[YAMROUTED] listening bgp=:%u bfd=:%u asn=%u vrf=%u\n", BGP_PORT, BFD_PORT, my_asn, vrf_id);
     int peer_fd = -1;
-    u64 last_bfd_tx = 0, last_bfd_rx = now_ms_u();
+    u64 last_bfd_tx = 0, last_bfd_rx = now_ms_u(), last_vip_sync = 0;
     bool bfd_up = false;
     u8 rxbuf[512];
     (void)peer_asn;
@@ -709,6 +772,10 @@ static int run_serve(u32 my_asn, u32 router_id, u32 peer_ip, u32 peer_asn,
                        (unsigned long)(now - last_bfd_rx));
                 if (adv_pfx) rib_withdraw4(adv_pfx, adv_plen, vrf_id);
             }
+        }
+        if ((now - last_vip_sync) >= 500ULL) {
+            last_vip_sync = now;
+            yamrouted_sync_vip_file(my_asn, router_id, vrf_id);
         }
         syscall1(SYS_SLEEPMS, 25);
     }

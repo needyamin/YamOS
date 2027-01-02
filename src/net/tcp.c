@@ -1521,6 +1521,74 @@ int tcp_recv(int fd, void *buf, usize max_len) {
     return (int)copy;
 }
 
+int tcp_recv_peek(int fd, void *buf, usize max_len) {
+    tcp_sock_t *s = tcp_slot(fd);
+    if (!s || !buf || max_len == 0) return -1;
+    if (s->shut_rd) return 0;
+    if (!s->active && tcp_recv_used(s) == 0) return -1;
+    u32 avail = tcp_recv_used(s);
+    if (avail == 0) {
+        if (tcp_peer_closed(fd)) return 0;
+        return -EAGAIN;
+    }
+    usize copy = avail < max_len ? avail : max_len;
+    u32 linear = s->recv_cap - s->recv_tail;
+    if (linear >= copy) {
+        memcpy(buf, s->recv_buf + s->recv_tail, copy);
+    } else {
+        memcpy(buf, s->recv_buf + s->recv_tail, linear);
+        memcpy((u8 *)buf + linear, s->recv_buf, copy - linear);
+    }
+    return (int)copy;
+}
+
+#define TCP_SPLICE_WMARK  65536u
+
+i64 tcp_splice_one_way(int src_fd, int dst_fd, usize max_bytes, u32 flags) {
+    tcp_sock_t *src = tcp_slot(src_fd);
+    tcp_sock_t *dst = tcp_slot(dst_fd);
+    if (!src || !dst) return -EBADF;
+    u32 avail = tcp_recv_used(src);
+    if (!src->active && avail == 0) return -EBADF;
+    if (!dst->active || dst->shut_wr ||
+        (dst->state != SOCK_STATE_ESTABLISHED && dst->state != SOCK_STATE_CLOSE_WAIT)) {
+        return -EPIPE;
+    }
+    if (max_bytes == 0) return 0;
+    if (max_bytes > TCP_SPLICE_WMARK) max_bytes = TCP_SPLICE_WMARK;
+
+    if (avail == 0) {
+        if (tcp_peer_closed(src_fd) || src->shut_rd) {
+            if ((flags & YAM_SPLICE_F_PROPAGATE_FIN) != 0u) {
+                (void)tcp_shutdown(dst_fd, SHUT_WR);
+            }
+            return 0;
+        }
+        return -EAGAIN;
+    }
+
+    usize todo = (usize)avail < max_bytes ? (usize)avail : max_bytes;
+    usize mss = dst->mss ? dst->mss : TCP_DEFAULT_MSS;
+    usize moved = 0;
+    while (moved < todo) {
+        usize chunk = todo - moved;
+        if (chunk > mss) chunk = mss;
+        u32 linear = src->recv_cap - src->recv_tail;
+        if (chunk > linear) chunk = linear;
+        const u8 *ptr = src->recv_buf + src->recv_tail;
+        u8 flg = (moved + chunk >= todo) ? (TCP_PSH | TCP_ACK) : TCP_ACK;
+        tcp_send_segment(dst, flg, ptr, chunk);
+        src->recv_tail = (u32)((src->recv_tail + chunk) % src->recv_cap);
+        moved += chunk;
+    }
+    if (src->state == SOCK_STATE_ESTABLISHED ||
+        src->state == SOCK_STATE_FIN_WAIT1 ||
+        src->state == SOCK_STATE_FIN_WAIT2) {
+        tcp_send_segment(src, TCP_ACK, NULL, 0);
+    }
+    return (i64)moved;
+}
+
 int tcp_available(int fd) {
     tcp_sock_t *s = tcp_slot(fd);
     if (!s || !s->active) return 0;
@@ -1537,6 +1605,7 @@ int tcp_poll_events(int fd) {
         if (tcp_recv_used(s) > 0) ev |= TCP_EVT_IN;
         if (s->state == SOCK_STATE_ESTABLISHED) ev |= TCP_EVT_OUT;
         if (s->state == SOCK_STATE_CLOSE_WAIT ||
+            s->state == SOCK_STATE_CLOSING ||
             s->state == SOCK_STATE_LAST_ACK || s->state == SOCK_STATE_TIME_WAIT ||
             (s->state == SOCK_STATE_CLOSED && (s->snd_isn != 0 || s->rcv_isn != 0 || s->shut_rd))) {
             ev |= TCP_EVT_IN | TCP_EVT_HUP;
@@ -1552,7 +1621,7 @@ int tcp_shutdown(int fd, int how) {
     if (how == SHUT_WR || how == SHUT_RDWR) {
         if (!s->shut_wr && (s->state == SOCK_STATE_ESTABLISHED || s->state == SOCK_STATE_CLOSE_WAIT)) {
             s->shut_wr = true;
-            s->state = SOCK_STATE_FIN_WAIT1;
+            s->state = (s->state == SOCK_STATE_CLOSE_WAIT) ? SOCK_STATE_LAST_ACK : SOCK_STATE_FIN_WAIT1;
             tcp_send_segment(s, TCP_FIN | TCP_ACK, NULL, 0);
         }
     }
@@ -1960,8 +2029,12 @@ static void tcp_receive_core(u32 src_ip, u32 dst_ip,
                 s->state = SOCK_STATE_CLOSING;
                 notify_ev |= TCP_EVT_HUP;
             } else if (s->state == SOCK_STATE_FIN_WAIT2) {
-                s->state = SOCK_STATE_CLOSED;
-                s->active = false;
+                if (tcp_recv_used(s) > 0) {
+                    s->state = SOCK_STATE_TIME_WAIT;
+                } else {
+                    s->state = SOCK_STATE_CLOSED;
+                    s->active = false;
+                }
                 notify_ev |= TCP_EVT_HUP;
             }
         } else if ((i32)(expected_fin - s->rcv_nxt) > 0) {

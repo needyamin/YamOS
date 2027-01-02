@@ -1582,6 +1582,7 @@ static const char *svc_description(const char *name) {
     if (strcmp(name, "yamstackd") == 0) return "Lifecycle orchestrator (graph + jobs)";
     if (strcmp(name, "yamweb-app") == 0) return "Spid3rWeb per-site worker runtime";
     if (strcmp(name, "yamweb") == 0) return "Reverse proxy & TLS termination";
+    if (strcmp(name, "yammail") == 0) return "Native mail proxy (SMTP/IMAP4/POP3)";
     if (strcmp(name, "yamguestd") == 0) return "VMware guest integration";
     if (strcmp(name, "syslog") == 0) return "Kernel/service log ring flusher";
     if (strcmp(name, "cron") == 0) return "Scheduled task runner";
@@ -9812,6 +9813,9 @@ static bool rbac_enforce(int fd, admin_session_t *sess, const httpd_req_t *req,
     if (strcmp(role, "app_deployer") == 0) {
         if (p7_starts_with(path, "/api/admin/apps") ||
             p7_starts_with(path, "/api/admin/sites") ||
+            p7_starts_with(path, "/api/admin/cache/") ||
+            p7_starts_with(path, "/api/admin/quic/") ||
+            p7_starts_with(path, "/api/admin/mail/") ||
             p7_starts_with(path, "/api/admin/updates") ||
             p7_starts_with(path, "/api/admin/reauth")) return true;
         audit_log("RBAC_ROLE_DENY", 0, sess->uid, path);
@@ -10142,6 +10146,151 @@ static void handle_gov_execute(int fd, admin_session_t *sess, const httpd_req_t 
     httpd_reply_json(fd, "200 OK", "", jb.buf, jb.len);
 }
 
+static u32 admin_parse_u32_local(const char *s) {
+    u32 v = 0;
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10u + (u32)(*s - '0');
+        s++;
+    }
+    return v;
+}
+
+static int admin_local_http_req(u16 port, const char *method, const char *path,
+                                const char *body, char *resp_out, usize resp_cap) {
+    if (!method || !path || !resp_out || resp_cap < 4) return -1;
+    resp_out[0] = '\0';
+    int cfd = tcp_socket_nonblock();
+    if (cfd < 0) return -1;
+    int crc = tcp_connect(cfd, 0x7F000001u, port);
+    if (crc < 0 && crc != -EINPROGRESS) {
+        tcp_close(cfd);
+        return -1;
+    }
+    const char *b = body ? body : "";
+    usize blen = strlen(b);
+    char reqbuf[2048];
+    int rn = ksnprintf(reqbuf, sizeof(reqbuf),
+                       "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                       "Content-Type: application/json\r\n"
+                       "Content-Length: %u\r\nConnection: close\r\n\r\n%s",
+                       method, path, (unsigned)port, (unsigned)blen, b);
+    if (rn <= 0 || (usize)rn >= sizeof(reqbuf)) {
+        tcp_close(cfd);
+        return -1;
+    }
+    /* Wait briefly for loopback handshake to settle */
+    int sent = 0;
+    for (int w = 0; w < 60 && sent <= 0; w++) {
+        sent = tcp_send(cfd, reqbuf, (usize)rn);
+        if (sent <= 0) task_sleep_ms(5);
+    }
+    if (sent <= 0) {
+        tcp_close(cfd);
+        return -1;
+    }
+    static char raw[16384];
+    usize total = 0;
+    for (int w = 0; w < 400 && total + 1 < sizeof(raw); w++) {
+        int r = tcp_recv(cfd, raw + total, sizeof(raw) - 1 - total);
+        if (r > 0) {
+            total += (usize)r;
+            raw[total] = '\0';
+            char *sep = strstr(raw, "\r\n\r\n");
+            if (sep) {
+                /* Wait for Content-Length bytes if declared */
+                char *cl = strstr(raw, "Content-Length: ");
+                if (!cl) cl = strstr(raw, "content-length: ");
+                if (cl && cl < sep) {
+                    usize need = (usize)admin_parse_u32_local(cl + 16);
+                    if ((usize)(raw + total - (sep + 4)) >= need) break;
+                }
+            }
+        } else if (r == 0) {
+            if (total > 0) break;
+            task_sleep_ms(5);
+        } else {
+            task_sleep_ms(5);
+        }
+    }
+    tcp_close(cfd);
+    if (total == 0) return -1;
+    raw[total] = '\0';
+    int http_code = 502;
+    char *sp = strchr(raw, ' ');
+    if (sp) http_code = (int)admin_parse_u32_local(sp + 1);
+    char *sep = strstr(raw, "\r\n\r\n");
+    const char *rbody = sep ? (sep + 4) : raw;
+    usize rlen = strlen(rbody);
+    if (rlen >= resp_cap) rlen = resp_cap - 1;
+    memcpy(resp_out, rbody, rlen);
+    resp_out[rlen] = '\0';
+    return http_code;
+}
+
+static int admin_yamweb_local_req(const char *method, const char *path,
+                                  const char *body, char *resp_out, usize resp_cap) {
+    return admin_local_http_req(8080u, method, path, body, resp_out, resp_cap);
+}
+
+static void handle_mail_status_get(int fd) {
+    static char out[8192];
+    int code = admin_local_http_req(9025u, "GET", "/__admin/mail", "", out, sizeof(out));
+    if (code < 0 || !out[0]) {
+        const char *msg = "{\"ok\":false,\"error\":\"yammail_unreachable\"}";
+        httpd_reply_json(fd, "503 Service Unavailable", "", msg, strlen(msg));
+        return;
+    }
+    httpd_reply_json(fd, (code >= 200 && code < 300) ? "200 OK" : "502 Bad Gateway", "", out, strlen(out));
+}
+
+static void handle_cache_status_get(int fd) {
+    static char out[16384];
+    int code = admin_yamweb_local_req("GET", "/__admin/cache/status", "", out, sizeof(out));
+    if (code < 0 || !out[0]) {
+        const char *msg = "{\"ok\":false,\"error\":\"yamweb_unreachable\"}";
+        httpd_reply_json(fd, "503 Service Unavailable", "", msg, strlen(msg));
+        return;
+    }
+    httpd_reply_json(fd, (code >= 200 && code < 300) ? "200 OK" : "502 Bad Gateway", "", out, strlen(out));
+}
+
+static void handle_quic_status_get(int fd) {
+    static char out[4096];
+    int code = admin_yamweb_local_req("GET", "/__admin/quic", "", out, sizeof(out));
+    if (code < 0 || !out[0]) {
+        const char *msg = "{\"ok\":false,\"error\":\"yamweb_unreachable\"}";
+        httpd_reply_json(fd, "503 Service Unavailable", "", msg, strlen(msg));
+        return;
+    }
+    httpd_reply_json(fd, (code >= 200 && code < 300) ? "200 OK" : "502 Bad Gateway", "", out, strlen(out));
+}
+
+static void handle_cache_purge_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    audit_log("ADMIN_CACHE_PURGE", 0, sess->uid, req->body[0] ? req->body : "{}");
+    static char out[16384];
+    int code = admin_yamweb_local_req("POST", "/__admin/cache/purge", req->body, out, sizeof(out));
+    if (code < 0 || !out[0]) {
+        const char *msg = "{\"ok\":false,\"error\":\"yamweb_unreachable\"}";
+        httpd_reply_json(fd, "503 Service Unavailable", "", msg, strlen(msg));
+        return;
+    }
+    httpd_reply_json(fd, (code >= 200 && code < 300) ? "200 OK" : "400 Bad Request", "", out, strlen(out));
+}
+
+static void handle_cache_warm_post(int fd, admin_session_t *sess, const httpd_req_t *req) {
+    audit_log("ADMIN_CACHE_WARM", 0, sess->uid, req->body[0] ? req->body : "{}");
+    static char out[16384];
+    int code = admin_yamweb_local_req("POST", "/__admin/cache/warm", req->body, out, sizeof(out));
+    if (code < 0 || !out[0]) {
+        const char *msg = "{\"ok\":false,\"error\":\"yamweb_unreachable\"}";
+        httpd_reply_json(fd, "503 Service Unavailable", "", msg, strlen(msg));
+        return;
+    }
+    httpd_reply_json(fd, (code >= 200 && code < 300) ? "200 OK" : "400 Bad Request", "", out, strlen(out));
+}
+
 static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
     const char *path = req->path;
     bool is_get  = strcmp(req->method, "GET") == 0;
@@ -10320,6 +10469,11 @@ static void admin_api_handle_locked(int fd, const httpd_req_t *req) {
     else if (strcmp(path, "/api/admin/db/restore") == 0 && is_post) handle_db_restore_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/db/role/rotate-password") == 0 && is_post) handle_db_role_rotate_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/sites/detail") == 0 && is_get) handle_sites_detail_get(fd, req);
+    else if (strcmp(path, "/api/admin/cache/status") == 0 && is_get) handle_cache_status_get(fd);
+    else if (strcmp(path, "/api/admin/quic/status") == 0 && is_get) handle_quic_status_get(fd);
+    else if (strcmp(path, "/api/admin/mail/status") == 0 && is_get) handle_mail_status_get(fd);
+    else if (strcmp(path, "/api/admin/cache/purge") == 0 && is_post) handle_cache_purge_post(fd, sess, req);
+    else if (strcmp(path, "/api/admin/cache/warm") == 0 && is_post) handle_cache_warm_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/sites/action") == 0 && is_post) handle_sites_action_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/sites/link-db") == 0 && is_post) handle_db_link_post(fd, sess, req);
     else if (strcmp(path, "/api/admin/sites/unlink-db") == 0 && is_post) handle_db_unlink_post(fd, sess, req);

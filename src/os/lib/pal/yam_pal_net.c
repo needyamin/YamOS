@@ -4,6 +4,7 @@
 
 #include "../libyam/syscall.h"
 #include "../libyam/posix.h"
+#include "../yamgit/yam_zlib.h"
 
 #define PAL_EPERM        1
 #define PAL_ENOENT       2
@@ -41,6 +42,7 @@ void *calloc(size_t nmemb, size_t size);
 void free(void *ptr);
 void *memset(void *dst, int c, size_t n);
 void *memcpy(void *dst, const void *src, size_t n);
+void *memmove(void *dst, const void *src, size_t n);
 size_t strlen(const char *s);
 char *strncpy(char *dst, const char *src, size_t n);
 int strcmp(const char *a, const char *b);
@@ -875,6 +877,408 @@ void cfmakeraw(void *t_v) {
     t->c_cc[YAM_VMIN] = 1;
     t->c_cc[YAM_VTIME] = 0;
 }
+/* ---- Binary fd I/O & PAL buffer handles (no hex encode/decode on hot paths) ----
+ * Buffers carry a fixed header before the user area: {uint64 cap; uint64 len;}
+ * len tracks filled bytes so reads append and writes size transfers directly.
+ * Raw bytes never pass through UTF-8 strings or hex on the data path. */
+
+typedef struct {
+    uint64_t cap;
+    uint64_t len;
+} yam_buf_hdr_t;
+
+#define YAM_BUF_HDR_SZ ((size_t)sizeof(yam_buf_hdr_t))
+#define YAM_BUF_MAX    (64LL * 1024 * 1024)
+
+static yam_buf_hdr_t *yam_buf_hdr_of(void *p) {
+    if (!p) return (yam_buf_hdr_t *)0;
+    return (yam_buf_hdr_t *)((uint8_t *)p - YAM_BUF_HDR_SZ);
+}
+
+void *yam_pal_buf_alloc(int64_t nbytes) {
+    if (nbytes <= 0 || nbytes > YAM_BUF_MAX) return (void *)0;
+    uint8_t *raw = (uint8_t *)malloc((size_t)nbytes + YAM_BUF_HDR_SZ);
+    if (!raw) return (void *)0;
+    yam_buf_hdr_t *h = (yam_buf_hdr_t *)raw;
+    h->cap = (uint64_t)nbytes;
+    h->len = 0;
+    return (void *)(raw + YAM_BUF_HDR_SZ);
+}
+
+int64_t yam_pal_buf_free(void *p) {
+    if (!p) return -PAL_EINVAL;
+    free((uint8_t *)p - YAM_BUF_HDR_SZ);
+    return 0;
+}
+
+int64_t yam_pal_buf_size(void *p) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    return h ? (int64_t)h->len : -1;
+}
+
+int64_t yam_pal_buf_set_size(void *p, int64_t len) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || len < 0 || (uint64_t)len > h->cap) return -PAL_EINVAL;
+    h->len = (uint64_t)len;
+    return len;
+}
+
+/* Drop the first off bytes (memmove the remainder to the front). Used to
+ * resume partial writes without keeping explicit offsets in the caller. */
+int64_t yam_pal_buf_shift(void *p, int64_t off) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || off < 0) return -PAL_EINVAL;
+    if ((uint64_t)off > h->len) return -PAL_EINVAL;
+    if (off > 0) {
+        memmove((uint8_t *)p, (const uint8_t *)p + off, (size_t)(h->len - (uint64_t)off));
+        h->len -= (uint64_t)off;
+    }
+    return (int64_t)h->len;
+}
+
+/* Find the HTTP header terminator "\r\n\r\n" starting at off; returns the
+ * index of the '\r' that begins it, or -1 when not present. Scans raw bytes
+ * so header detection works regardless of body content. */
+int64_t yam_pal_buf_find_crlfcrlf(void *p, int64_t off) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || off < 0 || (uint64_t)off > h->len) return -1;
+    const uint8_t *b = (const uint8_t *)p;
+    for (uint64_t i = (uint64_t)off; i + 4 <= h->len; i++) {
+        if (b[i] == 13 && b[i + 1] == 10 && b[i + 2] == 13 && b[i + 3] == 10) return (int64_t)i;
+    }
+    return -1;
+}
+
+int64_t yam_pal_buf_byte(void *p, int64_t idx) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || idx < 0 || (uint64_t)idx >= h->len) return -1;
+    return (int64_t)((uint8_t *)p)[idx];
+}
+
+/* Copy [off, off+nbytes) out as a NUL-terminated string. Text paths only:
+ * embedded NULs truncate, matching the legacy fd_read_str semantics. */
+const char *yam_pal_buf_read_str(void *p, int64_t off, int64_t nbytes) {
+    static char *g_bin_str_buf = (char *)0;
+    static size_t g_bin_str_cap = 0;
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || off < 0 || nbytes < 0) return "";
+    if ((uint64_t)off > h->len) return "";
+    if ((uint64_t)(off + nbytes) > h->len) nbytes = (int64_t)(h->len - (uint64_t)off);
+    if ((size_t)nbytes + 1u > g_bin_str_cap) {
+        size_t want = ((size_t)nbytes + 256u + 63u) & ~(size_t)63u;
+        char *nb = (char *)malloc(want);
+        if (!nb) return "";
+        free(g_bin_str_buf);
+        g_bin_str_buf = nb;
+        g_bin_str_cap = want;
+    }
+    if (nbytes > 0) memcpy(g_bin_str_buf, (const uint8_t *)p + off, (size_t)nbytes);
+    g_bin_str_buf[nbytes] = '\0';
+    return g_bin_str_buf;
+}
+
+/* Hex-encode [off, off+nbytes) — utility helper for diagnostic/control paths. */
+const char *yam_pal_buf_read_hex(void *p, int64_t off, int64_t nbytes) {
+    static char *g_bin_hex_buf = (char *)0;
+    static size_t g_bin_hex_cap = 0;
+    static const char HEXD[] = "0123456789abcdef";
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || off < 0 || nbytes < 0) return "";
+    if ((uint64_t)off > h->len) return "";
+    if ((uint64_t)(off + nbytes) > h->len) nbytes = (int64_t)(h->len - (uint64_t)off);
+    if ((size_t)nbytes * 2u + 1u > g_bin_hex_cap) {
+        size_t want = ((size_t)nbytes * 2u + 256u + 63u) & ~(size_t)63u;
+        char *nb = (char *)malloc(want);
+        if (!nb) return "";
+        free(g_bin_hex_buf);
+        g_bin_hex_buf = nb;
+        g_bin_hex_cap = want;
+    }
+    const uint8_t *src = (const uint8_t *)p + off;
+    for (int64_t i = 0; i < nbytes; i++) {
+        g_bin_hex_buf[(size_t)i * 2u] = HEXD[src[i] >> 4];
+        g_bin_hex_buf[(size_t)i * 2u + 1u] = HEXD[src[i] & 0xFu];
+    }
+    g_bin_hex_buf[(size_t)nbytes * 2u] = '\0';
+    return g_bin_hex_buf;
+}
+
+/* Raw SYS_READ appended at the buffer's current len (no encoding). Returns
+ * bytes read (>0), 0 = clean EOF, -11 = EAGAIN (no data yet), or -errno. */
+int64_t yam_pal_fd_read_bin(int64_t fd, void *p, int64_t max_bytes) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || max_bytes <= 0) return -PAL_EINVAL;
+    if ((uint64_t)max_bytes > h->cap - h->len) max_bytes = (int64_t)(h->cap - h->len);
+    if (max_bytes <= 0) return -PAL_ENOSPC;
+    int64_t n = (int64_t)syscall3(SYS_READ, (uint64_t)fd,
+                                  (uint64_t)(uintptr_t)((uint8_t *)p + h->len),
+                                  (uint64_t)max_bytes);
+    if (n > 0) h->len += (uint64_t)n;
+    return n;
+}
+
+/* Raw bulk write of buffer range [off, off+len) with EAGAIN retry, mirroring
+ * p9_write_all. Returns bytes written or the negative errno. */
+int64_t yam_pal_fd_write_bin(int64_t fd, void *p, int64_t off, int64_t len) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || off < 0 || len < 0) return -PAL_EINVAL;
+    if ((uint64_t)(off + len) > h->len) return -PAL_EINVAL;
+    size_t sent = 0;
+    int retries = 0;
+    const uint8_t *base = (const uint8_t *)p + off;
+    while ((int64_t)sent < len) {
+        int64_t w = (int64_t)syscall3(SYS_WRITE_FD, (uint64_t)fd,
+                                      (uint64_t)(uintptr_t)(base + sent),
+                                      (uint64_t)(len - (int64_t)sent));
+        if (w > 0) {
+            sent += (size_t)w;
+            retries = 0;
+            continue;
+        }
+        if ((w == -11 || w == -115) && retries < 400) {
+            retries++;
+            extern int64_t yam_pal_sleep_ms(int64_t ms);
+            (void)yam_pal_sleep_ms(1);
+            continue;
+        }
+        return sent > 0 ? (int64_t)sent : w;
+    }
+    return (int64_t)sent;
+}
+
+/* Single non-blocking write attempt of buffer range [off, off+len) — no retry.
+ * Returns bytes written (may be partial), -11 = EAGAIN, or the negative errno.
+ * This is the relay-pump primitive: backpressure is handled by the caller
+ * through epoll mask transitions instead of inline sleeping. */
+int64_t yam_pal_fd_write_bin_nb(int64_t fd, void *p, int64_t off, int64_t len) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || off < 0 || len < 0) return -PAL_EINVAL;
+    if ((uint64_t)(off + len) > h->len) return -PAL_EINVAL;
+    if (len == 0) return 0;
+    return (int64_t)syscall3(SYS_WRITE_FD, (uint64_t)fd,
+                             (uint64_t)(uintptr_t)((const uint8_t *)p + off),
+                             (uint64_t)len);
+}
+
+int64_t yam_pal_sched_yield(void) {
+    (void)syscall3(SYS_YIELD, 0, 0, 0);
+    return 0;
+}
+
+/* Binary gzip (RFC 1952 stored-deflate, IEEE 802.3 CRC32) returned as a PAL
+ * buffer handle; replaces the hex round-trip in yamweb gzip responses. */
+static uint32_t yam_bin_crc32_ieee(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = (uint32_t)(-(int32_t)(crc & 1u));
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+void *yam_pal_gzip_buf(void *src_buf, int64_t len) {
+    if (!src_buf || len < 0) return (void *)0;
+    yam_buf_hdr_t *sh = yam_buf_hdr_of(src_buf);
+    if (!sh || (uint64_t)len > sh->len) return (void *)0;
+    if (len > 262144LL) len = 262144LL;
+    const uint8_t *in = (const uint8_t *)src_buf;
+    size_t in_len = (size_t)len;
+    uint8_t *comp = (uint8_t *)0;
+    size_t comp_len = 0;
+    int rc = -1;
+    if (in_len > 0) {
+        rc = yam_deflate_raw(in, in_len, &comp, &comp_len);
+    }
+    if (rc == 0 && comp && comp_len + 18u < in_len + 23u) {
+        void *p = yam_pal_buf_alloc((int64_t)(comp_len + 32u));
+        if (!p) { free(comp); return (void *)0; }
+        uint8_t *gz = (uint8_t *)p;
+        size_t q = 0;
+        gz[q++] = 0x1Fu; gz[q++] = 0x8Bu; gz[q++] = 0x08u; gz[q++] = 0x00u;
+        gz[q++] = 0x00u; gz[q++] = 0x00u; gz[q++] = 0x00u; gz[q++] = 0x00u;
+        gz[q++] = 0x00u; gz[q++] = 0x03u; /* OS = Unix */
+        memcpy(gz + q, comp, comp_len);
+        q += comp_len;
+        free(comp);
+        uint32_t crc = yam_crc32(in, in_len);
+        uint32_t isz = (uint32_t)in_len;
+        gz[q++] = (uint8_t)(crc & 0xFFu); gz[q++] = (uint8_t)((crc >> 8) & 0xFFu);
+        gz[q++] = (uint8_t)((crc >> 16) & 0xFFu); gz[q++] = (uint8_t)((crc >> 24) & 0xFFu);
+        gz[q++] = (uint8_t)(isz & 0xFFu); gz[q++] = (uint8_t)((isz >> 8) & 0xFFu);
+        gz[q++] = (uint8_t)((isz >> 16) & 0xFFu); gz[q++] = (uint8_t)((isz >> 24) & 0xFFu);
+        yam_buf_hdr_t *dh = yam_buf_hdr_of(p);
+        dh->len = q;
+        return p;
+    }
+    if (comp) free(comp);
+    /* Fallback: RFC 1952 stored-deflate blocks (supports > 65535 bytes cleanly) */
+    size_t max_blocks = (in_len / 65535u) + 1u;
+    void *p = yam_pal_buf_alloc((int64_t)(in_len + max_blocks * 5u + 32u));
+    if (!p) return (void *)0;
+    uint8_t *gz = (uint8_t *)p;
+    size_t q = 0;
+    gz[q++] = 0x1Fu; gz[q++] = 0x8Bu; gz[q++] = 0x08u; gz[q++] = 0x00u;
+    gz[q++] = 0x00u; gz[q++] = 0x00u; gz[q++] = 0x00u; gz[q++] = 0x00u;
+    gz[q++] = 0x00u; gz[q++] = 0x03u;
+    size_t off = 0;
+    do {
+        size_t chunk = in_len - off;
+        if (chunk > 65535u) chunk = 65535u;
+        int is_last = (off + chunk >= in_len) ? 1 : 0;
+        gz[q++] = (uint8_t)is_last;
+        uint16_t ulen = (uint16_t)chunk;
+        uint16_t nlen = (uint16_t)(~ulen);
+        gz[q++] = (uint8_t)(ulen & 0xFFu);
+        gz[q++] = (uint8_t)(ulen >> 8);
+        gz[q++] = (uint8_t)(nlen & 0xFFu);
+        gz[q++] = (uint8_t)(nlen >> 8);
+        if (chunk > 0) { memcpy(gz + q, in + off, chunk); q += chunk; }
+        off += chunk;
+    } while (off < in_len);
+    uint32_t crc = yam_bin_crc32_ieee(in, in_len);
+    uint32_t isz = (uint32_t)in_len;
+    gz[q++] = (uint8_t)(crc & 0xFFu); gz[q++] = (uint8_t)((crc >> 8) & 0xFFu);
+    gz[q++] = (uint8_t)((crc >> 16) & 0xFFu); gz[q++] = (uint8_t)((crc >> 24) & 0xFFu);
+    gz[q++] = (uint8_t)(isz & 0xFFu); gz[q++] = (uint8_t)((isz >> 8) & 0xFFu);
+    gz[q++] = (uint8_t)((isz >> 16) & 0xFFu); gz[q++] = (uint8_t)((isz >> 24) & 0xFFu);
+    yam_buf_hdr_t *dh = yam_buf_hdr_of(p);
+    dh->len = q;
+    return p;
+}
+
+void *yam_pal_gzip_bin(const char *input) {
+    if (!input) input = "";
+    size_t len = strlen(input);
+    if (len > 262144u) len = 262144u;
+    void *tmp = yam_pal_buf_alloc((int64_t)(len + 1u));
+    if (!tmp) return (void *)0;
+    if (len > 0) memcpy(tmp, input, len);
+    yam_buf_hdr_of(tmp)->len = len;
+    void *out = yam_pal_gzip_buf(tmp, (int64_t)len);
+    (void)yam_pal_buf_free(tmp);
+    return out;
+}
+
+void *yam_pal_deflate_bin(const char *input) {
+    if (!input) input = "";
+    size_t len = strlen(input);
+    if (len > 262144u) len = 262144u;
+    uint8_t *zbuf = (uint8_t *)0;
+    size_t zlen = 0;
+    if (yam_zlib_deflate((const uint8_t *)input, len, &zbuf, &zlen) != 0 || !zbuf || zlen == 0) {
+        if (zbuf) free(zbuf);
+        return (void *)0;
+    }
+    void *p = yam_pal_buf_alloc((int64_t)(zlen + 16u));
+    if (!p) { free(zbuf); return (void *)0; }
+    memcpy(p, zbuf, zlen);
+    yam_buf_hdr_of(p)->len = zlen;
+    free(zbuf);
+    return p;
+}
+
+int64_t yam_pal_buf_append_str(void *p, const char *s) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h || !s) return -PAL_EINVAL;
+    size_t sl = strlen(s);
+    if (h->len + sl > h->cap) return -PAL_ENOSPC;
+    if (sl > 0) memcpy((uint8_t *)p + h->len, s, sl);
+    h->len += (uint64_t)sl;
+    return (int64_t)h->len;
+}
+
+int64_t yam_pal_buf_append_u8(void *p, int64_t b) {
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    if (!h) return -PAL_EINVAL;
+    if (h->len + 1u > h->cap) return -PAL_ENOSPC;
+    ((uint8_t *)p)[h->len++] = (uint8_t)(b & 0xFF);
+    return (int64_t)h->len;
+}
+
+/* FastCGI responder request builder — byte-identical to the legacy hex-built
+ * sequence (BEGIN_REQUEST, PARAMS, empty PARAMS, [STDIN body], empty STDIN). */
+static int64_t yam_fcgi_put_record(uint8_t *out, size_t cap, size_t *pos,
+                                   uint8_t rtype, const uint8_t *content, size_t clen) {
+    if (*pos + 8u + clen > cap) return -1;
+    out[(*pos)++] = 0x01u;             /* version */
+    out[(*pos)++] = rtype;
+    out[(*pos)++] = 0x00u;             /* requestId = 1 */
+    out[(*pos)++] = 0x01u;
+    out[(*pos)++] = (uint8_t)((clen >> 8) & 0xFFu);
+    out[(*pos)++] = (uint8_t)(clen & 0xFFu);
+    out[(*pos)++] = 0x00u;             /* padding */
+    out[(*pos)++] = 0x00u;             /* reserved */
+    for (size_t i = 0; i < clen; i++) out[(*pos)++] = content[i];
+    return 0;
+}
+
+static size_t yam_fcgi_put_len(uint8_t *out, size_t len) {
+    if (len < 128u) {
+        out[0] = (uint8_t)len;
+        return 1u;
+    }
+    uint32_t v = (uint32_t)len;
+    out[0] = (uint8_t)(((v >> 24) & 0x7Fu) | 0x80u);
+    out[1] = (uint8_t)((v >> 16) & 0xFFu);
+    out[2] = (uint8_t)((v >> 8) & 0xFFu);
+    out[3] = (uint8_t)(v & 0xFFu);
+    return 4u;
+}
+
+static size_t yam_fcgi_nv(uint8_t *out, const char *name, const char *val) {
+    size_t nl = strlen(name), vl = strlen(val);
+    size_t k = 0;
+    k += yam_fcgi_put_len(out + k, nl);
+    k += yam_fcgi_put_len(out + k, vl);
+    for (size_t i = 0; i < nl; i++) out[k++] = (uint8_t)name[i];
+    for (size_t i = 0; i < vl; i++) out[k++] = (uint8_t)val[i];
+    return k;
+}
+
+void *yam_pal_fcgi_request(const char *method, const char *path, const char *body) {
+    if (!method) method = "GET";
+    if (!path) path = "/";
+    if (!body) body = "";
+    size_t mlen = strlen(method), plen = strlen(path), blen = strlen(body);
+    size_t nv_cap = (14u + mlen + 8u) + (11u + plen + 8u) + (11u + plen + 8u) + (15u + 8u + 8u) + 32u;
+    uint8_t begin[8];
+    begin[0] = 0x00; begin[1] = 0x01; /* role = RESPONDER */
+    begin[2] = 0x00;                  /* flags */
+    begin[3] = 0x00; begin[4] = 0x00; begin[5] = 0x00; /* reserved */
+    begin[6] = 0x00; begin[7] = 0x00;
+    size_t total = 8u + 8u                     /* BEGIN_REQUEST */
+                 + 8u + nv_cap                 /* PARAMS (name/value content) */
+                 + 8u                          /* PARAMS terminator */
+                 + (8u + blen)                 /* STDIN body */
+                 + 8u                          /* STDIN terminator */
+                 + 64u;
+    void *p = yam_pal_buf_alloc((int64_t)total);
+    if (!p) return (void *)0;
+    uint8_t *out = (uint8_t *)p;
+    size_t pos = 0;
+    (void)yam_fcgi_put_record(out, total, &pos, 0x01, begin, 8u);
+    uint8_t *nvbuf = (uint8_t *)malloc(nv_cap ? nv_cap : 1u);
+    if (!nvbuf) { (void)yam_pal_buf_free(p); return (void *)0; }
+    size_t nvlen = 0;
+    nvlen += yam_fcgi_nv(nvbuf + nvlen, "REQUEST_METHOD", method);
+    nvlen += yam_fcgi_nv(nvbuf + nvlen, "REQUEST_URI", path);
+    nvlen += yam_fcgi_nv(nvbuf + nvlen, "SCRIPT_NAME", path);
+    nvlen += yam_fcgi_nv(nvbuf + nvlen, "SERVER_PROTOCOL", "HTTP/1.1");
+    (void)yam_fcgi_put_record(out, total, &pos, 0x04, nvbuf, nvlen);
+    free(nvbuf);
+    (void)yam_fcgi_put_record(out, total, &pos, 0x04, (const uint8_t *)0, 0u);
+    if (blen > 0) {
+        (void)yam_fcgi_put_record(out, total, &pos, 0x05, (const uint8_t *)body, blen);
+    }
+    (void)yam_fcgi_put_record(out, total, &pos, 0x05, (const uint8_t *)0, 0u);
+    yam_buf_hdr_t *h = yam_buf_hdr_of(p);
+    h->len = pos;
+    return p;
+}
+
 int chroot(const char *path) { (void)path; *__errno_location() = PAL_EPERM; return -1; }
 
 /* ---- Minimal unwind / panic-abort symbols ---- */

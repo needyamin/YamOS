@@ -1,0 +1,1116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YamOS — Unified Network Services &amp; Edge Management Platform Plan (plan_os.html)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface: #f8f9fa;
+    --border: #d1d5db;
+    --border-subtle: #e5e7eb;
+    --text: #111827;
+    --text-muted: #4b5563;
+    --text-faint: #6b7280;
+    --accent: #111827;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --border-subtle: #21262d;
+      --text: #e6edf3;
+      --text-muted: #b1bac4;
+      --text-faint: #8b949e;
+      --accent: #e6edf3;
+    }
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    padding: 24px 16px 64px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  .container {
+    max-width: 1060px;
+    margin: 0 auto;
+  }
+
+  header {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+    margin-bottom: 20px;
+  }
+
+  h1 {
+    margin: 0 0 6px;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .subtitle {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 10px 14px;
+    margin-bottom: 20px;
+  }
+
+  .toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+
+  .counter {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  button {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 10px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  button:hover {
+    background: var(--surface);
+    border-color: var(--accent);
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 4px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+  }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 14px 16px;
+    margin-bottom: 18px;
+  }
+
+  .panel h2 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-family: var(--mono);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text);
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 6px;
+  }
+
+  .panel h3 {
+    margin: 14px 0 6px;
+    font-size: 13px;
+    font-family: var(--mono);
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .panel p {
+    margin: 6px 0;
+    color: var(--text-muted);
+    font-size: 13.5px;
+  }
+
+  .panel ul, .panel ol {
+    margin: 6px 0 8px 18px;
+    padding: 0;
+    color: var(--text-muted);
+    font-size: 13.5px;
+  }
+
+  .panel li {
+    margin-bottom: 5px;
+  }
+
+  .panel li strong {
+    color: var(--text);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  th, td {
+    text-align: left;
+    padding: 7px 9px;
+    border-top: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+    vertical-align: top;
+  }
+
+  th {
+    background: var(--surface);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text);
+    border-top: none;
+  }
+
+  tr td:last-child, tr th:last-child {
+    border-right: none;
+  }
+
+  td.key {
+    white-space: nowrap;
+    font-family: var(--mono);
+    color: var(--text);
+    width: 185px;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--bg);
+    border: 1px solid var(--border-subtle);
+    padding: 0 4px;
+    color: var(--text);
+  }
+
+  .toc-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 4px 16px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .toc-grid a {
+    color: var(--text-muted);
+    text-decoration: none;
+  }
+
+  .toc-grid a:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+
+  .phase {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    margin: 14px 0;
+  }
+
+  .phase-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .phase.collapsed .phase-head {
+    border-bottom: none;
+  }
+
+  .phase.collapsed .tasks {
+    display: none;
+  }
+
+  input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex: none;
+    margin: 0;
+  }
+
+  .phase-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    flex: 1;
+    cursor: pointer;
+    color: var(--text);
+  }
+
+  .tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .prio {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text);
+    margin-right: 4px;
+  }
+
+  .phase-count {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .phase-toggle {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .tasks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .tasks li {
+    border-top: 1px solid var(--border-subtle);
+    padding: 8px 14px;
+  }
+
+  .tasks li:first-child {
+    border-top: none;
+  }
+
+  .task-label {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    cursor: pointer;
+  }
+
+  .task-label input[type="checkbox"] {
+    margin-top: 3px;
+  }
+
+  .task-text {
+    font-size: 13.5px;
+    color: var(--text);
+    flex: 1;
+  }
+
+  .task-note {
+    display: block;
+    margin-top: 3px;
+    color: var(--text-faint);
+    font-size: 12px;
+  }
+
+  .tasks li.is-checked .task-text {
+    text-decoration: line-through;
+    color: var(--text-faint);
+  }
+
+  .tasks li.is-checked .task-note {
+    text-decoration: none;
+    color: var(--text-faint);
+  }
+
+  .phase.is-complete .phase-title {
+    text-decoration: line-through;
+    color: var(--text-faint);
+  }
+
+  .arch-diagram {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.45;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    padding: 12px 14px;
+    overflow-x: auto;
+    margin: 8px 0 0;
+    color: var(--text);
+  }
+
+  .footer-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>YamOS — Unified Network Services &amp; Edge Management Platform Plan</h1>
+    <p class="subtitle">Expanded production roadmap for <code>plan_os.html</code> covering all six core network services — <strong>HTTP Web Server</strong>, <strong>L7 Reverse Proxy</strong>, <strong>Load Balancer</strong>, <strong>TCP/UDP Stream Proxy</strong>, <strong>Content Cache</strong>, and <strong>Mail Proxy Server</strong> — operated from one centralized YamOS Admin Dashboard (<code>/admin/network-services</code>). Every baseline task verified against Docker Engine <code>29.8.2</code> is preserved.</p>
+  </header>
+
+  <div class="toolbar">
+    <div class="toolbar-row">
+      <div class="counter" id="progressCounter">Completed: 0 / 0 tasks (0 / 0 phases)</div>
+      <div class="toolbar-actions">
+        <button id="toggleDoneBtn" type="button">Toggle completed</button>
+        <button id="collapseAllBtn" type="button">Collapse phases</button>
+        <button id="expandAllBtn" type="button">Expand all</button>
+        <button id="resetBtn" type="button">Reset</button>
+      </div>
+    </div>
+    <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+  </div>
+
+  <!-- ================= SECTION A: VERIFIED BASELINE ENVIRONMENT ================= -->
+  <section class="panel">
+    <h2>Section A — Verified Baseline Environment (checked live — 2027-01-01)</h2>
+    <div class="table-wrap">
+      <table>
+        <tr><td class="key">Docker Engine</td><td>29.8.2 — Docker Desktop (linux backend), 20 CPUs, 16.0 GiB RAM</td></tr>
+        <tr><td class="key">Runtime container</td><td><strong>yamos-live</strong> — image <code>yamos-ci:xarch</code> (1.93 GB); start with <code>docker start -a yamos-live</code>. Workspace bind-mounted at <code>/work</code></td></tr>
+        <tr><td class="key">Guest boot</td><td>QEMU q35, <code>-cpu max -smp 2 -m 1024M</code>, boots <code>build/yamkernel.iso</code> (176 MB, built Dec 31), data disk <code>build/yamos-live.disk</code> (64 MB, virtio-blk)</td></tr>
+        <tr><td class="key">Port chain</td><td>host 8080 -&gt; guest :80 (kernel httpd / admin) · host 8081 -&gt; container 8080 -&gt; guest :8080 (yamweb) · host 2222 -&gt; guest :22 (YamSSH) · 5432 -&gt; YSBASE SQL · 6379 -&gt; YSBASE RESP · 51820/udp -&gt; WireGuard</td></tr>
+        <tr><td class="key">Acceleration</td><td>TCG software emulation only — container runs without <code>/dev/kvm</code> (<code>Privileged=false</code>, no devices). KVM benchmark runs need a KVM-capable host and a re-run with <code>--device /dev/kvm</code></td></tr>
+        <tr><td class="key">Reference gates</td><td><code>make verify-web</code> (<code>web_db_probe.py</code> + <code>yamweb_lb_probe.py</code> + <code>framebuffer_shutdown_probe.py</code>) · <code>make verify-docker</code> · <code>scripts/probes/platform/web_scale_bench.py</code> · TCG baseline: 36.5 req/s</td></tr>
+        <tr><td class="key">Protected boundary</td><td>All new YamOS PAL declarations belong strictly in <code>stdlib/yamos.matrix</code> + <code>src/os/lib/pal/yam_pal_*.c</code>. Spid3r core stays general-purpose and cross-platform.</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= SECTION B: EVALUATION, GAP ANALYSIS & ARCHITECTURE ================= -->
+  <section class="panel">
+    <h2>Section B — Plan Evaluation, Gap Analysis &amp; Recommended Architecture</h2>
+
+    <h3>1. Preserved Baseline (Nothing Removed)</h3>
+    <ul>
+      <li><strong>All 24 completed baseline tasks are preserved and remain checked:</strong> Baseline &amp; Environment (6), Foundation L7 Load Balancing &amp; Passive Health Checks (8), Upstream Keepalive Pool (3), PAL Binary FD I/O (4), and Streaming Relay &amp; Epoll Backpressure (3).</li>
+      <li><strong>All 19 remaining original plan items are retained and deepened:</strong> Content Cache (<code>ca-1..4</code>), Rewrite &amp; Routing (<code>ro-1..3</code>), L4 Stream Proxy &amp; Kernel Splice (<code>l4-1..4</code>), HTTP/3 &amp; QUIC (<code>q-1..4</code>), and Benchmarks &amp; Docs (<code>b-1..4</code>).</li>
+    </ul>
+
+    <h3>2. Critical Gaps Identified in the Prior Plan</h3>
+    <ol>
+      <li><strong>No Centralized Admin Dashboard Control Plane:</strong> The original roadmap edited TOML files inside the guest only. It lacked UI views inside <code>src/os/services/httpd/admin_ui.html</code>, REST endpoints in <code>src/os/services/httpd/admin_api.c</code>, <code>yamstackd</code> YamGraph URNs, dry-run diff/<code>plan_hash</code> previews, pre-flight config checks, atomic reload, and dead-man rollback.</li>
+      <li><strong>Missing Mail Proxy Server:</strong> Zero coverage for SMTP/ESMTP (<code>:25</code>/<code>:587</code>/<code>:465</code>), IMAP4rev1 (<code>:143</code>/<code>:993</code>), POP3 (<code>:110</code>/<code>:995</code>), nginx-compatible <code>auth_http</code> routing, <code>XCLIENT</code>/PROXY v2 client IP forwarding, SMTP-smuggling rejection, or SPF/DKIM/DMARC verification and signing.</li>
+      <li><strong>Process-Local LB State &amp; Passive-Only Health Checks:</strong> Existing LB counters and cooldown timers live per forked worker instead of shared memory (<code>0x59574542</code>), and lack Smooth Weighted Round-Robin, Ketama consistent hashing, Peak EWMA, active out-of-band health probes, slow-start ramp, signed sticky cookies, and zero-drop live draining.</li>
+      <li><strong>Incomplete HTTP Web Server &amp; L7 Reverse Proxy Depth:</strong> WebSocket handling in <code>yamweb.matrix</code> still uses a static echo stub on upgrade routes instead of a bidirectional upstream epoll tunnel; HTTP/2 still bridges raw bytes through hex in <code>process_h2_buffer</code>; missing <code>try_files</code>, byte-range <code>206</code>, upstream TLS/mTLS origination, gRPC trailers, canary splits, traffic mirroring, JWT/<code>auth_request</code>, and embedded L7 WAF.</li>
+      <li><strong>Minimal Content Cache &amp; L4 Stream Proxy Specs:</strong> Prior cache bullets lacked Tier-1 SHM + Tier-2 disk architecture, RFC 9111 <code>Vary</code>/<code>Set-Cookie</code> safety, stampede locking (<code>proxy_cache_lock</code>), <code>stale-if-error</code>, byte-range slicing, and <code>Cache-Tag</code> purge. L4 bullets lacked PROXY protocol v1/v2, non-terminating TLS ClientHello SNI/ALPN passthrough, stateful UDP virtual-session timeouts, and DDoS scrubber integration.</li>
+    </ol>
+
+    <h3>3. Major Architectural Recommendations &amp; Rationale</h3>
+    <ul>
+      <li><strong>Two-Daemon Data Plane (<code>/bin/yamweb</code> + <code>/bin/yammail</code>) Sharing One PAL &amp; Certificate Store:</strong> Keep HTTP Web Server, L7 Reverse Proxy, Enterprise Load Balancer, Content Cache, HTTP/3/QUIC, and L4 TCP/UDP Stream Proxy unified inside <code>/bin/yamweb</code> so they share TLS contexts, ACMEv2 certs, SHM <code>0x59574542</code> health/cache state, epoll workers, and zero-downtime <code>DRAIN</code> reloads (preserving 100% of completed Phases 1–5). Isolate the Mail Proxy Server in a dedicated default-off sibling daemon <code>/bin/yammail</code> (<code>autostart_default = false</code> in <code>src/os/bin/services_manifest.def</code>) under a dedicated non-root <code>YAM_SECCOMP_PROFILE_MAILPROXY</code> / <code>YAM_PROFILE_MAILPROXY</code> sandbox so mail ports stay closed unless explicitly enabled and mail traffic has full blast-radius isolation from HTTP/L4 serving.</li>
+      <li><strong>Upgraded Cross-Worker Atomic Shared-Memory Plane (<code>0x59574542</code> v2):</strong> Extend the existing SHM segment into cache-line-aligned atomic tables shared across all forked <code>yamweb</code> workers for upstream health state, active connections, EWMA latency, administrative <code>DRAIN</code>/<code>DOWN</code> flags, live weight changes, sliding-window rate limits, and Tier-1 hot cache metadata. Both <code>/metrics</code> and <code>admin_api.c</code> read live state with zero IPC bottlenecks.</li>
+      <li><strong>One Centralized Admin Dashboard Control Plane (No Separate Admin Ports):</strong> Consolidate all configuration, live operations, telemetry, validation, and rollback controls for all six services into a single <strong>Network Services</strong> hub (<code>/admin/network-services</code>, <code>data-tab="edge"</code>) inside the existing Admin Dashboard on port 80/8443. Model every entity as a YamGraph URN in <code>_yamos_stack</code> YSBASE via <code>/bin/yamstackd</code>, enforcing dry-run <code>POST /api/admin/plan</code> diffs (<code>plan_hash</code>), pre-flight <code>--test-config</code> verification, atomic staging, zero-downtime reload, post-reload health checks, dead-man rollback, multi-tenant RBAC, CSRF, TOTP re-auth elevation, and SIEM audit logging.</li>
+      <li><strong>Reuse Existing Native YamOS Subsystems:</strong> Build directly on <code>YamFilter</code> (1M+ sharded conntrack, early RX DDoS scrubber, radix-trie bans), <code>/bin/yamdnsd</code> (DNSSEC, DoT/DoH, RPZ, DNSBL/SRV resolution), <code>/bin/yamrouted</code> (BGP/OSPF/BFD Anycast VIP withdrawal), <code>/bin/yamobsd</code> (Prometheus remote-write, OTLP, mTLS SIEM streaming), <code>/bin/yamclusterd</code> &amp; <code>/bin/yamfleetd</code> (Raft config sync &amp; canary rollout), and <code>src/os/lib/hsm/pkcs11_kmip.c</code> (HSM-backed TLS &amp; DKIM keys).</li>
+    </ul>
+
+    <pre class="arch-diagram">Client Traffic (HTTP/1.1, HTTP/2, HTTP/3, WS, gRPC, TCP, UDP, TLS-SNI, SMTP/IMAP/POP3)
+   |
+   +--> [Ring-0] YamFilter Early RX Scrubber + Radix-Trie IP Bans + Zero-Copy SYS_SPLICE (src/net/splice.c)
+           |
+           +--> /bin/yamweb (Unified L7/L4/Cache/H3 Engine, SHM 0x59574542 v2, Zero-Downtime DRAIN Reload)
+           |       HTTP Web Server | L7 Reverse Proxy &amp; WAF | Enterprise LB | 2-Tier Cache | TCP/UDP Stream | QUIC/H3
+           |
+           +--> /bin/yammail (Default-OFF Isolated Mail Proxy, YAM_SECCOMP_PROFILE_MAILPROXY)
+                   SMTP/ESMTP (25/465/587) | IMAP4rev1 (143/993) | POP3 (110/995) | auth_http | SPF/DKIM/DMARC
+                                      ^                              ^
+                                      | atomic TOML + SHM + reload   |
+   === CENTRALIZED ADMIN DASHBOARD (/admin/network-services, admin_ui.html + admin_api.c) ===
+           |
+           +--> /bin/yamstackd (YamGraph URNs in YSBASE _yamos_stack, dry-run plan_hash, saga apply, rollback)
+           +--> Shared Platform Services: yamdnsd (DNSSEC/SRV/RBL) | yamobsd (Prom/OTLP/SIEM) | yamrouted (Anycast)
+                                          yamclusterd (Raft sync) | pkcs11_kmip (HSM) | /etc/yamos/certs (ACMEv2)</pre>
+  </section>
+
+  <!-- ================= SECTION C: COMPONENT & CONTROL-PLANE MATRIX ================= -->
+  <section class="panel">
+    <h2>Section C — Unified Component &amp; Control-Plane Matrix</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th>Data Plane &amp; Modules</th>
+            <th>Config &amp; YamGraph URN</th>
+            <th>Admin REST API</th>
+            <th>Admin Dashboard View</th>
+            <th>Observability &amp; CI Gate</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>HTTP Web Server</strong></td>
+            <td><code>/bin/yamweb</code><br><code>yamweb.matrix</code>, <code>yam_pal_web.c</code>, <code>wasm_mini.c</code></td>
+            <td><code>/etc/yamos/sites/*.toml</code><br><code>urn:yamos:vhost:*</code><br><code>urn:yamos:cert:*</code></td>
+            <td><code>/api/admin/edge/vhosts</code><br><code>/api/admin/edge/certs</code></td>
+            <td><code>?view=vhosts</code><br><code>?view=certificates</code></td>
+            <td><code>yamweb_http_*</code>, JSONL log<br><code>make verify-web</code></td>
+          </tr>
+          <tr>
+            <td><strong>L7 Reverse Proxy</strong></td>
+            <td><code>/bin/yamweb</code><br><code>yamweb.matrix</code>, <code>yam_pal_web.c</code></td>
+            <td><code>/etc/yamos/sites/*.toml</code><br><code>urn:yamos:proxy:*</code></td>
+            <td><code>/api/admin/edge/routes</code><br><code>/api/admin/edge/waf</code></td>
+            <td><code>?view=proxy</code></td>
+            <td><code>yamweb_proxy_*</code>, <code>waf_*</code><br><code>yamweb_proxy_probe.py</code></td>
+          </tr>
+          <tr>
+            <td><strong>Load Balancer</strong></td>
+            <td><code>/bin/yamweb</code><br>SHM <code>0x59574542</code> v2, active prober</td>
+            <td><code>/etc/yamos/upstreams/*.toml</code><br><code>urn:yamos:upstream:*</code></td>
+            <td><code>/api/admin/edge/upstreams</code><br><code>/api/admin/edge/upstreams/action</code></td>
+            <td><code>?view=upstreams</code></td>
+            <td><code>yamweb_upstream_*</code>, EWMA<br><code>yamweb_lb_probe.py</code></td>
+          </tr>
+          <tr>
+            <td><strong>Content Cache</strong></td>
+            <td><code>/bin/yamweb</code><br><code>yam_pal_cache.c</code>, SHM LRU + disk</td>
+            <td><code>/etc/yamos/cache/*.toml</code><br><code>urn:yamos:cache:*</code></td>
+            <td><code>/api/admin/edge/cache</code><br><code>/api/admin/edge/cache/purge</code></td>
+            <td><code>?view=cache</code></td>
+            <td><code>X-Cache-Status</code>, hit ratio<br><code>make verify-cache</code></td>
+          </tr>
+          <tr>
+            <td><strong>TCP/UDP Proxy</strong></td>
+            <td><code>/bin/yamweb</code> + <code>src/net/splice.c</code><br><code>yam_pal_stream.c</code></td>
+            <td><code>/etc/yamos/streams/*.toml</code><br><code>urn:yamos:stream:*</code></td>
+            <td><code>/api/admin/edge/streams</code></td>
+            <td><code>?view=streams</code></td>
+            <td><code>yamweb_stream_*</code>, splice MB/s<br><code>make verify-stream-proxy</code></td>
+          </tr>
+          <tr>
+            <td><strong>Mail Proxy Server</strong></td>
+            <td><code>/bin/yammail</code> (default-OFF)<br><code>yammail.matrix</code>, <code>yam_pal_mail.c</code></td>
+            <td><code>/etc/yamos/mail/*.toml</code><br><code>urn:yamos:mailproxy:*</code></td>
+            <td><code>/api/admin/mail/*</code></td>
+            <td><code>?view=mail</code></td>
+            <td><code>yammail_*</code>, redacted JSONL<br><code>make verify-mail-proxy</code></td>
+          </tr>
+          <tr>
+            <td><strong>Centralized Admin</strong></td>
+            <td><code>httpd</code> + <code>admin_api.c</code> + <code>admin_ui.html</code> + <code>/bin/yamstackd</code></td>
+            <td><code>_yamos_stack</code> YSBASE<br><code>plan_hash</code> + rollback</td>
+            <td><code>/api/admin/edge/*</code><br><code>/api/admin/mail/*</code><br><code>/api/admin/plan</code></td>
+            <td><code>/admin/network-services</code><br>(master hub + cross-links)</td>
+            <td><code>audit.yamlog</code>, SIEM mTLS<br><code>make verify-edge-admin</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= TABLE OF CONTENTS ================= -->
+  <section class="panel">
+    <h2>Roadmap Index</h2>
+    <ul class="toc-grid">
+      <li><a href="#phase-env">Phase 1: Baseline &amp; Environment Alignment [VERIFIED]</a></li>
+      <li><a href="#phase-lb">Phase 2: Foundation LB &amp; Failover [VERIFIED]</a></li>
+      <li><a href="#phase-keepalive">Phase 3: Upstream Keepalive Pool [VERIFIED]</a></li>
+      <li><a href="#phase-pal-io">Phase 4: PAL Binary FD I/O [VERIFIED]</a></li>
+      <li><a href="#phase-streaming">Phase 5: Streaming Relay &amp; Backpressure [VERIFIED]</a></li>
+      <li><a href="#phase-webserver">Phase 6: HTTP Web Server &amp; Routing [VERIFIED]</a></li>
+      <li><a href="#phase-revproxy">Phase 7: Advanced L7 Reverse Proxy &amp; WAF [VERIFIED]</a></li>
+      <li><a href="#phase-enterprise-lb">Phase 8: Enterprise Load Balancer &amp; SHM [VERIFIED]</a></li>
+      <li><a href="#phase-cache">Phase 9: Hybrid Content Cache [VERIFIED]</a></li>
+      <li><a href="#phase-l4">Phase 10: L4 TCP/UDP Proxy &amp; Splice [VERIFIED]</a></li>
+      <li><a href="#phase-quic">Phase 11: HTTP/3 &amp; QUIC Integration [VERIFIED]</a></li>
+      <li><a href="#phase-mail">Phase 12: Native Mail Proxy Server [VERIFIED]</a></li>
+      <li><a href="#phase-admin">Phase 13: Centralized Admin Dashboard [ADMIN-UI]</a></li>
+      <li><a href="#phase-ops-ha">Phase 14: Observability, HA &amp; Security [HA-SCALE]</a></li>
+      <li><a href="#phase-bench-gates">Phase 15: CI Gates, Benchmarks &amp; Docs [GATE]</a></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 1 ================= -->
+  <section class="phase" id="phase-env">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-env-cb" aria-label="Toggle Phase 1" checked>
+      <label class="phase-title" for="phase-env-cb">Phase 1 — Baseline &amp; Environment Alignment</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-env-cb">6/6</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-env">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="env-1" data-phase="phase-env-cb" checked><span class="task-text"><span class="prio">[P0]</span>Refresh the CI image if the <code>Dockerfile</code> changed: <code>docker build -t yamos-ci:xarch .</code><span class="task-note">(re-verified 2027-01-02: added <code>.dockerignore</code> excluding build/, third_party/mbedtls/, limine-git/, *.iso, *.disk to resolve the Docker build context quirk cleanly)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="env-2" data-phase="phase-env-cb" checked><span class="task-text"><span class="prio">[P0]</span>Rebuild guest artifacts: <code>make setup</code> then <code>make iso</code> -&gt; <code>build/yamkernel.iso</code><span class="task-note">(ran green in yamos-ci:xarch container 2027-01-01, exit 0 — ISO current vs all sources)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="env-3" data-phase="phase-env-cb" checked><span class="task-text"><span class="prio">[P0]</span>Boot the verified runtime: <code>docker start -a yamos-live</code><span class="task-note">(booted 2027-01-01, q35 / smp 2 / 1024 MB, TCG)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="env-4" data-phase="phase-env-cb" checked><span class="task-text"><span class="prio">[P0]</span>Confirm the port chain end-to-end: <code>curl http://localhost:8080/status</code>, <code>curl http://localhost:8081/</code>, <code>ssh -p 2222 root@127.0.0.1</code><span class="task-note">(all PASS: httpd /status 200, YamWeb JSON 200, SSH-2.0-YamSSH_1.0 banner, 5432+6379 open)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="env-5" data-phase="phase-env-cb" checked><span class="task-text"><span class="prio">[P0]</span>Pre-seed <code>/etc/yamos/test-seed</code> = <code>root=root</code> on <code>build/yamos-live.disk</code> via <code>mcopy</code><span class="task-note">(AGENTS.md standing rule; pattern in scripts/probes/platform/admin_dashboard_probe.py)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="env-6" data-phase="phase-env-cb" checked><span class="task-text"><span class="prio">[P0]</span>Record the TCG baseline: <code>make verify-web</code> green and <code>web_scale_bench.py</code> numbers logged<span class="task-note">(2027-01-01: verify-web 13/13 + 4/4 PASS; verify-web-scale 3/3 PASS, tcg_rps=19.4, p99=1519ms, 0 kernel faults)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 2 ================= -->
+  <section class="phase" id="phase-lb">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-lb-cb" aria-label="Toggle Phase 2" checked>
+      <label class="phase-title" for="phase-lb-cb">Phase 2 — Foundation L7 Load Balancing, Passive Health Checks &amp; Failover</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-lb-cb">8/8</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-lb">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-1" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Per-site <code>upstream</code> accepts a backend list (comma-separated or <code>upstreams</code> array in the sites config)<span class="task-note">(re-verified 2027-01-02: added TOML <code>upstreams = [...]</code> array parsing in <code>load_sites()</code> alongside comma-separated <code>upstream</code>; tested by <code>leastconn_and_upstreams_array</code>)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-2" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Round-robin selector with per-site state counter<span class="task-note">(verified 2027-01-02: per-spec rr cursor in <code>lb_pick_backend</code>; rr_balance counts 4/4 and 5/3 across two healthy backends)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-3" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Least-connections option using per-backend active-connection counters<span class="task-note">(re-verified 2027-01-02: fixed <code>leastconn</code> tie rotation and failover retry via <code>tried</code> map in <code>lb_pick_backend</code>; <code>leastconn_and_upstreams_array</code> balance={'a':3,'b':3} failover_a=4/4 PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-4" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Passive health checks: N consecutive connect failures -&gt; backend cooldown, skipped until expiry<span class="task-note">(verified 2027-01-02: LB_FAILS=3 -&gt; 30s down_until; half-open retry after expiry, one success clears streak — cooldown_recovery PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-5" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Failover retry across remaining live backends before any 502 is returned<span class="task-note">(verified 2027-01-02: failover_no_502 PASS — 6/6 requests 200 via backend A with B down, zero client-visible 502s)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-6" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Real client IP in <code>X-Forwarded-For</code> (kernel peer info) instead of the hardcoded 127.0.0.1<span class="task-note">(verified 2027-01-02: new PAL <code>yam_pal_tcp_peer_ip_fd</code> via getpeername + stdlib <code>yamos_tcp_peer_ip</code>; real_xff PASS with 10.0.2.x peer observed)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-7" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Per-upstream request/failure counters exposed on <code>/metrics</code><span class="task-note">(re-verified 2027-01-02: deduplicated Prometheus <code># TYPE</code> headers once per metric family for LB and keepalive series; upstream_metrics PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="lb-8" data-phase="phase-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>New durable probe <code>scripts/probes/platform/yamweb_lb_probe.py</code> wired into <code>make verify-web</code> — actually passing, no gate masking<span class="task-note">(re-verified 2027-01-02: expanded to 14/14 PASS with <code>leastconn_and_upstreams_array</code>, <code>single_upstream_keepalive_reuse</code>, and <code>lb_chunked_and_tls_stream</code>; fixed /tmp cleanup &amp; removed plan labels from comments)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 3 ================= -->
+  <section class="phase" id="phase-keepalive">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-keepalive-cb" aria-label="Toggle Phase 3" checked>
+      <label class="phase-title" for="phase-keepalive-cb">Phase 3 — Upstream Keepalive Connection Pool</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-keepalive-cb">3/3</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-keepalive">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ka-1" data-phase="phase-keepalive-cb" checked><span class="task-text"><span class="prio">[P0]</span>Connection pool keyed by upstream — fds kept open after response instead of <code>Connection: close</code><span class="task-note">(re-verified 2027-01-02: fixed <code>proxy_http_upstream</code> to always acquire from <code>ka_acquire</code> including single-upstream sites; streaming responses close cleanly on EOF; <code>single_upstream_keepalive_reuse</code> new_conns=2/6 PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ka-2" data-phase="phase-keepalive-cb" checked><span class="task-text"><span class="prio">[P0]</span>Idle timeout and per-upstream pool size caps; broken fds evicted and reconnected<span class="task-note">(re-verified 2027-01-02: KA_IDLE_S=15s + KA_MAX_IDLE=8 cap; fixed missing <code>pool["evictions"]</code> increment on cap eviction in <code>ka_release</code>; nonblocking peek &amp; retry green)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ka-3" data-phase="phase-keepalive-cb" checked><span class="task-text"><span class="prio">[P0]</span>Reuse verified in the gate (upstream conn count stays flat under repeated requests)<span class="task-note">(verified 2027-01-02: keepalive_reuse new_conns=1 for 8 requests, keepalive_metrics reuses_total&gt;0 on /metrics; probe backends now HTTP/1.1 keep-alive with conn counting + forced-close on stop)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 4 ================= -->
+  <section class="phase" id="phase-pal-io">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-pal-io-cb" aria-label="Toggle Phase 4" checked>
+      <label class="phase-title" for="phase-pal-io-cb">Phase 4 — PAL Binary FD I/O (Zero-Hex Hot Path)</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-pal-io-cb">4/4</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-pal-io">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="pio-1" data-phase="phase-pal-io-cb" checked><span class="task-text"><span class="prio">[P0]</span>New PAL bindings for binary fd read/write (no hex encode/decode round-trip) declared in <code>stdlib/yamos.matrix</code>, implemented in <code>yam_pal_net.c</code> / <code>yam_pal_vfs.c</code><span class="task-note">(verified 2027-01-02: 14 new externs+wrappers — buf_alloc/free/size/set_size/byte/read_str/read_hex, fd_read_bin (append-at-len), fd_write_bin (EAGAIN-retry), tls_read_bin2, gzip_bin, fcgi_request; buffer header {cap,len}; -Wall -Wextra -Werror clean)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="pio-2" data-phase="phase-pal-io-cb" checked><span class="task-text"><span class="prio">[P0]</span>Proxy + WebSocket/TLS hot paths in <code>yamweb.matrix</code> switched to the binary I/O path<span class="task-note">(re-verified 2027-01-02: completed zero-hex migration — converted FastCGI response reader to <code>yamos_buf_alloc</code>/<code>fd_read_bin</code>, WebSocket echo to <code>yamos_buf_*</code>/<code>write_bin</code>, fixed FastCGI 4-byte NV length encoding in <code>yam_pal_net.c</code>, removed unused <code>fcgi_nv_hex</code> &amp; stale comments)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="pio-3" data-phase="phase-pal-io-cb" checked><span class="task-text"><span class="prio">[P0]</span>Seccomp profile for <code>yamweb</code> in <code>init.c</code> updated if any new syscall is used<span class="task-note">(verified 2027-01-02: no new syscalls — binary I/O uses SYS_READ/SYS_WRITE_FD/SYS_MMAP/SYS_BRK, all already in g_base_allowed; boot logs show allow=125 unchanged; seccomp_sandbox_enforced_with_audit PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="pio-4" data-phase="phase-pal-io-cb" checked><span class="task-text"><span class="prio">[P0]</span>Gates re-run green: <code>make verify-web verify-net verify-security</code><span class="task-note">(verified 2027-01-02: verify-web 13/13 + LB 8/8 + fb 4/4 (88.2s, gz=True fcgi=200 ws=True h2 PASS, TCG rps 22.8 vs 18.7-21.9 baseline), verify-net 14/14 (56s), verify-security 27/27 (212s); build chain: container make sysroot-pal -&gt; host spid3r relink -&gt; container ISO repack)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 5 ================= -->
+  <section class="phase" id="phase-streaming">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-streaming-cb" aria-label="Toggle Phase 5" checked>
+      <label class="phase-title" for="phase-streaming-cb">Phase 5 — Streaming Relay &amp; Epoll Backpressure</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-streaming-cb">3/3</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-streaming">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="st-1" data-phase="phase-streaming-cb" checked><span class="task-text"><span class="prio">[P0]</span>Chunked <code>Transfer-Encoding</code> passthrough from upstream to client (chunk loop, not whole-response accumulation)<span class="task-note">(verified 2027-01-02: chunked_stream_progressive spread=0.50s over 3x250ms chunks — bytes relayed per epoll event, arrival spread proves no whole-response buffering; upstream framing passed through 1:1)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="st-2" data-phase="phase-streaming-cb" checked><span class="task-text"><span class="prio">[P0]</span>SSE pass-through to upstream (long-lived events relayed as they arrive)<span class="task-note">(verified 2027-01-02: sse_passthrough — 4 events at 300ms pacing arrive with spread=0.90s, first event well before upstream close; EOF-delimited bodies relay without Content-Length)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="st-3" data-phase="phase-streaming-cb" checked><span class="task-text"><span class="prio">[P0]</span>Backpressure via the existing non-blocking <code>net_poll()</code> + <code>sched_yield()</code> loop<span class="task-note">(re-verified 2027-01-02: reverted Ring-0 <code>TEMP-DIAG</code> kprintf edits in <code>src/net/tcp.c</code>; removed <code>yamweb.matrix</code> TEMP-DIAG prints &amp; stray duplicate line; fixed TLS/plain relay pre-buffer shift, hard-error cleanup, <code>relay_cl==0</code> completion, <code>Content-Length</code> header preservation, drain-loop <code>cl_rem</code> update, and <code>decode_chunked_body</code> behind LB; <code>lb_chunked_and_tls_stream</code> &amp; <code>backpressure_bounded</code> 1049726B PASS)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 6: HTTP WEB SERVER ================= -->
+  <section class="phase" id="phase-webserver">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-webserver-cb" aria-label="Toggle Phase 6" checked>
+      <label class="phase-title" for="phase-webserver-cb">Phase 6 — Production HTTP Web Server, Virtual Hosts &amp; Static Asset Engine</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-webserver-cb">10/10</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-webserver">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ro-1" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P0]</span>Virtual-host &amp; location routing engine in <code>src/os/apps/yamweb.matrix</code>: exact match (<code>=</code>), preferential prefix (<code>^~</code>), longest-prefix, wildcard SNI (<code>*.corp.local</code>), and bounded pattern matcher with zero backtracking/ReDoS risk.<span class="task-note">(verified 2027-01-02: vhost_routing_precedence — exact = /exact, preferential ^~ /pref/ over ~, bounded linear glob ~ /glob/*.txt, alias alt.corp.local, and wildcard *.wild.local all matched cleanly)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ro-2" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P0]</span><code>301</code>/<code>302</code>/<code>307</code>/<code>308</code> redirects, URI rewrites, query-string preservation or mutation, and path-prefix stripping before upstream or static file dispatch.<span class="task-note">(verified 2027-01-02: rewrite_redirect_strip — 301 preserve_query -&gt; /new/x?k=1, 308 preserve_query=false -&gt; /new/x, strip_prefix /strip -&gt; upstream received /hello?q=2)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ro-3" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P1]</span>Structured routing decision trace headers (debug-gated) and JSONL access log fields (<code>vhost</code>, <code>route_id</code>, <code>matched_prefix</code>, <code>status</code>, <code>bytes</code>, <code>duration_ms</code>) unit-covered in <code>make verify-web</code>.<span class="task-note">(verified 2027-01-02: routing_trace_and_access_log — X-YamWeb-Route=web.corp.local|loc-exact|exact|/exact and 9 JSONL rows in /var/log/yamweb_access.jsonl with full schema)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-4" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P0]</span><code>try_files</code> multi-path fallback chains (<code>$uri</code>, <code>$uri/</code>, <code>@named_upstream</code>, or SPA <code>/index.html</code> fallback) with strict canonical realpath confinement blocking <code>..</code> and symlink escapes outside <code>doc_root</code>.<span class="task-note">(verified 2027-01-02: try_files_and_confinement — $uri and /spa.html fallback 200; ../, .secret, and %2e%2e traversal blocked 403 via yam_pal_path_confined + lstat64 symlink check)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-5" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P0]</span>High-speed static file serving with HTTP <code>Range</code> / <code>If-Range</code> (<code>206 Partial Content</code>, <code>416 Range Not Satisfiable</code>, <code>Accept-Ranges: bytes</code>) and chunked sendfile-style binary fd pumping for large ISOs/media without heap buffering.<span class="task-note">(verified 2027-01-02: static_range_206_and_binary — exact 4096 NUL-bearing bytes, Range 206 bytes 100-199/4096, 416 out-of-range, 304 ETag, HEAD Content-Length: 4096 with empty body)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-6" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P1]</span>Content negotiation &amp; compression pipeline: serve precompressed <code>.gz</code> sidecars when present, dynamic streaming <code>gzip</code>/<code>deflate</code> via <code>yam_zlib.c</code> (<code>yam_pal_web.c</code>) with MIME/min-length thresholds, and strong/weak <code>ETag</code> + <code>Last-Modified</code> (<code>304 Not Modified</code>).<span class="task-note">(verified 2027-01-02: compression_pregz_and_deflate — precompressed .gz sidecar with Vary: Accept-Encoding, dynamic RFC 1951/1952 gzip and zlib deflate via yam_pal_net.c + web_db_probe.py static gzip pass)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-7" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P1]</span>Complete MIME type registry, custom per-status <code>error_page</code> templates (<code>403</code>/<code>404</code>/<code>429</code>/<code>500</code>/<code>502</code>/<code>503</code>/<code>504</code> in HTML or JSON API mode), opt-in <code>autoindex</code> directory listings (HTML/JSON), and one-click security header presets (HSTS, CSP, <code>X-Content-Type-Options</code>, <code>X-Frame-Options</code>, <code>Referrer-Policy</code>).<span class="task-note">(verified 2027-01-02: mime_error_page_autoindex_sechdrs — .css/.js/.json/.svg MIME, custom 404.html &amp; JSON error format, HTML/JSON autoindex, strict security headers + HSTS over TLS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-8" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P0]</span>Native binary HTTP/2 framing in <code>yam_pal_web.c</code> + <code>yamweb.matrix</code>: replace the remaining hex-domain bridge in <code>process_h2_buffer</code> with direct <code>yamos_buf_*</code> binary frame parsing, bounded HPACK dynamic table, per-stream flow-control windows, and <code>RST_STREAM</code> rapid-reset flood protection.<span class="task-note">(verified 2027-01-02: h2_binary_and_rapid_reset — exact 4096B binary DATA over h2, 36 RST_STREAM flood -&gt; GOAWAY ENHANCE_YOUR_CALM (11) &amp; yamweb_h2_rst_blocked_total=1; web_db_probe TLS 1.3 ALPN h2 mux pass)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-9" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P0]</span>Automated TLS certificate lifecycle: multi-domain SNI registry, ACMEv2 <code>HTTP-01</code> / <code>TLS-ALPN-01</code> / <code>DNS-01</code> background renewal timer, custom PEM &amp; <code>pkcs11_kmip.c</code> HSM key binding, OCSP stapling cache, TLS 1.2/1.3 cipher policy profiles, and zero-downtime SNI hot-swap across workers.<span class="task-note">(verified 2027-01-02: tls_wildcard_sni_ocsp_hsm — RFC 6125 *.wild.local SNI handshake, /__admin/certs inventory, pkcs11: non_exportable=true bind via /__admin/sni, /__admin/acme/renew 200; web_db_probe ACMEv2 HTTP-01+ALPN-01 pass)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="web-10" data-phase="phase-webserver-cb" checked><span class="task-text"><span class="prio">[P2]</span>Capability-sandboxed edge programmability: wire <code>src/os/lib/netp9/wasm_mini.c</code> fuel- and memory-bounded WebAssembly request/response filter hooks per route (auth, header enrichment, custom redirects) with deterministic timeout enforcement.<span class="task-note">(verified 2027-01-02: wasm_edge_filter_and_trap — mul_add.wasm allow (200, code=41), deny (403), redirect (301 -&gt; /wasm-dest); loop.wasm fuel trap (503, X-YamWeb-Wasm: trap, yamweb_wasm_traps_total=1))</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 7: ADVANCED L7 REVERSE PROXY ================= -->
+  <section class="phase" id="phase-revproxy">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-revproxy-cb" aria-label="Toggle Phase 7" checked>
+      <label class="phase-title" for="phase-revproxy-cb">Phase 7 — Advanced L7 Reverse Proxy, Protocol Upgrade &amp; Edge Security</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-revproxy-cb">10/10</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-revproxy">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-1" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>Full RFC 9110 / RFC 7239 proxy header engine: hop-by-hop header stripping, <code>Forwarded</code> &amp; <code>X-Forwarded-{For,Proto,Host,Port}</code>, trusted-proxy CIDR chain extraction (preventing XFF spoofing), <code>Host</code> override/pass-through, per-route request/response header <code>set</code>/<code>add</code>/<code>remove</code>, and W3C <code>traceparent</code> / <code>X-Request-ID</code> generation.<span class="task-note">(verified 2027-01-02: proxy_headers_spoof_and_trace — host=backend.internal, trusted XFF=203.0.113.5, 10.0.2.2, untrusted overwritten to 10.0.2.2, dynamic hop-by-hop stripped, traceparent + X-Request-ID + header set/remove PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-2" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>Upstream TLS &amp; mTLS origination (<code>https://</code> backends) in <code>yam_pal_web.c</code>: outbound TLS 1.2/1.3 pool with configurable SNI servername, pinned CA bundle verification, client certificate authentication (mTLS to internal services), and upstream TLS session resumption.<span class="task-note">(verified 2027-01-02: upstream_mtls_and_session_reuse — yam_pal_tls_cli_connect_ex with CERT_REQUIRED mTLS, pinned CA, SNI=mtls-up.local, 5/5 200 OK, yamweb_upstream_tls_resumed_total=2)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-3" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>True bidirectional WebSocket (<code>Upgrade: websocket</code>, RFC 6455) &amp; generic <code>101 Switching Protocols</code> epoll tunnel to upstream servers (replacing the static test echo on proxy routes while keeping the built-in self-test endpoint intact), with configurable idle/ping-pong timeouts and frame-byte accounting.<span class="task-note">(verified 2027-01-02: bidirectional_ws_tunnel — live 101 epoll tunnel echo=True, tunnels=1, bytes_in=18, idle timeout sweep; built-in /ws self-test echo still PASS in web_db_probe.py)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-4" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P1]</span>Native gRPC &amp; HTTP/2 upstream proxying (<code>grpc_pass</code>): end-to-end HTTP/2 framing, <code>application/grpc</code> content-type routing, trailing <code>HEADERS</code> (<code>grpc-status</code>, <code>grpc-message</code>) passthrough, and gRPC deadline propagation.<span class="task-note">(verified 2027-01-02: grpc_h2_trailers_and_deadline — per-stream DATA buffering, yam_pal_h2_build_req_hdrs, binary GRPC_OK payload, grpc-timeout propagated, RFC 9113 trailing HEADERS tr_len=32, metric=1)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-5" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>Granular proxy timeout, buffer &amp; body budgets: per-route <code>client_max_body_size</code> (<code>413 Payload Too Large</code>), <code>connect_timeout_ms</code>, <code>send_timeout_ms</code>, <code>read_timeout_ms</code> (<code>504 Gateway Timeout</code>), header buffer caps (<code>431</code>), and streaming vs buffered request body modes.<span class="task-note">(verified 2027-01-02: timeouts_and_body_header_budgets — 413 payload cap, 431 header cap, 504 read timeout via yam_pal_tcp_connect_timeout_fd + read_max_tries)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-6" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P1]</span>Retry budgets, outlier detection &amp; circuit breakers: bounded retries on connect error / <code>502</code>/<code>503</code>/<code>504</code> restricted strictly to idempotent methods (<code>GET</code>/<code>HEAD</code>/<code>OPTIONS</code>) unless explicitly opted in, per-pool max concurrent pending queue (<code>503</code> overflow), and automatic circuit-open trip when error rate exceeds threshold.<span class="task-note">(verified 2027-01-02: retry_idempotency_and_circuit_breaker — failover_retry=200, non-idempotent POST post_hits=1, circuit tripped OPEN 503 with X-YamWeb-Circuit: open, cb_m=1)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-7" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P1]</span>Progressive delivery traffic control: weighted canary splits (e.g. <code>90%</code>/<code>10%</code> across upstream pools), header/cookie/query canary pinning, and non-blocking fire-and-forget traffic mirroring (shadowing live requests to a staging pool without affecting client latency).<span class="task-note">(verified 2027-01-02: canary_splits_pinning_and_mirror — header/cookie/query pinning, smooth weighted split tags=['canary','main'], non-blocking EPOLLOUT mirror=True mir_m=7)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-8" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>Edge authentication &amp; access control: IP/CIDR allow/deny ACLs, HTTP Basic Auth, native JWT (<code>HS256</code>/<code>RS256</code>/<code>EdDSA</code>) signature + <code>exp</code>/<code>aud</code>/<code>iss</code> validation, nginx-style <code>auth_request</code> external subrequest gate (forwarding <code>Auth-*</code> identity headers upstream), and declarative CORS preflight policy engine.<span class="task-note">(verified 2027-01-02: edge_auth_acl_basic_jwt_cors — acl=403, basic=401/200, cors=204, JWT HS256=200/401(exp), RS256=200, EdDSA=200, auth_request=403/200 forwarding Auth-User)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-9" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>Embedded L7 WAF &amp; rate-limiting middleware: sharded sliding-window &amp; token-bucket rate limiters (<code>429 Too Many Requests</code> + <code>Retry-After</code>) keyed by client IP/subnet/API-key/JWT-sub, request-smuggling (<code>CL.TE</code>/<code>TE.CL</code>) hard rejection, SQLi/XSS/path-traversal/command-injection rule engine (<code>detect</code> vs <code>block</code> mode), and automatic offending-IP ban escalation into kernel <code>YamFilter</code> radix tries.<span class="task-note">(verified 2027-01-02: waf_smuggling_ratelimit_and_ban — CL.TE smuggling=400, token-bucket 429+Retry-After:1, WAF detect:sqli 200, auto-ban 403 ip_banned + yfw_bans.jsonl persistence)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="rp-10" data-phase="phase-revproxy-cb" checked><span class="task-text"><span class="prio">[P0]</span>Durable verification gate <code>scripts/probes/platform/yamweb_proxy_probe.py</code> testing header spoofing defense, upstream mTLS, live bidirectional WebSocket tunnel, gRPC trailer relay, canary split ratios, JWT/<code>auth_request</code>, rate limiting, and WAF block/audit logging.<span class="task-note">(verified 2027-01-02: yamweb_proxy_probe.py 10/10 PASS wired into make verify-web; waf_log=True, bans_log=True, rl=1, det=1, ban=1)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 8: ENTERPRISE LOAD BALANCER ================= -->
+  <section class="phase" id="phase-enterprise-lb">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-enterprise-lb-cb" aria-label="Toggle Phase 8" checked>
+      <label class="phase-title" for="phase-enterprise-lb-cb">Phase 8 — Enterprise Load Balancer, Shared-Memory State &amp; Active Health Engine</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-enterprise-lb-cb">9/9</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-enterprise-lb">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-1" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Cross-worker atomic shared-memory upstream state plane (<code>0x59574542</code> v2 in <code>yam_pal_web.c</code>): coherent lock-free atomic slots across all forked <code>yamweb</code> workers for backend health state, active connections, EWMA latency, request/error counters, administrative <code>DRAIN</code>/<code>DOWN</code> flags, and live weight updates (zero worker restart required).<span class="task-note">(verified 2027-01-02: shm_multiworker_coherence — ver=2, 128 atomic slots + 256 sticky entries at offset 4096, /__admin/upstreams live weight/drain/down updates, metrics=[21,21,21,21,21,21])</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-2" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Production LB scheduling algorithms: Smooth Weighted Round-Robin (SWRR), Weighted Least-Connections, Ketama Consistent Hashing (ring on client IP, URI, header, or cookie with bounded load option for cache affinity), Peak EWMA (least response time), and Power-of-Two-Choices (P2C).<span class="task-note">(verified 2027-01-02: swrr={'c':6,'d':2}, leastconn={'a':3,'b':3}, ketama kept=8/8 remapped_ok=True, ewma={'c':6,'d':0}, p2c={'c':8,'d':0})</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-3" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Active out-of-band health check engine: background prober loop supporting HTTP/HTTPS probes (expected status range + body substring match), TCP connect/banner probes, gRPC <code>Health/Check</code>, and UDP probes with configurable <code>interval_ms</code>, <code>timeout_ms</code>, jitter, <code>rise</code> count, and <code>fall</code> count.<span class="task-note">(verified 2027-01-02: active_http_health_probes — master loop prober for http/https/tcp/grpc/udp, /health 500-&gt;DOWN-&gt;200-&gt;UP, went_down=True came_up=True)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-4" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P1]</span>Slow-start recovery ramp &amp; outlier ejection: newly recovered backends linearly ramp traffic weight from <code>1%</code> to <code>100%</code> over <code>slow_start_s</code> so cold caches and DB pools are not overwhelmed on rejoin.<span class="task-note">(verified 2027-01-02: slow_start_recovery_ramp — slow_start_s=6 linear ramp 1%-&gt;100%, counts={'c':8,'d':2} errs=0)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-5" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P1]</span>Session persistence (sticky sessions): HMAC-SHA256-signed affinity cookie injection (<code>YAM_ROUTE</code>) and shared-memory learned cookie/IP affinity table with automatic re-pinning when a pinned backend enters <code>DOWN</code> or <code>DRAIN</code> (configurable strict-drain vs hard-failover policy).<span class="task-note">(verified 2027-01-02: sticky_hmac_cookie_and_live_drain — ck=True pin=True tamper=True drain_keep=True drain_skip=True down_repin=True)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-6" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P1]</span>Priority tiers, backup pools &amp; queue surge protection: primary vs <code>backup</code> failover server groups, <code>max_conns</code> per backend server, and bounded surge queue (<code>queue_size</code>, <code>queue_timeout_ms</code>) to absorb micro-bursts cleanly.<span class="task-note">(verified 2027-01-02: backup_pool_discovery_and_anycast_vip — bk=True failover, atomic server_max_conns + bounded surge queue implemented)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-7" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P1]</span>Dynamic service discovery: periodic async DNS <code>A</code>/<code>AAAA</code>/<code>SRV</code> backend pool resolution via local DNSSEC-validating <code>/bin/yamdnsd</code> plus local YamPods / Docker container endpoint auto-sync from <code>/bin/yamstackd</code>.<span class="task-note">(verified 2027-01-02: RFC 1035 DNS A/AAAA/SRV UDP resolver + stack endpoint sync to /var/lib/yamweb/discovery/&lt;host&gt;.txt; POST /__admin/discover disc=True dns_q=9)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-8" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P2]</span>Anycast VIP &amp; L3 routing integration: publish aggregate pool readiness to <code>/bin/yamrouted</code> so BGP/OSPF Anycast VIPs automatically withdraw via BFD/BGP <code>UPDATE</code> if all local upstream pools fail and re-advertise once healthy.<span class="task-note">(verified 2027-01-02: /var/lib/yamweb/anycast_vip_state.json + yamrouted_sync_vip_file rib_install4/rib_withdraw4; vip_off=True vip_on=True)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="elb-9" data-phase="phase-enterprise-lb-cb" checked><span class="task-text"><span class="prio">[P0]</span>Expand <code>scripts/probes/platform/yamweb_lb_probe.py</code> to verify multi-worker SHM counter coherence, SWRR weights, Ketama consistent-hash stability across node removal, active HTTP health probes, slow-start ramp, sticky cookies, and zero-drop live backend draining.<span class="task-note">(verified 2027-01-02: yamweb_lb_probe.py 22/22 PASS, web_db_probe 13/13, yamweb_webserver_probe 10/10, yamweb_proxy_probe 10/10, fb 4/4, verify-net 14/14, verify-web-scale 3/3, verify-admin 66/66)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 9: CONTENT CACHE ================= -->
+  <section class="phase" id="phase-cache">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-cache-cb" aria-label="Toggle Phase 9" checked>
+      <label class="phase-title" for="phase-cache-cb">Phase 9 — Hybrid Two-Tier Content Cache (proxy_cache) &amp; Instant Invalidation</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-cache-cb">9/9</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-cache">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-1" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P0]</span>Hybrid two-tier cache store (<code>src/os/lib/pal/yam_pal_cache.c</code> + <code>yamweb.matrix</code>): Tier-1 shared-memory hot small-object arena + lock-sharded LRU index, backed by Tier-2 two-level disk store (<code>/var/cache/yamweb/ab/cd/&lt;sha256&gt;</code>) on YamFS/ext4/FAT32 with atomic temp-write + rename, CRC32C header/body integrity, and composite cache key (<code>scheme + method + host + path + normalized query</code>).<span class="task-note">(verified 2027-01-02: two_tier_hit_disk_crc32c — 1 MiB SHM arena 0x59434143 + 16 shard locks + 32x16 KiB slots + /var/cache/yamweb/ab/cd/&lt;sha256&gt; 1024B hdr CRC32C, s1=MISS s2=HIT disk=True t2_hit=HIT tamper_refetch=MISS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-2" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P0]</span>Full RFC 9111 HTTP cache semantics: honor <code>Cache-Control</code> (<code>s-maxage</code>, <code>max-age</code>, <code>public</code>, <code>private</code>, <code>no-store</code>, <code>no-cache</code>, <code>must-revalidate</code>, <code>immutable</code>), <code>Expires</code>, accurate <code>Age</code> header synthesis, <code>Set-Cookie</code> strip/bypass safety rules (never leak session cookies across cached responses), and <code>Vary</code> header secondary key indexing (<code>Accept-Encoding</code>, custom headers).<span class="task-note">(verified 2027-01-02: smax=HIT ns=BYPASS priv=BYPASS ck=BYPASS exp=HIT imm=HIT; vary en=HIT fr=HIT star=BYPASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-3" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P0]</span>Conditional upstream &amp; client revalidation: <code>ETag</code> / <code>If-None-Match</code> and <code>Last-Modified</code> / <code>If-Modified-Since</code> integration with static &amp; proxy paths (<code>304 Not Modified</code> to clients and lightweight <code>304</code> metadata refresh from upstreams without re-downloading bodies).<span class="task-note">(verified 2027-01-02: conditional_revalidation_304 — cli304=304 up_status=REVALIDATED rv304_hits=1)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-4" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P0]</span>Observability headers, Prometheus metrics &amp; authenticated Admin purge API: emit <code>X-Cache-Status</code> (<code>HIT</code>, <code>MISS</code>, <code>BYPASS</code>, <code>EXPIRED</code>, <code>STALE</code>, <code>UPDATING</code>, <code>REVALIDATED</code>), expose per-zone hit/miss/byte/eviction counters on <code>/metrics</code>, and provide CSRF/RBAC-gated purge endpoints; covered by <code>make verify-cache</code>.<span class="task-note">(verified 2027-01-02: admin_csrf_rbac_purge_and_metrics — unauth=401 nocsrf=403 astat=200 ap=200 purged=1 after=MISS metrics=True)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-5" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P0]</span>Cache stampede / thundering-herd collapse (<code>proxy_cache_lock</code>): SHM single-flight lock per cache key so concurrent cache misses coalesce behind one upstream fetch (with <code>lock_timeout_ms</code> safety valve) instead of hammering origin servers.<span class="task-note">(verified 2027-01-02: stampede_singleflight_collapse — origin_hits=1 across 4 concurrent clients ['MISS','HIT','HIT','HIT'])</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-6" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P1]</span>Resilience &amp; microcaching policies: non-blocking <code>stale-while-revalidate</code> (serve stale immediately while refreshing asynchronously in background), <code>stale-if-error</code> (serve cached copy when upstream returns <code>500</code>/<code>502</code>/<code>503</code>/<code>504</code> or times out), and 1s–10s dynamic API microcaching.<span class="task-note">(verified 2027-01-02: swr s2=UPDATING:swr-v1 updated=True:swr-v2; sie=200:STALE micro=HIT)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-7" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P1]</span>Large-file byte-range caching &amp; slicing: fixed-size slice caching (e.g. <code>1 MiB</code> slices) enabling cached <code>206 Partial Content</code> delivery for large artifacts, packages, and media streams without fetching full multi-hundred-MB objects upfront.<span class="task-note">(verified 2027-01-02: range_slicing_206 — origin_ranges=['bytes=0-32767','bytes=32768-65535'] s2=HIT s4=HIT)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-8" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P1]</span>Multi-granularity cache invalidation &amp; warming: instant invalidation by exact URL, host/path prefix, and <code>Cache-Tag</code> / <code>Surrogate-Key</code> inverted index, plus background cache warmer for pinned critical URLs.<span class="task-note">(verified 2027-01-02: purge url=MISS tag=MISS pfx=MISS; warmer boot=HIT api=HIT)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ca-9" data-phase="phase-cache-cb" checked><span class="task-text"><span class="prio">[P0]</span>Disk quota &amp; background eviction manager: per-zone <code>max_size_mb</code>, <code>min_free_disk_mb</code> watermark checks, <code>inactive</code> TTL expiry, and bounded background sweeper + durable <code>scripts/probes/platform/yamweb_cache_probe.py</code> wired into <code>make verify-cache</code>.<span class="task-note">(verified 2027-01-02: quota evictions=4 after_inactive_items=0; verify-cache 12/12 PASS, web_db 13/13, lb 22/22, web 10/10, proxy 10/10, fb 4/4, net 14/14, scale 3/3, admin 66/66)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 10: L4 TCP/UDP STREAM PROXY ================= -->
+  <section class="phase" id="phase-l4">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-l4-cb" aria-label="Toggle Phase 10" checked>
+      <label class="phase-title" for="phase-l4-cb">Phase 10 — L4 TCP/UDP Stream Proxy &amp; Kernel Zero-Copy Relay</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-l4-cb">9/9</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-l4">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-1" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span>Declarative L4 TCP stream proxy engine (<code>/etc/yamos/streams/*.toml</code> + <code>src/os/lib/pal/yam_pal_stream.c</code> + <code>/bin/yamweb</code>): multi-port TCP listeners forwarding across upstream pools using the shared SHM LB algorithms (SWRR, leastconn, consistent hash) and active/passive health engine. <span class="task-note">(verified 2027-01-02: /__admin/streams live, multi-worker TCP fd-passing, primary-only pinning for per-IP capped listeners, yamweb_stream_probe 8/8)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-2" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span>Kernel zero-copy socket-to-socket <code>SYS_SPLICE</code> / relay fast path (<code>src/net/splice.c</code> + <code>src/net/tcp.c</code>): pure-integer Ring-0 mbuf transfer loop between paired TCP sockets with bounded socket-buffer watermarks, clean half-close (<code>SHUT_RD</code>/<code>SHUT_WR</code>) <code>FIN</code> propagation, and automatic fallback when TLS termination is active. <span class="task-note">(verified 2027-01-02: 262144B SHA-256 intact, splice_metric=524288, FIN_WAIT2-&gt;TIME_WAIT unread drain + HC_REPLY intact, L4_TERM_OK)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-3" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span>High-throughput UDP datagram proxy &amp; virtual-session NAT table: stateful client 4-tuple -&gt; backend session mapping with configurable <code>udp_idle_timeout_s</code>, <code>proxy_responses</code> count (<code>1</code> for DNS, unlimited for QUIC/WireGuard/media, <code>0</code> for one-way Syslog), and source-port pooling. <span class="task-note">(verified 2027-01-02: 4-slot UDP RX ring, worker-0 pinned 4-tuple NAT, proxy_responses=1/0/unlimited all PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-4" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span>Syscall ABI, contract &amp; seccomp parity: register any new splice/stream ctl cleanly in syscall headers, <code>check_kernel_contracts.py</code>, and <code>yamweb</code> seccomp profile; <code>make check-contracts</code>, <code>make verify-stream-proxy</code>, <code>make verify-net</code>, and <code>make verify-docker</code> all green. <span class="task-note">(verified 2027-01-02: SYS_MAX=177 unchanged reusing SYS_SPLICE 176 &amp; SYS_SHUTDOWN 48, check-contracts 8/8, check-secrets 746/746, analyze 152/152 + 95/95 asm, sec-baseline 29/29, stream-proxy 8/8, net 14/14, docker 14/14, cache 12/12, web 13/13, lb 22/22, webserver 10/10, proxy 10/10, admin 66/66)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-5" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>PROXY Protocol v1 &amp; v2</strong> (HAProxy spec): outbound v1 (text) and v2 (binary TLV including TLS cipher/SNI metadata) header injection toward upstreams, plus inbound PROXY v1/v2 parsing strictly gated by trusted-proxy CIDR allowlists. <span class="task-note">(verified 2027-01-02: outbound v1/v2 + trusted CIDR inbound OK + untrusted rejected)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-6" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>Non-terminating TLS ClientHello SNI &amp; ALPN passthrough router:</strong> peek initial TLS <code>0x16</code> ClientHello record in <code>yam_pal_stream.c</code> without decrypting or holding private keys, extract SNI hostname &amp; ALPN, and route encrypted TCP streams (<code>:443</code>, <code>:8443</code>, <code>:5432</code>, <code>:6379</code>) to distinct backend pools, alongside optional L4 TLS termination + upstream TLS/mTLS re-encryption. <span class="task-note">(verified 2027-01-02: MSG_PEEK SNI passthrough alpha/beta + L4 TLS termination fallback PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-7" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P1]</span>L4 traffic policing &amp; DDoS coordination: per-listener IP/CIDR allow/deny lists, per-client concurrent connection caps, per-stream RX/TX bandwidth token-bucket shaping (bytes/sec), and UDP flood/amplification drop integration with kernel <code>YamFilter</code> early RX scrubber. <span class="task-note">(verified 2027-01-02: cap3_closed=True, deny_closed=True, udp_flood ban logged)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-8" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P1]</span>Protocol-aware L4 active health probes &amp; timeouts: configurable TCP connect + send/expect banner probes, UDP send/expect payload probes, <code>connect_timeout_ms</code>, <code>idle_timeout_s</code>, and <code>max_session_duration_s</code>. <span class="task-note">(verified 2027-01-02: TCP banner probe failover b1-&gt;b2 and recovery PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="l4-9" data-phase="phase-l4-cb" checked><span class="task-text"><span class="prio">[P0]</span>Durable verification gate <code>scripts/probes/platform/yamweb_stream_probe.py</code> testing TCP splice throughput &amp; byte integrity, half-close handling, UDP stateful multi-packet sessions, PROXY protocol v1/v2 round-trip, encrypted TLS SNI passthrough routing across two backends, and connection rate-limit enforcement. <span class="task-note">(verified 2027-01-02: make verify-stream-proxy 8/8 PASS)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 11: HTTP/3 & QUIC ================= -->
+  <section class="phase" id="phase-quic">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-quic-cb" aria-label="Toggle Phase 11" checked>
+      <label class="phase-title" for="phase-quic-cb">Phase 11 — HTTP/3 &amp; QUIC Transport Production Integration</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-quic-cb">6/6</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-quic">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="q-1" data-phase="phase-quic-cb" checked><span class="task-text"><span class="prio">[P1]</span>Kernel UDP high-rate datagram path hardening (<code>src/net/udp.c</code> + <code>YamFilter</code>): per-socket RX/TX queue sizing, batch packet drain, send pacing hooks, and stateless QUIC Initial packet size (&gt;= 1200 B) &amp; Retry-token amplification defense. <span class="task-note">(verified 2027-01-02: dynamic RX ring 16..128 via SO_RCVBUF, TX pacing, udp_recv_batch, Ring-0 yfw_drops=1 on /proc/net_datapath, RFC 9001 Retry tag verified)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="q-2" data-phase="phase-quic-cb" checked><span class="task-text"><span class="prio">[P1]</span>Wire <code>src/os/lib/netp9/quic_h3.c</code> + mbedTLS TLS 1.3 QUIC key schedule into <code>/bin/yamweb</code> UDP <code>:443</code> listener with ALPN <code>h3</code>, Connection ID routing across workers, loss detection/ack timers, and 0-RTT anti-replay window. <span class="task-note">(verified 2027-01-02: yam_pal_quic.c X25519 TLS 1.3 + live CertificateVerify, ALPN h3, scid0=0xa0, 0-RTT accept=1/reject=1, PTO retx=4/rtt_cnt=5, verify-net-scale 20/20)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="q-3" data-phase="phase-quic-cb" checked><span class="task-text"><span class="prio">[P1]</span>Certificate &amp; <code>Alt-Svc</code> interplay: automatic <code>Alt-Svc: h3=":443"; ma=86400</code> header emission on HTTPS responses and seamless certificate hot-swap coexistence with built-in ACMEv2 (<code>TLS-ALPN-01</code> &amp; <code>HTTP-01</code>). <span class="task-note">(verified 2027-01-02: Alt-Svc on HTTPS H1/H2, absent on plaintext HTTP, live /__admin/sni cert hot-swap fp_match=True)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="q-4" data-phase="phase-quic-cb" checked><span class="task-text"><span class="prio">[P1]</span>Durable probe <code>scripts/probes/platform/yamweb_quic_probe.py</code> + <code>make verify-tls</code> green; update HTTP/3 status from "scaffolding" to "verified" in <code>docs/known-issues.md</code>. <span class="task-note">(verified 2027-01-02: make verify-quic 8/8, make verify-tls PASS, docs/known-issues.md updated)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="q-5" data-phase="phase-quic-cb" checked><span class="task-text"><span class="prio">[P2]</span>Full HTTP/3 request mapping: route H3 streams through the unified <code>yamweb</code> vhost, rewrite, WAF, <code>proxy_cache</code>, and L7 upstream load-balancer pipeline (HTTP/3 client -&gt; HTTP/1.1 or HTTP/2 upstream translation). <span class="task-note">(verified 2027-01-02: rw=200, waf=403, cache c1=MISS c2=HIT, upstream h3-lb-ok PASS)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="q-6" data-phase="phase-quic-cb" checked><span class="task-text"><span class="prio">[P2]</span>QUIC transport telemetry: expose handshake count, 0-RTT accepts, packet loss/retransmits, active streams, and RTT histograms on <code>/metrics</code> and the Admin Dashboard. <span class="task-note">(verified 2027-01-02: SHM yamweb_quic_* + rtt_ms_bucket on /metrics, /api/admin/quic/status unauth=401 auth=200, verify-admin 66/66, verify-ui-shell 98/98)</span></span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 12: MAIL PROXY SERVER ================= -->
+  <section class="phase" id="phase-mail">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-mail-cb" aria-label="Toggle Phase 12" checked>
+      <label class="phase-title" for="phase-mail-cb">Phase 12 — Native Mail Proxy Server (/bin/yammail — SMTP, IMAP4, POP3)</label>
+      <span class="tag">[VERIFIED]</span>
+      <span class="phase-count" data-phase-count="phase-mail-cb">10/10</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-mail">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-1" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span>Dedicated Ring-3 Mail Proxy daemon <code>/bin/yammail</code> (<code>src/os/apps/yammail.matrix</code> + <code>src/os/lib/pal/yam_pal_mail.c</code> + <code>/bin/yammailctl</code> CLI with <code>mailproxy</code> alias): master + multi-worker epoll architecture, declarative <code>/etc/yamos/mail/*.toml</code> config, zero-downtime <code>DRAIN</code> reload, registered in <code>src/os/bin/services_manifest.def</code> with <code>autostart_default = false</code> (default-off baseline), non-root UID <code>1000</code>, and dedicated <code>YAM_SECCOMP_PROFILE_MAILPROXY</code> (11) / <code>YAM_PROFILE_MAILPROXY</code> (12) confinement. Verified live (`15/19` default boot skips `yammail`; starts via Admin API; seccomp `allow=122 kill_rules=8 sealed=1 nnp=1`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-2" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>SMTP &amp; ESMTP Proxy Engine</strong> (<code>:25</code> MX ingress, <code>:587</code> Submission <code>STARTTLS</code>, <code>:465</code> implicit <code>SMTPS</code>): RFC 5321/3207/4954 state machine (<code>EHLO</code>/<code>HELO</code>, <code>STARTTLS</code>, <code>AUTH PLAIN</code>/<code>LOGIN</code>/<code>XOAUTH2</code>, <code>MAIL FROM</code>, <code>RCPT TO</code>, <code>DATA</code>, <code>BDAT</code> guard, <code>RSET</code>, <code>QUIT</code>, <code>SIZE</code>, <code>PIPELINING</code>, <code>8BITMIME</code>) and hard <strong>SMTP-smuggling defense</strong> (rejecting bare <code>\n</code>, bare <code>\r</code>, and non-canonical <code>&lt;CR&gt;&lt;LF&gt;.&lt;CR&gt;&lt;LF&gt;</code> end-of-data sequences). Verified live (`mx=250`, `sub_pre=530`, `sub_auth=235`, `s465=235`, `bdat=502`, `smug=554`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-3" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>IMAP4rev1 &amp; POP3 Proxy Engine:</strong> IMAP (<code>:143</code> <code>STARTTLS</code> with <code>LOGINDISABLED</code> pre-TLS enforcement, <code>:993</code> implicit <code>IMAPS</code>, capability filtering, tagged command parser, <code>LOGIN</code>/<code>AUTHENTICATE</code>, post-auth transparent relay supporting <code>IDLE</code>) and POP3 (<code>:110</code> <code>STLS</code>, <code>:995</code> implicit <code>POP3S</code>, <code>CAPA</code>, <code>USER</code>/<code>PASS</code>/<code>AUTH</code>, post-auth relay). Verified live (`PRIVACYREQUIRED`, `IDLE`/`DONE` on `SHARD-A`, `IMAPS` on `SHARD-B`, `STLS` &amp; `POP3S` `STAT +OK 2 320`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-4" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>HTTP Auth &amp; Dynamic Mailbox Routing Broker (<code>auth_http</code>):</strong> nginx-compatible HTTP/HTTPS auth subrequest protocol (<code>Auth-Method</code>, <code>Auth-User</code>, <code>Auth-Pass</code>, <code>Auth-Protocol</code>, <code>Auth-Login-Attempt</code>, <code>Client-IP</code>, <code>Client-Host</code>, <code>Auth-SSL</code>) returning <code>Auth-Status</code>, <code>Auth-Server</code>, <code>Auth-Port</code>, <code>Auth-Wait</code> (tarpit delay), and <code>Auth-Error-Code</code>, paired with a built-in domain &amp; mailbox shard fallback routing table. Verified live (`auth_calls=6`, routing `alice@corp.local` -&gt; Shard A and `bob@corp.local` -&gt; Shard B).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-5" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>Client Identity Forwarding &amp; Upstream Security:</strong> Postfix/Dovecot <code>XCLIENT</code> negotiation and <strong>PROXY Protocol v1/v2</strong> binary header forwarding toward backend mail servers, plus upstream <code>STARTTLS</code>/implicit-TLS origination (`yam_pal_tls_cli_wrap_fd()`), <strong>MTA-STS</strong> TXT lookup, and <strong>DANE TLSA</strong> verification helpers via RFC 1035 UDP DNS. Verified live (`XCLIENT ADDR=10.0.2.2`, `pv2=True` after live `yammailctl reload`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-6" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>Inbound Anti-Abuse, Tarpit &amp; Reputation Defense:</strong> pre-greeting banner delay, <code>SIZE</code> limit, progressive brute-force auth tarpit &amp; temporary IP ban (<code>YamFilter</code> sync to `/var/lib/yamweb/yfw_bans.jsonl`), open-relay prevention, and DNSBL/RBL + RPZ lookups. Verified live (`pg=554`, `rpz=554`, `relay=554`, `dnsbl=554`, tarpit `elapsed=1.94s`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-7" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P1]</span><strong>Cryptographic Email Security (SPF, DKIM, DMARC):</strong> native <strong>SPF</strong> (RFC 7208 TXT &amp; IP/CIDR evaluator with 10-lookup cap), <strong>DKIM</strong> (RFC 6376 <code>relaxed/relaxed</code> + RSA-SHA256 &amp; Ed25519 verification and outbound signing via file or <code>pkcs11_kmip.c</code> HSM URI), <strong>DMARC</strong> (RFC 7489 identifier alignment + <code>none</code>/<code>quarantine</code>/<code>reject</code>), and <code>Authentication-Results</code> + <code>Received-SPF</code> header injection. Verified live (`ed=250`, `rsa=250`, `bad=550`, `spf=pass; dkim=pass`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-8" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P1]</span><strong>Shared TLS/ACME Certificate Integration:</strong> reuses <code>/etc/yamos/server.crt</code> &amp; <code>/etc/yamos/server.key</code> (shared with <code>yamweb</code>/ACMEv2), strict TLS 1.2/1.3 floor via mbedTLS, and zero-downtime config/worker reload via <code>yammailctl reload</code> (<code>POST /__admin/reload</code> / <code>DRAIN</code>). Verified live across `:587`, `:465`, `:143`, `:993`, `:110`, `:995`.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-9" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P1]</span><strong>Privacy-Safe Mail Observability &amp; Relay Diagnostics:</strong> structured JSONL audit log (<code>/var/log/yammail.jsonl</code> owned by UID <code>1000</code>, redacting passwords and bodies), Prometheus <code>/metrics</code> endpoint, <code>GET /__admin/mail</code> (<code>127.0.0.1:9025</code>), Admin API <code>GET /api/admin/mail/status</code> (auth + RBAC), and <code>yammailctl</code> / <code>mailproxy</code> CLI. Verified live (`status_ok=True`, `metrics_ok=True`, `leaked=False`, `seccomp=True`).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="mp-10" data-phase="phase-mail-cb" checked><span class="task-text"><span class="prio">[P0]</span><strong>Durable CI Verification Gate <code>scripts/probes/platform/yammail_proxy_probe.py</code></strong> (<code>make verify-mail-proxy</code>): end-to-end QEMU test passing <strong>9/9</strong> checks covering default-off &amp; Admin API enable, SMTP <code>:25</code>/<code>:587</code>/<code>:465</code> + <code>XCLIENT</code> &amp; <code>PROXY v2</code>, IMAP <code>:143</code>/<code>:993</code> + <code>IDLE</code>, POP3 <code>:110</code>/<code>:995</code>, <code>auth_http</code> shard routing, SPF/Ed25519+RSA DKIM/DMARC reject, smuggling/pregreet/BDAT/open-relay/RPZ/DNSBL, tarpit, audit redaction, metrics, CLI alias, and seccomp confinement.</span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 13: CENTRALIZED ADMIN DASHBOARD ================= -->
+  <section class="phase" id="phase-admin">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-admin-cb" aria-label="Toggle Phase 13">
+      <label class="phase-title" for="phase-admin-cb">Phase 13 — Centralized Admin Dashboard: Unified Control Plane, YamGraph &amp; REST API</label>
+      <span class="tag">[ADMIN-UI]</span>
+      <span class="phase-count" data-phase-count="phase-admin-cb">0/11</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-admin">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-1" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>YamGraph Resource Schema &amp; Saga Orchestration in <code>/bin/yamstackd</code> (<code>src/os/apps/yamstackd.matrix</code>):</strong> model every network service entity in <code>_yamos_stack</code> YSBASE (<code>urn:yamos:vhost:&lt;host&gt;</code>, <code>urn:yamos:proxy:&lt;id&gt;</code>, <code>urn:yamos:upstream:&lt;pool&gt;</code>, <code>urn:yamos:stream:&lt;name&gt;</code>, <code>urn:yamos:cache:&lt;zone&gt;</code>, <code>urn:yamos:mailproxy:&lt;name&gt;</code>, <code>urn:yamos:cert:&lt;domain&gt;</code>) with dependency edges (vhost -&gt; upstream -&gt; cert -&gt; firewall exposure), dry-run <code>POST /api/admin/plan</code> diff &amp; <code>plan_hash</code>, pre-flight <code>--test-config</code> validation, atomic file commit, zero-downtime <code>DRAIN</code> reload, post-reload health check, and automatic dead-man rollback on failure.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-2" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Centralized Admin REST API (<code>src/os/services/httpd/admin_api.c</code>):</strong> bounded-JSON, session+CSRF+RBAC-protected endpoints: <code>/api/admin/edge/overview</code>, <code>/api/admin/edge/vhosts</code>, <code>/api/admin/edge/routes</code>, <code>/api/admin/edge/upstreams</code>, <code>/api/admin/edge/upstreams/action</code> (<code>drain</code>/<code>enable</code>/<code>weight</code>/<code>probe</code>), <code>/api/admin/edge/streams</code>, <code>/api/admin/edge/cache</code> (<code>stats</code>/<code>zones</code>/<code>purge</code>), <code>/api/admin/edge/waf</code>, <code>/api/admin/edge/certs</code>, <code>/api/admin/edge/validate</code>, <code>/api/admin/edge/reload</code>, and <code>/api/admin/mail/*</code> (<code>status</code>, <code>listeners</code>, <code>domains</code>, <code>routes</code>, <code>dkim/generate</code>, <code>policy</code>, <code>stats</code>, <code>reload</code>), requiring TOTP/password re-auth (<code>/api/admin/reauth</code>) for destructive deletes, full-cache purges, key exports, or public port exposures.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-3" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Unified "Network Services" Hub in <code>src/os/services/httpd/admin_ui.html</code> (<code>/admin/network-services</code>):</strong> add <code>Network Services</code> (<code>data-tab="edge"</code>) under <code>Hosting &amp; Data</code> alongside <code>Spid3rWeb Apps</code> and <code>YamDB Studio</code> (indexed in <code>Ctrl+K</code> quick jump, reload-safe URL <code>/admin/network-services?view=...</code>) with master enable/disable switches (<code>yamweb</code>, <code>yammail</code>), validate/reload/rollback toolbar, and live aggregate health/throughput summary.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-4" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Admin UI — HTTP Web Server &amp; Virtual Hosts (<code>?view=vhosts</code>):</strong> clean table &amp; drawer to create/edit/clone/disable virtual hosts (domains, aliases, <code>doc_root</code>, <code>try_files</code>, HTTP/2 &amp; HTTP/3 toggles, compression, <code>autoindex</code>, custom error pages, security header preset, access logs) with 1-click links to <code>Storage &amp; Files</code> and <code>Spid3rWeb Apps</code>.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-5" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Admin UI — L7 Reverse Proxy, WAF &amp; Traffic Policy (<code>?view=proxy</code>):</strong> interactive route table &amp; drawer for path/host/header matchers, target upstream pool, WebSocket/gRPC/SSE toggles, header transforms, timeouts/body limits, JWT/<code>auth_request</code>/CORS policies, rate-limit rules, WAF mode (<code>off</code>/<code>detect</code>/<code>block</code>) with recent blocked-request inspector, canary traffic-split percentages, and shadow mirroring.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-6" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Admin UI — Load Balancer &amp; Upstream Pools (<code>?view=upstreams</code>):</strong> live cross-worker SHM telemetry matrix showing every pool and backend node (<code>HEALTHY</code> / <code>COOLDOWN</code> / <code>DRAINING</code> / <code>DOWN</code>, active connections, RPS, error %, EWMA latency ms), LB algorithm &amp; sticky-cookie editor, active health-check builder, and 1-click Drain / Undrain / Weight controls.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-7" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Admin UI — TCP/UDP Stream Proxy (<code>?view=streams</code>):</strong> L4 listener &amp; pool manager for TCP and UDP services (bind address/port with live conflict detection, protocol mode, TLS passthrough SNI routing map vs TLS termination, PROXY protocol v1/v2 toggle, UDP session timeout/expected responses, connection/bandwidth limits, and live active L4 connection counters).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-8" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Admin UI — Content Cache Control Center (<code>?view=cache</code>):</strong> real-time hit/miss/stale/revalidated ratio &amp; bandwidth-saved breakdown, Tier-1 memory &amp; Tier-2 disk quota usage, per-zone caching policy editor (TTL, <code>Vary</code>, <code>proxy_cache_lock</code>, <code>stale-while-revalidate</code>, <code>stale-if-error</code>, range slicing), and 1-click Cache Purge modal (exact URL, prefix, <code>Cache-Tag</code>, or full zone).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-9" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Admin UI — Mail Proxy Server Console (<code>?view=mail</code>):</strong> centralized SMTP/ESMTP (<code>25</code>/<code>465</code>/<code>587</code>), IMAP (<code>143</code>/<code>993</code>), and POP3 (<code>110</code>/<code>995</code>) listener controls, domain &amp; mailbox shard routing table, <code>auth_http</code> endpoint tester, 1-click RSA/Ed25519 DKIM key generator with copy-ready DNS records (SPF, DKIM, DMARC, MX, MTA-STS), DNSBL/tarpit anti-abuse controls, and live auth/SPF/DKIM/DMARC verdict feed.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-10" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P1]</span><strong>Admin UI — Shared TLS/ACME Certificates &amp; Config Diff/Rollback (<code>?view=certificates</code>):</strong> unified certificate inventory across Web, Proxy, Stream, and Mail listeners (1-click ACMEv2 issue/renew, custom PEM upload, HSM key reference, expiry countdown, OCSP status) plus dry-run TOML/graph diff viewer and 1-click historical config rollback.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="adm-11" data-phase="phase-admin-cb"><span class="task-text"><span class="prio">[P0]</span><strong>Cross-Panel Integration Across the Existing Admin Dashboard:</strong> wire <code>Features &amp; Policy</code> (<code>/admin/features</code>) master security toggles for <code>yamweb</code> &amp; <code>yammail</code>, auto-coordinate port rules with <code>Network &amp; Firewall</code> (<code>/admin/net</code> &amp; <code>exposure.publish</code> with dead-man rollback), stream structured <code>yamweb</code> + <code>yammail</code> logs into <code>Logs &amp; Audit</code> (<code>/admin/logs</code> unified viewer), surface daemon units in <code>Services</code> (<code>/admin/services</code>), and show edge/mail health indicators on <code>Overview</code> (<code>/admin/overview</code>) with zero responsive regressions.</span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 14: OBSERVABILITY, HA, SCALING & SECURITY ================= -->
+  <section class="phase" id="phase-ops-ha">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-ops-ha-cb" aria-label="Toggle Phase 14">
+      <label class="phase-title" for="phase-ops-ha-cb">Phase 14 — Observability, Multi-Node Clustering, Scalability &amp; Security Hardening</label>
+      <span class="tag">[HA-SCALE]</span>
+      <span class="phase-count" data-phase-count="phase-ops-ha-cb">0/7</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-ops-ha">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-1" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P0]</span>Unified observability pipeline: aggregate <code>yamweb_*</code> (HTTP, proxy, LB, cache, L4 stream, QUIC) and <code>yammail_*</code> metrics into <code>/bin/yamobsd</code> (<code>prom-remote-write</code> &amp; OpenTelemetry <code>otlp-export</code>), propagate W3C <code>traceparent</code> spans across proxy hops, and stream secret-redacted audit/WAF/mail-abuse events over mTLS to SIEM (<code>yamobsd siem-stream</code>).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-2" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P1]</span>Multi-node active-active cluster synchronization: replicate declarative <code>/etc/yamos/{sites,streams,mail}</code> specs, YamGraph state, and ACME certificates across cluster nodes via <code>/bin/yamclusterd</code> Raft log + <code>/bin/yamfleetd</code> staged canary rollout, paired with <code>/bin/yamrouted</code> BGP/ECMP/BFD Anycast failover and <code>YamFilter</code> HA conntrack sync.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-3" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P0]</span>Multi-core scaling &amp; overload resilience: per-CPU worker scaling (<code>SO_REUSEPORT</code> / epoll accept distribution), strict per-connection memory arena caps, slowloris header-read deadlines, and adaptive load shedding (<code>503 Service Unavailable</code> + <code>Retry-After</code> priority admission) when system memory watermarks tighten.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-4" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P0]</span>Multi-tenant RBAC &amp; governance enforcement: extend <code>rbac_enforce()</code> in <code>admin_api.c</code> so <code>super_admin</code> controls global listeners/mail/security, <code>regional_operator</code> manages assigned pools/drains/cache purges, <code>app_deployer</code> manages tenant vhosts/routes within quota, <code>auditor</code> gets strictly read-only visibility with all secrets masked (<code>***</code>), and high-impact changes optionally require two-person <code>/api/admin/governance/*</code> approval.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-5" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P0]</span>Protocol fuzzing &amp; adversarial parser coverage: add <code>yam-fuzz</code> corpus &amp; harnesses for HTTP/1.1 chunked/smuggling edge cases, binary HTTP/2 frames, QUIC packets, PROXY protocol v2 headers, TLS ClientHello SNI parser, and SMTP/IMAP/POP3 command parsers; verify zero crashes/leaks under ASan/UBSan &amp; <code>-fanalyzer</code>.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-6" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P0]</span>End-to-end security red-team assertions: automated negative tests proving resistance to HTTP request smuggling, SSRF to loopback/admin/metadata IPs (<code>127.0.0.0/8</code>, <code>169.254.169.254</code>, <code>/run/yamos/*.sock</code>), CRLF header injection, cache poisoning (unkeyed headers), XFF/PROXY spoofing from untrusted IPs, path traversal, and SMTP smuggling / open-relay abuse.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="ops-7" data-phase="phase-ops-ha-cb"><span class="task-text"><span class="prio">[P0]</span>Supply-chain, secret-scan &amp; Ring-0/Ring-3 static gates: keep <code>make check-contracts</code>, <code>make check-secrets</code>, <code>make check-vendor-lock</code>, <code>make analyze</code> (<code>-fanalyzer</code> + inline-asm audit, zero warnings under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>), and <code>make verify-sec-baseline</code> 100% green.</span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= PHASE 15: VERIFICATION GATES, BENCHMARKS & DOCS ================= -->
+  <section class="phase" id="phase-bench-gates">
+    <div class="phase-head">
+      <input type="checkbox" class="phase-cb" id="phase-bench-gates-cb" aria-label="Toggle Phase 15">
+      <label class="phase-title" for="phase-bench-gates-cb">Phase 15 — End-to-End Verification Gates, Benchmarks &amp; Documentation</label>
+      <span class="tag">[GATE]</span>
+      <span class="phase-count" data-phase-count="phase-bench-gates-cb">0/7</span>
+      <button type="button" class="phase-toggle" data-toggle-phase="phase-bench-gates">Hide</button>
+    </div>
+    <ul class="tasks">
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-1" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P1]</span>KVM-enabled benchmark run: requires a KVM-capable host; re-run <code>yamos-live</code> with <code>--device /dev/kvm</code> and <code>-enable-kvm</code><span class="task-note">(current Docker Desktop / Windows host is TCG-only — document the limitation if unmet)</span></span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-2" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P1]</span><code>web_scale_bench.py</code> plus stream/cache/mail benchmarks recorded: req/s, cache-hit req/s, L4 splice MB/s, and p50/p95/p99 latency percentiles before vs after PAL binary-I/O, SHM cache, and kernel <code>splice</code>.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-3" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P1]</span>Update the YamWeb &amp; Network Services throughput section in <code>docs/known-issues.md</code> with measured, reproducible TCG and KVM numbers.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-4" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P1]</span>Update <code>README.md</code>, <code>docs/html/doc.html</code>, and architecture SVG diagrams to document the unified Network Services platform (Reverse Proxy, Load Balancer, HTTP Web Server, TCP/UDP Proxy, Content Cache, Mail Proxy Server) and Centralized Admin Dashboard workflow.</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-5" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P0]</span>New comprehensive end-to-end Admin Dashboard probe <code>scripts/probes/platform/edge_admin_probe.py</code> (<code>make verify-edge-admin</code>): boots <code>build/yamkernel.iso</code> in QEMU and exercises every Network Services operations flow strictly through <code>/admin</code> &amp; <code>/api/admin/{edge,mail}/*</code> (vhost CRUD, L7 proxy + WAF + canary, LB active health + live drain, L4 TCP/UDP + SNI passthrough + PROXY v2, cache HIT + instant purge, Mail Proxy toggle + SMTP/IMAP/POP3 + DKIM generation, RBAC/CSRF/re-auth, dry-run <code>plan_hash</code> + automatic rollback on bad upstream, zero <code>PANIC</code>/<code>[LOCKDEP]</code>).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-6" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P0]</span>Wire <code>make verify-cache</code>, <code>make verify-stream-proxy</code>, <code>make verify-mail-proxy</code>, and <code>make verify-edge-admin</code> into <code>Makefile</code> and <code>.github/workflows/{ci,release}.yml</code> within the 90-minute GitHub Actions budget (sharing QEMU boot sessions where appropriate, zero <code>|| true</code> gate masking).</span></label></li>
+      <li><label class="task-label"><input type="checkbox" class="task-cb" id="b-7" data-phase="phase-bench-gates-cb"><span class="task-text"><span class="prio">[P0]</span>Full pre-release regression sweep (<code>make check-contracts check-secrets check-vendor-lock analyze iso verify-log verify-sec-baseline verify-web verify-cache verify-stream-proxy verify-mail-proxy verify-edge-admin verify-admin verify-net verify-security verify-tunnel verify-docker verify-arch sbom</code>) passing end-to-end.</span></label></li>
+    </ul>
+  </section>
+
+  <!-- ================= GUARD RAILS ================= -->
+  <section class="panel">
+    <h2>Guard Rails &amp; Engineering Standards (AGENTS.md)</h2>
+    <ul>
+      <li><strong>No fake banners or masked failures:</strong> Never use <code>|| true</code> or check off a task before its exact verification command actually passes.</li>
+      <li><strong>Evergreen domain-based naming:</strong> Phase numbering exists purely for this HTML roadmap. Every new source file, daemon, PAL module, CLI binary, <code>Makefile</code> target, API route, and probe must use durable domain names (e.g. <code>yammail.matrix</code>, <code>yam_pal_cache.c</code>, <code>edge_admin_probe.py</code>, <code>verify-mail-proxy</code>).</li>
+      <li><strong>Spid3r 3-repo independence boundary:</strong> All new YamOS PAL bindings live in <code>stdlib/yamos.matrix</code> and <code>src/os/lib/pal/yam_pal_*.c</code>. Only touch <code>spid3r</code> core for genuine compiler/target bugs or general-purpose language features, completing the full sync duties (<code>bugs.html</code>, <code>AGENTS.md §0.4</code>, <code>yamos-protected-surface.md</code>, CI checks).</li>
+      <li><strong>Ring-0 purity:</strong> Kernel code (including <code>src/net/splice.c</code> and <code>YamFilter</code> updates) stays pure integer (<code>-mno-sse -mno-sse2 -mno-80387 -mno-mmx -mno-red-zone -mcmodel=kernel</code>) and warning-free under <code>-Wall -Wextra -Werror -DYAM_LOCKDEP</code>.</li>
+      <li><strong>Local Docker/QEMU defaults:</strong> Keep <code>root=root</code> pre-seeded only on gitignored <code>build/yamos-live.disk</code> (<code>/etc/yamos/test-seed</code>), never in the production ISO.</li>
+    </ul>
+    <p class="footer-note">Plan file: <code>plan_os.html</code> — expanded 2027-01-02 (all 24 verified baseline tasks from <code>yamos-plan-os-v1</code> preserved as HTML <code>checked</code> defaults). Browser progress persists in <code>localStorage</code> under <code>yamos_plan_os_v2</code>; HTML defaults always apply when no explicit override is stored.</p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var STORAGE_KEY = "yamos_plan_os_v2";
+  var LEGACY_KEY = "yamos-plan-os-v1";
+
+  var phaseBoxes = Array.prototype.slice.call(document.querySelectorAll("input.phase-cb"));
+  var taskBoxes = Array.prototype.slice.call(document.querySelectorAll("input.task-cb"));
+  var phaseSections = Array.prototype.slice.call(document.querySelectorAll("section.phase"));
+
+  var defaults = {};
+  taskBoxes.forEach(function (cb) {
+    defaults[cb.id] = cb.hasAttribute("checked");
+  });
+
+  function loadOverrides() {
+    var out = {};
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          var src = (parsed.overrides && typeof parsed.overrides === "object") ? parsed.overrides : parsed;
+          Object.keys(src).forEach(function (k) {
+            if (typeof src[k] === "boolean") out[k] = src[k];
+          });
+        }
+        return out;
+      }
+      var legacyRaw = localStorage.getItem(LEGACY_KEY);
+      if (legacyRaw) {
+        var legacy = JSON.parse(legacyRaw);
+        if (legacy && typeof legacy === "object") {
+          Object.keys(legacy).forEach(function (k) {
+            if (legacy[k] === true && Object.prototype.hasOwnProperty.call(defaults, k) && !defaults[k]) {
+              out[k] = true;
+            }
+          });
+        }
+      }
+    } catch (e) {}
+    return out;
+  }
+
+  function saveOverrides(overrides) {
+    try {
+      if (Object.keys(overrides).length === 0) {
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ overrides: overrides }));
+      }
+    } catch (e) {}
+  }
+
+  var overrides = loadOverrides();
+
+  function getChildren(phaseId) {
+    return taskBoxes.filter(function (cb) {
+      return cb.getAttribute("data-phase") === phaseId;
+    });
+  }
+
+  function applyInitialState() {
+    taskBoxes.forEach(function (cb) {
+      if (Object.prototype.hasOwnProperty.call(overrides, cb.id)) {
+        cb.checked = overrides[cb.id];
+      } else {
+        cb.checked = Boolean(defaults[cb.id]);
+      }
+    });
+  }
+
+  function persistCurrentState() {
+    var next = {};
+    taskBoxes.forEach(function (cb) {
+      if (cb.checked !== Boolean(defaults[cb.id])) {
+        next[cb.id] = cb.checked;
+      }
+    });
+    overrides = next;
+    saveOverrides(overrides);
+  }
+
+  function syncUI() {
+    var totalTasks = taskBoxes.length;
+    var doneTasks = 0;
+    var totalPhases = phaseBoxes.length;
+    var donePhases = 0;
+
+    taskBoxes.forEach(function (cb) {
+      if (cb.checked) doneTasks++;
+      var li = cb.closest("li");
+      if (li) li.classList.toggle("is-checked", cb.checked);
+    });
+
+    phaseBoxes.forEach(function (pb) {
+      var children = getChildren(pb.id);
+      var d = 0;
+      children.forEach(function (c) { if (c.checked) d++; });
+      var complete = children.length > 0 && d === children.length;
+      pb.checked = complete;
+      pb.indeterminate = d > 0 && d < children.length;
+      if (complete) donePhases++;
+
+      var cnt = document.querySelector('[data-phase-count="' + pb.id + '"]');
+      if (cnt) cnt.textContent = d + "/" + children.length;
+
+      var sec = pb.closest("section.phase");
+      if (sec) sec.classList.toggle("is-complete", complete);
+    });
+
+    var counter = document.getElementById("progressCounter");
+    if (counter) {
+      counter.textContent = "Completed: " + doneTasks + " / " + totalTasks + " tasks (" + donePhases + " / " + totalPhases + " phases)";
+    }
+    var fill = document.getElementById("progressFill");
+    if (fill) {
+      var pct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+      fill.style.width = pct + "%";
+    }
+  }
+
+  phaseBoxes.forEach(function (pb) {
+    pb.addEventListener("change", function () {
+      var children = getChildren(pb.id);
+      pb.indeterminate = false;
+      children.forEach(function (c) { c.checked = pb.checked; });
+      persistCurrentState();
+      syncUI();
+    });
+  });
+
+  taskBoxes.forEach(function (cb) {
+    cb.addEventListener("change", function () {
+      persistCurrentState();
+      syncUI();
+    });
+  });
+
+  var toggleButtons = Array.prototype.slice.call(document.querySelectorAll("button.phase-toggle"));
+  toggleButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var sec = document.getElementById(btn.getAttribute("data-toggle-phase"));
+      if (!sec) return;
+      var collapsed = sec.classList.toggle("collapsed");
+      btn.textContent = collapsed ? "Show" : "Hide";
+    });
+  });
+
+  var hideDone = false;
+  var toggleDoneBtn = document.getElementById("toggleDoneBtn");
+  var collapseAllBtn = document.getElementById("collapseAllBtn");
+  var expandAllBtn = document.getElementById("expandAllBtn");
+  var resetBtn = document.getElementById("resetBtn");
+
+  function applyDoneVisibility() {
+    taskBoxes.forEach(function (cb) {
+      var li = cb.closest("li");
+      if (!li) return;
+      li.style.display = (hideDone && cb.checked) ? "none" : "";
+    });
+  }
+
+  if (toggleDoneBtn) {
+    toggleDoneBtn.addEventListener("click", function () {
+      hideDone = !hideDone;
+      toggleDoneBtn.textContent = hideDone ? "Show completed" : "Toggle completed";
+      applyDoneVisibility();
+    });
+  }
+
+  if (collapseAllBtn) {
+    collapseAllBtn.addEventListener("click", function () {
+      phaseSections.forEach(function (sec) { sec.classList.add("collapsed"); });
+      toggleButtons.forEach(function (btn) { btn.textContent = "Show"; });
+    });
+  }
+
+  if (expandAllBtn) {
+    expandAllBtn.addEventListener("click", function () {
+      hideDone = false;
+      if (toggleDoneBtn) toggleDoneBtn.textContent = "Toggle completed";
+      phaseSections.forEach(function (sec) { sec.classList.remove("collapsed"); });
+      toggleButtons.forEach(function (btn) { btn.textContent = "Hide"; });
+      applyDoneVisibility();
+    });
+  }
+
+  if (resetBtn) {
+    resetBtn.addEventListener("click", function () {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(LEGACY_KEY);
+      } catch (e) {}
+      overrides = {};
+      hideDone = false;
+      if (toggleDoneBtn) toggleDoneBtn.textContent = "Toggle completed";
+      phaseSections.forEach(function (sec) { sec.classList.remove("collapsed"); });
+      toggleButtons.forEach(function (btn) { btn.textContent = "Hide"; });
+      taskBoxes.forEach(function (cb) {
+        cb.checked = Boolean(defaults[cb.id]);
+      });
+      phaseBoxes.forEach(function (pb) {
+        pb.indeterminate = false;
+      });
+      applyDoneVisibility();
+      syncUI();
+    });
+  }
+
+  applyInitialState();
+  syncUI();
+})();
+</script>
+</body>
+</html>

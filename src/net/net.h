@@ -359,6 +359,11 @@ bool udp_is_nonblock(int fd);
 void udp_register_callback(u16 port, udp_callback_t cb);
 void udp_unregister_callback(u16 port, udp_callback_t cb);
 u16  udp_local_port(int fd);
+int  udp_set_bufsize(int fd, bool is_tx, u32 bytes);
+int  udp_set_pacing_bps(int fd, u64 bps);
+int  udp_recv_batch(int fd, void *bufs_flat, usize slot_stride, usize max_slots,
+                    u32 *src_ips, u16 *src_ports, usize *lens_out);
+void udp_get_stats(int fd, u64 *rx_pkts, u64 *rx_drops, u64 *tx_pkts, u64 *tx_paced);
 void udp_receive(const ip_hdr_t *ip, const udp_hdr_t *udp, const void *data, usize len);
 
 /* IPv6 (AF_INET6) UDP sockets */
@@ -388,6 +393,9 @@ int  tcp_listen(int fd, u16 port);
 int  tcp_accept(int fd);
 int  tcp_send(int fd, const void *data, usize len);
 int  tcp_recv(int fd, void *buf, usize max_len);
+int  tcp_recv_peek(int fd, void *buf, usize max_len);
+i64  tcp_splice_one_way(int src_fd, int dst_fd, usize max_bytes, u32 flags);
+void net_splice_get_stats(u64 *calls, u64 *bytes, u64 *fin_prop, u64 *eagain);
 int  tcp_available(int fd);
 int  tcp_poll_events(int fd);
 int  tcp_shutdown(int fd, int how);
